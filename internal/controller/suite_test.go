@@ -40,6 +40,10 @@ import (
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
+// testProviderAnthropic is the ExternalAPI provider used across this package's test
+// fixtures, shared as a constant so it's written once rather than repeated per file.
+const testProviderAnthropic = "anthropic"
+
 var (
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -67,7 +71,13 @@ var _ = BeforeSuite(func() {
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		// test/crds/external holds vendored upstream CRDs (kagent, agent-sandbox,
+		// KubeRay, Argo) added incrementally as each milestone starts building against
+		// that upstream — see test/crds/external/README.md.
+		CRDDirectoryPaths: []string{
+			filepath.Join("..", "..", "config", "crd", "bases"),
+			filepath.Join("..", "..", "test", "crds", "external"),
+		},
 		ErrorIfCRDPathMissing: true,
 	}
 

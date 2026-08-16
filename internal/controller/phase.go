@@ -1,0 +1,146 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+)
+
+// subConditionTypes are the sub-reconciler condition types the phase machine aggregates
+// over (the six from LLD §2's pseudocode, minus telemetry which never blocks Ready).
+var subConditionTypes = []string{
+	platformv1alpha1.ConditionModelReady,
+	platformv1alpha1.ConditionHarnessReady,
+	platformv1alpha1.ConditionSandboxReady,
+	platformv1alpha1.ConditionGuardrailReady,
+	platformv1alpha1.ConditionNetworkReady,
+}
+
+// allSubConditionsReady reports whether every sub-reconciler condition is True.
+func allSubConditionsReady(conditions []metav1.Condition) bool {
+	for _, t := range subConditionTypes {
+		if !conditionTrue(conditions, t) {
+			return false
+		}
+	}
+	return true
+}
+
+// anySubConditionFailed reports whether any sub-reconciler condition is explicitly False
+// (a real reconcile error) — as opposed to Unknown (not yet implemented/not requested),
+// which does not fail the ManagedAgent, only keeps it Provisioning.
+func anySubConditionFailed(conditions []metav1.Condition) bool {
+	for _, t := range subConditionTypes {
+		if conditionStatus(conditions, t) == metav1.ConditionFalse {
+			return true
+		}
+	}
+	return false
+}
+
+// idleAfter is how long a Ready agent may go without activity before moving to Idle.
+const idleAfter = 15 * time.Minute
+
+// ActivityInfo carries the signal the phase machine needs to decide Ready<->Idle<->
+// Hibernated transitions.
+type ActivityInfo struct {
+	// LastActivity is the most recent observed activity timestamp for this agent, if known.
+	LastActivity *metav1.Time
+}
+
+// ActivityProvider supplies activity signals to the phase machine. The M9 metering
+// milestone wires a real implementation reading session/sandbox heartbeat data; until then,
+// NoopActivityProvider reports activity as "now" on every call, so an agent's phase never
+// progresses past Ready to Idle/Hibernated — that transition exists structurally (and is
+// table-tested below) but has no real trigger before M9.
+type ActivityProvider interface {
+	Activity(ma *platformv1alpha1.ManagedAgent) ActivityInfo
+}
+
+// NoopActivityProvider is the M2-through-M8 default ActivityProvider.
+type NoopActivityProvider struct{}
+
+// Activity implements ActivityProvider.
+func (NoopActivityProvider) Activity(_ *platformv1alpha1.ManagedAgent) ActivityInfo {
+	now := metav1.Now()
+	return ActivityInfo{LastActivity: &now}
+}
+
+// computePhase is a pure function implementing the ManagedAgent lifecycle state machine
+// (LLD §2):
+//
+//	Pending -> Provisioning -> Ready <-> Idle <-> Hibernated
+//	   |            |            |
+//	   +------------+--> Failed  +--> Terminating -> (deleted)
+//
+// It never touches cluster state, which keeps it table-testable without envtest. allReady
+// and anyFailed are computed by the caller from the sub-reconciler conditions (see
+// allSubConditionsReady/anySubConditionFailed) — mirroring the reconciler pseudocode's
+// `if allReady(ma) { setPhase(phaseFromActivity(ma)) } else if anyFailed(ma) { setPhase(Failed) }`:
+// when neither holds (still provisioning, no errors yet), the previous phase is retained.
+func computePhase(prev platformv1alpha1.Phase, deleting, allReady, anyFailed bool, activity ActivityInfo, ttlDeadline *metav1.Time, now time.Time) platformv1alpha1.Phase {
+	if deleting {
+		return platformv1alpha1.PhaseTerminating
+	}
+
+	if allReady {
+		return phaseFromActivity(prev, activity, ttlDeadline, now)
+	}
+	if anyFailed {
+		return platformv1alpha1.PhaseFailed
+	}
+
+	// Still provisioning, no explicit failure yet: retain phase, defaulting an
+	// unset/Pending/Failed phase forward to Provisioning so both a fresh agent and one
+	// recovering from Failed advance once reconciliation has actually started, even
+	// before every condition reaches True.
+	if prev == "" || prev == platformv1alpha1.PhasePending || prev == platformv1alpha1.PhaseFailed {
+		return platformv1alpha1.PhaseProvisioning
+	}
+	return prev
+}
+
+// phaseFromActivity decides the Ready/Idle/Hibernated phase for an agent whose sub-
+// conditions are all currently True.
+func phaseFromActivity(prev platformv1alpha1.Phase, activity ActivityInfo, ttlDeadline *metav1.Time, now time.Time) platformv1alpha1.Phase {
+	idle := activity.LastActivity != nil && now.Sub(activity.LastActivity.Time) > idleAfter
+
+	switch prev {
+	case platformv1alpha1.PhaseHibernated:
+		if !idle {
+			return platformv1alpha1.PhaseReady
+		}
+		return platformv1alpha1.PhaseHibernated
+	case platformv1alpha1.PhaseIdle:
+		if !idle {
+			return platformv1alpha1.PhaseReady
+		}
+		if ttlDeadline != nil && now.After(ttlDeadline.Time) {
+			return platformv1alpha1.PhaseHibernated
+		}
+		return platformv1alpha1.PhaseIdle
+	default:
+		if idle {
+			return platformv1alpha1.PhaseIdle
+		}
+		return platformv1alpha1.PhaseReady
+	}
+}

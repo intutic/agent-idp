@@ -55,7 +55,7 @@ var _ = Describe("ProviderPolicy Controller", func() {
 						Namespace: resourceNamespace,
 					},
 					Spec: platformv1alpha1.ProviderPolicySpec{
-						AllowedProviders: []string{"anthropic", "self-hosted"},
+						AllowedProviders: []string{testProviderAnthropic, "self-hosted"},
 					},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())

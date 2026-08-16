@@ -1,0 +1,244 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
+)
+
+// recordingSubReconciler is a fake SubReconciler used to assert fan-out/teardown ordering
+// without depending on any real sub-reconciler implementation.
+type recordingSubReconciler struct {
+	name     string
+	condType string
+	calls    *[]string
+	outcome  subreconcilers.Outcome
+	err      error
+}
+
+func (r recordingSubReconciler) Name() string          { return r.name }
+func (r recordingSubReconciler) ConditionType() string { return r.condType }
+
+func (r recordingSubReconciler) Reconcile(_ context.Context, _ *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+	*r.calls = append(*r.calls, "reconcile:"+r.name)
+	return r.outcome, r.err
+}
+
+func (r recordingSubReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+	*r.calls = append(*r.calls, "teardown:"+r.name)
+	return nil
+}
+
+func recordingSubReconcilers(calls *[]string, outcome subreconcilers.Outcome) map[string]subreconcilers.SubReconciler {
+	condTypes := map[string]string{
+		facetModel:     platformv1alpha1.ConditionModelReady,
+		facetHarness:   platformv1alpha1.ConditionHarnessReady,
+		facetSandbox:   platformv1alpha1.ConditionSandboxReady,
+		facetGuardrail: platformv1alpha1.ConditionGuardrailReady,
+		facetNetwork:   platformv1alpha1.ConditionNetworkReady,
+		facetTelemetry: platformv1alpha1.ConditionTelemetryReady,
+	}
+	out := map[string]subreconcilers.SubReconciler{}
+	for name, condType := range condTypes {
+		out[name] = recordingSubReconciler{name: name, condType: condType, calls: calls, outcome: outcome}
+	}
+	return out
+}
+
+var _ = Describe("ManagedAgentReconciler", func() {
+	var (
+		calls []string
+		key   types.NamespacedName
+	)
+
+	BeforeEach(func() {
+		calls = nil
+		key = types.NamespacedName{Name: "reconciler-fanout-" + randSuffix(), Namespace: "default"}
+	})
+
+	newAgent := func(name string) *platformv1alpha1.ManagedAgent {
+		return &platformv1alpha1.ManagedAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: platformv1alpha1.ManagedAgentSpec{
+				Harness: platformv1alpha1.HarnessSpec{Type: "Declarative"},
+				Model: platformv1alpha1.ModelSpec{
+					Backend:  "ExternalAPI",
+					Provider: testProviderAnthropic,
+					Model:    "claude-sonnet",
+				},
+			},
+		}
+	}
+
+	It("reconciles sub-reconcilers in the documented forward order and stamps conditions", func() {
+		ma := newAgent(key.Name)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &ManagedAgentReconciler{
+			Client:         k8sClient,
+			Scheme:         k8sClient.Scheme(),
+			SubReconcilers: recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok")),
+		}
+
+		// First pass only adds the finalizer (per design: requeue rather than continue
+		// with a stale object).
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(calls).To(BeEmpty())
+
+		// Second pass runs the sub-reconcilers.
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(calls).To(Equal([]string{
+			"reconcile:model", "reconcile:harness", "reconcile:sandbox",
+			"reconcile:guardrail", "reconcile:network", "reconcile:telemetry",
+		}))
+
+		got := &platformv1alpha1.ManagedAgent{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(conditionTrue(got.Status.Conditions, platformv1alpha1.ConditionReady)).To(BeTrue())
+		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		Expect(got.Status.ObservedGeneration).To(Equal(got.Generation))
+	})
+
+	It("tears down sub-reconcilers in the documented (non-reversed) order on delete", func() {
+		ma := newAgent(key.Name)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+
+		r := &ManagedAgentReconciler{
+			Client:         k8sClient,
+			Scheme:         k8sClient.Scheme(),
+			SubReconcilers: recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok")),
+		}
+		// Add finalizer, then run sub-reconcilers once so the object is in a normal state.
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		calls = nil // only care about teardown-phase ordering from here
+
+		Expect(k8sClient.Delete(ctx, ma)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(calls).To(Equal([]string{
+			"teardown:guardrail", "teardown:network", "teardown:sandbox",
+			"teardown:harness", "teardown:model", "teardown:telemetry",
+		}))
+
+		got := &platformv1alpha1.ManagedAgent{}
+		err = k8sClient.Get(ctx, key, got)
+		Expect(client.IgnoreNotFound(err)).To(Succeed())
+		Expect(err).To(HaveOccurred(), "object should be gone once the finalizer is removed")
+	})
+
+	It("is idempotent across repeated reconciles with no spurious status churn", func() {
+		ma := newAgent(key.Name)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &ManagedAgentReconciler{
+			Client:         k8sClient,
+			Scheme:         k8sClient.Scheme(),
+			SubReconcilers: recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok")),
+		}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		first := &platformv1alpha1.ManagedAgent{}
+		Expect(k8sClient.Get(ctx, key, first)).To(Succeed())
+		firstConditions := first.Status.Conditions
+
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		second := &platformv1alpha1.ManagedAgent{}
+		Expect(k8sClient.Get(ctx, key, second)).To(Succeed())
+
+		Expect(second.Status.Conditions).To(HaveLen(len(firstConditions)))
+		for i := range firstConditions {
+			Expect(second.Status.Conditions[i].Type).To(Equal(firstConditions[i].Type))
+			Expect(second.Status.Conditions[i].Status).To(Equal(firstConditions[i].Status))
+			// LastTransitionTime must NOT advance on a no-op reconcile — this is exactly
+			// the SSA/condition-flapping bug class the implementation plan calls out.
+			Expect(second.Status.Conditions[i].LastTransitionTime).To(Equal(firstConditions[i].LastTransitionTime))
+		}
+	})
+
+	It("reports Failed via anySubConditionFailed without blocking recovery", func() {
+		ma := newAgent(key.Name)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		failing := recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))
+		failing[facetModel] = recordingSubReconciler{
+			name: facetModel, condType: platformv1alpha1.ConditionModelReady, calls: &calls,
+			err: errBoom,
+		}
+
+		r := &ManagedAgentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), SubReconcilers: failing}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(HaveOccurred())
+
+		got := &platformv1alpha1.ManagedAgent{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
+		Expect(conditionStatus(got.Status.Conditions, platformv1alpha1.ConditionModelReady)).To(Equal(metav1.ConditionFalse))
+
+		// Recovery: fix the failing sub-reconciler and reconcile again.
+		r.SubReconcilers = recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		recovered := &platformv1alpha1.ManagedAgent{}
+		Expect(k8sClient.Get(ctx, key, recovered)).To(Succeed())
+		Expect(recovered.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+	})
+})
+
+var errBoom = &boomError{}
+
+type boomError struct{}
+
+func (*boomError) Error() string { return "boom" }
+
+var suffixCounter int
+
+// randSuffix produces distinct object names across specs in this file. A simple
+// incrementing counter is fine — envtest specs in one Describe block run sequentially, and
+// Ginkgo's own randomization operates at the spec level, not by re-entering this counter.
+func randSuffix() string {
+	suffixCounter++
+	return fmt.Sprintf("%d", suffixCounter)
+}

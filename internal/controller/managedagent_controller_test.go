@@ -58,7 +58,7 @@ var _ = Describe("ManagedAgent Controller", func() {
 						Harness: platformv1alpha1.HarnessSpec{Type: "Declarative"},
 						Model: platformv1alpha1.ModelSpec{
 							Backend:  "ExternalAPI",
-							Provider: "anthropic",
+							Provider: testProviderAnthropic,
 							Model:    "claude-sonnet",
 						},
 					},
