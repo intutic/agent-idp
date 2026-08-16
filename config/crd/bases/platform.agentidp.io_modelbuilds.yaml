@@ -191,6 +191,14 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              exportedArtifactRefs:
+                description: |-
+                  exportedArtifactRefs names the ModelArtifacts published for spec.exports, in the
+                  same order, once TrainingComplete. Populated once and never re-derived afterward —
+                  see the ModelBuild reconciler's doc for why.
+                items:
+                  type: string
+                type: array
               phase:
                 description: phase is the coarse-grained build phase.
                 type: string

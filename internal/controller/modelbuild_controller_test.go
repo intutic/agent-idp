@@ -92,6 +92,58 @@ var _ = Describe("ModelBuildReconciler", func() {
 		Expect(cond.Reason).To(Equal("BuildSucceeded"))
 	})
 
+	It("publishes one ModelArtifact per spec.exports entry on success, owned by the ModelBuild", func() {
+		name := "publish-" + randSuffix()
+		mb := newBuild(name)
+		mb.Spec.Exports = []platformv1alpha1.ModelBuildExport{
+			{Format: "lora", Target: "vllm-dynamic-lora"},
+			{Format: "gguf", Target: "ollama", Quant: "Q4_K_M"},
+		}
+		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, err := r.Reconcile(ctx, req) // finalizer
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, req) // submits
+		Expect(err).NotTo(HaveOccurred())
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, map[string]string{}, "")
+
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		Expect(mb.Status.ExportedArtifactRefs).To(Equal([]string{name + "-export-0", name + "-export-1"}))
+
+		var lora platformv1alpha1.ModelArtifact
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-export-0"}, &lora)).To(Succeed())
+		Expect(lora.Spec.Format).To(Equal("lora"))
+		Expect(lora.Spec.Quantization).To(Equal("none"))
+		Expect(lora.Spec.Source.Type).To(Equal("s3"))
+		Expect(lora.Spec.Provenance.SHA256).To(BeEmpty(), "must be unset so onboarding trust-on-first-use applies, not a checksum check against nothing")
+		Expect(lora.OwnerReferences).To(HaveLen(1))
+		Expect(lora.OwnerReferences[0].Name).To(Equal(name))
+
+		var gguf platformv1alpha1.ModelArtifact
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-export-1"}, &gguf)).To(Succeed())
+		Expect(gguf.Spec.Format).To(Equal("gguf"))
+		Expect(gguf.Spec.Quantization).To(Equal("gguf"))
+
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &lora) })
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &gguf) })
+
+		By("not re-creating on a later reconcile once already published")
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+		Expect(mb.Status.ExportedArtifactRefs).To(Equal([]string{name + "-export-0", name + "-export-1"}))
+	})
+
 	It("reports BuildFailed when the pipeline run fails", func() {
 		name := "fail-" + randSuffix()
 		mb := newBuild(name)

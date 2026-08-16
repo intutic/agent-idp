@@ -99,6 +99,12 @@ type ModelBuildStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// exportedArtifactRefs names the ModelArtifacts published for spec.exports, in the
+	// same order, once TrainingComplete. Populated once and never re-derived afterward —
+	// see the ModelBuild reconciler's doc for why.
+	// +optional
+	ExportedArtifactRefs []string `json:"exportedArtifactRefs,omitempty"`
 }
 
 // +kubebuilder:object:root=true
