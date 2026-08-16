@@ -1,9 +1,31 @@
+# Minimal working ManagedAgent example — verified end-to-end against a live kind cluster
+# (M4, Aug 2026): kagent v0.9.12, this operator, and images/mockllm as the model backend.
+#
+# Prerequisite: a Secret holding a (dummy, for mockllm) provider API key. kagent's
+# OpenAI-compatible client requires *some* credential to be configured even when the
+# backend it's pointed at (mockllm) doesn't validate it:
+#
+#   kubectl create secret generic anthropic-key --namespace <this-object's-namespace> \
+#     --from-literal=api-key=sk-dummy-mockllm-not-real
+#
+# NOTE on spec.model.model: pick a name that doesn't collide with a recognized vendor
+# pattern (e.g. "mockllm", never "claude-*"/"gpt-*") — kagent's model routing
+# pattern-matches on the model name even when spec.model.provider is explicit, which 404s
+# against an OpenAI-compatible test double like mockllm for a vendor-flavored name. See
+# pkg/kagent/modelconfig_builder.go's GOTCHA note for the full explanation.
 apiVersion: platform.agentidp.io/v1alpha1
 kind: ManagedAgent
 metadata:
   labels:
     app.kubernetes.io/name: agent-idp
     app.kubernetes.io/managed-by: kustomize
-  name: managedagent-sample
+  name: coding-helper
 spec:
-  # TODO(user): Add fields here
+  harness:
+    type: Declarative
+    systemMessage: "You are a helpful coding assistant."
+  model:
+    backend: ExternalAPI
+    provider: openai
+    model: mockllm
+    apiKeySecret: anthropic-key

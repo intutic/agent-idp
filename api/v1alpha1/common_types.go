@@ -55,6 +55,22 @@ const (
 	PhaseFailed       Phase = "Failed"
 )
 
+// ManagedAgent.spec.harness.type values (matching HarnessSpec's Enum marker). Named
+// constants for the values referenced from Go code (adapters, tests) — the CRD-level enum
+// in managedagent_types.go remains the source of truth for the full catalog.
+const (
+	HarnessTypeDeclarative = "Declarative"
+	HarnessTypeCustom      = "Custom"
+)
+
+// ManagedAgent.spec.model.backend values (matching ModelSpec's Enum marker).
+const (
+	ModelBackendExternalAPI = "ExternalAPI"
+	ModelBackendVLLM        = "VLLM"
+	ModelBackendSGLang      = "SGLang"
+	ModelBackendOllama      = "Ollama"
+)
+
 // Finalizer is attached to every Agent-IDP CRD instance that owns externally-reconciled
 // resources (kagent objects, RayServices, Sandboxes, Workflows, ...), guaranteeing ordered
 // teardown before the owning object is removed from etcd.

@@ -86,9 +86,9 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		return &platformv1alpha1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 			Spec: platformv1alpha1.ManagedAgentSpec{
-				Harness: platformv1alpha1.HarnessSpec{Type: "Declarative"},
+				Harness: platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
 				Model: platformv1alpha1.ModelSpec{
-					Backend:  "ExternalAPI",
+					Backend:  platformv1alpha1.ModelBackendExternalAPI,
 					Provider: testProviderAnthropic,
 					Model:    "claude-sonnet",
 				},

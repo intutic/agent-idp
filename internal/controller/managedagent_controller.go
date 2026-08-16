@@ -78,6 +78,13 @@ type ManagedAgentReconciler struct {
 	// Now is injectable for testing the phase machine's time-based transitions; nil
 	// means time.Now.
 	Now func() time.Time
+
+	// TestModelBaseURLOverride, when non-empty, is threaded into the real kagent-backed
+	// model/harness sub-reconcilers as their BaseURLOverride — the mechanism kind/CI e2e
+	// uses to point every ExternalAPI ManagedAgent at mockllm without real provider keys.
+	// Left empty in production. See KagentModelReconciler's field doc for the full
+	// rationale and its planned M7 replacement.
+	TestModelBaseURLOverride string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch;create;update;patch;delete
@@ -205,12 +212,20 @@ func sandboxTTLDeadline(_ *platformv1alpha1.ManagedAgent) *metav1.Time {
 	return nil
 }
 
-// defaultSubReconcilers returns the M2 stub set, keyed to match reconcileOrder/
-// teardownOrder. SetupWithManager uses this by default; tests may substitute their own map.
-func defaultSubReconcilers() map[string]subreconcilers.SubReconciler {
+// defaultSubReconcilers returns the production sub-reconciler set, keyed to match
+// reconcileOrder/teardownOrder. Model and harness are the real kagent-backed
+// implementations landed in M4; sandbox, guardrail, network, and telemetry remain the M2
+// stubs until M5/M6/M9 replace them individually. SetupWithManager uses this by default;
+// tests may substitute their own map.
+func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, baseURLOverride string) map[string]subreconcilers.SubReconciler {
+	applier := NewApplier(c, scheme)
 	return map[string]subreconcilers.SubReconciler{
-		facetModel:     subreconcilers.ModelStub{},
-		facetHarness:   subreconcilers.HarnessStub{},
+		facetModel: &KagentModelReconciler{
+			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
+		},
+		facetHarness: &KagentHarnessReconciler{
+			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
+		},
 		facetSandbox:   subreconcilers.SandboxStub{},
 		facetGuardrail: subreconcilers.GuardrailStub{},
 		facetNetwork:   subreconcilers.NetworkStub{},
@@ -221,7 +236,7 @@ func defaultSubReconcilers() map[string]subreconcilers.SubReconciler {
 // SetupWithManager sets up the controller with the Manager.
 func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
-		r.SubReconcilers = defaultSubReconcilers()
+		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.ManagedAgent{}).
