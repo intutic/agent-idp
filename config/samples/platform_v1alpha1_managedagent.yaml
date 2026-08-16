@@ -1,0 +1,9 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: managedagent-sample
+spec:
+  # TODO(user): Add fields here

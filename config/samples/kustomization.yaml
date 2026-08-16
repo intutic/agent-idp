@@ -1,0 +1,15 @@
+## Append samples of your project ##
+resources:
+- platform_v1alpha1_managedagent.yaml
+- platform_v1alpha1_modelpool.yaml
+- platform_v1alpha1_modelartifact.yaml
+- platform_v1alpha1_modelbuild.yaml
+- platform_v1alpha1_providerpolicy.yaml
+- platform_v1alpha1_agentsession.yaml
+- platform_v1alpha1_tenant.yaml
+- platform_v1alpha1_workspace.yaml
+- platform_v1alpha1_guardrailpolicy.yaml
+- platform_v1alpha1_modelroute.yaml
+- platform_v1alpha1_toolbinding.yaml
+- platform_v1alpha1_pipelinebinding.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

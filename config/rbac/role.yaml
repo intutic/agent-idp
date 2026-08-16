@@ -1,0 +1,50 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - agentsessions
+  - managedagents
+  - modelartifacts
+  - modelbuilds
+  - modelpools
+  - providerpolicies
+  - tenants
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - agentsessions/finalizers
+  - managedagents/finalizers
+  - modelartifacts/finalizers
+  - modelbuilds/finalizers
+  - modelpools/finalizers
+  - providerpolicies/finalizers
+  - tenants/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - agentsessions/status
+  - managedagents/status
+  - modelartifacts/status
+  - modelbuilds/status
+  - modelpools/status
+  - providerpolicies/status
+  - tenants/status
+  verbs:
+  - get
+  - patch
+  - update
