@@ -20,51 +20,41 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	// TODO (user): Add any additional imports if needed
 )
 
 var _ = Describe("ModelPool Webhook", func() {
-	var (
-		obj       *platformv1alpha1.ModelPool
-		oldObj    *platformv1alpha1.ModelPool
-		validator ModelPoolCustomValidator
-	)
+	newPool := func(name, quantization string) *platformv1alpha1.ModelPool {
+		return &platformv1alpha1.ModelPool{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+			Spec: platformv1alpha1.ModelPoolSpec{
+				BaseModel:    "qwen3-8b-instruct",
+				ArtifactRef:  "qwen3-8b-instruct",
+				Quantization: quantization,
+			},
+		}
+	}
 
-	BeforeEach(func() {
-		obj = &platformv1alpha1.ModelPool{}
-		oldObj = &platformv1alpha1.ModelPool{}
-		validator = ModelPoolCustomValidator{}
-		Expect(validator).NotTo(BeNil(), "Expected validator to be initialized")
-		Expect(oldObj).NotTo(BeNil(), "Expected oldObj to be initialized")
-		Expect(obj).NotTo(BeNil(), "Expected obj to be initialized")
+	Context("quantization validation", func() {
+		It("denies gguf: no current serving mode supports it", func() {
+			pool := newPool(uniqueName("pool-gguf"), "gguf")
+			err := k8sClient.Create(ctx, pool)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("gguf"))
+		})
+
+		It("allows fp8", func() {
+			pool := newPool(uniqueName("pool-fp8"), "fp8")
+			Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		})
+
+		It("allows the unset (none) default", func() {
+			pool := newPool(uniqueName("pool-none"), "")
+			Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		})
 	})
-
-	AfterEach(func() {
-		// TODO (user): Add any teardown logic common to all tests
-	})
-
-	Context("When creating or updating ModelPool under Validating Webhook", func() {
-		// TODO (user): Add logic for validating webhooks
-		// Example:
-		// It("Should deny creation if a required field is missing", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = ""
-		//     Expect(validator.ValidateCreate(ctx, obj)).Error().To(HaveOccurred())
-		// })
-		//
-		// It("Should admit creation if all required fields are present", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = "valid_value"
-		//     Expect(validator.ValidateCreate(ctx, obj)).To(BeNil())
-		// })
-		//
-		// It("Should validate updates correctly", func() {
-		//     By("simulating a valid update scenario")
-		//     oldObj.SomeRequiredField = "updated_value"
-		//     obj.SomeRequiredField = "updated_value"
-		//     Expect(validator.ValidateUpdate(ctx, oldObj, obj)).To(BeNil())
-		// })
-	})
-
 })

@@ -17,70 +17,172 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	// TODO (user): Add any additional imports if needed
 )
 
+var uniqueCounter int
+
+// uniqueName returns a distinct object name per call, so specs that create cluster-scoped
+// objects (Tenant) don't collide across runs within this suite.
+func uniqueName(prefix string) string {
+	uniqueCounter++
+	return fmt.Sprintf("%s-%d", prefix, uniqueCounter)
+}
+
+// This file exercises the ManagedAgent mutating+validating webhooks end-to-end through the
+// live envtest API server (see webhook_suite_test.go — a real manager runs both webhooks,
+// wired with WebhookInstallOptions), rather than calling the validator/defaulter structs in
+// isolation. That's deliberate: it's the only way to prove the *admission chain* — not just
+// the Go logic — actually rejects or defaults as designed.
 var _ = Describe("ManagedAgent Webhook", func() {
-	var (
-		obj       *platformv1alpha1.ManagedAgent
-		oldObj    *platformv1alpha1.ManagedAgent
-		validator ManagedAgentCustomValidator
-		defaulter ManagedAgentCustomDefaulter
-	)
+	minimalAgent := func(name, namespace string) *platformv1alpha1.ManagedAgent {
+		return &platformv1alpha1.ManagedAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Spec: platformv1alpha1.ManagedAgentSpec{
+				Harness: platformv1alpha1.HarnessSpec{Type: "Declarative"},
+				Model: platformv1alpha1.ModelSpec{
+					Backend:  "ExternalAPI",
+					Provider: testProviderAnthropic,
+					Model:    "claude-sonnet",
+				},
+			},
+		}
+	}
 
-	BeforeEach(func() {
-		obj = &platformv1alpha1.ManagedAgent{}
-		oldObj = &platformv1alpha1.ManagedAgent{}
-		validator = ManagedAgentCustomValidator{}
-		Expect(validator).NotTo(BeNil(), "Expected validator to be initialized")
-		defaulter = ManagedAgentCustomDefaulter{}
-		Expect(defaulter).NotTo(BeNil(), "Expected defaulter to be initialized")
-		Expect(oldObj).NotTo(BeNil(), "Expected oldObj to be initialized")
-		Expect(obj).NotTo(BeNil(), "Expected obj to be initialized")
+	Context("defaulting", func() {
+		It("defaults guardrails.policyRef and stamps the injection label", func() {
+			ma := minimalAgent(uniqueName("defaults"), testNamespace)
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+			got := &platformv1alpha1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
+			Expect(got.Spec.Guardrails.PolicyRef).To(Equal(defaultGuardrailPolicyName))
+			Expect(got.Labels).To(HaveKeyWithValue(platformv1alpha1.LabelInjectGuardian, "true"))
+			Expect(got.Spec.Sandbox.WarmPool).To(BeEmpty(), "sandbox disabled: no warm pool default expected")
+		})
+
+		It("defaults sandbox.warmPool only when sandbox is enabled", func() {
+			ma := minimalAgent(uniqueName("warmpool"), testNamespace)
+			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+			got := &platformv1alpha1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
+			Expect(got.Spec.Sandbox.WarmPool).To(Equal(defaultWarmPoolName))
+		})
+
+		It("infers tenantRef from the Workspace bound to the object's namespace", func() {
+			ns := uniqueName("ns-tenant-infer")
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+
+			tenantName := uniqueName("tenant")
+			tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+			ws := &platformv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: ns},
+				Spec:       platformv1alpha1.WorkspaceSpec{TenantRef: tenantName},
+			}
+			Expect(k8sClient.Create(ctx, ws)).To(Succeed())
+
+			ma := minimalAgent(uniqueName("infer"), ns)
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+
+			got := &platformv1alpha1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
+			Expect(got.Spec.TenantRef).To(Equal(tenantName))
+		})
 	})
 
-	AfterEach(func() {
-		// TODO (user): Add any teardown logic common to all tests
+	Context("validation: tenant lookups are fail-closed", func() {
+		It("denies creation when tenantRef does not resolve", func() {
+			ma := minimalAgent(uniqueName("bad-tenant"), testNamespace)
+			ma.Spec.TenantRef = "does-not-exist"
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("resolving tenantRef"))
+		})
+
+		It("denies runc sandboxes for a tenant whose isolationMode requires stronger isolation", func() {
+			tenantName := uniqueName("hard-isolation-tenant")
+			tenant := &platformv1alpha1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: tenantName},
+				Spec:       platformv1alpha1.TenantSpec{IsolationMode: "cluster"},
+			}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+			ma := minimalAgent(uniqueName("runc-denied"), testNamespace)
+			ma.Spec.TenantRef = tenantName
+			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true, Runtime: sandboxRuntimeRunc}
+
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(sandboxRuntimeRunc))
+		})
+
+		It("allows runc sandboxes for a namespace-isolated tenant", func() {
+			tenantName := uniqueName("soft-isolation-tenant")
+			tenant := &platformv1alpha1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: tenantName},
+				Spec:       platformv1alpha1.TenantSpec{IsolationMode: "namespace"},
+			}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+			ma := minimalAgent(uniqueName("runc-allowed"), testNamespace)
+			ma.Spec.TenantRef = tenantName
+			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true, Runtime: sandboxRuntimeRunc}
+
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		})
 	})
 
-	Context("When creating ManagedAgent under Defaulting Webhook", func() {
-		// TODO (user): Add logic for defaulting webhooks
-		// Example:
-		// It("Should apply defaults when a required field is empty", func() {
-		//     By("simulating a scenario where defaults should be applied")
-		//     obj.SomeFieldWithDefault = ""
-		//     By("calling the Default method to apply defaults")
-		//     defaulter.Default(ctx, obj)
-		//     By("checking that the default values are set")
-		//     Expect(obj.SomeFieldWithDefault).To(Equal("default_value"))
-		// })
-	})
+	Context("validation: ModelRoute/ProviderPolicy re-check (shared with the ModelRoute webhook)", func() {
+		It("denies a ManagedAgent whose ModelRoute is denied by the LIVE ProviderPolicy state", func() {
+			// A ModelRoute can only ever be created while it satisfies its ProviderPolicy
+			// (the ModelRoute webhook enforces that at ModelRoute-creation time), so the
+			// only way to exercise the ManagedAgent-side re-check is to narrow the policy
+			// AFTER a valid ModelRoute already exists — proving the check reads live
+			// policy state rather than trusting the ModelRoute's already-passed validation.
+			pp := &platformv1alpha1.ProviderPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pp-route-check"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ProviderPolicySpec{AllowedProviders: []string{testProviderAnthropic, testProviderOpenAI}},
+			}
+			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
 
-	Context("When creating or updating ManagedAgent under Validating Webhook", func() {
-		// TODO (user): Add logic for validating webhooks
-		// Example:
-		// It("Should deny creation if a required field is missing", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = ""
-		//     Expect(validator.ValidateCreate(ctx, obj)).Error().To(HaveOccurred())
-		// })
-		//
-		// It("Should admit creation if all required fields are present", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = "valid_value"
-		//     Expect(validator.ValidateCreate(ctx, obj)).To(BeNil())
-		// })
-		//
-		// It("Should validate updates correctly", func() {
-		//     By("simulating a valid update scenario")
-		//     oldObj.SomeRequiredField = "updated_value"
-		//     obj.SomeRequiredField = "updated_value"
-		//     Expect(validator.ValidateUpdate(ctx, oldObj, obj)).To(BeNil())
-		// })
-	})
+			mr := &platformv1alpha1.ModelRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-route-check"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{testProviderAnthropic}, ProviderPolicyRef: pp.Name},
+			}
+			Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
 
+			pp.Spec.AllowedProviders = []string{testProviderOpenAI} // anthropic no longer allowed
+			Expect(k8sClient.Update(ctx, pp)).To(Succeed())
+
+			ma := minimalAgent(uniqueName("route-denied"), testNamespace)
+			ma.Spec.Model.ModelRouteRef = mr.Name
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("denies"))
+		})
+	})
 })

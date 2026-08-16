@@ -20,10 +20,12 @@ import (
 	"context"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/providerrouter"
 )
 
 // nolint:unused
@@ -33,48 +35,52 @@ var modelroutelog = logf.Log.WithName("modelroute-resource")
 // SetupModelRouteWebhookWithManager registers the webhook for ModelRoute in the manager.
 func SetupModelRouteWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1alpha1.ModelRoute{}).
-		WithValidator(&ModelRouteCustomValidator{}).
+		WithValidator(&ModelRouteCustomValidator{Client: mgr.GetClient()}).
 		Complete()
 }
-
-// TODO(user): EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 
 // TODO(user): change verbs to "verbs=create;update;delete" if you want to enable deletion validation.
 // NOTE: If you want to customise the 'path', use the flags '--defaulting-path' or '--validation-path'.
 // +kubebuilder:webhook:path=/validate-platform-agentidp-io-v1alpha1-modelroute,mutating=false,failurePolicy=fail,sideEffects=None,groups=platform.agentidp.io,resources=modelroutes,verbs=create;update,versions=v1alpha1,name=vmodelroute-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// ModelRouteCustomValidator struct is responsible for validating the ModelRoute resource
-// when it is created, updated, or deleted.
+// ModelRouteCustomValidator enforces LLD §4's validateModelRoute: every entry in
+// spec.preference must be permitted by the referenced ProviderPolicy. It calls the exact
+// same providerrouter.Evaluate function the ManagedAgent webhook (indirectly, via
+// modelRouteRef) and the M7 runtime router both call — the fail-closed admission check and
+// the runtime re-check are one piece of logic, not two that could drift apart.
 //
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ModelRouteCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	Client client.Client
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ModelRoute.
-func (v *ModelRouteCustomValidator) ValidateCreate(_ context.Context, obj *platformv1alpha1.ModelRoute) (admission.Warnings, error) {
+func (v *ModelRouteCustomValidator) ValidateCreate(ctx context.Context, obj *platformv1alpha1.ModelRoute) (admission.Warnings, error) {
 	modelroutelog.Info("Validation for ModelRoute upon creation", "name", obj.GetName())
-
-	// TODO(user): fill in your validation logic upon object creation.
-
-	return nil, nil
+	return nil, v.validate(ctx, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ModelRoute.
-func (v *ModelRouteCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *platformv1alpha1.ModelRoute) (admission.Warnings, error) {
+func (v *ModelRouteCustomValidator) ValidateUpdate(ctx context.Context, _, newObj *platformv1alpha1.ModelRoute) (admission.Warnings, error) {
 	modelroutelog.Info("Validation for ModelRoute upon update", "name", newObj.GetName())
-
-	// TODO(user): fill in your validation logic upon object update.
-
-	return nil, nil
+	return nil, v.validate(ctx, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ModelRoute.
 func (v *ModelRouteCustomValidator) ValidateDelete(_ context.Context, obj *platformv1alpha1.ModelRoute) (admission.Warnings, error) {
 	modelroutelog.Info("Validation for ModelRoute upon deletion", "name", obj.GetName())
-
-	// TODO(user): fill in your validation logic upon object deletion.
-
 	return nil, nil
+}
+
+func (v *ModelRouteCustomValidator) validate(ctx context.Context, mr *platformv1alpha1.ModelRoute) error {
+	pp := &platformv1alpha1.ProviderPolicy{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: mr.GetNamespace(), Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
+		return denyf("resolving providerPolicyRef %q: %v", mr.Spec.ProviderPolicyRef, err)
+	}
+	decision := providerrouter.Evaluate(mr.Spec.Preference, pp.Spec, nil)
+	if !decision.Allowed {
+		return denyf("ProviderPolicy %q denies this route: %s", pp.GetName(), decision.Reason)
+	}
+	return nil
 }

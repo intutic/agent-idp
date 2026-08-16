@@ -70,6 +70,10 @@ const (
 	LabelAgent = "platform.agentidp.io/agent"
 	// LabelTenant carries the owning Tenant's identifier.
 	LabelTenant = "platform.agentidp.io/tenant"
+	// LabelInjectGuardian opts a pod in/out of guardian sidecar injection. A label (not
+	// an annotation) because the M6 pod-mutating webhook's admission rules select on it
+	// via a labelSelector — annotations aren't selectable in webhook configuration.
+	LabelInjectGuardian = "platform.agentidp.io/inject-guardian"
 )
 
 // Well-known annotations.
@@ -77,9 +81,6 @@ const (
 	// AnnotationLastActivity is refreshed by harness containers (or the operator's
 	// heartbeat endpoint) to drive sandbox TTL extension.
 	AnnotationLastActivity = "platform.agentidp.io/last-activity"
-	// AnnotationInjectGuardian opts a pod in/out of guardian sidecar injection; the
-	// mutating webhook honors "false" only when the resolved GuardrailPolicy allows it.
-	AnnotationInjectGuardian = "platform.agentidp.io/inject-guardian"
 )
 
 // FieldManager is the server-side-apply field manager identity used for every apply the

@@ -18,84 +18,234 @@ package v1alpha1
 
 import (
 	"context"
+	"fmt"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	"github.com/ishangupta-ds/agent-idp/pkg/providerrouter"
 )
 
 // nolint:unused
 // log is for logging in this package.
 var managedagentlog = logf.Log.WithName("managedagent-resource")
 
+// defaultGuardrailPolicyName is applied by the defaulter when spec.guardrails.policyRef is
+// unset.
+const defaultGuardrailPolicyName = "default-guardrails"
+
+// defaultWarmPoolName is applied by the defaulter when sandbox.enabled is true and no warm
+// pool is named. Must match the shared pool the M5/M11 Helm chart provisions.
+const defaultWarmPoolName = "pool-standard"
+
+// sandboxRuntimeRunc matches ManagedAgent.spec.sandbox.runtime's "runc" enum value —
+// the one runtime this webhook rejects for tenants requiring stronger isolation.
+const sandboxRuntimeRunc = "runc"
+
+// This webhook reads Tenant, ModelRoute, ProviderPolicy, and GuardrailPolicy for the
+// cross-resource checks below, and Workspace for tenant inference. Tenant/ProviderPolicy
+// RBAC already comes from their own controllers; ModelRoute/Workspace/GuardrailPolicy have
+// no controller (resource-only kinds), so their read RBAC is granted here.
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelroutes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=workspaces,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=guardrailpolicies,verbs=get;list;watch
+
 // SetupManagedAgentWebhookWithManager registers the webhook for ManagedAgent in the manager.
 func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1alpha1.ManagedAgent{}).
-		WithValidator(&ManagedAgentCustomValidator{}).
-		WithDefaulter(&ManagedAgentCustomDefaulter{}).
+		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetClient()}).
+		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetClient()}).
 		Complete()
 }
 
-// TODO(user): EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-
 // +kubebuilder:webhook:path=/mutate-platform-agentidp-io-v1alpha1-managedagent,mutating=true,failurePolicy=fail,sideEffects=None,groups=platform.agentidp.io,resources=managedagents,verbs=create;update,versions=v1alpha1,name=mmanagedagent-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// ManagedAgentCustomDefaulter struct is responsible for setting default values on the custom resource of the
-// Kind ManagedAgent when those are created or updated.
+// ManagedAgentCustomDefaulter sets defaults that CRD-level structural defaulting cannot
+// express because they depend on other cluster state (a Workspace binding) or on a
+// platform-wide default this package owns rather than the CRD schema (the warm pool name).
 //
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as it is used only for temporary operations and does not need to be deeply copied.
 type ManagedAgentCustomDefaulter struct {
-	// TODO(user): Add more fields as needed for defaulting
+	Client client.Client
 }
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind ManagedAgent.
-func (d *ManagedAgentCustomDefaulter) Default(_ context.Context, obj *platformv1alpha1.ManagedAgent) error {
+func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platformv1alpha1.ManagedAgent) error {
 	managedagentlog.Info("Defaulting for ManagedAgent", "name", obj.GetName())
 
-	// TODO(user): fill in your defaulting logic.
+	if obj.Spec.Guardrails.PolicyRef == "" {
+		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
+	}
+
+	if obj.Spec.Sandbox.Enabled && obj.Spec.Sandbox.WarmPool == "" {
+		obj.Spec.Sandbox.WarmPool = defaultWarmPoolName
+	}
+
+	// Stamp the label the guardian pod-injection webhook (M6) selects on. Stamped here
+	// (not only as a structural default) so it also lands on objects that predate the
+	// guardrails feature and get updated later.
+	if obj.Labels == nil {
+		obj.Labels = map[string]string{}
+	}
+	if _, set := obj.Labels[platformv1alpha1.LabelInjectGuardian]; !set {
+		obj.Labels[platformv1alpha1.LabelInjectGuardian] = "true"
+	}
+
+	if obj.Spec.TenantRef == "" {
+		if tenantRef, ok := d.inferTenantFromWorkspace(ctx, obj.GetNamespace()); ok {
+			obj.Spec.TenantRef = tenantRef
+		}
+	}
 
 	return nil
+}
+
+// inferTenantFromWorkspace looks up the Workspace bound to namespace (a Workspace's own
+// metadata.namespace is the namespace it binds — see WorkspaceSpec's doc) and returns its
+// tenantRef. Returns ok=false (leaving TenantRef unset, not erroring the request) when no
+// Workspace is bound or more than one is found — an ambiguous/missing binding is not this
+// webhook's problem to solve; Kyverno (M11) enforces at most one Workspace per namespace.
+func (d *ManagedAgentCustomDefaulter) inferTenantFromWorkspace(ctx context.Context, namespace string) (string, bool) {
+	var workspaces platformv1alpha1.WorkspaceList
+	if err := d.Client.List(ctx, &workspaces, client.InNamespace(namespace)); err != nil {
+		managedagentlog.Error(err, "listing workspaces for tenant inference", "namespace", namespace)
+		return "", false
+	}
+	if len(workspaces.Items) != 1 {
+		return "", false
+	}
+	return workspaces.Items[0].Spec.TenantRef, true
 }
 
 // TODO(user): change verbs to "verbs=create;update;delete" if you want to enable deletion validation.
 // NOTE: If you want to customise the 'path', use the flags '--defaulting-path' or '--validation-path'.
 // +kubebuilder:webhook:path=/validate-platform-agentidp-io-v1alpha1-managedagent,mutating=false,failurePolicy=fail,sideEffects=None,groups=platform.agentidp.io,resources=managedagents,verbs=create;update,versions=v1alpha1,name=vmanagedagent-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// ManagedAgentCustomValidator struct is responsible for validating the ManagedAgent resource
-// when it is created, updated, or deleted.
+// ManagedAgentCustomValidator enforces cross-resource rules CEL cannot express (CEL rules
+// on the CRD schema only see `self` — the object being validated — never other cluster
+// objects). The harness.type=Custom-needs-image, model.backend=ExternalAPI-needs-provider,
+// and VLLM/SGLang-needs-hardware rules are deliberately NOT duplicated here: they are CEL
+// rules on the schema (managedagent_types.go), enforced structurally before any webhook
+// runs, so a duplicate check here could never fire.
+//
+// Every check below is fail-closed: a lookup error (including NotFound on a referenced
+// object) denies the request rather than silently skipping the check, matching
+// ProviderPolicy's ADR-010 fail-closed admission requirement. The exception is the
+// GuardrailPolicy provider-availability check, which is a warning per the design doc's
+// admission pseudocode (`warn(...)`, not a deny) — an unavailable guardrail provider is a
+// platform installation gap, not proof this specific agent is unsafe to admit.
 //
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ManagedAgentCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	Client client.Client
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ManagedAgent.
-func (v *ManagedAgentCustomValidator) ValidateCreate(_ context.Context, obj *platformv1alpha1.ManagedAgent) (admission.Warnings, error) {
+func (v *ManagedAgentCustomValidator) ValidateCreate(ctx context.Context, obj *platformv1alpha1.ManagedAgent) (admission.Warnings, error) {
 	managedagentlog.Info("Validation for ManagedAgent upon creation", "name", obj.GetName())
-
-	// TODO(user): fill in your validation logic upon object creation.
-
-	return nil, nil
+	return v.validate(ctx, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ManagedAgent.
-func (v *ManagedAgentCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *platformv1alpha1.ManagedAgent) (admission.Warnings, error) {
+func (v *ManagedAgentCustomValidator) ValidateUpdate(ctx context.Context, _, newObj *platformv1alpha1.ManagedAgent) (admission.Warnings, error) {
 	managedagentlog.Info("Validation for ManagedAgent upon update", "name", newObj.GetName())
-
-	// TODO(user): fill in your validation logic upon object update.
-
-	return nil, nil
+	return v.validate(ctx, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ManagedAgent.
 func (v *ManagedAgentCustomValidator) ValidateDelete(_ context.Context, obj *platformv1alpha1.ManagedAgent) (admission.Warnings, error) {
 	managedagentlog.Info("Validation for ManagedAgent upon deletion", "name", obj.GetName())
-
-	// TODO(user): fill in your validation logic upon object deletion.
-
 	return nil, nil
+}
+
+func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (admission.Warnings, error) {
+	var warnings admission.Warnings
+
+	if ma.Spec.TenantRef != "" {
+		tenant := &platformv1alpha1.Tenant{}
+		if err := v.Client.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
+			return nil, denyf("resolving tenantRef %q: %v", ma.Spec.TenantRef, err)
+		}
+		if err := checkTenantQuota(tenant); err != nil {
+			return nil, err
+		}
+		if ma.Spec.Sandbox.Enabled && ma.Spec.Sandbox.Runtime == sandboxRuntimeRunc && requiresIsolation(tenant) {
+			return nil, denyf("sandbox.runtime=runc is not permitted for tenant %q (isolationMode=%q requires gvisor/kata/firecracker)",
+				ma.Spec.TenantRef, tenant.Spec.IsolationMode)
+		}
+	}
+
+	if ma.Spec.Model.ModelRouteRef != "" {
+		if err := v.validateModelRouteRef(ctx, ma.GetNamespace(), ma.Spec.Model.ModelRouteRef); err != nil {
+			return nil, err
+		}
+	}
+
+	if ma.Spec.Guardrails.PolicyRef != "" {
+		w := v.checkGuardrailAvailability(ctx, ma.GetNamespace(), ma.Spec.Guardrails.PolicyRef)
+		warnings = append(warnings, w...)
+	}
+
+	return warnings, nil
+}
+
+// checkTenantQuota is a placeholder pending real usage accounting (arrives with M9
+// metering): today it only validates the quota values themselves are sane, so a
+// misconfigured Tenant is caught at Tenant-admission-adjacent time rather than silently
+// accepted. Real enforcement (count live ManagedAgents against maxAgents, etc.) needs a
+// cluster-wide read the validating webhook can perform once the byTenant index (M2) is
+// wired to a live count — tracked as follow-up, not blocking M3's fail-closed rules.
+func checkTenantQuota(tenant *platformv1alpha1.Tenant) error {
+	if tenant.Spec.Quotas.MaxAgents < 0 || tenant.Spec.Quotas.MaxGPUs < 0 {
+		return denyf("tenant %q has a negative quota configured", tenant.GetName())
+	}
+	return nil
+}
+
+// requiresIsolation reports whether tenant's isolation mode demands hard sandbox isolation
+// (gVisor/Kata/Firecracker) rather than permitting the bare runc RuntimeClass.
+func requiresIsolation(tenant *platformv1alpha1.Tenant) bool {
+	return tenant.Spec.IsolationMode != "" && tenant.Spec.IsolationMode != "namespace"
+}
+
+// validateModelRouteRef resolves modelRouteRef and its ProviderPolicy, then re-runs the
+// SAME Evaluate function the M7 runtime router calls — this is the "enforced at admission
+// AND runtime, never forked" requirement from the design doc.
+func (v *ManagedAgentCustomValidator) validateModelRouteRef(ctx context.Context, namespace, modelRouteRef string) error {
+	mr := &platformv1alpha1.ModelRoute{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: modelRouteRef}, mr); err != nil {
+		return denyf("resolving modelRouteRef %q: %v", modelRouteRef, err)
+	}
+	pp := &platformv1alpha1.ProviderPolicy{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
+		return denyf("resolving providerPolicyRef %q (from ModelRoute %q): %v", mr.Spec.ProviderPolicyRef, modelRouteRef, err)
+	}
+	decision := providerrouter.Evaluate(mr.Spec.Preference, pp.Spec, nil)
+	if !decision.Allowed {
+		return denyf("ProviderPolicy %q denies ModelRoute %q: %s", pp.GetName(), modelRouteRef, decision.Reason)
+	}
+	return nil
+}
+
+// checkGuardrailAvailability warns (never denies) when the resolved GuardrailPolicy names
+// a provider that is not registered in this operator build.
+func (v *ManagedAgentCustomValidator) checkGuardrailAvailability(ctx context.Context, namespace, policyRef string) admission.Warnings {
+	gp := &platformv1alpha1.GuardrailPolicy{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: policyRef}, gp); err != nil {
+		if apierrors.IsNotFound(err) {
+			return admission.Warnings{fmt.Sprintf("guardrailPolicy %q not found", policyRef)}
+		}
+		return admission.Warnings{fmt.Sprintf("could not resolve guardrailPolicy %q: %v", policyRef, err)}
+	}
+	if _, ok := guardrails.Get(gp.Spec.Provider); !ok {
+		return admission.Warnings{fmt.Sprintf("guardrail provider %q is not installed on this cluster", gp.Spec.Provider)}
+	}
+	return nil
 }

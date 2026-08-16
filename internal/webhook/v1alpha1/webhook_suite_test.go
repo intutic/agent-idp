@@ -46,6 +46,16 @@ import (
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
+// Fixture constants shared across this package's webhook test files.
+// sandboxRuntimeRunc (production code) is reused directly rather than re-declared.
+const (
+	testNamespace         = "default"
+	testProviderAnthropic = "anthropic"
+	testProviderOpenAI    = "openai"
+	testHarnessTypeCustom = "Custom"
+	testHarnessImage      = "ghcr.io/agentidp/harness-echo:dev"
+)
+
 var (
 	ctx       context.Context
 	cancel    context.CancelFunc

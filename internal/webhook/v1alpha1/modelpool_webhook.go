@@ -20,6 +20,7 @@ import (
 	"context"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -33,48 +34,48 @@ var modelpoollog = logf.Log.WithName("modelpool-resource")
 // SetupModelPoolWebhookWithManager registers the webhook for ModelPool in the manager.
 func SetupModelPoolWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1alpha1.ModelPool{}).
-		WithValidator(&ModelPoolCustomValidator{}).
+		WithValidator(&ModelPoolCustomValidator{Client: mgr.GetClient()}).
 		Complete()
 }
-
-// TODO(user): EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 
 // TODO(user): change verbs to "verbs=create;update;delete" if you want to enable deletion validation.
 // NOTE: If you want to customise the 'path', use the flags '--defaulting-path' or '--validation-path'.
 // +kubebuilder:webhook:path=/validate-platform-agentidp-io-v1alpha1-modelpool,mutating=false,failurePolicy=fail,sideEffects=None,groups=platform.agentidp.io,resources=modelpools,verbs=create;update,versions=v1alpha1,name=vmodelpool-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// ModelPoolCustomValidator struct is responsible for validating the ModelPool resource
-// when it is created, updated, or deleted.
+// ModelPoolCustomValidator enforces the one cross-field rule the CRD schema's Enum markers
+// cannot express on their own: gguf is not a valid quantization for any ModelPool serving
+// mode this operator currently implements (RayService/Standalone are both vLLM-backed; GGUF
+// requires an Ollama/llama.cpp backend, tracked as FR-14 and not yet built). Once an
+// Ollama-backed serving mode lands, this becomes a mode-conditional check instead of an
+// unconditional one.
 //
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ModelPoolCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	Client client.Client
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ModelPool.
 func (v *ModelPoolCustomValidator) ValidateCreate(_ context.Context, obj *platformv1alpha1.ModelPool) (admission.Warnings, error) {
 	modelpoollog.Info("Validation for ModelPool upon creation", "name", obj.GetName())
-
-	// TODO(user): fill in your validation logic upon object creation.
-
-	return nil, nil
+	return nil, validateModelPool(obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ModelPool.
-func (v *ModelPoolCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *platformv1alpha1.ModelPool) (admission.Warnings, error) {
+func (v *ModelPoolCustomValidator) ValidateUpdate(_ context.Context, _, newObj *platformv1alpha1.ModelPool) (admission.Warnings, error) {
 	modelpoollog.Info("Validation for ModelPool upon update", "name", newObj.GetName())
-
-	// TODO(user): fill in your validation logic upon object update.
-
-	return nil, nil
+	return nil, validateModelPool(newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ModelPool.
 func (v *ModelPoolCustomValidator) ValidateDelete(_ context.Context, obj *platformv1alpha1.ModelPool) (admission.Warnings, error) {
 	modelpoollog.Info("Validation for ModelPool upon deletion", "name", obj.GetName())
-
-	// TODO(user): fill in your validation logic upon object deletion.
-
 	return nil, nil
+}
+
+func validateModelPool(pool *platformv1alpha1.ModelPool) error {
+	if pool.Spec.Quantization == "gguf" {
+		return denyf("quantization=gguf is not supported by any current ModelPool serving mode (RayService/Standalone are vLLM-backed; GGUF requires an Ollama/llama.cpp backend, not yet implemented)")
+	}
+	return nil
 }
