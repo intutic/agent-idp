@@ -33,7 +33,7 @@ import (
 
 var (
 	// managerImage is the manager image to be built and loaded for testing.
-	managerImage = "example.com/agent-idp:v0.0.1"
+	managerImage = "agentidp/controller:e2e"
 	// shouldCleanupCertManager tracks whether CertManager was installed by this suite.
 	shouldCleanupCertManager = false
 )
@@ -51,16 +51,26 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	By("building the manager image")
-	cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage))
-	_, err := utils.Run(cmd)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager image")
+	// The M4+ scenario suites (e.g. m4_kagent_test.go) target a cluster already stood up by
+	// hack/kind/bootstrap.sh — operator, kagent, mockllm, CRDs all live — and must not rebuild
+	// or reload the manager image, which would race the image the bootstrap script deployed.
+	// make e2e-fast sets this; the from-scratch "Manager" suite below leaves it unset.
+	if os.Getenv("E2E_SKIP_MANAGER_BUILD") == "true" {
+		_, _ = fmt.Fprintf(GinkgoWriter,
+			"Skipping manager image build/load (E2E_SKIP_MANAGER_BUILD=true); "+
+				"assuming the cluster was already bootstrapped via hack/kind/bootstrap.sh\n")
+	} else {
+		By("building the manager image")
+		cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage))
+		_, err := utils.Run(cmd)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager image")
 
-	// TODO(user): If you want to change the e2e test vendor from Kind,
-	// ensure the image is built and available, then remove the following block.
-	By("loading the manager image on Kind")
-	err = utils.LoadImageToKindClusterWithName(managerImage)
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind")
+		// TODO(user): If you want to change the e2e test vendor from Kind,
+		// ensure the image is built and available, then remove the following block.
+		By("loading the manager image on Kind")
+		err = utils.LoadImageToKindClusterWithName(managerImage)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind")
+	}
 
 	configureKubectlKubeRC()
 	setupCertManager()

@@ -185,9 +185,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
+	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
+	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.
 	if err := (&controller.ManagedAgentReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:                   mgr.GetClient(),
+		Scheme:                   mgr.GetScheme(),
+		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "managedagent")
 		os.Exit(1)

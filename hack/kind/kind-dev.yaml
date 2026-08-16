@@ -1,0 +1,11 @@
+# Full dev/e2e kind cluster config for Agent-IDP (M4+): default CNI disabled so Cilium
+# (installed by hack/kind/bootstrap.sh) provides real NetworkPolicy enforcement — kindnet,
+# the default, does not enforce NetworkPolicy, which would make every M5/M6 denial-path
+# test a false pass. Node image pinned in hack/versions.env (KIND_NODE_IMAGE).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+nodes:
+- role: control-plane
+- role: worker

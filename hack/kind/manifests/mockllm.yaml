@@ -1,0 +1,32 @@
+# mockllm: deterministic OpenAI-compatible test double for kind/CI e2e. See
+# images/mockllm/main.go for what it implements and why (no real vendor keys needed).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mockllm
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mockllm}
+  template:
+    metadata:
+      labels: {app: mockllm}
+    spec:
+      containers:
+      - name: mockllm
+        image: agentidp/mockllm:dev
+        imagePullPolicy: IfNotPresent
+        ports: [{containerPort: 8000}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8000}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mockllm
+spec:
+  selector: {app: mockllm}
+  ports: [{port: 8000, targetPort: 8000}]

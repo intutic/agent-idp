@@ -275,7 +275,7 @@ kind-up: kustomize ## Stand up the M0-M3 sanity-check kind cluster + cert-manage
 		*"$(DEV_KIND_CLUSTER)"*) echo "Kind cluster '$(DEV_KIND_CLUSTER)' already exists." ;; \
 		*) $(KIND) create cluster --name $(DEV_KIND_CLUSTER) --config hack/kind/kind.yaml ;; \
 	esac
-	$(KUBECTL) apply -f https://github.com/cert-manager/cert-manager/releases/download/$${CERT_MANAGER_VERSION:-v1.17.2}/cert-manager.yaml
+	$(KUBECTL) apply -f https://github.com/cert-manager/cert-manager/releases/download/$${CERT_MANAGER_VERSION:-v1.21.1}/cert-manager.yaml
 	$(KUBECTL) -n cert-manager wait --for=condition=Available --timeout=120s deployment --all
 	$(MAKE) install
 
@@ -298,8 +298,8 @@ helm-sync: manifests ## Copy generated CRDs into the Helm chart.
 	cp config/crd/bases/*.yaml charts/agent-idp/crds/
 
 .PHONY: e2e-fast
-e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Filled in from M4.
-	@echo "e2e-fast: no scenarios wired yet (lands with M4 kind bootstrap)."
+e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Run hack/kind/bootstrap.sh first.
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus="M4:"
 
 .PHONY: e2e-full
 e2e-full: ## Full nightly/local kind e2e lane (real StandaloneVLLM tokens, Ray lifecycle). Filled in from M8+.
