@@ -1,0 +1,50 @@
+{{- if and .Values.networkPolicy.enabled .Values.litellm.enabled }}
+# Only the traffic baseline.yaml's same-namespace allow rule doesn't already cover: ingress
+# from OUTSIDE the namespace (guardian sidecars in arbitrary tenant namespaces, kagent) and
+# egress to the public internet (real provider APIs).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-litellm-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: litellm}
+  policyTypes: [Ingress]
+  ingress:
+  # From anywhere: guardian sidecars call this from arbitrary tenant namespaces (one per
+  # sandboxed ManagedAgent), and kagent (namespace "kagent") calls it directly for
+  # LiteLLM-routed ManagedAgents — there is no fixed namespace set to scope this to.
+  - ports:
+    - {protocol: TCP, port: 4000}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-litellm-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: litellm}
+  policyTypes: [Egress]
+  egress:
+  # LiteLLM is the actual provider router — it needs direct internet egress to reach real
+  # provider APIs (openai.com, anthropic.com, ...), unlike a sandboxed tool call, which goes
+  # through guardian's own egress-gateway instead. Same RFC1918/link-local-metadata
+  # exclusion convention documented for that gateway (pkg/guardrails/intuticshim).
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.169.254/32
+    ports:
+    - {protocol: TCP, port: 443}
+    - {protocol: TCP, port: 80}
+{{- end }}

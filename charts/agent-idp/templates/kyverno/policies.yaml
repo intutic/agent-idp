@@ -1,0 +1,178 @@
+{{- if .Values.kyverno.enabled }}
+# Kyverno baseline (M11 follow-up): Audit by default (values.kyverno.validationFailureAction),
+# Enforce in CI. Kyverno itself is a genuine third-party upstream (like cert-manager/Cilium)
+# — installed separately, not by this chart; see hack/kind/bootstrap.sh.
+#
+# Match rules below are grounded in labels VERIFIED LIVE against a real kind cluster (Aug
+# 2026), not assumed from documentation:
+#   - agent-sandbox pods carry `agents.x-k8s.io/created-by` etc — NOT anything in our own
+#     `platform.agentidp.io` label domain. pkg/sandbox/builders.go's own doc explains why:
+#     SandboxClaim rejects any additionalPodMetadata label whose domain isn't in agent-
+#     sandbox's --allowed-label-domains allowlist, so our labels never reach the Pod object,
+#     only the SandboxClaim/SandboxTemplate/SandboxWarmPool objects themselves.
+#   - Workspace is namespaced with metadata.namespace == the namespace it governs (see
+#     api/v1alpha1/workspace_types.go's doc) — the one reliable anchor for "this is a tenant
+#     namespace," used below via a live apiCall rather than a generated namespace label (see
+#     that design note further down).
+#
+# Kyverno's own controllers need extra RBAC beyond their default install to do anything
+# here — verified live (Aug 2026): granting only the background-controller's aggregation
+# label left generate 403ing silently from the admission-controller's own (separate)
+# ServiceAccount too; Kyverno aggregates ClusterRoles for the two controllers independently
+# via rbac.kyverno.io/aggregate-to-{background,admission}-controller.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-kyverno-controller-rbac
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+    rbac.kyverno.io/aggregate-to-background-controller: "true"
+    rbac.kyverno.io/aggregate-to-admission-controller: "true"
+rules:
+- apiGroups: [networking.k8s.io]
+  resources: [networkpolicies]
+  verbs: [get, create, update, patch]
+- apiGroups: [platform.agentidp.io]
+  resources: [workspaces]
+  verbs: [get, list, watch]
+---
+# Generates a default-deny NetworkPolicy into any namespace a Workspace CR appears in.
+#
+# DESIGN NOTE on what this file deliberately does NOT do: an earlier version of this policy
+# set also tried to auto-label the Workspace's namespace itself (PSS restricted enforcement,
+# plus a platform.agentidp.io/workspace marker the two validate rules below would match on
+# via namespaceSelector) via a second generate rule targeting the Namespace object directly.
+# That was reverted after extensive live debugging (Aug 2026): generating onto a
+# CLUSTER-SCOPED resource that already exists (every Namespace does, by the time a
+# namespaced Workspace can be created inside it) reports "Completed" but silently writes
+# nothing unless synchronize: true — and synchronize: true on a Namespace target requires
+# granting Kyverno's controllers cluster-wide DELETE on v1/Namespace, a blast-radius
+# tradeoff (a policy bug or bad UpdateRequest could mass-delete namespaces) judged worse
+# than the alternative: the two validate rules below check for Workspace-namespace
+# membership via a live apiCall instead of a pre-generated label, and PSS enforcement labels
+# are left as a namespace-provisioning-time responsibility (documented in this chart's
+# README), not something Kyverno auto-injects.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: agentidp-generate-default-deny-networkpolicy
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  background: true
+  rules:
+  - name: generate-default-deny
+    # Required whenever generateExisting is used to reconcile a target that may already
+    # exist by the time the trigger fires — see the generate-target's own field docs; left
+    # at Kyverno's default (true) here, this rule silently no-ops on background reconciles.
+    skipBackgroundRequests: false
+    match:
+      any:
+      - resources:
+          kinds: [platform.agentidp.io/v1alpha1/Workspace]
+    generate:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      name: agentidp-default-deny
+      namespace: "{{`{{request.object.metadata.namespace}}`}}"
+      synchronize: false
+      generateExisting: true
+      data:
+        spec:
+          podSelector: {}
+          policyTypes: [Ingress, Egress]
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: agentidp-require-runtimeclass-sandbox-pods
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  validationFailureAction: {{ .Values.kyverno.validationFailureAction }}
+  background: false # agent-sandbox's own label is only ever set at admission time, not retroactively
+  rules:
+  - name: require-runtimeclass
+    match:
+      any:
+      - resources:
+          kinds: [Pod]
+          selector:
+            matchExpressions:
+            - {key: agents.x-k8s.io/created-by, operator: Exists}
+    validate:
+      message: "sandbox pods must set spec.runtimeClassName (gVisor isolation is not optional for agent-sandbox workloads)"
+      pattern:
+        spec:
+          runtimeClassName: "?*"
+---
+# The next two policies scope to "this pod's namespace has a Workspace CR" via a live
+# apiCall context rather than a namespace label (see the design note above for why) — this
+# needs no extra write RBAC at all, just the read access on `workspaces` already granted
+# above, and it's correct-by-construction: it can never drift from what's actually there,
+# unlike a label that could go stale if generation ever silently failed again.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: agentidp-disallow-privileged-workspace
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  validationFailureAction: {{ .Values.kyverno.validationFailureAction }}
+  background: true
+  rules:
+  - name: disallow-privileged-hostpath-hostnetwork
+    match:
+      any:
+      - resources:
+          kinds: [Pod]
+    context:
+    - name: workspaceCount
+      apiCall:
+        urlPath: "/apis/platform.agentidp.io/v1alpha1/namespaces/{{`{{request.namespace}}`}}/workspaces"
+        jmesPath: "items[] | length(@)"
+        default: 0
+    preconditions:
+      all:
+      - {key: "{{`{{workspaceCount}}`}}", operator: GreaterThan, value: 0}
+    validate:
+      message: "privileged containers, hostNetwork, and hostPath volumes are not permitted in a Workspace-bound namespace"
+      pattern:
+        spec:
+          =(hostNetwork): "false"
+          =(volumes):
+          - X(hostPath): "null"
+          containers:
+          - =(securityContext):
+              =(privileged): "false"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: agentidp-require-no-automount-workspace
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  validationFailureAction: {{ .Values.kyverno.validationFailureAction }}
+  background: true
+  rules:
+  - name: require-automount-false
+    match:
+      any:
+      - resources:
+          kinds: [Pod]
+    context:
+    - name: workspaceCount
+      apiCall:
+        urlPath: "/apis/platform.agentidp.io/v1alpha1/namespaces/{{`{{request.namespace}}`}}/workspaces"
+        jmesPath: "items[] | length(@)"
+        default: 0
+    preconditions:
+      all:
+      - {key: "{{`{{workspaceCount}}`}}", operator: GreaterThan, value: 0}
+    validate:
+      message: "pods in a Workspace-bound namespace must explicitly set automountServiceAccountToken: false"
+      pattern:
+        spec:
+          automountServiceAccountToken: "false"
+{{- end }}

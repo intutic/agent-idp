@@ -19,15 +19,39 @@ package controller
 import (
 	"context"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 )
 
-// ProviderPolicyReconciler reconciles a ProviderPolicy object
+// ProviderPolicyReconciler reconciles a ProviderPolicy object.
+//
+// SCOPE NOTE (M11 follow-up — this reconciler was previously an empty kubebuilder stub):
+// ProviderPolicy enforcement itself does NOT depend on this reconciler at all and never
+// has — pkg/providerrouter.Evaluate is called synchronously, at admission time, directly
+// by the ManagedAgent and ModelRoute validating webhooks (each does its own live
+// client.Get of the referenced ProviderPolicy), and the CRD's own CEL XValidation rule
+// (providerpolicy_types.go) rejects the one cross-field invariant that matters — a PRC
+// provider in allowedProviders while PRC is a denied jurisdiction — before the object can
+// even be admitted. This reconciler's only real job is to surface a Ready condition so
+// `kubectl get providerpolicy` has something meaningful in its status, matching every other
+// CRD's convention in this codebase.
+//
+// What this reconciler explicitly does NOT do: render ProviderPolicy-conditioned LiteLLM
+// model_list entries (the plan's "config omission" enforcement layer — PRC-gated model_list
+// entries "rendered only if some ProviderPolicy allows them"). That remains unbuilt:
+// charts/agent-idp's litellm-config ConfigMap is a static, values-driven list today, and
+// building a dynamic renderer correctly needs (a) a real Helm/operator ownership decision
+// for that ConfigMap (SSA vs. chart-templated — the two would otherwise fight over the same
+// "config.yaml" key on every reconcile/upgrade) and (b) a verified LiteLLM-native prefix for
+// each of the 11 PRC providers, of which only 5 (deepseek, qwen, kimi, minimax, glm) have a
+// documented mapping anywhere in this codebase or the plan; the other 6 (doubao, ernie,
+// hunyuan, stepfun, yi, spark) have none. Neither is safe to guess at without a real
+// provider account to verify against, unlike everything else in this milestone that was
+// live-verified on the kind cluster.
 type ProviderPolicyReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -37,21 +61,18 @@ type ProviderPolicyReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=providerpolicies/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=providerpolicies/finalizers,verbs=update
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the ProviderPolicy object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
 func (r *ProviderPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	pp := &platformv1alpha1.ProviderPolicy{}
+	if err := r.Get(ctx, req.NamespacedName, pp); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
-	// TODO(user): your logic here
-
-	return ctrl.Result{}, nil
+	// Nothing left to validate beyond what the CRD's own CEL rule + enum/MaxItems markers
+	// already enforce at admission — by the time an object reaches here it is, by
+	// construction, internally consistent. Ready just confirms it's being watched.
+	setCondition(&pp.Status.Conditions, pp.Generation, platformv1alpha1.ConditionReady,
+		metav1.ConditionTrue, "Observed", "")
+	return ctrl.Result{}, r.Status().Update(ctx, pp)
 }
 
 // SetupWithManager sets up the controller with the Manager.
