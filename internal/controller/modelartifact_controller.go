@@ -18,39 +18,224 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
 )
 
-// ModelArtifactReconciler reconciles a ModelArtifact object
+// onboardingTemplateName is the ClusterWorkflowTemplate this reconciler submits every
+// ModelArtifact against. A single, fixed template (unlike ModelBuild, which takes an
+// arbitrary spec.pipelineRef): onboarding has exactly one shape — verify/publish a single
+// source — so there is nothing for a caller to select between.
+const onboardingTemplateName = "aidp-model-onboarding"
+
+// modelArtifactRequeueInterval is how often an in-flight onboarding run is re-polled.
+// Argo has no push-based status API this operator can watch without adding an Argo Events
+// dependency (explicitly out of scope for the MVP per the plan) — this requeue is the
+// operator's poll loop for run status.
+const modelArtifactRequeueInterval = 5 * time.Second
+
+// ownerKindModelArtifact is the pipelinerunner.OwnerRef.Kind this reconciler stamps on
+// every run it submits.
+const ownerKindModelArtifact = "ModelArtifact"
+
+// outputKeyLicense is the onboarding Workflow's output-parameter name carrying the
+// detected license identifier, evaluated against spec.provenance.licenseGate.
+const outputKeyLicense = "license"
+
+// outputKeySHA256 is the onboarding Workflow's output-parameter name carrying the
+// observed checksum, evaluated against spec.provenance.sha256.
+const outputKeySHA256 = "sha256"
+
+// ModelArtifactReconciler reconciles a ModelArtifact object: submits the model-onboarding
+// Argo Workflow, then verifies its output checksum against spec.provenance.sha256
+// (trust-on-first-use when unset) and evaluates spec.provenance.licenseGate against the
+// workflow's detected license, surfacing Verified and LicenseApproved.
 type ModelArtifactReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// Runner submits/polls/cancels the onboarding pipeline. Nil disables pipeline
+	// reconciliation entirely (finalizer add/remove only) — matches every other
+	// optional-external-dependency reconciler in this codebase (e.g.
+	// KagentModelReconciler.LiteLLM being nil pre-M7).
+	Runner pipelinerunner.Runner
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts/finalizers,verbs=update
+// +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=get;list;watch;create;update;patch;delete
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the ModelArtifact object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
+// Reconcile drives ma toward Verified/LicenseApproved via the configured pipeline Runner.
 func (r *ModelArtifactReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	ma := &platformv1alpha1.ModelArtifact{}
+	if err := r.Get(ctx, req.NamespacedName, ma); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
-	// TODO(user): your logic here
+	if !ma.DeletionTimestamp.IsZero() {
+		return r.reconcileDelete(ctx, ma)
+	}
 
+	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
+		controllerutil.AddFinalizer(ma, platformv1alpha1.Finalizer)
+		if err := r.Update(ctx, ma); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{Requeue: true}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{Requeue: true}, nil
+	}
+
+	if r.Runner == nil {
+		return ctrl.Result{}, nil
+	}
+
+	owner := r.owner(ma)
+	ref, found, err := r.Runner.FindByOwner(ctx, owner)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !found {
+		return r.submit(ctx, ma, owner)
+	}
+
+	phase, message, err := r.Runner.Status(ctx, ref)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	switch phase {
+	case pipelinerunner.PhasePending, pipelinerunner.PhaseRunning:
+		ma.Status.Phase = platformv1alpha1.PhaseProvisioning
+		if err := r.Status().Update(ctx, ma); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
+	case pipelinerunner.PhaseFailed:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+			metav1.ConditionFalse, "OnboardingFailed", message)
+		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		return ctrl.Result{}, r.Status().Update(ctx, ma)
+	default: // PhaseSucceeded
+		return r.reconcileVerification(ctx, ma, ref)
+	}
+}
+
+func (r *ModelArtifactReconciler) owner(ma *platformv1alpha1.ModelArtifact) pipelinerunner.OwnerRef {
+	return pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: ma.Namespace, Name: ma.Name}
+}
+
+func (r *ModelArtifactReconciler) submit(
+	ctx context.Context, ma *platformv1alpha1.ModelArtifact, owner pipelinerunner.OwnerRef,
+) (ctrl.Result, error) {
+	params := map[string]string{
+		"source-type":  ma.Spec.Source.Type,
+		"source-ref":   ma.Spec.Source.Ref,
+		"format":       ma.Spec.Format,
+		"quantization": ma.Spec.Quantization,
+	}
+	if _, err := r.Runner.Submit(ctx, onboardingTemplateName, params, owner); err != nil {
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+			metav1.ConditionFalse, "SubmitFailed", err.Error())
+		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		_ = r.Status().Update(ctx, ma)
+		return ctrl.Result{}, err
+	}
+	ma.Status.Phase = platformv1alpha1.PhaseProvisioning
+	if err := r.Status().Update(ctx, ma); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
+}
+
+// reconcileVerification evaluates a Succeeded onboarding run's outputs: the observed
+// checksum against spec.provenance.sha256 (recorded trust-on-first-use when unset), then
+// the detected license against spec.provenance.licenseGate.
+func (r *ModelArtifactReconciler) reconcileVerification(
+	ctx context.Context, ma *platformv1alpha1.ModelArtifact, ref pipelinerunner.RunRef,
+) (ctrl.Result, error) {
+	outputs, err := r.Runner.Outputs(ctx, ref)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	observedSHA256 := outputs[outputKeySHA256]
+	license := outputs[outputKeyLicense]
+	ma.Status.ObservedSHA256 = observedSHA256
+	ma.Status.URI = fmt.Sprintf("s3://models/%s/%s", ma.Namespace, ma.Name)
+
+	expected := ma.Spec.Provenance.SHA256
+	switch expected {
+	case "":
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+			metav1.ConditionTrue, "TrustOnFirstUse", "no expected checksum was configured; recorded the observed checksum")
+	case observedSHA256:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+			metav1.ConditionTrue, "ChecksumMatched", "")
+	default:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+			metav1.ConditionFalse, "ChecksumMismatch",
+			fmt.Sprintf("expected sha256 %q, observed %q", expected, observedSHA256))
+		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		return ctrl.Result{}, r.Status().Update(ctx, ma)
+	}
+
+	gate := ma.Spec.Provenance.LicenseGate
+	allowed := len(gate.Allow) == 0 || slices.Contains(gate.Allow, license)
+	switch {
+	case allowed:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionLicenseApproved,
+			metav1.ConditionTrue, "LicenseAllowed", "")
+	case gate.OnViolation == "warn":
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionLicenseApproved,
+			metav1.ConditionTrue, "LicenseWarnedNotBlocked",
+			fmt.Sprintf("detected license %q is not in the allow-list %v; onViolation=warn permits it anyway", license, gate.Allow))
+	default:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionLicenseApproved,
+			metav1.ConditionFalse, "LicenseBlocked",
+			fmt.Sprintf("detected license %q is not in the allow-list %v", license, gate.Allow))
+		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		return ctrl.Result{}, r.Status().Update(ctx, ma)
+	}
+
+	ma.Status.Phase = platformv1alpha1.PhaseReady
+	return ctrl.Result{}, r.Status().Update(ctx, ma)
+}
+
+func (r *ModelArtifactReconciler) reconcileDelete(
+	ctx context.Context, ma *platformv1alpha1.ModelArtifact,
+) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+
+	if r.Runner != nil {
+		if ref, found, err := r.Runner.FindByOwner(ctx, r.owner(ma)); err == nil && found {
+			// Best-effort: Argo's own TTL/retention still GCs an orphaned Workflow even
+			// if this cancel is lost to a crash between here and the finalizer removal.
+			_ = r.Runner.Cancel(ctx, ref)
+		}
+	}
+
+	controllerutil.RemoveFinalizer(ma, platformv1alpha1.Finalizer)
+	if err := r.Update(ctx, ma); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{Requeue: true}, nil
+		}
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 

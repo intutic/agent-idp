@@ -1,0 +1,51 @@
+# MinIO (dev/e2e only): the "models" S3 bucket the M10a onboarding pipeline publishes
+# to (ModelArtifact.status.uri) and, later, M10b's export-publish pipeline. Argo Workflows
+# itself needs no S3 config for the stub busybox lane (no artifact-repository step is used
+# yet) — this bucket exists so ModelArtifact's resolved URI points at something real on
+# kind, not a placeholder string.
+#
+# GOTCHA (verified live, Aug 2026): MinIO's GitHub releases have diverged from what's
+# actually published to Docker Hub — the latest GitHub release tag 404s when pulled here.
+# Pin to the latest tag Docker Hub's own API actually lists (`GET
+# hub.docker.com/v2/repositories/minio/minio/tags?ordering=last_updated`), not the latest
+# GitHub release tag.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: minio
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: minio}
+  template:
+    metadata:
+      labels: {app: minio}
+    spec:
+      containers:
+      - name: minio
+        image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+        args: ["server", "/data", "--console-address", ":9001"]
+        env:
+        - {name: MINIO_ROOT_USER, value: minioadmin}
+        - {name: MINIO_ROOT_PASSWORD, value: minioadmin123}
+        ports: [{containerPort: 9000}, {containerPort: 9001}]
+        readinessProbe:
+          httpGet: {path: /minio/health/ready, port: 9000}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+        volumeMounts:
+        - {name: data, mountPath: /data}
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio
+spec:
+  selector: {app: minio}
+  ports:
+  - {name: api, port: 9000, targetPort: 9000}
+  - {name: console, port: 9001, targetPort: 9001}

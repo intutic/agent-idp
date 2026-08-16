@@ -90,6 +90,15 @@ const (
 	// an annotation) because the M6 pod-mutating webhook's admission rules select on it
 	// via a labelSelector — annotations aren't selectable in webhook configuration.
 	LabelInjectGuardian = "platform.agentidp.io/inject-guardian"
+	// LabelOwnerKind, LabelOwnerNamespace, and LabelOwnerName identify the ModelArtifact/
+	// ModelBuild (or other future pipeline-triggering object) that requested an Argo
+	// Workflow run. Stamped instead of a Kubernetes ownerReference because the run and its
+	// owner live in different namespaces (Workflows run in agentidp-pipelines; the owner
+	// can be in any tenant namespace) and ownerReferences don't support cross-namespace
+	// ownership/GC — see pkg/pipelinerunner.OwnerRef's doc.
+	LabelOwnerKind      = "platform.agentidp.io/owner-kind"
+	LabelOwnerNamespace = "platform.agentidp.io/owner-namespace"
+	LabelOwnerName      = "platform.agentidp.io/owner-name"
 )
 
 // Well-known annotations.

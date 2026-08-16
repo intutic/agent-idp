@@ -12,8 +12,10 @@
 # be verified as correct or complete). M4 added Cilium, cert-manager, kagent, mockllm,
 # harness-echo, our operator; M5 added agent-sandbox + the shared "pool-standard" warm pool;
 # M7 adds LiteLLM + its dedicated Postgres; M6 adds the guardian image (sidecar shim, injected
-# per-ManagedAgent by SandboxReconciler — no separate manifest, just the image + env var).
-# M8 (KubeRay), M10a (Argo + MinIO) extend this script further when those milestones land.
+# per-ManagedAgent by SandboxReconciler — no separate manifest, just the image + env var);
+# M10a adds Argo Workflows + the agentidp-pipelines namespace + MinIO (models bucket) + the
+# aidp-model-onboarding ClusterWorkflowTemplate (the M10a plan's "stub-image lane").
+# M8 (KubeRay) extends this script further when that milestone lands.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -26,7 +28,7 @@ AGENTIDP_NAMESPACE="agentidp-system"
 
 log() { echo "==> $*"; }
 
-log "1/13: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
+log "1/16: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
 if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
   kind create cluster --name "${CLUSTER_NAME}" \
     --config "${ROOT_DIR}/hack/kind/kind-dev.yaml" \
@@ -35,7 +37,7 @@ else
   log "cluster already exists, skipping create"
 fi
 
-log "2/13: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
+log "2/16: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
 helm repo update cilium >/dev/null
 helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
@@ -46,11 +48,11 @@ helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
   --wait --timeout 5m
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
 
-log "3/13: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
+log "3/16: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kubectl -n cert-manager wait --for=condition=Available --timeout=120s deployment --all
 
-log "4/13: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
+log "4/16: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
 helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
   -n "${KAGENT_NAMESPACE}" --create-namespace --version "${KAGENT_VERSION}"
 helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
@@ -68,43 +70,112 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --set cilium-debug-agent.enabled=false \
   --wait --timeout 5m
 
-log "5/13: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
+log "5/16: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
 kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
 kubectl -n agent-sandbox-system wait --for=condition=Available --timeout=120s deployment --all
 
-log "6/13: mockllm (deterministic OpenAI-compatible test double, no vendor keys)"
+log "6/16: mockllm (deterministic OpenAI-compatible test double, no vendor keys)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 docker build -t agentidp/mockllm:dev "${ROOT_DIR}/images/mockllm"
 kind load docker-image agentidp/mockllm:dev --name "${CLUSTER_NAME}"
 kubectl apply -n "${AGENTIDP_NAMESPACE}" -f "${ROOT_DIR}/hack/kind/manifests/mockllm.yaml"
 kubectl -n "${AGENTIDP_NAMESPACE}" wait --for=condition=Available deployment/mockllm --timeout=60s
 
-log "7/13: harness-echo (reference BYO harness image)"
+log "7/16: harness-echo (reference BYO harness image)"
 docker build -t agentidp/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
 kind load docker-image agentidp/harness-echo:dev --name "${CLUSTER_NAME}"
 
-log "8/13: shared 'pool-standard' SandboxWarmPool (dummy gvisor RuntimeClass -> runc on kind, D10)"
+log "8/16: shared 'pool-standard' SandboxWarmPool (dummy gvisor RuntimeClass -> runc on kind, D10)"
 kubectl apply -f "${ROOT_DIR}/hack/kind/manifests/sandbox-pool-standard.yaml"
 
-log "9/13: LiteLLM ${LITELLM_VERSION} + its dedicated Postgres (provider router, M7)"
+log "9/16: LiteLLM ${LITELLM_VERSION} + its dedicated Postgres (provider router, M7)"
 kubectl apply -n "${AGENTIDP_NAMESPACE}" -f "${ROOT_DIR}/hack/kind/manifests/litellm.yaml"
 kubectl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/litellm-postgres --timeout=60s
 kubectl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/litellm --timeout=180s
 
-log "10/13: our CRDs"
+log "10/16: agentidp-pipelines namespace (Argo Workflow runs land here, D9)"
+kubectl create ns agentidp-pipelines --dry-run=client -o yaml | kubectl apply -f -
+# GOTCHA (verified live, Aug 2026): quick-start-minimal's RBAC only grants its own "argo"
+# namespace's ServiceAccounts the workflowtaskresults create/patch every step's emissary
+# executor needs to report status/outputs back — every Workflow submitted into a different
+# namespace (ours) 403s with "workflowtaskresults ... is forbidden" for its default SA.
+# Grant the same minimum permission quick-start-minimal's own "executor" Role documents.
+kubectl apply -n agentidp-pipelines -f - <<'RBAC'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argo-executor
+rules:
+- apiGroups: [argoproj.io]
+  resources: [workflowtaskresults]
+  verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argo-executor-default
+subjects:
+- kind: ServiceAccount
+  name: default
+  namespace: agentidp-pipelines
+roleRef:
+  kind: Role
+  name: argo-executor
+  apiGroup: rbac.authorization.k8s.io
+RBAC
+
+log "11/16: Argo Workflows ${ARGO_WORKFLOWS_VERSION} (pipelines core, M10a — quick-start-minimal, cluster-wide controller so it can watch agentidp-pipelines from its own 'argo' namespace)"
+kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f -
+# --server-side, not plain apply: Argo's Workflow/WorkflowTemplate/ClusterWorkflowTemplate
+# CRDs are large enough (~2MB+ of embedded OpenAPI schema each) that a client-side apply's
+# kubectl.kubernetes.io/last-applied-configuration annotation exceeds the apiserver's
+# 262144-byte annotation limit and every one of them is rejected — a real error hit live
+# against this exact manifest. Server-side apply doesn't use that annotation at all.
+kubectl apply --server-side -n argo -f \
+  "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml"
+kubectl -n argo wait --for=condition=Available --timeout=180s deployment --all
+
+log "12/16: MinIO (models bucket backing ModelArtifact.status.uri) + the aidp-model-onboarding ClusterWorkflowTemplate"
+kubectl apply -n "${AGENTIDP_NAMESPACE}" -f "${ROOT_DIR}/hack/kind/manifests/minio.yaml"
+kubectl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/minio --timeout=60s
+# The bucket-creation Job is a separate manifest applied only now, after MinIO is
+# confirmed ready — see minio-bucket-job.yaml's doc for the startup race this avoids.
+kubectl -n "${AGENTIDP_NAMESPACE}" delete job minio-create-models-bucket --ignore-not-found
+kubectl apply -n "${AGENTIDP_NAMESPACE}" -f "${ROOT_DIR}/hack/kind/manifests/minio-bucket-job.yaml"
+kubectl -n "${AGENTIDP_NAMESPACE}" wait --for=condition=complete --timeout=60s job/minio-create-models-bucket
+kubectl apply -f "${ROOT_DIR}/hack/kind/manifests/argo-model-onboarding.yaml"
+
+# GOTCHA (verified live, Aug 2026): quick-start-minimal's own default artifactRepository
+# config points at a fictional `plugin: {name: test}` driver that isn't installed anywhere
+# — any template using outputs.parameters[].valueFrom.path (which is implemented via the
+# artifact system even for small values) fails with "artifact driver test not found". Point
+# it at our own MinIO instead. The credential Secret lives in agentidp-pipelines, not argo:
+# Argo resolves an artifact repository's accessKeySecret/secretKeySecret in the *workflow's*
+# own namespace, and every Workflow this operator submits runs in agentidp-pipelines.
+kubectl create secret generic minio-artifact-cred -n agentidp-pipelines \
+  --from-literal=accesskey=minioadmin --from-literal=secretkey=minioadmin123 \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl patch configmap workflow-controller-configmap -n argo --type merge -p "$(cat <<EOF
+{"data":{"artifactRepository":"archiveLogs: true\ns3:\n  bucket: models\n  endpoint: minio.${AGENTIDP_NAMESPACE}.svc.cluster.local:9000\n  insecure: true\n  accessKeySecret:\n    name: minio-artifact-cred\n    key: accesskey\n  secretKeySecret:\n    name: minio-artifact-cred\n    key: secretkey\n"}}
+EOF
+)"
+kubectl -n argo rollout restart deployment/workflow-controller
+kubectl -n argo rollout status deployment/workflow-controller --timeout=60s
+
+log "13/16: our CRDs"
 make -C "${ROOT_DIR}" install
 
-log "11/13: our operator image"
+log "14/16: our operator image"
 IMG=agentidp/controller:dev
 docker build -t "${IMG}" "${ROOT_DIR}"
 kind load docker-image "${IMG}" --name "${CLUSTER_NAME}"
 
-log "12/13: guardian image (M6 sidecar shim — Intutic contract, injected into sandboxed harnesses)"
+log "15/16: guardian image (M6 sidecar shim — Intutic contract, injected into sandboxed harnesses)"
 GUARDIAN_IMG=agentidp/guardian:dev
 docker build -t "${GUARDIAN_IMG}" -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
 kind load docker-image "${GUARDIAN_IMG}" --name "${CLUSTER_NAME}"
 
-log "13/13: deploy our operator (points ExternalAPI ModelConfigs at mockllm/LiteLLM for e2e)"
+log "16/16: deploy our operator (points ExternalAPI ModelConfigs at mockllm/LiteLLM for e2e)"
 IMG="${IMG}" make -C "${ROOT_DIR}" deploy
 kubectl set env deployment/agentidp-controller-manager -n "${AGENTIDP_NAMESPACE}" \
   "TEST_MODEL_BASE_URL_OVERRIDE=http://mockllm.${AGENTIDP_NAMESPACE}.svc.cluster.local:8000/v1" \

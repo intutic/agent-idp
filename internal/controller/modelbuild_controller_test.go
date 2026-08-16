@@ -21,74 +21,121 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
 )
 
-var _ = Describe("ModelBuild Controller", func() {
-	Context("When reconciling a resource", func() {
-		const (
-			resourceName      = "test-resource"
-			resourceNamespace = "default"
-		)
+var _ = Describe("ModelBuildReconciler", func() {
+	ctx := context.Background()
 
-		ctx := context.Background()
-
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: resourceNamespace,
+	newBuild := func(name string) *platformv1alpha1.ModelBuild {
+		return &platformv1alpha1.ModelBuild{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
+			Spec: platformv1alpha1.ModelBuildSpec{
+				Method:      "unsloth-qlora",
+				Base:        platformv1alpha1.ModelBuildBase{ArtifactRef: "qwen-0.5b"},
+				Exports:     []platformv1alpha1.ModelBuildExport{{Format: "lora", Target: "vllm-dynamic-lora"}},
+				PipelineRef: "aidp-finetune-export-publish",
+			},
 		}
-		modelbuild := &platformv1alpha1.ModelBuild{}
+	}
 
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind ModelBuild")
-			err := k8sClient.Get(ctx, typeNamespacedName, modelbuild)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &platformv1alpha1.ModelBuild{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: resourceNamespace,
-					},
-					Spec: platformv1alpha1.ModelBuildSpec{
-						Method: "unsloth-qlora",
-						Base:   platformv1alpha1.ModelBuildBase{ArtifactRef: "qwen2.5-0.5b-instruct"},
-						Exports: []platformv1alpha1.ModelBuildExport{
-							{Format: "lora", Target: "vllm-dynamic-lora"},
-						},
-						PipelineRef: "unsloth-finetune-export-publish",
-					},
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
+	It("does nothing but add the finalizer when no Runner is configured", func() {
+		name := "no-runner-" + randSuffix()
+		mb := newBuild(name)
+		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
 
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &platformv1alpha1.ModelBuild{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
+		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
 
-			By("Cleanup the specific resource instance ModelBuild")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &ModelBuildReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+		Expect(mb.Status.Phase).To(BeEmpty())
+	})
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
-		})
+	It("submits spec.pipelineRef and reports TrainingComplete on success", func() {
+		name := "success-" + randSuffix()
+		mb := newBuild(name)
+		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, err := r.Reconcile(ctx, req) // finalizer
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, req) // submits
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+		Expect(mb.Status.WorkflowRef).To(ContainSubstring(mb.Spec.PipelineRef))
+		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseProvisioning))
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, map[string]string{}, "")
+
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		cond := apimeta.FindStatusCondition(mb.Status.Conditions, platformv1alpha1.ConditionTrainingComplete)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		Expect(cond.Reason).To(Equal("BuildSucceeded"))
+	})
+
+	It("reports BuildFailed when the pipeline run fails", func() {
+		name := "fail-" + randSuffix()
+		mb := newBuild(name)
+		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req)
+		_, _ = r.Reconcile(ctx, req)
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, nil, "training step exited 1")
+
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
+		cond := apimeta.FindStatusCondition(mb.Status.Conditions, platformv1alpha1.ConditionTrainingComplete)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("BuildFailed"))
+		Expect(cond.Message).To(Equal("training step exited 1"))
+	})
+
+	It("cancels the in-flight run on deletion", func() {
+		name := "cancel-" + randSuffix()
+		mb := newBuild(name)
+		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+
+		runner := newFakePipelineRunner()
+		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req)
+		_, _ = r.Reconcile(ctx, req)
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+		ref := runner.runs[ownerKey(owner)]
+
+		Expect(k8sClient.Delete(ctx, mb)).To(Succeed())
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(runner.cancelled[ref.Name]).To(BeTrue())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(HaveOccurred())
 	})
 })

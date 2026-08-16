@@ -18,73 +18,250 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
 )
 
-var _ = Describe("ModelArtifact Controller", func() {
-	Context("When reconciling a resource", func() {
-		const (
-			resourceName      = "test-resource"
-			resourceNamespace = "default"
-		)
+// fakePipelineRunner is an in-memory pipelinerunner.Runner double — the same "fake the
+// external dependency, exercise the real reconciler logic" pattern as
+// fakeLiteLLMKeyServer (kagent_reconcilers_test.go): the interesting behavior under test is
+// ModelArtifactReconciler/ModelBuildReconciler's own state machine (checksum verification,
+// license gate, phase mapping), not Argo's CRD mechanics — those are covered by
+// pkg/pipelinerunner/argo's own unit tests and this milestone's live e2e verification.
+type fakePipelineRunner struct {
+	runs      map[string]pipelinerunner.RunRef // owner key -> ref
+	phases    map[string]pipelinerunner.Phase  // ref name -> phase
+	messages  map[string]string
+	outputs   map[string]map[string]string
+	cancelled map[string]bool
+	submitErr error
+}
 
-		ctx := context.Background()
+func newFakePipelineRunner() *fakePipelineRunner {
+	return &fakePipelineRunner{
+		runs:      map[string]pipelinerunner.RunRef{},
+		phases:    map[string]pipelinerunner.Phase{},
+		messages:  map[string]string{},
+		outputs:   map[string]map[string]string{},
+		cancelled: map[string]bool{},
+	}
+}
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: resourceNamespace,
+func ownerKey(o pipelinerunner.OwnerRef) string { return o.Kind + "/" + o.Namespace + "/" + o.Name }
+
+func (f *fakePipelineRunner) Submit(
+	_ context.Context, templateRef string, _ map[string]string, owner pipelinerunner.OwnerRef,
+) (pipelinerunner.RunRef, error) {
+	if f.submitErr != nil {
+		return pipelinerunner.RunRef{}, f.submitErr
+	}
+	ref := pipelinerunner.RunRef{Name: templateRef + "-" + ownerKey(owner), Namespace: "agentidp-pipelines"}
+	f.runs[ownerKey(owner)] = ref
+	f.phases[ref.Name] = pipelinerunner.PhasePending
+	return ref, nil
+}
+
+func (f *fakePipelineRunner) FindByOwner(
+	_ context.Context, owner pipelinerunner.OwnerRef,
+) (pipelinerunner.RunRef, bool, error) {
+	ref, ok := f.runs[ownerKey(owner)]
+	return ref, ok, nil
+}
+
+func (f *fakePipelineRunner) Status(_ context.Context, ref pipelinerunner.RunRef) (pipelinerunner.Phase, string, error) {
+	return f.phases[ref.Name], f.messages[ref.Name], nil
+}
+
+func (f *fakePipelineRunner) Outputs(_ context.Context, ref pipelinerunner.RunRef) (map[string]string, error) {
+	return f.outputs[ref.Name], nil
+}
+
+func (f *fakePipelineRunner) Cancel(_ context.Context, ref pipelinerunner.RunRef) error {
+	f.cancelled[ref.Name] = true
+	return nil
+}
+
+// setResult marks the run submitted for owner as Succeeded with the given outputs, or
+// Failed with message when outputs is nil.
+func (f *fakePipelineRunner) setResult(owner pipelinerunner.OwnerRef, outputs map[string]string, message string) {
+	ref := f.runs[ownerKey(owner)]
+	if outputs != nil {
+		f.phases[ref.Name] = pipelinerunner.PhaseSucceeded
+		f.outputs[ref.Name] = outputs
+		return
+	}
+	f.phases[ref.Name] = pipelinerunner.PhaseFailed
+	f.messages[ref.Name] = message
+}
+
+var _ = Describe("ModelArtifactReconciler", func() {
+	ctx := context.Background()
+
+	newArtifact := func(name string, provenance platformv1alpha1.ModelArtifactProvenance) *platformv1alpha1.ModelArtifact {
+		return &platformv1alpha1.ModelArtifact{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
+			Spec: platformv1alpha1.ModelArtifactSpec{
+				Source:     platformv1alpha1.SourceRef{Type: "huggingface", Ref: "Qwen/Qwen2.5-0.5B"},
+				Format:     "safetensors",
+				Provenance: provenance,
+			},
 		}
-		modelartifact := &platformv1alpha1.ModelArtifact{}
+	}
 
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind ModelArtifact")
-			err := k8sClient.Get(ctx, typeNamespacedName, modelartifact)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &platformv1alpha1.ModelArtifact{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: resourceNamespace,
-					},
-					Spec: platformv1alpha1.ModelArtifactSpec{
-						Source: platformv1alpha1.SourceRef{Type: "huggingface", Ref: "Qwen/Qwen2.5-0.5B-Instruct"},
-						Format: "safetensors",
-					},
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
-
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &platformv1alpha1.ModelArtifact{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
+	reconcileUntilTerminal := func(r *ModelArtifactReconciler, name string) *platformv1alpha1.ModelArtifact {
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		for range 5 {
+			_, err := r.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
-
-			By("Cleanup the specific resource instance ModelArtifact")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &ModelArtifactReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
+			ma := &platformv1alpha1.ModelArtifact{}
+			Expect(k8sClient.Get(ctx, req.NamespacedName, ma)).To(Succeed())
+			if ma.Status.Phase == platformv1alpha1.PhaseReady || ma.Status.Phase == platformv1alpha1.PhaseFailed {
+				return ma
 			}
+		}
+		Fail(fmt.Sprintf("ModelArtifact %s did not reach a terminal phase within 5 reconciles", name))
+		return nil
+	}
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
+	It("does nothing but add the finalizer when no Runner is configured", func() {
+		name := "no-runner-" + randSuffix()
+		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &ModelArtifactReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(k8sClient.Get(ctx, req.NamespacedName, ma)).To(Succeed())
+		Expect(ma.Status.Phase).To(BeEmpty(), "no Runner means no pipeline submission at all")
+	})
+
+	It("trusts the observed checksum on first use when spec.provenance.sha256 is unset", func() {
+		name := "tofu-" + randSuffix()
+		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelArtifactReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, err := r.Reconcile(ctx, req) // adds finalizer
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, req) // submits
+		Expect(err).NotTo(HaveOccurred())
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-abc", outputKeyLicense: "mit"}, "")
+
+		got := reconcileUntilTerminal(r, name)
+		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		Expect(got.Status.ObservedSHA256).To(Equal("observed-abc"))
+		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionVerified)
+		Expect(verified).NotTo(BeNil())
+		Expect(verified.Status).To(Equal(metav1.ConditionTrue))
+		Expect(verified.Reason).To(Equal("TrustOnFirstUse"))
+	})
+
+	It("fails Verified on a checksum mismatch", func() {
+		name := "mismatch-" + randSuffix()
+		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{SHA256: "expected-xyz"})
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelArtifactReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req)
+		_, _ = r.Reconcile(ctx, req)
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-different", outputKeyLicense: "mit"}, "")
+
+		got := reconcileUntilTerminal(r, name)
+		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
+		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionVerified)
+		Expect(verified.Status).To(Equal(metav1.ConditionFalse))
+		Expect(verified.Reason).To(Equal("ChecksumMismatch"))
+	})
+
+	It("blocks LicenseApproved when the detected license is not in the allow-list", func() {
+		name := "license-block-" + randSuffix()
+		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{
+			LicenseGate: platformv1alpha1.LicenseGate{Allow: []string{"apache-2.0"}, OnViolation: "block"},
 		})
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelArtifactReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req)
+		_, _ = r.Reconcile(ctx, req)
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, map[string]string{outputKeySHA256: "abc", outputKeyLicense: "gpl-3.0"}, "")
+
+		got := reconcileUntilTerminal(r, name)
+		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
+		license := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionLicenseApproved)
+		Expect(license.Status).To(Equal(metav1.ConditionFalse))
+		Expect(license.Reason).To(Equal("LicenseBlocked"))
+	})
+
+	It("reports OnboardingFailed when the pipeline run fails", func() {
+		name := "onboard-fail-" + randSuffix()
+		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelArtifactReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req)
+		_, _ = r.Reconcile(ctx, req)
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, nil, "download step exited 1")
+
+		got := reconcileUntilTerminal(r, name)
+		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
+		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionVerified)
+		Expect(verified.Status).To(Equal(metav1.ConditionFalse))
+		Expect(verified.Reason).To(Equal("OnboardingFailed"))
+	})
+
+	It("cancels the in-flight run on deletion", func() {
+		name := "cancel-" + randSuffix()
+		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+
+		runner := newFakePipelineRunner()
+		r := &ModelArtifactReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req)
+		_, _ = r.Reconcile(ctx, req) // submits, still Pending
+
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
+		ref := runner.runs[ownerKey(owner)]
+
+		Expect(k8sClient.Delete(ctx, ma)).To(Succeed())
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(runner.cancelled[ref.Name]).To(BeTrue())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, ma)).To(HaveOccurred(), "finalizer removal should let the object be gone")
 	})
 })

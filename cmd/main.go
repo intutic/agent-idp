@@ -42,6 +42,7 @@ import (
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	argopipeline "github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner/argo"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -233,9 +234,17 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelpool")
 		os.Exit(1)
 	}
+	// pipelineRunner submits/polls/cancels Argo Workflow runs. Constructed unconditionally
+	// (unlike liteLLMClient, which is nil until LITELLM_BASE_URL is set): it only talks to
+	// the Kubernetes API, not an external service, so there is no startup-time dependency
+	// to gate on — a cluster missing Argo's CRDs simply fails the specific ModelArtifact/
+	// ModelBuild's own reconcile (surfaced on that object's conditions), not the manager's
+	// startup, matching this operator's "start degraded, not crashed" posture (M2).
+	pipelineRunner := &argopipeline.Runner{Client: mgr.GetClient(), Namespace: os.Getenv("PIPELINES_NAMESPACE")}
 	if err := (&controller.ModelArtifactReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
+		Runner: pipelineRunner,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelartifact")
 		os.Exit(1)
@@ -243,6 +252,7 @@ func main() {
 	if err := (&controller.ModelBuildReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
+		Runner: pipelineRunner,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelbuild")
 		os.Exit(1)
