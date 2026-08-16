@@ -1,0 +1,168 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package vllmstandalone
+
+import (
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+)
+
+func testPool() *platformv1alpha1.ModelPool {
+	return &platformv1alpha1.ModelPool{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen-pool", Namespace: "default"},
+		Spec: platformv1alpha1.ModelPoolSpec{
+			BaseModel: "qwen-0.5b",
+			Autoscaling: platformv1alpha1.ModelPoolAutoscaling{
+				MinReplicas: 0, MaxReplicas: 1, TargetQueueDepth: 4,
+			},
+		},
+	}
+}
+
+func TestBuildDeployment_NeverZeroReplicas(t *testing.T) {
+	pool := testPool() // MinReplicas: 0
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
+		t.Fatalf("replicas = %v, want 1 (Standalone has no autoscaler; must not deploy zero pods)", dep.Spec.Replicas)
+	}
+}
+
+func TestBuildDeployment_Identity(t *testing.T) {
+	pool := testPool()
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	if dep.Kind != "Deployment" || dep.APIVersion != "apps/v1" {
+		t.Fatalf("TypeMeta = %s/%s, want Deployment/apps/v1 (SSA Apply needs this set explicitly)", dep.APIVersion, dep.Kind)
+	}
+	if dep.Name != "qwen-pool-standalone" || dep.Namespace != "default" {
+		t.Fatalf("identity = %s/%s, want default/qwen-pool-standalone", dep.Namespace, dep.Name)
+	}
+}
+
+// TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget pins two real bugs found live
+// (Aug 2026), right after the /dev/shm fix: (1) with no container memory limit set,
+// vLLM's CPU backend auto-detected the whole NODE's memory and tried to reserve 92% of it
+// by default, overshooting what was actually free ("Available memory on node 0
+// (27.74/39.11 GiB) ... is less than desired"); (2) even after capping that with
+// --gpu-memory-utilization, the fraction was STILL computed against the node's total
+// memory, not this container's cgroup limit (0.5 x a 39GiB node = 19.5GiB, still far over
+// a 4Gi container limit) — not a real fix, just a smaller version of the same bug, and one
+// that silently varies with whatever host happens to run it. --kv-cache-memory-bytes sets
+// an absolute, host-independent budget instead.
+func TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget(t *testing.T) {
+	pool := testPool()
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	container := dep.Spec.Template.Spec.Containers[0]
+
+	if container.Resources.Limits.Memory().IsZero() {
+		t.Fatal("container has no memory limit — vLLM's CPU backend will auto-detect the whole node's memory instead")
+	}
+
+	args := container.Args
+	var sawKVCacheBudget bool
+	for i, a := range args {
+		if a == "--kv-cache-memory-bytes" && i+1 < len(args) {
+			sawKVCacheBudget = true
+		}
+	}
+	if !sawKVCacheBudget {
+		t.Fatalf("args %v missing --kv-cache-memory-bytes (an absolute, host-independent budget)", args)
+	}
+}
+
+// TestBuildDeployment_MountsSharedMemory pins a real bug found live (Aug 2026): with no
+// /dev/shm volume, vLLM's multiprocess engine fails at startup ("Insufficient space in
+// /dev/shm: 160 MiB required, 64 MiB free") against Kubernetes' default 64MiB tmpfs, even
+// for a 0.5B model on CPU.
+func TestBuildDeployment_MountsSharedMemory(t *testing.T) {
+	pool := testPool()
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+
+	container := dep.Spec.Template.Spec.Containers[0]
+	var mounted bool
+	for _, vm := range container.VolumeMounts {
+		if vm.Name == shmVolumeName && vm.MountPath == shmMountPath {
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Fatalf("container.VolumeMounts = %v, want a mount for %s at %s",
+			container.VolumeMounts, shmVolumeName, shmMountPath)
+	}
+
+	var found bool
+	for _, v := range dep.Spec.Template.Spec.Volumes {
+		if v.Name != shmVolumeName {
+			continue
+		}
+		found = true
+		if v.EmptyDir == nil || v.EmptyDir.Medium != "Memory" {
+			t.Fatalf("volume %s = %+v, want EmptyDir with Medium=Memory", shmVolumeName, v)
+		}
+	}
+	if !found {
+		t.Fatalf("Spec.Template.Spec.Volumes = %v, missing %s", dep.Spec.Template.Spec.Volumes, shmVolumeName)
+	}
+}
+
+func TestBuildDeployment_ModelArgs(t *testing.T) {
+	pool := testPool()
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	container := dep.Spec.Template.Spec.Containers[0]
+	args := container.Args
+	found := map[string]bool{}
+	for i, a := range args {
+		if a == "--model" && i+1 < len(args) && args[i+1] == "Qwen/Qwen2.5-0.5B-Instruct" {
+			found["model"] = true
+		}
+		if a == "--served-model-name" && i+1 < len(args) && args[i+1] == "qwen-0.5b" {
+			found["served-model-name"] = true
+		}
+	}
+	if !found["model"] {
+		t.Fatalf("args %v missing --model Qwen/Qwen2.5-0.5B-Instruct", args)
+	}
+	if !found["served-model-name"] {
+		t.Fatalf("args %v missing --served-model-name qwen-0.5b (the pool-facing name, not the raw HF ref)", args)
+	}
+}
+
+func TestBuildService_MatchesDeploymentSelector(t *testing.T) {
+	pool := testPool()
+	dep := BuildDeployment(pool, "img", "ref")
+	svc := BuildService(pool)
+
+	if svc.Kind != "Service" || svc.APIVersion != "v1" {
+		t.Fatalf("TypeMeta = %s/%s, want Service/v1", svc.APIVersion, svc.Kind)
+	}
+	for k, v := range svc.Spec.Selector {
+		if dep.Spec.Template.Labels[k] != v {
+			t.Fatalf("Service selector %s=%s does not match Deployment pod template labels %v", k, v, dep.Spec.Template.Labels)
+		}
+	}
+}
+
+func TestEndpoint(t *testing.T) {
+	pool := testPool()
+	got := Endpoint(pool)
+	want := "http://qwen-pool-standalone.default.svc.cluster.local:8000/v1"
+	if got != want {
+		t.Fatalf("Endpoint() = %q, want %q", got, want)
+	}
+}

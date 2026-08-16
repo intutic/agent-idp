@@ -18,40 +18,345 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/backends/vllmstandalone"
+	"github.com/ishangupta-ds/agent-idp/pkg/ray"
 )
 
-// ModelPoolReconciler reconciles a ModelPool object
+// servingModeStandalone is ModelPoolServing.Mode's non-default enum value (the CRD default
+// and every other valid value, per its own kubebuilder Enum marker, is RayService — the
+// production path Reconcile falls through to).
+const servingModeStandalone = "Standalone"
+
+// modelPoolRequeueInterval is how often an in-flight (not-yet-Ready) backend is re-polled.
+// This reconciler has no watch on the RayService/Deployment it owns (see reconcileRayService/
+// reconcileStandalone's doc for the real bug found live that this fixes), so re-checking
+// status is entirely this poll loop's job — 15s, not modelArtifactRequeueInterval's 5s: a
+// real model download+load routinely takes minutes, so polling that fast just adds load
+// without changing how quickly the pool actually goes Ready.
+const modelPoolRequeueInterval = 15 * time.Second
+
+// defaultRayVersion/defaultRayServeImage/defaultVLLMStandaloneImage are used when the
+// corresponding ModelPoolReconciler field is empty — the same optional-override-with-
+// sane-default pattern as SandboxReconciler.GuardianImage.
+const (
+	defaultRayVersion          = "2.56.0"
+	defaultRayServeImage       = "rayproject/ray:2.56.0"
+	defaultVLLMStandaloneImage = "vllm/vllm-openai-cpu:latest-arm64"
+)
+
+// ModelPoolReconciler reconciles a ModelPool object: gates on its referenced
+// ModelArtifact being Verified and LicenseApproved, then builds either a RayService
+// (production; pkg/ray) or a Standalone vLLM Deployment+Service (pkg/backends/
+// vllmstandalone; the CPU-testable, real-token path) per spec.serving.mode, surfacing
+// ArtifactReady and Serving.
 type ModelPoolReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme  *runtime.Scheme
+	Applier *Applier
+
+	// RayServeImage/RayVersion/VLLMStandaloneImage override the built-in defaults.
+	// Empty uses defaultRayServeImage/defaultRayVersion/defaultVLLMStandaloneImage.
+	RayServeImage       string
+	RayVersion          string
+	VLLMStandaloneImage string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools/finalizers,verbs=update
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=list
+// +kubebuilder:rbac:groups=ray.io,resources=rayservices,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the ModelPool object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
+func (r *ModelPoolReconciler) rayServeImage() string {
+	if r.RayServeImage != "" {
+		return r.RayServeImage
+	}
+	return defaultRayServeImage
+}
+
+func (r *ModelPoolReconciler) rayVersion() string {
+	if r.RayVersion != "" {
+		return r.RayVersion
+	}
+	return defaultRayVersion
+}
+
+func (r *ModelPoolReconciler) vllmStandaloneImage() string {
+	if r.VLLMStandaloneImage != "" {
+		return r.VLLMStandaloneImage
+	}
+	return defaultVLLMStandaloneImage
+}
+
+// Reconcile drives pool toward Serving via the mode-selected backend.
 func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	pool := &platformv1alpha1.ModelPool{}
+	if err := r.Get(ctx, req.NamespacedName, pool); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
-	// TODO(user): your logic here
+	if !pool.DeletionTimestamp.IsZero() {
+		return r.reconcileDelete(ctx, pool)
+	}
 
+	if !controllerutil.ContainsFinalizer(pool, platformv1alpha1.Finalizer) {
+		controllerutil.AddFinalizer(pool, platformv1alpha1.Finalizer)
+		if err := r.Update(ctx, pool); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{Requeue: true}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{Requeue: true}, nil
+	}
+
+	modelSource, ready, err := r.checkArtifact(ctx, pool)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !ready {
+		if err := r.Status().Update(ctx, pool); err != nil {
+			return ctrl.Result{}, err
+		}
+		// Same no-watch gap as reconcileRayService/reconcileStandalone: nothing
+		// re-triggers this ModelPool's Reconcile when the referenced ModelArtifact later
+		// becomes Verified, so this must poll rather than wait.
+		return ctrl.Result{RequeueAfter: modelPoolRequeueInterval}, nil
+	}
+
+	if pool.Spec.Serving.Mode == servingModeStandalone {
+		return r.reconcileStandalone(ctx, pool, modelSource)
+	}
+	return r.reconcileRayService(ctx, pool, modelSource)
+}
+
+// checkArtifact resolves pool's referenced ModelArtifact and reports ArtifactReady.
+// Returns the model source to serve (see BuildDeployment's doc for why this is the
+// artifact's spec.source.ref, not its status.uri, until M10a's onboarding stub is
+// replaced) and whether the pool may proceed to build its serving backend.
+func (r *ModelPoolReconciler) checkArtifact(
+	ctx context.Context, pool *platformv1alpha1.ModelPool,
+) (modelSource string, ready bool, err error) {
+	artifact := &platformv1alpha1.ModelArtifact{}
+	getErr := r.Get(ctx, client.ObjectKey{Namespace: pool.Namespace, Name: pool.Spec.ArtifactRef}, artifact)
+	switch {
+	case apierrors.IsNotFound(getErr):
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionArtifactReady,
+			metav1.ConditionFalse, "ArtifactNotFound", "ModelArtifact "+pool.Spec.ArtifactRef+" not found")
+		return "", false, nil
+	case getErr != nil:
+		return "", false, getErr
+	}
+
+	verified := conditionTrue(artifact.Status.Conditions, platformv1alpha1.ConditionVerified)
+	licenseApproved := conditionTrue(artifact.Status.Conditions, platformv1alpha1.ConditionLicenseApproved)
+	if !verified || !licenseApproved {
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionArtifactReady,
+			metav1.ConditionFalse, "ArtifactNotVerified",
+			fmt.Sprintf("ModelArtifact %s: verified=%v licenseApproved=%v", pool.Spec.ArtifactRef, verified, licenseApproved))
+		return "", false, nil
+	}
+
+	setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionArtifactReady,
+		metav1.ConditionTrue, "ArtifactVerified", "")
+	return artifact.Spec.Source.Ref, true, nil
+}
+
+func (r *ModelPoolReconciler) reconcileStandalone(
+	ctx context.Context, pool *platformv1alpha1.ModelPool, modelSource string,
+) (ctrl.Result, error) {
+	dep := vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), modelSource)
+	if err := r.Applier.Apply(ctx, dep, pool); err != nil {
+		return ctrl.Result{}, fmt.Errorf("applying Standalone Deployment: %w", err)
+	}
+	svc := vllmstandalone.BuildService(pool)
+	if err := r.Applier.Apply(ctx, svc, pool); err != nil {
+		return ctrl.Result{}, fmt.Errorf("applying Standalone Service: %w", err)
+	}
+
+	live := &appsv1.Deployment{}
+	getErr := r.Get(ctx, client.ObjectKey{Namespace: dep.Namespace, Name: dep.Name}, live)
+	found := true
+	if apierrors.IsNotFound(getErr) {
+		found = false
+	} else if getErr != nil {
+		return ctrl.Result{}, getErr
+	}
+
+	pool.Status.ServingEndpoint = vllmstandalone.Endpoint(pool)
+	if !found || live.Status.ReadyReplicas == 0 {
+		pool.Status.Replicas = 0
+		pool.Status.HeadReady = false
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+			metav1.ConditionFalse, "DeploymentNotReady", "")
+		if err := r.Status().Update(ctx, pool); err != nil {
+			return ctrl.Result{}, err
+		}
+		// Poll, don't wait for the next spec/metadata change: this reconciler has no
+		// watch on the Deployment it owns (verified live, Aug 2026 — without this, a real
+		// vLLM pod's multi-minute model download+JIT-compile finished long before the
+		// ModelPool's own status ever caught up, since nothing ever re-triggered
+		// Reconcile). Same self-polling pattern as ModelArtifactReconciler.
+		return ctrl.Result{RequeueAfter: modelPoolRequeueInterval}, nil
+	}
+
+	pool.Status.Replicas = live.Status.ReadyReplicas
+	pool.Status.HeadReady = true // Standalone has no separate head; the single Deployment IS the pool.
+	setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+		metav1.ConditionTrue, "DeploymentReady", "")
+	return ctrl.Result{}, r.Status().Update(ctx, pool)
+}
+
+func (r *ModelPoolReconciler) reconcileRayService(
+	ctx context.Context, pool *platformv1alpha1.ModelPool, modelSource string,
+) (ctrl.Result, error) {
+	loraPrefix := ""
+	if len(pool.Spec.Adapters) > 0 {
+		loraPrefix = fmt.Sprintf("s3://models/loras/%s/%s/", pool.Namespace, pool.Name)
+	}
+
+	rs, err := ray.BuildRayService(pool, modelSource, loraPrefix, ray.Options{
+		Image: r.rayServeImage(), RayVersion: r.rayVersion(),
+	})
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("building RayService: %w", err)
+	}
+	if err := r.Applier.Apply(ctx, rs, pool); err != nil {
+		return ctrl.Result{}, fmt.Errorf("applying RayService: %w", err)
+	}
+
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(ray.RayServiceGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: rs.GetNamespace(), Name: rs.GetName()}, live); err != nil {
+		return ctrl.Result{}, fmt.Errorf("getting RayService: %w", err)
+	}
+
+	pool.Status.ServingEndpoint = fmt.Sprintf("http://%s-serve-svc.%s.svc.cluster.local:8000/v1", pool.Name, pool.Namespace)
+	// KubeRay v1.6.2's RayService reports readiness via a standard status.conditions[]
+	// entry (type "Ready") — verified live against a real install; there is no
+	// status.serviceStatus string field (that was this reconciler's original, wrong
+	// assumption, caught only by inspecting a real RayService object's status).
+	rsConditions, found, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
+	ready, readyMessage := rayServiceReadyCondition(rsConditions)
+	switch {
+	case ready == metav1.ConditionTrue:
+		pool.Status.HeadReady = true
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+			metav1.ConditionTrue, "RayServiceRunning", "")
+		return ctrl.Result{}, r.Status().Update(ctx, pool)
+	case !found || ready == "":
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+			metav1.ConditionUnknown, "RayServiceStatusUnknown", "KubeRay has not reported a Ready condition yet")
+	default:
+		pool.Status.HeadReady = false
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+			metav1.ConditionFalse, "RayServiceNotRunning", readyMessage)
+	}
+
+	if err := r.Status().Update(ctx, pool); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Poll, don't wait for the next spec/metadata change: this reconciler has no watch on
+	// the RayService it owns (verified live, Aug 2026 — a real RayCluster starting up and
+	// KubeRay updating status.conditions never on its own re-triggered this ModelPool's
+	// Reconcile, so status stayed stuck at Unknown well past when KubeRay had already
+	// moved it to False). Same self-polling pattern as ModelArtifactReconciler.
+	return ctrl.Result{RequeueAfter: modelPoolRequeueInterval}, nil
+}
+
+// conditionKeyType/conditionKeyStatus/conditionKeyMessage are the map keys a
+// metav1.Condition-shaped []any entry uses once read back off an unstructured object's
+// status.conditions[] (e.g. RayServiceGVK's own status, or the fixtures
+// setUnstructuredCondition builds for kagent object tests).
+const (
+	conditionKeyType    = "type"
+	conditionKeyStatus  = "status"
+	conditionKeyMessage = "message"
+)
+
+// rayServiceReadyConditionType is the standard condition type name KubeRay v1.6.2's
+// RayService reports overall readiness under.
+const rayServiceReadyConditionType = "Ready"
+
+// rayServiceReadyCondition finds the "Ready"-typed entry in a RayService's
+// status.conditions[] (a raw []any from unstructured.NestedSlice) and returns its status
+// and message.
+func rayServiceReadyCondition(conditions []any) (metav1.ConditionStatus, string) {
+	for _, c := range conditions {
+		entry, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		if entry[conditionKeyType] != rayServiceReadyConditionType {
+			continue
+		}
+		status, _ := entry[conditionKeyStatus].(string)
+		message, _ := entry[conditionKeyMessage].(string)
+		return metav1.ConditionStatus(status), message
+	}
+	return "", ""
+}
+
+func (r *ModelPoolReconciler) reconcileDelete(
+	ctx context.Context, pool *platformv1alpha1.ModelPool,
+) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(pool, platformv1alpha1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+
+	inUse, err := r.referencedByManagedAgent(ctx, pool)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if inUse {
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+			metav1.ConditionFalse, "PoolInUse", "one or more ManagedAgents still reference this pool via spec.model.modelPoolRef")
+		if err := r.Status().Update(ctx, pool); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
+	}
+
+	controllerutil.RemoveFinalizer(pool, platformv1alpha1.Finalizer)
+	if err := r.Update(ctx, pool); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{Requeue: true}, nil
+		}
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
+}
+
+// referencedByManagedAgent reports whether any ManagedAgent in pool's namespace still
+// pins spec.model.modelPoolRef to it — deletion is blocked while true (PoolInUse) so a
+// pool is never yanked out from under an agent actively serving off it.
+func (r *ModelPoolReconciler) referencedByManagedAgent(ctx context.Context, pool *platformv1alpha1.ModelPool) (bool, error) {
+	list := &platformv1alpha1.ManagedAgentList{}
+	if err := r.List(ctx, list, client.InNamespace(pool.Namespace)); err != nil {
+		return false, fmt.Errorf("listing ManagedAgents: %w", err)
+	}
+	for _, ma := range list.Items {
+		if ma.Spec.Model.ModelPoolRef == pool.Name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

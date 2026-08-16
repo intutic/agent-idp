@@ -1,0 +1,17 @@
+applications:
+- args:
+    llm_configs:
+    - deployment_config:
+        autoscaling_config:
+          max_replicas: 2
+          min_replicas: 1
+          target_ongoing_requests: 4
+      lora_config:
+        dynamic_lora_loading_path: s3://models/loras/multi-lora-pool/
+        max_num_adapters_per_replica: 8
+      model_loading_config:
+        model_id: qwen-0.5b
+        model_source: s3://models/default/qwen-0.5b
+  import_path: ray.serve.llm:build_openai_app
+  name: llm-app
+  route_prefix: /

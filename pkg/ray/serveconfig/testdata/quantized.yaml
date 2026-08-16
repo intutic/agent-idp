@@ -1,0 +1,16 @@
+applications:
+- args:
+    llm_configs:
+    - deployment_config:
+        autoscaling_config:
+          max_replicas: 1
+          min_replicas: 1
+          target_ongoing_requests: 4
+      engine_kwargs:
+        quantization: awq
+      model_loading_config:
+        model_id: qwen-0.5b
+        model_source: s3://models/default/qwen-0.5b
+  import_path: ray.serve.llm:build_openai_app
+  name: llm-app
+  route_prefix: /

@@ -1,0 +1,190 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package vllmstandalone builds a plain Kubernetes Deployment+Service running vLLM's own
+// OpenAI-compatible server directly — no Ray, no KubeRay — selected by
+// ModelPool.spec.serving.mode=Standalone. This is the one CPU-testable, real-token
+// serving path on kind (the official vllm/vllm-openai-cpu image runs a small model like
+// Qwen2.5-0.5B on ordinary CPU/RAM); the RayService/Ray-Serve-LLM path (pkg/ray) targets
+// production GPU serving and is only structurally verifiable on kind, not exercisable
+// with real inference (see the implementation plan's M8/M12 split).
+//
+// Unlike pkg/ray and pkg/kagent, these are built as TYPED corev1/appsv1 objects, not
+// unstructured maps — D5's SSA-discipline concern (a typed struct's zero-valued optional
+// fields claiming ownership of fields an upstream controller's own defaulting manages)
+// does not apply here, because there is no upstream controller: apps/v1 Deployment and
+// v1 Service are core Kubernetes types this operator is the sole owner of, the same
+// precedent as the guardian ConfigMap/Secret in internal/controller/sandbox_agentsandbox.go.
+// TypeMeta must still be set explicitly on both, though: an SSA Patch body for a typed
+// object IS its own serialized JSON, so an empty Kind/APIVersion produces an invalid patch
+// (see internal/controller/ssa.go's Applier.Apply doc for the fuller explanation — the
+// same live-caught gotcha this mirrors).
+package vllmstandalone
+
+import (
+	"fmt"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+)
+
+// ServingPort is the port vLLM's OpenAI-compatible server listens on.
+const ServingPort = 8000
+
+// ContainerName is the vLLM container's name within the built pod template.
+const ContainerName = "vllm"
+
+// appLabel/jsonKeyApp back this backend's pod selector.
+const appLabelKey = "app"
+
+// shmVolumeName/shmMountPath/shmSizeLimitValue back the /dev/shm fix documented on
+// BuildDeployment's container — see that doc comment for the live-caught failure this
+// avoids. 1Gi comfortably covers a 0.5B model; larger models would need this scaled with
+// them, a follow-up once this path serves anything bigger.
+const (
+	shmVolumeName     = "shm"
+	shmMountPath      = "/dev/shm"
+	shmSizeLimitValue = "1Gi"
+)
+
+// containerCPULimit/containerMemoryLimit size the vLLM container for a small (<1B param)
+// CPU-inference model — enough headroom over shmSizeLimitValue and kvCacheMemoryBytes'
+// reservation for the process itself, model weights (~1GiB for Qwen2.5-0.5B), the OS page
+// cache during model load, and vLLM's own overhead. kvCacheMemoryBytes (2GiB) is passed as
+// --kv-cache-memory-bytes, an ABSOLUTE budget — see BuildDeployment's doc for why the
+// fraction-of-detected-memory flag it replaces isn't portable across hosts.
+//
+// GOTCHA (verified live, Aug 2026): a 4Gi container limit still OOMKilled (exit 137) even
+// with the KV cache correctly capped at 2GiB — vLLM's process itself, the ~1GiB of model
+// weights, torch's compilation cache, and general Python/torch overhead pushed peak usage
+// over 4Gi during warmup. 8Gi gave comfortable headroom above the 2GiB KV cache budget.
+const (
+	containerCPULimit    = "2"
+	containerMemoryLimit = "8Gi"
+	kvCacheMemoryBytes   = "2147483648" // 2GiB
+)
+
+// DeploymentName/ServiceName are deterministic, derived from the owning ModelPool.
+func DeploymentName(pool *platformv1alpha1.ModelPool) string { return pool.Name + "-standalone" }
+func ServiceName(pool *platformv1alpha1.ModelPool) string    { return pool.Name + "-standalone" }
+
+// Endpoint returns the in-cluster, OpenAI-compatible base URL this pool resolves to once
+// its Deployment is ready.
+func Endpoint(pool *platformv1alpha1.ModelPool) string {
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/v1", ServiceName(pool), pool.Namespace, ServingPort)
+}
+
+func selectorLabels(pool *platformv1alpha1.ModelPool) map[string]string {
+	return map[string]string{appLabelKey: DeploymentName(pool)}
+}
+
+// BuildDeployment renders the vLLM server Deployment for pool. modelRef is the resolved
+// model reference passed to vLLM's own --model flag — a Hugging Face repo id or a local/
+// mounted path vLLM's loader understands directly (NOT ModelArtifact.status.uri today:
+// M10a's onboarding pipeline is a documented stub that fabricates a placeholder S3 URI,
+// not a real download, so the caller resolves this from the ModelArtifact's own
+// spec.source.ref instead — see ModelPoolReconciler's doc for exactly where this switches
+// once a real onboarding pipeline lands).
+func BuildDeployment(pool *platformv1alpha1.ModelPool, image, modelRef string) *appsv1.Deployment {
+	replicas := pool.Spec.Autoscaling.MinReplicas
+	// Standalone has no autoscaler of its own; never deploy zero replicas.
+	replicas = max(replicas, 1)
+
+	memoryLimit := resource.MustParse(containerMemoryLimit)
+	cpuLimit := resource.MustParse(containerCPULimit)
+	container := corev1.Container{
+		Name:  ContainerName,
+		Image: image,
+		Args: []string{
+			"--model", modelRef,
+			"--served-model-name", pool.Spec.BaseModel,
+			"--port", fmt.Sprintf("%d", ServingPort),
+			// vLLM's CPU backend's default (--gpu-memory-utilization, yes that flag name
+			// even on CPU) sizes the KV cache as a FRACTION of detected memory — verified
+			// live (Aug 2026) that "detected" means the NODE's total physical memory, not
+			// this container's cgroup limit: with no override, it tried to reserve 92% of
+			// the whole node and failed outright; even after capping the fraction, it
+			// computed its target against node-total again (e.g. 0.5 x 39GiB node = 19.5GiB,
+			// still far over this container's memory limit) — a value that silently swings
+			// with whatever machine happens to run this, not a real fix. --kv-cache-memory-
+			// bytes sets an ABSOLUTE budget instead, portable across hosts regardless of
+			// total node memory.
+			"--kv-cache-memory-bytes", kvCacheMemoryBytes,
+		},
+		Ports: []corev1.ContainerPort{{ContainerPort: ServingPort}},
+		// vLLM's multiprocess engine needs real shared memory for its inter-process ring
+		// buffer — verified live (Aug 2026): with no volume here, Kubernetes' default
+		// /dev/shm tmpfs is 64MiB, and vLLM failed at startup with "Insufficient space in
+		// /dev/shm: 160 MiB required, 64 MiB free", even for a 0.5B model on CPU. Standard
+		// fix (matches vLLM's own Docker docs recommendation of --shm-size/--ipc=host,
+		// translated to the Kubernetes equivalent): an explicit medium=Memory emptyDir.
+		VolumeMounts: []corev1.VolumeMount{{Name: shmVolumeName, MountPath: shmMountPath}},
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: cpuLimit, corev1.ResourceMemory: memoryLimit},
+			Limits:   corev1.ResourceList{corev1.ResourceCPU: cpuLimit, corev1.ResourceMemory: memoryLimit},
+		},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(ServingPort)},
+			},
+			InitialDelaySeconds: 10,
+			PeriodSeconds:       5,
+			FailureThreshold:    60, // real model download+load on CPU can take minutes
+		},
+	}
+
+	shmSizeLimit := resource.MustParse(shmSizeLimitValue)
+	labels := selectorLabels(pool)
+	return &appsv1.Deployment{
+		TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: DeploymentName(pool), Namespace: pool.Namespace},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{container},
+					Volumes: []corev1.Volume{{
+						Name: shmVolumeName,
+						VolumeSource: corev1.VolumeSource{
+							EmptyDir: &corev1.EmptyDirVolumeSource{
+								Medium: corev1.StorageMediumMemory, SizeLimit: &shmSizeLimit,
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+}
+
+// BuildService renders the ClusterIP Service fronting the vLLM Deployment.
+func BuildService(pool *platformv1alpha1.ModelPool) *corev1.Service {
+	return &corev1.Service{
+		TypeMeta:   metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: ServiceName(pool), Namespace: pool.Namespace},
+		Spec: corev1.ServiceSpec{
+			Selector: selectorLabels(pool),
+			Ports:    []corev1.ServicePort{{Port: ServingPort, TargetPort: intstr.FromInt32(ServingPort)}},
+		},
+	}
+}
