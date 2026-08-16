@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,10 +33,10 @@ import (
 
 // ModelBuildReconciler reconciles a ModelBuild object: submits spec.pipelineRef (a
 // caller-chosen WorkflowTemplate/ClusterWorkflowTemplate — unlike ModelArtifact's fixed
-// onboarding template, a build's shape varies by spec.method) and translates run status
-// into TrainingComplete. Publishing spec.exports as new ModelArtifacts once a build
-// succeeds is M10b's "export-publish" pipeline, not this reconciler's job — this
-// milestone's scope is wiring the run itself, not authoring the fine-tune template content.
+// onboarding template, a build's shape varies by spec.method), translates run status into
+// TrainingComplete, and (M10b) publishes spec.exports as new ModelArtifacts once the build
+// succeeds — see publishExports's doc for why this reads spec.exports directly rather than
+// any pipeline output.
 type ModelBuildReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -53,6 +54,7 @@ const ownerKindModelBuild = "ModelBuild"
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds/finalizers,verbs=update
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch;create
 
 // Reconcile drives mb toward TrainingComplete via the configured pipeline Runner.
 func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -108,11 +110,77 @@ func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		mb.Status.Phase = platformv1alpha1.PhaseFailed
 		return ctrl.Result{}, r.Status().Update(ctx, mb)
 	default: // PhaseSucceeded
+		refs, err := r.publishExports(ctx, mb)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		mb.Status.ExportedArtifactRefs = refs
 		setCondition(&mb.Status.Conditions, mb.Generation, platformv1alpha1.ConditionTrainingComplete,
 			metav1.ConditionTrue, "BuildSucceeded", "")
 		mb.Status.Phase = platformv1alpha1.PhaseReady
 		return ctrl.Result{}, r.Status().Update(ctx, mb)
 	}
+}
+
+// publishExports creates one ModelArtifact per spec.exports entry, owned by mb, once a
+// build succeeds. Idempotent via status.exportedArtifactRefs: once populated, returned
+// as-is rather than re-created on a later reconcile (e.g. a generic resync) — deterministic
+// per-index naming plus IgnoreAlreadyExists on Create would make a re-run safe anyway, but
+// skipping the API calls entirely is cheaper and keeps this a one-time action, matching
+// spec.exports' own immutable-once-declared nature.
+//
+// Reads mb.Spec.Exports directly rather than any pipeline output: unlike ModelArtifact's
+// onboarding run (which reports what it actually observed — a real checksum, a real
+// detected license), aidp-finetune-export-publish's stub lane has nothing more to report
+// than "succeeded or not" (see that template's doc) — a real M12 pipeline able to fail or
+// substitute individual exports would need to report that back via outputs instead of this
+// blindly trusting spec.
+func (r *ModelBuildReconciler) publishExports(ctx context.Context, mb *platformv1alpha1.ModelBuild) ([]string, error) {
+	if len(mb.Status.ExportedArtifactRefs) > 0 {
+		return mb.Status.ExportedArtifactRefs, nil
+	}
+
+	refs := make([]string, 0, len(mb.Spec.Exports))
+	for i, export := range mb.Spec.Exports {
+		artifact := &platformv1alpha1.ModelArtifact{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      fmt.Sprintf("%s-export-%d", mb.Name, i),
+				Namespace: mb.Namespace,
+			},
+			Spec: platformv1alpha1.ModelArtifactSpec{
+				Source: platformv1alpha1.SourceRef{
+					Type: "s3",
+					Ref:  fmt.Sprintf("s3://models/builds/%s/%s/export-%d", mb.Namespace, mb.Name, i),
+				},
+				Format:       export.Format,
+				Quantization: quantizationForExportFormat(export.Format),
+				// provenance.sha256 deliberately left unset: this artifact was just
+				// produced, not fetched against a pre-known expected checksum, so
+				// ModelArtifactReconciler's trust-on-first-use path (spec.provenance.sha256
+				// == "") is exactly the right behavior, not a gap.
+			},
+		}
+		if err := controllerutil.SetControllerReference(mb, artifact, r.Scheme); err != nil {
+			return nil, fmt.Errorf("setting owner reference on %s: %w", artifact.Name, err)
+		}
+		if err := r.Create(ctx, artifact); err != nil && !apierrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("creating ModelArtifact %s: %w", artifact.Name, err)
+		}
+		refs = append(refs, artifact.Name)
+	}
+	return refs, nil
+}
+
+// quantizationForExportFormat maps a ModelBuildExport's format to ModelArtifactSpec's
+// quantization enum. Only "gguf" has a corresponding enum value (a quantization METHOD
+// category, not a specific bit-depth) — ModelBuildExport.Quant's finer-grained label (e.g.
+// "Q4_K_M") has no home on ModelArtifactSpec yet and is intentionally dropped here; a real
+// M12 pipeline may need a dedicated field for it.
+func quantizationForExportFormat(format string) string {
+	if format == "gguf" {
+		return "gguf"
+	}
+	return "none"
 }
 
 func (r *ModelBuildReconciler) owner(mb *platformv1alpha1.ModelBuild) pipelinerunner.OwnerRef {

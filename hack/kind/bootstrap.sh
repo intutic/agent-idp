@@ -18,7 +18,8 @@
 # the KubeRay operator (RayService CRD + controller — ModelPoolReconciler's RayService mode
 # needs the CRD live, and its Standalone mode needs nothing upstream at all, just images);
 # M9 adds usage-postgres, the OTel Collector, and cmd/usage-ingest (the metering pipeline —
-# LiteLLM's spans flow Collector -> usage-ingest -> usage-postgres).
+# LiteLLM's spans flow Collector -> usage-ingest -> usage-postgres); M10b adds the
+# aidp-finetune-export-publish ClusterWorkflowTemplate (fine-tune pipeline stub lane).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -165,7 +166,7 @@ kubectl apply --server-side --force-conflicts -n argo -f \
   "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml"
 kubectl -n argo wait --for=condition=Available --timeout=180s deployment --all
 
-log "16/20: MinIO (models bucket backing ModelArtifact.status.uri) + the aidp-model-onboarding ClusterWorkflowTemplate"
+log "16/20: MinIO (models bucket backing ModelArtifact.status.uri) + the aidp-model-onboarding/aidp-finetune-export-publish ClusterWorkflowTemplates"
 kubectl apply -n "${AGENTIDP_NAMESPACE}" -f "${ROOT_DIR}/hack/kind/manifests/minio.yaml"
 kubectl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/minio --timeout=60s
 # The bucket-creation Job is a separate manifest applied only now, after MinIO is
@@ -174,6 +175,7 @@ kubectl -n "${AGENTIDP_NAMESPACE}" delete job minio-create-models-bucket --ignor
 kubectl apply -n "${AGENTIDP_NAMESPACE}" -f "${ROOT_DIR}/hack/kind/manifests/minio-bucket-job.yaml"
 kubectl -n "${AGENTIDP_NAMESPACE}" wait --for=condition=complete --timeout=60s job/minio-create-models-bucket
 kubectl apply -f "${ROOT_DIR}/hack/kind/manifests/argo-model-onboarding.yaml"
+kubectl apply -f "${ROOT_DIR}/hack/kind/manifests/argo-finetune-export-publish.yaml"
 
 # GOTCHA (verified live, Aug 2026): quick-start-minimal's own default artifactRepository
 # config points at a fictional `plugin: {name: test}` driver that isn't installed anywhere
