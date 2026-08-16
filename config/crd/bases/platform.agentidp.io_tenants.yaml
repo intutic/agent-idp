@@ -12,9 +12,16 @@ spec:
     listKind: TenantList
     plural: tenants
     singular: tenant
-  scope: Cluster
+  scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.isolationMode
+      name: Isolation
+      type: string
+    - jsonPath: .spec.residency
+      name: Residency
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: Tenant is the Schema for the tenants API
@@ -39,25 +46,56 @@ spec:
           spec:
             description: spec defines the desired state of Tenant
             properties:
-              foo:
-                description: foo is an example field of Tenant. Edit tenant_types.go
-                  to remove/update
+              billingAccountRef:
+                description: billingAccountRef references this tenant's account in
+                  the billing system.
+                type: string
+              isolationMode:
+                default: namespace
+                description: |-
+                  isolationMode selects the multi-tenancy isolation strength for this tenant's
+                  workloads.
+                enum:
+                - namespace
+                - vcluster
+                - cluster
+                type: string
+              quotas:
+                description: quotas bounds this tenant's resource consumption.
+                properties:
+                  maxAgents:
+                    description: maxAgents bounds the number of ManagedAgents this
+                      tenant may have Ready at once.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxGPUs:
+                    description: maxGPUs bounds concurrent accelerator units across
+                      this tenant's workloads.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  maxUSDPerDay:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: maxUSDPerDay bounds aggregate daily spend across
+                      this tenant's agents.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                type: object
+              residency:
+                description: |-
+                  residency records this tenant's declared data-residency requirement, informing
+                  ProviderPolicy defaults and audit reporting.
                 type: string
             type: object
           status:
             description: status defines the observed state of Tenant
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the Tenant resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the Tenant
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

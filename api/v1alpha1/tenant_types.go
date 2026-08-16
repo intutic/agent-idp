@@ -17,42 +17,56 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
-
-// TenantSpec defines the desired state of Tenant
-type TenantSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
-
-	// foo is an example field of Tenant. Edit tenant_types.go to remove/update
+// TenantQuotas bounds a tenant's resource consumption, enforced at admission by the
+// ManagedAgent validating webhook (quota check) and monitored by the operator.
+type TenantQuotas struct {
+	// maxAgents bounds the number of ManagedAgents this tenant may have Ready at once.
+	// +kubebuilder:validation:Minimum=0
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	MaxAgents int32 `json:"maxAgents,omitempty"`
+
+	// maxGPUs bounds concurrent accelerator units across this tenant's workloads.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	MaxGPUs int32 `json:"maxGPUs,omitempty"`
+
+	// maxUSDPerDay bounds aggregate daily spend across this tenant's agents.
+	// +optional
+	MaxUSDPerDay *resource.Quantity `json:"maxUSDPerDay,omitempty"`
+}
+
+// TenantSpec defines the desired state of Tenant — cluster-scoped, representing one
+// customer/organization on the platform.
+type TenantSpec struct {
+	// isolationMode selects the multi-tenancy isolation strength for this tenant's
+	// workloads.
+	// +kubebuilder:validation:Enum=namespace;vcluster;cluster
+	// +kubebuilder:default=namespace
+	// +optional
+	IsolationMode string `json:"isolationMode,omitempty"`
+
+	// residency records this tenant's declared data-residency requirement, informing
+	// ProviderPolicy defaults and audit reporting.
+	// +optional
+	Residency string `json:"residency,omitempty"`
+
+	// billingAccountRef references this tenant's account in the billing system.
+	// +optional
+	BillingAccountRef string `json:"billingAccountRef,omitempty"`
+
+	// quotas bounds this tenant's resource consumption.
+	// +optional
+	Quotas TenantQuotas `json:"quotas,omitempty"`
 }
 
 // TenantStatus defines the observed state of Tenant.
 type TenantStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
-
 	// conditions represent the current state of the Tenant resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,7 +75,8 @@ type TenantStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="Isolation",type=string,JSONPath=`.spec.isolationMode`
+// +kubebuilder:printcolumn:name="Residency",type=string,JSONPath=`.spec.residency`
 
 // Tenant is the Schema for the tenants API
 type Tenant struct {

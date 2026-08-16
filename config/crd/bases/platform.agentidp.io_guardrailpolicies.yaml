@@ -14,7 +14,14 @@ spec:
     singular: guardrailpolicy
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.provider
+      name: Provider
+      type: string
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: GuardrailPolicy is the Schema for the guardrailpolicies API
@@ -39,25 +46,138 @@ spec:
           spec:
             description: spec defines the desired state of GuardrailPolicy
             properties:
-              foo:
-                description: foo is an example field of GuardrailPolicy. Edit guardrailpolicy_types.go
-                  to remove/update
+              audit:
+                description: audit configures audit-trail emission.
+                properties:
+                  otel:
+                    default: true
+                    description: otel enables OpenTelemetry span emission per guardrail
+                      verdict.
+                    type: boolean
+                type: object
+              dlp:
+                description: dlp configures secret/PII data-loss-prevention scanning.
+                properties:
+                  action:
+                    default: redact
+                    description: action taken when a scan matches.
+                    enum:
+                    - redact
+                    - block
+                    type: string
+                  pii:
+                    default: false
+                    description: pii enables PII detection/masking (requires the presidio
+                      provider).
+                    type: boolean
+                  secrets:
+                    default: true
+                    description: secrets enables secret-pattern scanning (API keys,
+                      private keys, tokens, ...).
+                    type: boolean
+                type: object
+              egress:
+                description: egress configures the tool-call egress allowlist.
+                properties:
+                  allow:
+                    description: allow lists permitted FQDN patterns.
+                    items:
+                      type: string
+                    type: array
+                  defaultPolicy:
+                    default: deny
+                    description: defaultPolicy is applied to requests not matched
+                      by allow.
+                    enum:
+                    - deny
+                    - allow
+                    type: string
+                type: object
+              intercept:
+                description: intercept configures how enforcement is placed in the
+                  request path.
+                properties:
+                  mode:
+                    default: sidecar
+                    description: mode selects the interception placement.
+                    enum:
+                    - sidecar
+                    type: string
+                  mtls:
+                    default: true
+                    description: mtls enables mutual TLS between the harness and the
+                      guardrail sidecar.
+                    type: boolean
+                type: object
+              loopBurn:
+                description: loopBurn configures the cost/loop circuit breaker.
+                properties:
+                  action:
+                    default: kill
+                    description: action taken when a threshold is exceeded.
+                    enum:
+                    - block
+                    - kill
+                    type: string
+                  maxToolCallsPerMin:
+                    description: maxToolCallsPerMin bounds the request rate before
+                      the circuit breaker acts.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  maxUSDPerRun:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      maxUSDPerRun bounds estimated spend for a single session before the circuit
+                      breaker acts.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                type: object
+              mode:
+                default: inline
+                description: |-
+                  mode selects whether checks run inline (blocking, within the latency budget) or
+                  async (off the OTel stream, for non-blocking classification/scoring).
+                enum:
+                - inline
+                - async
                 type: string
+              promptInjection:
+                description: promptInjection configures prompt-injection defense.
+                properties:
+                  enabled:
+                    default: false
+                    description: enabled turns on prompt-injection scanning (requires
+                      the nemo provider).
+                    type: boolean
+                type: object
+              provider:
+                default: intutic
+                description: |-
+                  provider selects the GuardrailProvider implementation. "intutic" is the default
+                  first-party guardian shim; "presidio" and "nemo" are registered as fallback/
+                  complementary providers (PII-only and prompt-injection-only, respectively — neither
+                  implements secret DLP or loop-burn circuit breaking).
+                enum:
+                - intutic
+                - presidio
+                - nemo
+                type: string
+              providerConfig:
+                additionalProperties:
+                  type: string
+                description: providerConfig carries opaque, provider-specific configuration
+                  not modeled above.
+                type: object
             type: object
           status:
             description: status defines the observed state of GuardrailPolicy
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the GuardrailPolicy resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the GuardrailPolicy
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

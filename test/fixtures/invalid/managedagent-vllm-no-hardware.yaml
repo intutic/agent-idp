@@ -1,0 +1,12 @@
+# model.backend: VLLM (or SGLang) requires model.hardware — CEL rule on ModelSpec.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  name: fixture-invalid-vllm-no-hardware
+  namespace: default
+spec:
+  harness:
+    type: Declarative
+  model:
+    backend: VLLM
+    model: qwen3-8b-instruct

@@ -21,38 +21,45 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
+// ToolBindingToolRef identifies the tool resource this binding brokers credentials for.
+type ToolBindingToolRef struct {
+	// kind identifies the tool resource type.
+	// +kubebuilder:validation:Enum=RemoteMCPServer;MCPServer;Service
+	// +required
+	Kind string `json:"kind"`
+	// name is the tool resource's name.
+	// +required
+	Name string `json:"name"`
+}
 
-// ToolBindingSpec defines the desired state of ToolBinding
+// ToolBindingSpec defines the desired state of ToolBinding — links an agent to a tool and
+// its brokered credential source. SPIFFE/SPIRE-based credential brokering is deferred
+// past the MVP (see the implementation plan's deferred list); the secret path below is
+// the initial implementation.
 type ToolBindingSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
+	// agentRef names the ManagedAgent this binding applies to.
+	// +required
+	AgentRef string `json:"agentRef"`
 
-	// foo is an example field of ToolBinding. Edit toolbinding_types.go to remove/update
+	// toolRef identifies the bound tool.
+	// +required
+	ToolRef ToolBindingToolRef `json:"toolRef"`
+
+	// credentialSource selects how the tool credential is obtained. "spiffe" is reserved
+	// for the deferred SPIFFE/SPIRE workload-identity brokering path.
+	// +kubebuilder:validation:Enum=secret;spiffe
+	// +kubebuilder:default=secret
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	CredentialSource string `json:"credentialSource,omitempty"`
+
+	// secretRef names the Secret holding the tool credential, for credentialSource=secret.
+	// +optional
+	SecretRef string `json:"secretRef,omitempty"`
 }
 
 // ToolBindingStatus defines the observed state of ToolBinding.
 type ToolBindingStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
-
 	// conditions represent the current state of the ToolBinding resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,6 +68,8 @@ type ToolBindingStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.spec.agentRef`
+// +kubebuilder:printcolumn:name="Tool",type=string,JSONPath=`.spec.toolRef.name`
 
 // ToolBinding is the Schema for the toolbindings API
 type ToolBinding struct {

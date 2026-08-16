@@ -1,0 +1,12 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  name: fixture-valid-externalapi
+  namespace: default
+spec:
+  harness:
+    type: Declarative
+  model:
+    backend: ExternalAPI
+    provider: anthropic
+    model: claude-sonnet

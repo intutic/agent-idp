@@ -54,7 +54,14 @@ var _ = Describe("ManagedAgent Controller", func() {
 						Name:      resourceName,
 						Namespace: resourceNamespace,
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: platformv1alpha1.ManagedAgentSpec{
+						Harness: platformv1alpha1.HarnessSpec{Type: "Declarative"},
+						Model: platformv1alpha1.ModelSpec{
+							Backend:  "ExternalAPI",
+							Provider: "anthropic",
+							Model:    "claude-sonnet",
+						},
+					},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}

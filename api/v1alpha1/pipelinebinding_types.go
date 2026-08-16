@@ -21,38 +21,44 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
-
-// PipelineBindingSpec defines the desired state of PipelineBinding
-type PipelineBindingSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
-
-	// foo is an example field of PipelineBinding. Edit pipelinebinding_types.go to remove/update
+// PipelineBindingWorkflowTemplates names the Argo (Cluster)WorkflowTemplates this binding
+// wires up for its bound ManagedAgent/ModelPool.
+type PipelineBindingWorkflowTemplates struct {
+	// onboarding names the model-onboarding WorkflowTemplate.
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	Onboarding string `json:"onboarding,omitempty"`
+	// finetune names the fine-tune/export WorkflowTemplate.
+	// +optional
+	Finetune string `json:"finetune,omitempty"`
+	// eval names an evaluation-harness WorkflowTemplate.
+	// +optional
+	Eval string `json:"eval,omitempty"`
+}
+
+// PipelineBindingSpec defines the desired state of PipelineBinding — links a
+// ManagedAgent/ModelPool to Argo WorkflowTemplates and their trigger source.
+type PipelineBindingSpec struct {
+	// workflowTemplates names the WorkflowTemplates this binding wires up.
+	// +required
+	WorkflowTemplates PipelineBindingWorkflowTemplates `json:"workflowTemplates"`
+
+	// trigger selects how pipeline runs are initiated. "reconciler" (the operator
+	// creates Workflow objects directly) is the only implementation in the MVP;
+	// "argo-events" is reserved for a later external-trigger integration.
+	// +kubebuilder:validation:Enum=reconciler;argo-events
+	// +kubebuilder:default=reconciler
+	// +optional
+	Trigger string `json:"trigger,omitempty"`
+
+	// artifactRepoRef optionally overrides the platform-default artifact repository
+	// (S3/GCS bucket reference) used by triggered pipeline runs.
+	// +optional
+	ArtifactRepoRef string `json:"artifactRepoRef,omitempty"`
 }
 
 // PipelineBindingStatus defines the observed state of PipelineBinding.
 type PipelineBindingStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
-
 	// conditions represent the current state of the PipelineBinding resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,6 +67,7 @@ type PipelineBindingStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Trigger",type=string,JSONPath=`.spec.trigger`
 
 // PipelineBinding is the Schema for the pipelinebindings API
 type PipelineBinding struct {

@@ -14,7 +14,14 @@ spec:
     singular: modelpool
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.servingEndpoint
+      name: Endpoint
+      type: string
+    - jsonPath: .status.replicas
+      name: Replicas
+      type: integer
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: ModelPool is the Schema for the modelpools API
@@ -39,25 +46,140 @@ spec:
           spec:
             description: spec defines the desired state of ModelPool
             properties:
-              foo:
-                description: foo is an example field of ModelPool. Edit modelpool_types.go
-                  to remove/update
+              adapters:
+                description: adapters lists the LoRA adapters multiplexed onto this
+                  pool's base model.
+                items:
+                  description: ModelPoolAdapter names one LoRA adapter registered
+                    in a ModelPool's shared registry.
+                  properties:
+                    artifactRef:
+                      description: artifactRef references a ModelArtifact of format
+                        "lora" providing this adapter.
+                      type: string
+                    name:
+                      description: name is the adapter's request-time identifier (used
+                        as "<baseModel>:<name>").
+                      type: string
+                  required:
+                  - artifactRef
+                  - name
+                  type: object
+                type: array
+              artifactRef:
+                description: |-
+                  artifactRef references the provenance-verified, license-gated ModelArtifact to
+                  serve. The pool is not created until this artifact is Verified and LicenseApproved.
                 type: string
+              autoscaling:
+                description: autoscaling configures Ray Serve request-driven autoscaling.
+                properties:
+                  maxReplicas:
+                    default: 1
+                    description: maxReplicas bounds the Ray Serve replica count.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  minReplicas:
+                    default: 0
+                    description: |-
+                      minReplicas is the minimum Ray Serve replica count. 0 enables scale-to-zero for
+                      worker pods; the RayService head pod never scales to zero regardless of this value.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  targetQueueDepth:
+                    default: 4
+                    description: |-
+                      targetQueueDepth is the target number of ongoing (queued + in-flight) requests per
+                      replica the Ray Serve autoscaler scales toward.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
+              baseModel:
+                description: baseModel is the public model identifier agents/router
+                  use to address this pool.
+                type: string
+              hardware:
+                description: hardware configures the accelerator profile backing this
+                  pool.
+                properties:
+                  accelerator:
+                    default: none
+                    description: accelerator selects the compute class backing this
+                      workload.
+                    enum:
+                    - none
+                    - gpu-l4
+                    - gpu-a100
+                    - gpu-h100
+                    - gpu-b200
+                    - tpu-v5e
+                    - tpu-v6e
+                    type: string
+                  count:
+                    default: 1
+                    description: count is the number of accelerator units requested.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  fractional:
+                    default: none
+                    description: |-
+                      fractional selects a GPU-sharing strategy for isolation-sensitive vs. cost-sensitive
+                      tenants sharing one physical device.
+                    enum:
+                    - none
+                    - mig
+                    - mps
+                    - timeslice
+                    type: string
+                type: object
+              quantization:
+                default: none
+                description: quantization selects a quantization/precision profile.
+                enum:
+                - none
+                - gguf
+                - awq
+                - gptq
+                - fp8
+                - int8
+                - int4
+                - unsloth-dynamic
+                type: string
+              scaleToZero:
+                default: true
+                description: scaleToZero allows worker replicas to scale to zero when
+                  idle.
+                type: boolean
+              serving:
+                description: |-
+                  serving selects the serving implementation (RayService in production; Standalone
+                  for CPU-testable local/kind development).
+                properties:
+                  mode:
+                    default: RayService
+                    description: |-
+                      mode selects between the production RayService/Ray-Serve-LLM path and a CPU-testable
+                      Standalone vLLM Deployment used for local/kind development.
+                    enum:
+                    - RayService
+                    - Standalone
+                    type: string
+                type: object
+            required:
+            - artifactRef
+            - baseModel
             type: object
           status:
             description: status defines the observed state of ModelPool
             properties:
               conditions:
                 description: |-
-                  conditions represent the current state of the ModelPool resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  conditions represent the current state of the ModelPool resource, including
+                  ArtifactReady (gates RayService creation) and Serving (endpoint is reachable).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -116,6 +238,26 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              headReady:
+                description: |-
+                  headReady reports whether the RayService head pod is up — surfaced separately
+                  because, unlike workers, the head never scales to zero and represents this pool's
+                  floor cost.
+                type: boolean
+              loadedAdapters:
+                description: loadedAdapters lists the adapter names currently loaded
+                  and routable.
+                items:
+                  type: string
+                type: array
+              replicas:
+                description: replicas mirrors the current Ray Serve replica count.
+                format: int32
+                type: integer
+              servingEndpoint:
+                description: servingEndpoint is the in-cluster OpenAI-compatible endpoint
+                  for this pool.
+                type: string
             type: object
         required:
         - spec

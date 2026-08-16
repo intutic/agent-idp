@@ -14,7 +14,17 @@ spec:
     singular: modelbuild
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.method
+      name: Method
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.workflowRef
+      name: Workflow
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: ModelBuild is the Schema for the modelbuilds API
@@ -39,25 +49,90 @@ spec:
           spec:
             description: spec defines the desired state of ModelBuild
             properties:
-              foo:
-                description: foo is an example field of ModelBuild. Edit modelbuild_types.go
-                  to remove/update
+              base:
+                description: base references the base model.
+                properties:
+                  artifactRef:
+                    description: artifactRef references a provenance-verified ModelArtifact
+                      to use as the base model.
+                    type: string
+                required:
+                - artifactRef
+                type: object
+              dataset:
+                description: |-
+                  dataset references the fine-tuning dataset. Required for unsloth-qlora/unsloth-lora;
+                  omitted for convert/quantize methods.
+                properties:
+                  ref:
+                    description: ref is the source-specific reference.
+                    type: string
+                  type:
+                    description: type identifies the dataset source system.
+                    enum:
+                    - s3
+                    - gcs
+                    - huggingface
+                    - pvc
+                    type: string
+                required:
+                - ref
+                - type
+                type: object
+              exports:
+                description: exports lists the artifacts this build should produce
+                  and publish.
+                items:
+                  description: ModelBuildExport declares one export produced by this
+                    build.
+                  properties:
+                    format:
+                      description: format is the export's serialization format.
+                      enum:
+                      - safetensors
+                      - lora
+                      - gguf
+                      type: string
+                    quant:
+                      description: quant optionally selects a quantization level for
+                        gguf exports.
+                      type: string
+                    target:
+                      description: |-
+                        target names the consuming backend for this export (e.g. "vllm", "vllm-dynamic-lora",
+                        "ollama") — informational metadata consumed by the publish step.
+                      type: string
+                  required:
+                  - format
+                  - target
+                  type: object
+                minItems: 1
+                type: array
+              method:
+                description: method selects the build/fine-tune method.
+                enum:
+                - unsloth-qlora
+                - unsloth-lora
+                - convert
+                - quantize
                 type: string
+              pipelineRef:
+                description: pipelineRef names the Argo WorkflowTemplate implementing
+                  this build.
+                type: string
+            required:
+            - base
+            - exports
+            - method
+            - pipelineRef
             type: object
           status:
             description: status defines the observed state of ModelBuild
             properties:
               conditions:
                 description: |-
-                  conditions represent the current state of the ModelBuild resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  conditions represent the current state of the ModelBuild resource, including
+                  TrainingComplete.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -116,6 +191,13 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              phase:
+                description: phase is the coarse-grained build phase.
+                type: string
+              workflowRef:
+                description: workflowRef names the Argo Workflow submitted for this
+                  build.
+                type: string
             type: object
         required:
         - spec
