@@ -34,6 +34,7 @@ import (
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 )
 
 // Sub-reconciler facet names, keying both SubReconcilers maps and the two order slices
@@ -82,9 +83,16 @@ type ManagedAgentReconciler struct {
 	// TestModelBaseURLOverride, when non-empty, is threaded into the real kagent-backed
 	// model/harness sub-reconcilers as their BaseURLOverride — the mechanism kind/CI e2e
 	// uses to point every ExternalAPI ManagedAgent at mockllm without real provider keys.
-	// Left empty in production. See KagentModelReconciler's field doc for the full
-	// rationale and its planned M7 replacement.
+	// Left empty in production, and superseded by LiteLLM below whenever that's
+	// configured (kind/CI e2e sets both: LiteLLM routes real ManagedAgents, this override
+	// remains what LiteLLM's own model_list points mockllm requests at).
 	TestModelBaseURLOverride string
+
+	// LiteLLM and LiteLLMBaseURL, when set, are threaded into KagentModelReconciler to
+	// route ExternalAPI ManagedAgents through the M7 provider router instead of directly
+	// at a provider/BaseURLOverride — see that reconciler's doc.
+	LiteLLM        *litellm.Client
+	LiteLLMBaseURL string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch;create;update;patch;delete
@@ -219,11 +227,14 @@ func sandboxTTLDeadline(ma *platformv1alpha1.ManagedAgent) *metav1.Time {
 // implementations landed in M5; guardrail and telemetry remain the M2 stubs until M6/M9
 // replace them individually. SetupWithManager uses this by default; tests may substitute
 // their own map.
-func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, baseURLOverride string) map[string]subreconcilers.SubReconciler {
+func defaultSubReconcilers(
+	c client.Client, scheme *runtime.Scheme, baseURLOverride string, liteLLM *litellm.Client, liteLLMBaseURL string,
+) map[string]subreconcilers.SubReconciler {
 	applier := NewApplier(c, scheme)
 	return map[string]subreconcilers.SubReconciler{
 		facetModel: &KagentModelReconciler{
 			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
+			LiteLLM: liteLLM, LiteLLMBaseURL: liteLLMBaseURL,
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
@@ -240,7 +251,8 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, baseURLOverr
 // SetupWithManager sets up the controller with the Manager.
 func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
-		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride)
+		r.SubReconcilers = defaultSubReconcilers(
+			mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride, r.LiteLLM, r.LiteLLMBaseURL)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.ManagedAgent{}).

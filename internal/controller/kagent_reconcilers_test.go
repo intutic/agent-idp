@@ -17,17 +17,22 @@ limitations under the License.
 package controller
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 )
 
 // These specs exercise KagentModelReconciler/KagentHarnessReconciler against the real
@@ -65,6 +70,38 @@ func setUnstructuredCondition(u *unstructured.Unstructured, condType string) {
 	}
 	Expect(unstructured.SetNestedSlice(u.Object, conditions, "status", "conditions")).To(Succeed())
 	Expect(k8sClient.Status().Update(ctx, u)).To(Succeed())
+}
+
+// fakeLiteLLMKeyServer is a minimal in-memory stand-in for LiteLLM's key management API —
+// enough to exercise KagentModelReconciler.ensureVirtualKey's create-then-update flow
+// without a live proxy. Returns the generated keys keyed by alias, for assertions.
+func fakeLiteLLMKeyServer() (*httptest.Server, *map[string]string) {
+	keys := map[string]string{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/key/generate", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			KeyAlias string `json:"key_alias"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if _, exists := keys[req.KeyAlias]; exists {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"message": "already exists", "code": "400"},
+			})
+			return
+		}
+		key := "sk-fake-" + req.KeyAlias
+		keys[req.KeyAlias] = key
+		_ = json.NewEncoder(w).Encode(map[string]any{"key": key})
+	})
+	mux.HandleFunc("/key/update", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/key/delete", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"deleted_keys": []string{}})
+	})
+	srv := httptest.NewServer(mux)
+	return srv, &keys
 }
 
 var _ = Describe("KagentModelReconciler", func() {
@@ -114,6 +151,47 @@ var _ = Describe("KagentModelReconciler", func() {
 		By("tearing down deletes the ModelConfig")
 		Expect(r.Teardown(ctx, ma)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), live)).NotTo(Succeed())
+	})
+
+	It("routes through a LiteLLM virtual key when LiteLLM is configured, creating the Secret once", func() {
+		srv, keys := fakeLiteLLMKeyServer()
+		defer srv.Close()
+
+		ma := newKagentTestAgent("model-litellm-" + randSuffix())
+		ma.Spec.TenantRef = "acme"
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &KagentModelReconciler{
+			Client: k8sClient, Applier: applier,
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
+		}
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*keys).To(HaveKey(litellm.KeyAlias(ma.Namespace, ma.Name)))
+
+		secretName := litellm.KeyAlias(ma.Namespace, ma.Name)
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: secretName}, secret)).To(Succeed())
+		Expect(string(secret.Data[kagent.APIKeySecretKey])).To(Equal((*keys)[secretName]))
+
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(kagent.ModelConfigGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
+		apiKeySecret, _, _ := unstructured.NestedString(live.Object, "spec", "apiKeySecret")
+		Expect(apiKeySecret).To(Equal(secretName))
+		baseURL, _, _ := unstructured.NestedString(live.Object, "spec", "anthropic", "baseUrl")
+		Expect(baseURL).To(Equal(srv.URL + "/v1"))
+
+		By("a second reconcile does not create a second Secret or re-request a key")
+		generateCallsBefore := len(*keys)
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*keys).To(HaveLen(generateCallsBefore), "no new key should be generated on a repeat reconcile")
+
+		By("tearing down deletes the LiteLLM key")
+		Expect(r.Teardown(ctx, ma)).To(Succeed())
 	})
 })
 

@@ -39,6 +39,7 @@ import (
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller"
 	webhookv1alpha1 "github.com/ishangupta-ds/agent-idp/internal/webhook/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -190,6 +191,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	// LITELLM_BASE_URL/LITELLM_MASTER_KEY are unset unless the M7 provider router is
+	// deployed (hack/kind/bootstrap.sh sets both in dev/e2e). Nil client = every
+	// ExternalAPI ManagedAgent's model path falls back to TEST_MODEL_BASE_URL_OVERRIDE or
+	// a direct provider call — see KagentModelReconciler's doc.
+	var liteLLMClient *litellm.Client
+	var liteLLMBaseURL string
+	if base := os.Getenv("LITELLM_BASE_URL"); base != "" {
+		liteLLMClient = litellm.NewClient(base, os.Getenv("LITELLM_MASTER_KEY"), nil)
+		liteLLMBaseURL = base + "/v1"
+	}
+
 	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
 	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
 	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.
@@ -197,6 +209,8 @@ func main() {
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
 		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),
+		LiteLLM:                  liteLLMClient,
+		LiteLLMBaseURL:           liteLLMBaseURL,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "managedagent")
 		os.Exit(1)
@@ -237,8 +251,9 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.TenantReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		LiteLLM: liteLLMClient,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)
