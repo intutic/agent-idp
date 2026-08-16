@@ -1,0 +1,239 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sandbox
+
+import (
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+)
+
+func testAgent() *platformv1alpha1.ManagedAgent {
+	return &platformv1alpha1.ManagedAgent{
+		ObjectMeta: metav1.ObjectMeta{Name: "coding-helper", Namespace: "default"},
+		Spec: platformv1alpha1.ManagedAgentSpec{
+			Harness: platformv1alpha1.HarnessSpec{
+				Type:          platformv1alpha1.HarnessTypeCustom,
+				Image:         "agentidp/harness-echo:dev",
+				SystemMessage: "You are a helpful assistant.",
+			},
+			Model: platformv1alpha1.ModelSpec{Model: "mockllm"},
+			Sandbox: platformv1alpha1.SandboxSpec{
+				Enabled: true,
+				Runtime: "gvisor",
+			},
+		},
+	}
+}
+
+func TestBuildClaim(t *testing.T) {
+	ma := testAgent()
+
+	if _, err := BuildClaim(ma, ""); err == nil {
+		t.Fatal("expected an error for an empty warmPoolName")
+	}
+
+	u, err := BuildClaim(ma, "pool-standard")
+	if err != nil {
+		t.Fatalf("BuildClaim: %v", err)
+	}
+	if got, want := u.GetName(), "coding-helper-sandbox"; got != want {
+		t.Errorf("name = %q, want %q", got, want)
+	}
+	if got := u.GroupVersionKind(); got != SandboxClaimGVK {
+		t.Errorf("GVK = %v, want %v", got, SandboxClaimGVK)
+	}
+	name, _, _ := unstructured.NestedString(u.Object, "spec", "warmPoolRef", "name")
+	if name != "pool-standard" {
+		t.Errorf("warmPoolRef.name = %q, want pool-standard", name)
+	}
+	if _, found, _ := unstructured.NestedMap(u.Object, "spec", "env"); found {
+		t.Error("spec.env must never be set by BuildClaim (forces cold-start on every warm-pool claim)")
+	}
+	if _, found, _ := unstructured.NestedMap(u.Object, "spec", "lifecycle"); found {
+		t.Error("spec.lifecycle must never be set by BuildClaim (owned by a separate TTL-patch field manager)")
+	}
+	if _, found, _ := unstructured.NestedMap(u.Object, "spec", "additionalPodMetadata"); found {
+		t.Error("spec.additionalPodMetadata must never be set by BuildClaim " +
+			"(agent-sandbox rejects our label domain by default — see BuildClaim's doc)")
+	}
+	if got := u.GetLabels()[platformv1alpha1.LabelAgent]; got != ma.Name {
+		t.Errorf("object label %s = %q, want %q", platformv1alpha1.LabelAgent, got, ma.Name)
+	}
+}
+
+func TestBuildSandboxTemplate(t *testing.T) {
+	ma := testAgent()
+	const modelBaseURL = "http://mockllm:8000/v1"
+
+	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, "default", "kagent", "agentidp-system"); err == nil {
+		t.Fatal("expected an error for an empty image")
+	}
+
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system")
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+	if got, want := u.GetName(), "coding-helper-sandbox-template"; got != want {
+		t.Errorf("name = %q, want %q", got, want)
+	}
+
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	if len(containers) != 1 {
+		t.Fatalf("containers = %d, want 1", len(containers))
+	}
+	container, _ := containers[0].(map[string]any)
+	if container["image"] != ma.Spec.Harness.Image {
+		t.Errorf("container image = %v, want %v", container["image"], ma.Spec.Harness.Image)
+	}
+	env, _ := container["env"].([]any)
+	if len(env) == 0 {
+		t.Error("expected the harness env contract to be baked into the container")
+	}
+
+	automount, _, _ := unstructured.NestedBool(u.Object, "spec", "podTemplate", "spec", "automountServiceAccountToken")
+	if automount {
+		t.Error("automountServiceAccountToken must be false")
+	}
+
+	runtimeClass, found, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "spec", "runtimeClassName")
+	if !found || runtimeClass != "gvisor" {
+		t.Errorf("runtimeClassName = %q (found=%v), want gvisor", runtimeClass, found)
+	}
+
+	np, found, _ := unstructured.NestedMap(u.Object, "spec", "networkPolicy")
+	if !found || len(np) == 0 {
+		t.Error("expected a non-empty networkPolicy")
+	}
+}
+
+func TestBuildSandboxTemplateOmitsRuntimeClassForRunc(t *testing.T) {
+	ma := testAgent()
+	ma.Spec.Sandbox.Runtime = "runc"
+
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", "default", "kagent", "agentidp-system")
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+	if _, found, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "spec", "runtimeClassName"); found {
+		t.Error("runtimeClassName must be omitted for runc (cluster default)")
+	}
+}
+
+func TestBuildWarmPool(t *testing.T) {
+	ma := testAgent()
+	u, err := BuildWarmPool(ma)
+	if err != nil {
+		t.Fatalf("BuildWarmPool: %v", err)
+	}
+	if got, want := u.GetName(), "coding-helper-sandbox-pool"; got != want {
+		t.Errorf("name = %q, want %q", got, want)
+	}
+	replicas, _, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
+	if replicas != 0 {
+		t.Errorf("replicas = %d, want 0", replicas)
+	}
+	templateRef, _, _ := unstructured.NestedString(u.Object, "spec", "sandboxTemplateRef", "name")
+	if templateRef != TemplateName(ma) {
+		t.Errorf("sandboxTemplateRef.name = %q, want %q", templateRef, TemplateName(ma))
+	}
+	strategy, _, _ := unstructured.NestedString(u.Object, "spec", "updateStrategy", "type")
+	if strategy != "Recreate" {
+		t.Errorf("updateStrategy.type = %q, want Recreate", strategy)
+	}
+}
+
+func TestClaimReady(t *testing.T) {
+	u := &unstructured.Unstructured{Object: map[string]any{}}
+	if ready, _ := ClaimReady(u); ready {
+		t.Error("expected not-ready with no conditions at all")
+	}
+
+	setCondition(u, "Ready", metav1.ConditionFalse)
+	if ready, msg := ClaimReady(u); ready || msg == "" {
+		t.Errorf("expected not-ready with a message, got ready=%v msg=%q", ready, msg)
+	}
+
+	setCondition(u, "Ready", metav1.ConditionTrue)
+	if ready, _ := ClaimReady(u); !ready {
+		t.Error("expected ready once the condition is True")
+	}
+}
+
+func TestClaimSandboxNameAndServiceFQDN(t *testing.T) {
+	claim := &unstructured.Unstructured{Object: map[string]any{}}
+	if _, ok := ClaimSandboxName(claim); ok {
+		t.Error("expected not-found on an empty claim")
+	}
+	err := unstructured.SetNestedField(claim.Object, "coding-helper-sandbox-abc123", "status", "sandbox", "name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, ok := ClaimSandboxName(claim)
+	if !ok || name != "coding-helper-sandbox-abc123" {
+		t.Errorf("ClaimSandboxName = %q, %v", name, ok)
+	}
+
+	sb := &unstructured.Unstructured{Object: map[string]any{}}
+	if _, ok := SandboxServiceFQDN(sb); ok {
+		t.Error("expected not-found on an empty Sandbox")
+	}
+	const fqdnValue = "coding-helper-sandbox-abc123.default.svc.cluster.local"
+	if err := unstructured.SetNestedField(sb.Object, fqdnValue, "status", "serviceFQDN"); err != nil {
+		t.Fatal(err)
+	}
+	fqdn, ok := SandboxServiceFQDN(sb)
+	if !ok || fqdn != fqdnValue {
+		t.Errorf("SandboxServiceFQDN = %q, %v", fqdn, ok)
+	}
+}
+
+func TestBuildTTLPatch(t *testing.T) {
+	ma := testAgent()
+	when := time.Date(2026, 8, 16, 12, 0, 0, 0, time.UTC)
+
+	u, err := BuildTTLPatch(ma, when)
+	if err != nil {
+		t.Fatalf("BuildTTLPatch: %v", err)
+	}
+	if got, want := u.GetName(), ClaimName(ma); got != want {
+		t.Errorf("name = %q, want %q", got, want)
+	}
+	shutdownTime, _, _ := unstructured.NestedString(u.Object, "spec", "lifecycle", "shutdownTime")
+	if shutdownTime != "2026-08-16T12:00:00Z" {
+		t.Errorf("shutdownTime = %q", shutdownTime)
+	}
+	shutdownPolicy, _, _ := unstructured.NestedString(u.Object, "spec", "lifecycle", "shutdownPolicy")
+	if shutdownPolicy != "Delete" {
+		t.Errorf("shutdownPolicy = %q, want Delete", shutdownPolicy)
+	}
+}
+
+func setCondition(u *unstructured.Unstructured, condType string, status metav1.ConditionStatus) {
+	_ = unstructured.SetNestedSlice(u.Object, []any{
+		map[string]any{
+			jsonKeyType:   condType,
+			jsonKeyStatus: string(status),
+			"reason":      "Test",
+			"message":     "set by test",
+		},
+	}, "status", "conditions")
+}

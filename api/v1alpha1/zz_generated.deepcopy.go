@@ -569,6 +569,10 @@ func (in *ManagedAgentStatus) DeepCopyInto(out *ManagedAgentStatus) {
 		*out = make([]ChildResourceStatus, len(*in))
 		copy(*out, *in)
 	}
+	if in.SandboxTTLDeadline != nil {
+		in, out := &in.SandboxTTLDeadline, &out.SandboxTTLDeadline
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

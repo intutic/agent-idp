@@ -7,12 +7,11 @@
 # work, including the fixes for problems only visible against a live cluster (kagent's own
 # ClusterRole/RBAC needs, the demo-agent cleanup, etc.).
 #
-# Scope: M4 installs what M4 actually exercises (Cilium, cert-manager, kagent, mockllm,
-# harness-echo, our operator). M5 (agent-sandbox), M8 (KubeRay), M10a (Argo + MinIO) each
-# extend this script with their own upstream when that milestone lands — see the M0 design
-# note in hack/kind/kind.yaml: vendoring/installing an upstream before any code exercises it
-# can't be verified as correct or complete, so this script grows with the milestones, not
-# ahead of them.
+# Scope: grows with the milestones, not ahead of them (see the M0 design note in
+# hack/kind/kind.yaml: vendoring/installing an upstream before any code exercises it can't
+# be verified as correct or complete). M4 added Cilium, cert-manager, kagent, mockllm,
+# harness-echo, our operator; M5 adds agent-sandbox + the shared "pool-standard" warm pool.
+# M8 (KubeRay), M10a (Argo + MinIO) extend this script further when those milestones land.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -25,7 +24,7 @@ AGENTIDP_NAMESPACE="agentidp-system"
 
 log() { echo "==> $*"; }
 
-log "1/9: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
+log "1/11: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
 if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
   kind create cluster --name "${CLUSTER_NAME}" \
     --config "${ROOT_DIR}/hack/kind/kind-dev.yaml" \
@@ -34,7 +33,7 @@ else
   log "cluster already exists, skipping create"
 fi
 
-log "2/9: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
+log "2/11: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
 helm repo update cilium >/dev/null
 helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
@@ -45,11 +44,11 @@ helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
   --wait --timeout 5m
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
 
-log "3/9: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
+log "3/11: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kubectl -n cert-manager wait --for=condition=Available --timeout=120s deployment --all
 
-log "4/9: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
+log "4/11: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
 helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
   -n "${KAGENT_NAMESPACE}" --create-namespace --version "${KAGENT_VERSION}"
 helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
@@ -67,29 +66,42 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --set cilium-debug-agent.enabled=false \
   --wait --timeout 5m
 
-log "5/9: mockllm (deterministic OpenAI-compatible test double, no vendor keys)"
+log "5/11: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
+kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
+kubectl -n agent-sandbox-system wait --for=condition=Available --timeout=120s deployment --all
+
+log "6/11: mockllm (deterministic OpenAI-compatible test double, no vendor keys)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 docker build -t agentidp/mockllm:dev "${ROOT_DIR}/images/mockllm"
 kind load docker-image agentidp/mockllm:dev --name "${CLUSTER_NAME}"
 kubectl apply -n "${AGENTIDP_NAMESPACE}" -f "${ROOT_DIR}/hack/kind/manifests/mockllm.yaml"
 kubectl -n "${AGENTIDP_NAMESPACE}" wait --for=condition=Available deployment/mockllm --timeout=60s
 
-log "6/9: harness-echo (reference BYO harness image)"
+log "7/11: harness-echo (reference BYO harness image)"
 docker build -t agentidp/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
 kind load docker-image agentidp/harness-echo:dev --name "${CLUSTER_NAME}"
 
-log "7/9: our CRDs"
+log "8/11: shared 'pool-standard' SandboxWarmPool (dummy gvisor RuntimeClass -> runc on kind, D10)"
+kubectl apply -f "${ROOT_DIR}/hack/kind/manifests/sandbox-pool-standard.yaml"
+
+log "9/11: our CRDs"
 make -C "${ROOT_DIR}" install
 
-log "8/9: our operator image"
+log "10/11: our operator image"
 IMG=agentidp/controller:dev
 docker build -t "${IMG}" "${ROOT_DIR}"
 kind load docker-image "${IMG}" --name "${CLUSTER_NAME}"
 
-log "9/9: deploy our operator (points ExternalAPI ModelConfigs at mockllm for e2e)"
+log "11/11: deploy our operator (points ExternalAPI ModelConfigs at mockllm for e2e)"
 IMG="${IMG}" make -C "${ROOT_DIR}" deploy
 kubectl set env deployment/agentidp-controller-manager -n "${AGENTIDP_NAMESPACE}" \
   "TEST_MODEL_BASE_URL_OVERRIDE=http://mockllm.${AGENTIDP_NAMESPACE}.svc.cluster.local:8000/v1"
+# The image tag above is a floating ":dev" tag reused on every rerun — kubectl apply sees
+# an unchanged Deployment spec and skips the rollout even though `kind load` just replaced
+# the tag's underlying image on every node, so a rerun would otherwise keep the OLD binary
+# running (a real gotcha hit while building M5's sandbox adapter). Force a restart so a
+# rerun always ends up running what was just built.
+kubectl -n "${AGENTIDP_NAMESPACE}" rollout restart deployment/agentidp-controller-manager
 kubectl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/agentidp-controller-manager --timeout=120s
 
 log "done. Try: kubectl apply -f ${ROOT_DIR}/config/samples/platform_v1alpha1_managedagent.yaml"

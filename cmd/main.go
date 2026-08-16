@@ -185,6 +185,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := mgr.Add(&controller.SandboxGCSweeper{Client: mgr.GetClient()}); err != nil {
+		setupLog.Error(err, "Failed to register the sandbox GC sweeper")
+		os.Exit(1)
+	}
+
 	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
 	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
 	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.

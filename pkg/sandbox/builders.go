@@ -1,0 +1,166 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sandbox
+
+import (
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/harness"
+)
+
+// ClaimName is the deterministic name of the SandboxClaim generated for ma — every
+// ManagedAgent owns at most one claim (the implementation plan's "one claim per agent"
+// rule; per-session claims are a later, AgentSession-scoped concern).
+func ClaimName(ma *platformv1alpha1.ManagedAgent) string { return ma.Name + "-sandbox" }
+
+// TemplateName and WarmPoolName are the deterministic names of the per-agent
+// SandboxTemplate/SandboxWarmPool this adapter auto-creates when ma.Spec.Sandbox.WarmPool
+// is empty (the cold-start fallback — see BuildClaim's doc).
+func TemplateName(ma *platformv1alpha1.ManagedAgent) string { return ma.Name + "-sandbox-template" }
+func WarmPoolName(ma *platformv1alpha1.ManagedAgent) string { return ma.Name + "-sandbox-pool" }
+
+// harnessContainerName is the fixed name of the harness container in every SandboxTemplate
+// this adapter builds — used to target it in additionalPodMetadata/env by convention.
+const harnessContainerName = "harness"
+
+// BuildClaim renders a SandboxClaim referencing warmPoolName. Deliberately never sets
+// spec.env: doing so would force this claim to always cold-start (see this package's doc
+// comment) and, for the shared-pool path, would still only override the *values* on the
+// pool's fixed image, not let a caller change images — so per-agent configuration belongs
+// in a per-agent SandboxTemplate's podTemplate (see BuildSandboxTemplate), never here.
+// spec.lifecycle (TTL) is intentionally NOT set here either: the sandbox sub-reconciler
+// bootstraps it once, under a distinct field manager, on first successful claim creation
+// (see internal/controller/sandbox_agentsandbox.go) — folding a fresh "now + ttlSeconds"
+// into this builder's desired state would reset the deadline forward on every reconcile,
+// defeating TTL entirely.
+//
+// Also deliberately never sets spec.additionalPodMetadata: verified empirically (kind,
+// Aug 2026) that SandboxClaim rejects any label whose domain isn't in the claim
+// controller's --allowed-label-domains allowlist (default: sandbox.users.io only) with
+// "label domain \"platform.agentidp.io\" is not in the allowlist" — our own label domain
+// isn't reachable there without reconfiguring agent-sandbox's controller flags, a
+// cluster-wide change this adapter has no way to make per-claim. Pod-level identification
+// for metering/NetworkPolicy scoping uses agent-sandbox's own claim-uid label
+// (SandboxIDLabel) instead; the claim OBJECT itself still carries our labels via SetLabels
+// below, which the Applier/GC sweeper read directly and which is unaffected by this
+// restriction (it only governs labels propagated onto the Pod).
+func BuildClaim(ma *platformv1alpha1.ManagedAgent, warmPoolName string) (*unstructured.Unstructured, error) {
+	if warmPoolName == "" {
+		return nil, fmt.Errorf("BuildClaim: warmPoolName must not be empty")
+	}
+
+	spec := map[string]any{
+		"warmPoolRef": map[string]any{jsonKeyName: warmPoolName},
+	}
+
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(SandboxClaimGVK)
+	u.SetName(ClaimName(ma))
+	u.SetNamespace(ma.Namespace)
+	u.SetLabels(map[string]string{platformv1alpha1.LabelAgent: ma.Name})
+	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
+		return nil, fmt.Errorf("building SandboxClaim spec: %w", err)
+	}
+	return u, nil
+}
+
+// BuildSandboxTemplate renders the per-agent SandboxTemplate backing the cold-start
+// fallback path: a dedicated, zero-replica pool built around image and this agent's own
+// harness env, RuntimeClass, and NetworkPolicy shape. Only used when the caller has no
+// shared warm pool to claim against (empty ma.Spec.Sandbox.WarmPool at admission — see the
+// ManagedAgent defaulting webhook, which leaves it empty specifically for Custom harnesses
+// bringing their own image).
+func BuildSandboxTemplate(
+	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
+) (*unstructured.Unstructured, error) {
+	if image == "" {
+		return nil, fmt.Errorf("BuildSandboxTemplate: image must not be empty")
+	}
+
+	container := map[string]any{
+		"name":  harnessContainerName,
+		"image": image,
+		"securityContext": map[string]any{
+			"allowPrivilegeEscalation": false,
+			"capabilities":             map[string]any{"drop": []any{"ALL"}},
+		},
+	}
+	if env := harness.BuildEnv(ma, modelBaseURL); len(env) > 0 {
+		container["env"] = env
+	}
+
+	podSpec := map[string]any{
+		"containers":                   []any{container},
+		"automountServiceAccountToken": false,
+		"securityContext": map[string]any{
+			"seccompProfile": map[string]any{jsonKeyType: "RuntimeDefault"},
+		},
+	}
+	if runtime := ma.Spec.Sandbox.Runtime; runtime != "" && runtime != sandboxRuntimeRunc {
+		podSpec["runtimeClassName"] = runtime
+	}
+
+	spec := map[string]any{
+		"podTemplate": map[string]any{
+			"spec": podSpec,
+		},
+		"service":       true,
+		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace),
+	}
+
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(SandboxTemplateGVK)
+	u.SetName(TemplateName(ma))
+	u.SetNamespace(ma.Namespace)
+	u.SetLabels(map[string]string{platformv1alpha1.LabelAgent: ma.Name})
+	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
+		return nil, fmt.Errorf("building SandboxTemplate spec: %w", err)
+	}
+	return u, nil
+}
+
+// sandboxRuntimeRunc matches ManagedAgent.spec.sandbox.runtime's "runc" enum value — the
+// one RuntimeClass this adapter treats as "the cluster default", omitting
+// podTemplate.spec.runtimeClassName rather than naming a RuntimeClass object that may not
+// exist (kind has no built-in "runc" RuntimeClass; the field is simply optional for it).
+const sandboxRuntimeRunc = "runc"
+
+// BuildWarmPool renders the per-agent, zero-replica SandboxWarmPool backing the cold-start
+// fallback path. Replicas=0 means every claim against it is inherently a fresh cold-create
+// (nothing pre-warmed to adopt) — Recreate is still the correct updateStrategy so a
+// template change (e.g. a new harness image after a ManagedAgent spec update) takes effect
+// immediately rather than waiting for a replenish event that a zero-replica pool never has.
+func BuildWarmPool(ma *platformv1alpha1.ManagedAgent) (*unstructured.Unstructured, error) {
+	spec := map[string]any{
+		"replicas":           int64(0),
+		"sandboxTemplateRef": map[string]any{jsonKeyName: TemplateName(ma)},
+		"updateStrategy":     map[string]any{jsonKeyType: "Recreate"},
+	}
+
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(SandboxWarmPoolGVK)
+	u.SetName(WarmPoolName(ma))
+	u.SetNamespace(ma.Namespace)
+	u.SetLabels(map[string]string{platformv1alpha1.LabelAgent: ma.Name})
+	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
+		return nil, fmt.Errorf("building SandboxWarmPool spec: %w", err)
+	}
+	return u, nil
+}

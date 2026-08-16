@@ -47,6 +47,7 @@ const (
 	testProviderAnthropic = "anthropic"
 	testModelName         = "claude-sonnet"
 	testDefaultNamespace  = "default"
+	testHarnessEchoImage  = "agentidp/harness-echo:dev"
 )
 
 var (

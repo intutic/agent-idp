@@ -469,6 +469,13 @@ spec:
                   count (scale subresource).
                 format: int32
                 type: integer
+              sandboxTTLDeadline:
+                description: |-
+                  sandboxTTLDeadline mirrors the bound SandboxClaim's spec.lifecycle.shutdownTime, when
+                  sandboxing is enabled. Drives the phase machine's Idle->Hibernated transition; unset
+                  when sandboxing is disabled or no claim has bootstrapped a deadline yet.
+                format: date-time
+                type: string
               selector:
                 description: |-
                   selector is a label selector string over the harness's runtime pods, required by

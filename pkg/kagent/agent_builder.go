@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/harness"
 )
 
 // AgentName is the deterministic name of the kagent Agent generated for ma — the same as
@@ -80,7 +81,7 @@ func BuildBYOAgent(ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string
 	if replicas := ma.Spec.Replicas; replicas != nil {
 		deployment["replicas"] = int64(*replicas)
 	}
-	if env := harnessEnv(ma, modelBaseURL); len(env) > 0 {
+	if env := harness.BuildEnv(ma, modelBaseURL); len(env) > 0 {
 		deployment["env"] = env
 	}
 
@@ -91,22 +92,6 @@ func BuildBYOAgent(ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string
 		},
 	}
 	return newAgentObject(ma, spec)
-}
-
-// harnessEnv renders the env contract every first-party harness image expects (see
-// images/harness-echo's documented AGENTIDP_* contract).
-func harnessEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string) []any {
-	var env []any
-	add := func(name, value string) {
-		if value == "" {
-			return
-		}
-		env = append(env, map[string]any{"name": name, "value": value})
-	}
-	add("AGENTIDP_MODEL_BASE_URL", modelBaseURL)
-	add("AGENTIDP_MODEL_NAME", ma.Spec.Model.Model)
-	add("AGENTIDP_SYSTEM_MESSAGE", ma.Spec.Harness.SystemMessage)
-	return env
 }
 
 func newAgentObject(

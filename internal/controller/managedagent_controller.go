@@ -206,17 +206,19 @@ func (r *ManagedAgentReconciler) now() time.Time {
 	return time.Now()
 }
 
-// sandboxTTLDeadline returns the sandbox's shutdown deadline, when known. Always nil until
-// M5 wires the real agent-sandbox Sandbox.status into this reconciler.
-func sandboxTTLDeadline(_ *platformv1alpha1.ManagedAgent) *metav1.Time {
-	return nil
+// sandboxTTLDeadline returns the sandbox's shutdown deadline, when known. SandboxReconciler
+// mirrors the bound SandboxClaim's lifecycle.shutdownTime into ma.Status.SandboxTTLDeadline
+// on every successful pass; nil when sandboxing is disabled or not yet ready.
+func sandboxTTLDeadline(ma *platformv1alpha1.ManagedAgent) *metav1.Time {
+	return ma.Status.SandboxTTLDeadline
 }
 
 // defaultSubReconcilers returns the production sub-reconciler set, keyed to match
 // reconcileOrder/teardownOrder. Model and harness are the real kagent-backed
-// implementations landed in M4; sandbox, guardrail, network, and telemetry remain the M2
-// stubs until M5/M6/M9 replace them individually. SetupWithManager uses this by default;
-// tests may substitute their own map.
+// implementations landed in M4; sandbox and network are the real agent-sandbox-backed
+// implementations landed in M5; guardrail and telemetry remain the M2 stubs until M6/M9
+// replace them individually. SetupWithManager uses this by default; tests may substitute
+// their own map.
 func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, baseURLOverride string) map[string]subreconcilers.SubReconciler {
 	applier := NewApplier(c, scheme)
 	return map[string]subreconcilers.SubReconciler{
@@ -226,9 +228,11 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, baseURLOverr
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
 		},
-		facetSandbox:   subreconcilers.SandboxStub{},
+		facetSandbox: &SandboxReconciler{
+			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
+		},
 		facetGuardrail: subreconcilers.GuardrailStub{},
-		facetNetwork:   subreconcilers.NetworkStub{},
+		facetNetwork:   NetworkReconciler{},
 		facetTelemetry: subreconcilers.TelemetryStub{},
 	}
 }

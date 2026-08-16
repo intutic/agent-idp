@@ -135,6 +135,24 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		Expect(outcome.Reason).To(Equal("HarnessCatalogNotImplemented"))
 	})
 
+	It("defers to the sandbox sub-reconciler entirely when sandbox.enabled is true", func() {
+		ma := newKagentTestAgent("harness-sandboxed-" + randSuffix())
+		ma.Spec.Harness.Type = platformv1alpha1.HarnessTypeCustom
+		ma.Spec.Harness.Image = testHarnessEchoImage
+		ma.Spec.Sandbox.Enabled = true
+		r := &KagentHarnessReconciler{Client: k8sClient, Applier: applier}
+
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
+		Expect(outcome.Reason).To(Equal("SandboxOwnsHarness"))
+
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(kagent.AgentGVK)
+		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, live)
+		Expect(err).To(HaveOccurred(), "no kagent Agent should be created for a sandboxed harness")
+	})
+
 	It("applies a Declarative Agent, sets the endpoint, and reports not-ready until kagent sets Ready", func() {
 		ma := newKagentTestAgent("harness-ready-" + randSuffix())
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())

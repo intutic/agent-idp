@@ -277,6 +277,12 @@ type ManagedAgentStatus struct {
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
 
+	// sandboxTTLDeadline mirrors the bound SandboxClaim's spec.lifecycle.shutdownTime, when
+	// sandboxing is enabled. Drives the phase machine's Idle->Hibernated transition; unset
+	// when sandboxing is disabled or no claim has bootstrapped a deadline yet.
+	// +optional
+	SandboxTTLDeadline *metav1.Time `json:"sandboxTTLDeadline,omitempty"`
+
 	// conditions represent the current state of the ManagedAgent resource. See the
 	// Condition* constants in common_types.go for the full taxonomy this operator emits.
 	// +listType=map

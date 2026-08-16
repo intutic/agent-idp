@@ -299,7 +299,7 @@ helm-sync: manifests ## Copy generated CRDs into the Helm chart.
 
 .PHONY: e2e-fast
 e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Run hack/kind/bootstrap.sh first.
-	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus="M4:"
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus="M[0-9]+:"
 
 .PHONY: e2e-full
 e2e-full: ## Full nightly/local kind e2e lane (real StandaloneVLLM tokens, Ray lifecycle). Filled in from M8+.
