@@ -1,0 +1,88 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sandbox
+
+import (
+	"fmt"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
+)
+
+// GuardianOptions wires the M6 guardian sidecar directly into an auto-created
+// SandboxTemplate (see BuildSandboxTemplate). Unlike the kagent-routed model path, this
+// adapter builds the whole podTemplate itself, so it injects guardian directly here rather
+// than relying on a pod-mutating webhook — see this package's doc for why that's both
+// simpler and fully within this adapter's own control, unlike a kagent-created pod's
+// podTemplate.
+//
+// Container is expected to be built by intuticshim.Intutic.RenderSidecar(gp) — the single
+// authoritative sidecar-shape builder — with Env still unset; BuildSandboxTemplate fills in
+// the upstream env vars from the remaining fields here. When this is passed to
+// BuildSandboxTemplate, that function's own modelBaseURL parameter must be
+// "http://localhost:<intuticshim.SidecarPort>/v1" — routing the harness container through
+// guardian — while UpstreamBaseURL below carries the real endpoint guardian itself forwards
+// to; BuildSandboxTemplate does not derive one from the other, so passing the real upstream
+// URL as modelBaseURL here would bypass guardian entirely.
+type GuardianOptions struct {
+	// Container is the sidecar's base spec (image, ports, security context, volume
+	// mounts) — only Env is added by BuildSandboxTemplate.
+	Container corev1.Container
+	// UpstreamBaseURL is where guardian forwards requests (e.g. LiteLLM's endpoint).
+	UpstreamBaseURL string
+	// UpstreamAPIKeySecretName names the k8s Secret (key kagent.APIKeySecretKey) holding
+	// the real credential guardian swaps in — the agent container never sees this value.
+	UpstreamAPIKeySecretName string
+	// ConfigMapName names the ConfigMap providing guardian.yaml, mounted at
+	// intuticshim.ConfigVolumeName.
+	ConfigMapName string
+}
+
+// applyGuardian mutates podSpec (a map[string]any, the same shape BuildSandboxTemplate
+// builds everything else in) to add the guardian sidecar container and its config volume.
+func applyGuardian(podSpec map[string]any, opts *GuardianOptions) error {
+	container := opts.Container
+	container.Env = append(container.Env,
+		corev1.EnvVar{Name: "GUARDIAN_UPSTREAM_BASE_URL", Value: opts.UpstreamBaseURL},
+		corev1.EnvVar{Name: "GUARDIAN_UPSTREAM_API_KEY", ValueFrom: &corev1.EnvVarSource{
+			SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: opts.UpstreamAPIKeySecretName},
+				Key:                  kagent.APIKeySecretKey,
+			},
+		}},
+	)
+
+	containerMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&container)
+	if err != nil {
+		return fmt.Errorf("converting guardian sidecar container: %w", err)
+	}
+
+	containers, _ := podSpec["containers"].([]any)
+	podSpec["containers"] = append(containers, containerMap)
+
+	volumes, _ := podSpec["volumes"].([]any)
+	podSpec["volumes"] = append(volumes, map[string]any{
+		jsonKeyName: intuticshim.ConfigVolumeName,
+		"configMap": map[string]any{
+			jsonKeyName: opts.ConfigMapName,
+		},
+	})
+	return nil
+}

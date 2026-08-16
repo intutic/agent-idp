@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -84,11 +85,11 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	ma := testAgent()
 	const modelBaseURL = "http://mockllm:8000/v1"
 
-	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, "default", "kagent", "agentidp-system"); err == nil {
+	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, "default", "kagent", "agentidp-system", nil); err == nil {
 		t.Fatal("expected an error for an empty image")
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system")
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -129,12 +130,78 @@ func TestBuildSandboxTemplateOmitsRuntimeClassForRunc(t *testing.T) {
 	ma := testAgent()
 	ma.Spec.Sandbox.Runtime = "runc"
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", "default", "kagent", "agentidp-system")
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", "default", "kagent", "agentidp-system", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
 	if _, found, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "spec", "runtimeClassName"); found {
 		t.Error("runtimeClassName must be omitted for runc (cluster default)")
+	}
+}
+
+func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
+	ma := testAgent()
+	guardian := &GuardianOptions{
+		Container:                corev1.Container{Name: "guardian", Image: "agentidp/guardian:dev"},
+		UpstreamBaseURL:          "http://litellm.agentidp-system.svc.cluster.local:4000/v1",
+		UpstreamAPIKeySecretName: "ma-default-coding-helper",
+		ConfigMapName:            "coding-helper-guardian-config",
+	}
+
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1",
+		"default", "kagent", "agentidp-system", guardian)
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	if len(containers) != 2 {
+		t.Fatalf("containers = %d, want 2 (harness + guardian)", len(containers))
+	}
+	guardianContainer, _ := containers[1].(map[string]any)
+	if guardianContainer["name"] != "guardian" {
+		t.Errorf("second container name = %v, want guardian", guardianContainer["name"])
+	}
+	env, _ := guardianContainer["env"].([]any)
+	var sawUpstreamURL, sawUpstreamKey bool
+	for _, e := range env {
+		entry, _ := e.(map[string]any)
+		switch entry["name"] {
+		case "GUARDIAN_UPSTREAM_BASE_URL":
+			sawUpstreamURL = entry["value"] == guardian.UpstreamBaseURL
+		case "GUARDIAN_UPSTREAM_API_KEY":
+			valueFrom, _ := entry["valueFrom"].(map[string]any)
+			secretKeyRef, _ := valueFrom["secretKeyRef"].(map[string]any)
+			sawUpstreamKey = secretKeyRef["name"] == guardian.UpstreamAPIKeySecretName
+		}
+	}
+	if !sawUpstreamURL {
+		t.Error("expected GUARDIAN_UPSTREAM_BASE_URL to be set to the real upstream URL")
+	}
+	if !sawUpstreamKey {
+		t.Error("expected GUARDIAN_UPSTREAM_API_KEY to reference the virtual-key secret")
+	}
+
+	volumes, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "volumes")
+	foundConfigVolume := false
+	for _, v := range volumes {
+		vol, _ := v.(map[string]any)
+		configMap, _ := vol["configMap"].(map[string]any)
+		if configMap["name"] == guardian.ConfigMapName {
+			foundConfigVolume = true
+		}
+	}
+	if !foundConfigVolume {
+		t.Error("expected a ConfigMap volume referencing guardian.ConfigMapName")
+	}
+
+	harnessContainer, _ := containers[0].(map[string]any)
+	harnessEnv, _ := harnessContainer["env"].([]any)
+	for _, e := range harnessEnv {
+		entry, _ := e.(map[string]any)
+		if entry["name"] == "AGENTIDP_MODEL_BASE_URL" && entry["value"] != "http://localhost:4000/v1" {
+			t.Errorf("harness AGENTIDP_MODEL_BASE_URL = %v, want the guardian-local URL", entry["value"])
+		}
 	}
 }
 

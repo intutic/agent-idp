@@ -39,6 +39,8 @@ import (
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller"
 	webhookv1alpha1 "github.com/ishangupta-ds/agent-idp/internal/webhook/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 	// +kubebuilder:scaffold:imports
 )
@@ -191,6 +193,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Register the first-party guardian shim as the "intutic" GuardrailProvider. Must run
+	// from here, not a package init() (see guardrails.Register's doc) — this is what lets
+	// the M3 admission webhook's checkGuardrailAvailability recognize the provider instead
+	// of warning "not installed on this cluster" for every guardrail-enabled ManagedAgent.
+	guardrails.Register(intuticshim.ProviderName, func() guardrails.Provider {
+		return &intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}
+	})
+
 	// LITELLM_BASE_URL/LITELLM_MASTER_KEY are unset unless the M7 provider router is
 	// deployed (hack/kind/bootstrap.sh sets both in dev/e2e). Nil client = every
 	// ExternalAPI ManagedAgent's model path falls back to TEST_MODEL_BASE_URL_OVERRIDE or
@@ -211,6 +221,7 @@ func main() {
 		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),
 		LiteLLM:                  liteLLMClient,
 		LiteLLMBaseURL:           liteLLMBaseURL,
+		GuardianImage:            os.Getenv("GUARDIAN_IMAGE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "managedagent")
 		os.Exit(1)
