@@ -1,0 +1,86 @@
+# OTel Collector (contrib distro — needed for the file_storage extension backing the
+# sending_queue below; the core distro doesn't bundle it) receiving LiteLLM's OTLP spans
+# and forwarding them to cmd/usage-ingest. Per the M9 plan (D4): OTLP in -> batch -> OTLP/HTTP
+# to usage-ingest, with retry_on_failure + a file_storage-backed sending_queue so a
+# usage-ingest outage doesn't drop spans (queue persists to the emptyDir volume across
+# container restarts within the pod's lifetime — a real disk-backed PVC is chart/prod scope,
+# not this dev manifest's).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    processors:
+      batch: {}
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+      file_storage:
+        directory: /var/lib/otelcol/queue
+    exporters:
+      otlphttp/usage_ingest:
+        endpoint: http://usage-ingest:4318
+        tls:
+          insecure: true
+        retry_on_failure:
+          enabled: true
+        sending_queue:
+          enabled: true
+          storage: file_storage
+    service:
+      extensions: [health_check, file_storage]
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [otlphttp/usage_ingest]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: otel-collector}
+  template:
+    metadata:
+      labels: {app: otel-collector}
+    spec:
+      containers:
+      - name: otel-collector
+        image: otel/opentelemetry-collector-contrib:0.158.0
+        args: ["--config=/etc/otelcol/config.yaml"]
+        ports:
+        - {containerPort: 4317, name: otlp-grpc}
+        - {containerPort: 4318, name: otlp-http}
+        readinessProbe:
+          httpGet: {path: /, port: 13133}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+        volumeMounts:
+        - {name: config, mountPath: /etc/otelcol}
+        - {name: queue, mountPath: /var/lib/otelcol/queue}
+      volumes:
+      - name: config
+        configMap: {name: otel-collector-config}
+      - name: queue
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+spec:
+  selector: {app: otel-collector}
+  ports:
+  - {name: otlp-grpc, port: 4317, targetPort: 4317}
+  - {name: otlp-http, port: 4318, targetPort: 4318}

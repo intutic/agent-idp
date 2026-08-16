@@ -18,40 +18,113 @@ package controller
 
 import (
 	"context"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	"github.com/ishangupta-ds/agent-idp/pkg/metering"
 )
 
-// AgentSessionReconciler reconciles a AgentSession object
+// sessionMeteringRequeueInterval is the M9 plan's "60s heartbeat": how often a live
+// AgentSession's status.usage is re-rolled-up from Postgres. Matches this codebase's
+// established self-polling pattern (see modelArtifactRequeueInterval/modelPoolRequeueInterval)
+// rather than any push-based trigger — there is no watch on usage_events, since it isn't a
+// Kubernetes object.
+const sessionMeteringRequeueInterval = 60 * time.Second
+
+// UsageStore is the subset of *metering.Store the session-metering reconciler needs —
+// narrowed to an interface so tests can inject a fake instead of a real Postgres instance.
+type UsageStore interface {
+	SumByAgent(ctx context.Context, agent string) (metering.AgentUsage, error)
+}
+
+// AgentSessionReconciler is the M9 "session-metering" controller: it rolls Postgres
+// usage_events sums up onto AgentSession.status.usage on a heartbeat, per the plan's D4.
+//
+// SCOPE NOTE: nothing in this codebase creates AgentSession objects yet (see pkg/sandbox's
+// builders.go doc — per-session sandbox claims, and by extension per-session AgentSession
+// CRs, are explicitly deferred past M5). This reconciler is real and fully wired, but until
+// something creates AgentSessions it has no objects to reconcile — forward-compatible, not
+// yet load-bearing. MeteringActivityProvider (activity_metering.go), which reads what this
+// reconciler writes, inherits the same honest gap.
 type AgentSessionReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// UsageStore is nil-able: a missing/unreachable usage-events store degrades this
+	// reconciler to a no-op requeue loop rather than a crash, matching the "operator starts
+	// degraded, not crashed, on missing upstreams" convention used for third-party CRDs
+	// elsewhere in this codebase (see ManagedAgentReconciler's discovery-gated watches).
+	UsageStore UsageStore
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions/finalizers,verbs=update
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the AgentSession object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
 func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	var session platformv1alpha1.AgentSession
+	if err := r.Get(ctx, req.NamespacedName, &session); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
-	// TODO(user): your logic here
+	if !session.DeletionTimestamp.IsZero() {
+		// No finalizer: this reconciler owns no external resources, only a status rollup
+		// derived from Postgres — nothing to tear down.
+		return ctrl.Result{}, nil
+	}
 
-	return ctrl.Result{}, nil
+	if session.Status.EndedAt != nil {
+		// Terminal: one last rollup already happened on the reconcile that observed
+		// EndedAt being set (by whatever future component ends sessions — out of scope
+		// here); don't keep heartbeating a session that's already over.
+		return ctrl.Result{}, nil
+	}
+
+	if r.UsageStore == nil {
+		return ctrl.Result{RequeueAfter: sessionMeteringRequeueInterval}, nil
+	}
+
+	agentAlias := litellm.KeyAlias(session.Namespace, session.Spec.AgentRef)
+	usage, err := r.UsageStore.SumByAgent(ctx, agentAlias)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	session.Status.Usage = agentSessionUsageFrom(usage)
+	if err := r.Status().Update(ctx, &session); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{Requeue: true}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{RequeueAfter: sessionMeteringRequeueInterval}, nil
+}
+
+func agentSessionUsageFrom(u metering.AgentUsage) platformv1alpha1.AgentSessionUsage {
+	out := platformv1alpha1.AgentSessionUsage{
+		TokensIn:       u.TokensIn,
+		TokensOut:      u.TokensOut,
+		SandboxSeconds: u.SandboxSeconds,
+	}
+	// resource.Quantity has no float constructor; NewMilliQuantity(cost * 1000) gives three
+	// decimal places of USD precision (tenths of a cent) — enough for a token-cost sum
+	// without the binary-float noise a direct string conversion of the float would carry.
+	cost := resource.NewMilliQuantity(int64(u.USDCost*1000), resource.DecimalSI)
+	out.USDCost = cost
+	if !u.LastEventTime.IsZero() {
+		t := metav1.NewTime(u.LastEventTime)
+		out.LastEventTime = &t
+	}
+	return out
 }
 
 // SetupWithManager sets up the controller with the Manager.

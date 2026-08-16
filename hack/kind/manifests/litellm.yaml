@@ -80,6 +80,12 @@ data:
           output_cost_per_token: 0.01
     general_settings:
       store_model_in_db: true
+    litellm_settings:
+      # Emits an OTel "litellm_request" span per request (live-verified, Aug 2026: see
+      # pkg/metering/mapper.go's attribute-key doc) -- consumed by the M9 metering pipeline
+      # (otel-collector.yaml -> cmd/usage-ingest -> pkg/metering, see that package's doc for
+      # the full authority-table rationale).
+      callbacks: ["otel"]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -103,6 +109,12 @@ spec:
           valueFrom: {secretKeyRef: {name: litellm-master-key, key: key}}
         - name: LITELLM_SALT_KEY
           valueFrom: {secretKeyRef: {name: litellm-salt-key, key: key}}
+        # M9: forwards OTel spans (litellm_settings.callbacks: ["otel"] above) to the
+        # Collector via OTLP/HTTP. Env var names verified against litellm/integrations/
+        # opentelemetry.py v1.97.0: OTEL_EXPORTER_OTLP_PROTOCOL/OTEL_EXPORTER_OTLP_ENDPOINT
+        # (OTEL_EXPORTER/OTEL_ENDPOINT are older fallback names, not used here).
+        - {name: OTEL_EXPORTER_OTLP_PROTOCOL, value: http/protobuf}
+        - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-collector:4318"}
         ports: [{containerPort: 4000}]
         readinessProbe:
           httpGet: {path: /health/liveliness, port: 4000}

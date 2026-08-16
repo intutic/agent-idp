@@ -1,0 +1,184 @@
+//go:build e2e
+// +build e2e
+
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package e2e
+
+import (
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/ishangupta-ds/agent-idp/test/utils"
+)
+
+// M9's scenario: a real chat request through a ManagedAgent's LiteLLM virtual key produces
+// an OTel span that flows Collector -> usage-ingest -> usage-postgres as UsageEvents keyed
+// to that agent's KeyAlias, and a real AgentSession's status.usage rolls those events up via
+// the session-metering heartbeat. Verified live against a real kind cluster (LiteLLM
+// v1.97.0, otelcol-contrib 0.158.0, Aug 2026) while building this pipeline — including two
+// real bugs this exact scenario caught: the OTel Collector's otlphttp exporter
+// gzip-compresses by default (usage-ingest had to learn to decompress, not just accept raw
+// protobuf) and LiteLLM's tenant/agent identity attributes live under a "metadata." prefix
+// (metadata.user_api_key_team_id / metadata.user_api_key_alias), not the bare
+// user_api_key_team_id/user_api_key_alias names the OTel GenAI semconv docs would suggest —
+// see pkg/metering/mapper.go's attribute-key doc for the full detail.
+//
+// Assumes hack/kind/bootstrap.sh already stood up the cluster (LiteLLM + otel-collector +
+// usage-ingest + usage-postgres, kagent, mockllm, our operator with LITELLM_BASE_URL/
+// USAGE_POSTGRES_DSN set) — see m4_kagent_test.go's doc for why this suite skips the shared
+// BeforeSuite's manager rebuild/reload.
+var _ = Describe("M9: metering (OTel span -> UsageEvent -> Postgres -> AgentSession.status.usage)", Ordered, func() {
+	const (
+		testNamespace  = "e2e-m9"
+		tenantName     = "e2e-m9-tenant"
+		agentName      = "metered-agent"
+		sessionName    = "e2e-m9-session"
+		kagentEndpoint = "http://kagent-controller.kagent.svc.cluster.local:8083"
+	)
+
+	BeforeAll(func() {
+		By("creating the test namespace")
+		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	AfterAll(func() {
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "tenant", tenantName, "--ignore-not-found"))
+	})
+
+	AfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagents,agentsessions", "-o", "yaml"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "ManagedAgent/AgentSession objects:\n%s\n", out)
+			logs, _ := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "logs", "deployment/usage-ingest", "--tail=100"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "usage-ingest logs:\n%s\n", logs)
+		}
+	})
+
+	It("meters a real request end-to-end and rolls it up onto AgentSession.status.usage", func() {
+		By("creating the Tenant")
+		tenantManifest := fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: Tenant
+metadata:
+  name: %s
+spec:
+  quotas:
+    maxUSDPerDay: "50"
+`, tenantName)
+		cmd := exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(tenantManifest)
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "get", "tenant", tenantName,
+				"-o", `jsonpath={.status.conditions[?(@.type=="LiteLLMTeamReady")].status}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("True"))
+		}, 30*time.Second, time.Second).Should(Succeed())
+
+		By("applying the ManagedAgent")
+		manifest := fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  tenantRef: %s
+  harness:
+    type: Declarative
+    systemMessage: "You are a helpful coding assistant."
+  model:
+    backend: ExternalAPI
+    provider: openai
+    model: mockllm
+`, agentName, testNamespace, tenantName)
+		cmd = exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(manifest)
+		_, err = utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for ModelReady and HarnessReady")
+		jsonPath := `jsonpath={.status.conditions[?(@.type=="ModelReady")].status}` +
+			`{"\n"}{.status.conditions[?(@.type=="HarnessReady")].status}`
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
+				"-o", jsonPath))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("True\nTrue"))
+		}, 90*time.Second, 2*time.Second).Should(Succeed())
+
+		By("invoking the agent so LiteLLM records a real request through this agent's virtual key")
+		endpoint := fmt.Sprintf("%s/api/a2a/%s/%s", kagentEndpoint, testNamespace, agentName)
+		script := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
+			`-d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user",`+
+			`"parts":[{"kind":"text","text":"e2e-m9-probe"}],"messageId":"e2e-m9-1"}}}'`, endpoint)
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "run", "e2e-m9-curl", "-n", testNamespace,
+				"--image=curlimages/curl:latest", "--restart=Never", "--rm", "-i", "--command", "--",
+				"sh", "-c", script))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(ContainSubstring("mockllm-echo: e2e-m9-probe"))
+		}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+		agentAlias := fmt.Sprintf("ma-%s-%s", testNamespace, agentName)
+		By("confirming a tokens_in UsageEvent landed in usage-postgres, attributed to this agent's KeyAlias")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "exec", "deployment/usage-postgres", "--",
+				"psql", "-U", "usage", "-d", "usage", "-t", "-A", "-c",
+				fmt.Sprintf(`SELECT value FROM usage_events WHERE agent = '%s' AND meter = 'tokens_in' AND source = 'litellm' LIMIT 1;`, agentAlias)))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).NotTo(BeEmpty(), "no tokens_in row yet for agent %s", agentAlias)
+		}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+		By("creating an AgentSession for this agent")
+		sessionManifest := fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: AgentSession
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  agentRef: %s
+`, sessionName, testNamespace, agentName)
+		cmd = exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(sessionManifest)
+		_, err = utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("waiting for the session-metering heartbeat to roll the usage up onto status.usage")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession", sessionName,
+				"-o", `jsonpath={.status.usage.tokensIn}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).NotTo(BeEmpty())
+			var tokensIn int
+			_, scanErr := fmt.Sscanf(out, "%d", &tokensIn)
+			g.Expect(scanErr).NotTo(HaveOccurred())
+			g.Expect(tokensIn).To(BeNumerically(">", 0))
+		}, 75*time.Second, 3*time.Second).Should(Succeed())
+	})
+})

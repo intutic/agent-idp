@@ -66,16 +66,18 @@ type ActivityInfo struct {
 	LastActivity *metav1.Time
 }
 
-// ActivityProvider supplies activity signals to the phase machine. The M9 metering
-// milestone wires a real implementation reading session/sandbox heartbeat data; until then,
-// NoopActivityProvider reports activity as "now" on every call, so an agent's phase never
-// progresses past Ready to Idle/Hibernated — that transition exists structurally (and is
-// table-tested below) but has no real trigger before M9.
+// ActivityProvider supplies activity signals to the phase machine. M9 added a real
+// implementation, MeteringActivityProvider (activity_metering.go), reading AgentSession
+// usage heartbeats — see its doc for the honest scope gap (no AgentSession CRs are created
+// by anything in this codebase yet, so it currently behaves like Noop in effect, just for a
+// different reason). NoopActivityProvider below remains the default for anything (tests,
+// call sites) that wants the deliberately-inert original behavior.
 type ActivityProvider interface {
 	Activity(ma *platformv1alpha1.ManagedAgent) ActivityInfo
 }
 
-// NoopActivityProvider is the M2-through-M8 default ActivityProvider.
+// NoopActivityProvider reports activity as "now" on every call, so an agent's phase never
+// progresses past Ready to Idle/Hibernated.
 type NoopActivityProvider struct{}
 
 // Activity implements ActivityProvider.

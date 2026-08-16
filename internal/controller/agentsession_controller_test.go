@@ -21,67 +21,98 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	"github.com/ishangupta-ds/agent-idp/pkg/metering"
 )
 
-var _ = Describe("AgentSession Controller", func() {
-	Context("When reconciling a resource", func() {
-		const (
-			resourceName      = "test-resource"
-			resourceNamespace = "default"
-		)
+// fakeUsageStore is a UsageStore test double keyed by agent alias — real Postgres behavior
+// (ON CONFLICT dedup, the authority-table source filtering) is covered by
+// pkg/metering/store_test.go against a real Postgres; this fake only needs to stand in for
+// "the store returned these numbers for this agent" at the reconciler-wiring level.
+type fakeUsageStore struct {
+	byAgent map[string]metering.AgentUsage
+	err     error
+}
 
-		ctx := context.Background()
+func (f *fakeUsageStore) SumByAgent(_ context.Context, agent string) (metering.AgentUsage, error) {
+	if f.err != nil {
+		return metering.AgentUsage{}, f.err
+	}
+	return f.byAgent[agent], nil
+}
 
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: resourceNamespace,
+var _ = Describe("AgentSessionReconciler", func() {
+	It("rolls up UsageStore sums onto status.usage, keyed by the KeyAlias convention", func() {
+		session := &platformv1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "sess-rollup", Namespace: testDefaultNamespace},
+			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "my-agent"},
 		}
-		agentsession := &platformv1alpha1.AgentSession{}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
 
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind AgentSession")
-			err := k8sClient.Get(ctx, typeNamespacedName, agentsession)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &platformv1alpha1.AgentSession{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: resourceNamespace,
-					},
-					// TODO(user): Specify other spec details if needed.
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
+		alias := litellm.KeyAlias(testDefaultNamespace, "my-agent")
+		store := &fakeUsageStore{byAgent: map[string]metering.AgentUsage{
+			alias: {TokensIn: 128, TokensOut: 64, USDCost: 0.0042, SandboxSeconds: 30},
+		}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), UsageStore: store}
 
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &platformv1alpha1.AgentSession{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
 
-			By("Cleanup the specific resource instance AgentSession")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &AgentSessionReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+		var got platformv1alpha1.AgentSession
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}, &got)).To(Succeed())
+		Expect(got.Status.Usage.TokensIn).To(Equal(int64(128)))
+		Expect(got.Status.Usage.TokensOut).To(Equal(int64(64)))
+		Expect(got.Status.Usage.SandboxSeconds).To(Equal(int64(30)))
+		Expect(got.Status.Usage.USDCost).NotTo(BeNil())
+		Expect(got.Status.Usage.USDCost.AsApproximateFloat64()).To(BeNumerically("~", 0.004, 0.001))
+	})
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
-		})
+	It("degrades to a requeue-only no-op when UsageStore is nil", func() {
+		session := &platformv1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "sess-nil-store", Namespace: testDefaultNamespace},
+			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "my-agent"},
+		}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
+
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
+
+		var got platformv1alpha1.AgentSession
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}, &got)).To(Succeed())
+		Expect(got.Status.Usage.LastEventTime).To(BeNil())
+	})
+
+	It("stops heartbeating once status.endedAt is set", func() {
+		session := &platformv1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "sess-ended", Namespace: testDefaultNamespace},
+			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "my-agent"},
+		}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
+		now := metav1.Now()
+		session.Status.EndedAt = &now
+		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())
+
+		store := &fakeUsageStore{byAgent: map[string]metering.AgentUsage{
+			litellm.KeyAlias(testDefaultNamespace, "my-agent"): {TokensIn: 999},
+		}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), UsageStore: store}
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeZero())
+
+		var got platformv1alpha1.AgentSession
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}, &got)).To(Succeed())
+		Expect(got.Status.Usage.TokensIn).To(Equal(int64(0)), "ended session must not be re-rolled-up")
 	})
 })

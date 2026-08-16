@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -42,6 +43,7 @@ import (
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	"github.com/ishangupta-ds/agent-idp/pkg/metering"
 	argopipeline "github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner/argo"
 	// +kubebuilder:scaffold:imports
 )
@@ -213,6 +215,21 @@ func main() {
 		liteLLMBaseURL = base + "/v1"
 	}
 
+	// USAGE_POSTGRES_DSN is unset unless the M9 metering pipeline is deployed
+	// (hack/kind/bootstrap.sh sets it in dev/e2e via the usage-postgres-dsn Secret). Nil
+	// store = AgentSessionReconciler degrades to a requeue-only no-op and
+	// MeteringActivityProvider's read side simply finds nothing — same "start degraded, not
+	// crashed" posture as the liteLLMClient nil-ability above, not a fatal setup error.
+	var usageStore *metering.Store
+	if dsn := os.Getenv("USAGE_POSTGRES_DSN"); dsn != "" {
+		openCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		usageStore, err = metering.Open(openCtx, dsn)
+		cancel()
+		if err != nil {
+			setupLog.Error(err, "Failed to connect to usage-postgres; session-metering will stay a no-op until this is fixed")
+		}
+	}
+
 	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
 	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
 	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.
@@ -223,6 +240,7 @@ func main() {
 		LiteLLM:                  liteLLMClient,
 		LiteLLMBaseURL:           liteLLMBaseURL,
 		GuardianImage:            os.Getenv("GUARDIAN_IMAGE"),
+		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "managedagent")
 		os.Exit(1)
@@ -268,9 +286,14 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "providerpolicy")
 		os.Exit(1)
 	}
+	var usageStoreIface controller.UsageStore
+	if usageStore != nil {
+		usageStoreIface = usageStore
+	}
 	if err := (&controller.AgentSessionReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:     mgr.GetClient(),
+		Scheme:     mgr.GetScheme(),
+		UsageStore: usageStoreIface,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentsession")
 		os.Exit(1)
@@ -313,6 +336,10 @@ func main() {
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up ready check")
 		os.Exit(1)
+	}
+
+	if usageStore != nil {
+		defer usageStore.Close()
 	}
 
 	setupLog.Info("Starting manager")
