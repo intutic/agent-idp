@@ -22,3 +22,10 @@ sandboxPool:
 operator:
   env:
     vllmStandaloneImage: vllm/vllm-openai-cpu:latest-arm64
+
+networkPolicy:
+  enabled: true
+
+kyverno:
+  enabled: true
+  validationFailureAction: Audit

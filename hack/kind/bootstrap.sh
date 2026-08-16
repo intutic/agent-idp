@@ -7,14 +7,16 @@
 # of charts/agent-idp — see that chart's README for the full inventory and the honest scope
 # boundary on what it does and doesn't automate (the Argo artifactRepository patch below
 # stays imperative on purpose). Only genuine third-party upstreams (Cilium, cert-manager,
-# kagent, agent-sandbox, KubeRay operator, Argo Workflows itself) remain separate imperative
-# steps here, per the plan's D7: those are documented prereqs, not Helm dependencies of our
-# own chart, so a CRD upgrade in one of them can't silently break under `helm upgrade`.
+# kagent, agent-sandbox, KubeRay operator, Argo Workflows itself, Kyverno) remain separate
+# imperative steps here, per the plan's D7: those are documented prereqs, not Helm
+# dependencies of our own chart, so a CRD upgrade in one of them can't silently break under
+# `helm upgrade`.
 #
 # Every step below was run and verified manually against a real cluster (kind v0.32, kagent
-# v0.9.12, Cilium 1.19.6, cert-manager v1.21.1, Argo Workflows v4.1.1, Aug 2026) before being
-# captured here — this is not a blind translation of the design doc, it's the exact sequence
-# proven to work, including fixes for problems only visible against a live cluster.
+# v0.9.12, Cilium 1.19.6, cert-manager v1.21.1, Argo Workflows v4.1.1, Kyverno v1.18.2, Aug
+# 2026) before being captured here — this is not a blind translation of the design doc, it's
+# the exact sequence proven to work, including fixes for problems only visible against a
+# live cluster.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -28,7 +30,7 @@ CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
 log() { echo "==> $*"; }
 
-log "1/9: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
+log "1/10: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
 if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
   kind create cluster --name "${CLUSTER_NAME}" \
     --config "${ROOT_DIR}/hack/kind/kind-dev.yaml" \
@@ -37,7 +39,7 @@ else
   log "cluster already exists, skipping create"
 fi
 
-log "2/9: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
+log "2/10: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
 helm repo update cilium >/dev/null
 helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
@@ -48,11 +50,11 @@ helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
   --wait --timeout 5m
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
 
-log "3/9: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
+log "3/10: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kubectl -n cert-manager wait --for=condition=Available --timeout=120s deployment --all
 
-log "4/9: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
+log "4/10: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
 helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
   -n "${KAGENT_NAMESPACE}" --create-namespace --version "${KAGENT_VERSION}"
 helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
@@ -70,18 +72,18 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --set cilium-debug-agent.enabled=false \
   --wait --timeout 5m
 
-log "5/9: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
+log "5/10: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
 kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
 kubectl -n agent-sandbox-system wait --for=condition=Available --timeout=120s deployment --all
 
-log "6/9: KubeRay operator ${KUBERAY_OPERATOR_VERSION} (serving, M8 — RayService CRD + controller)"
+log "6/10: KubeRay operator ${KUBERAY_OPERATOR_VERSION} (serving, M8 — RayService CRD + controller)"
 helm repo add kuberay https://ray-project.github.io/kuberay-helm/ >/dev/null 2>&1 || true
 helm repo update kuberay >/dev/null
 helm upgrade --install kuberay-operator kuberay/kuberay-operator \
   --version "${KUBERAY_OPERATOR_VERSION}" -n kuberay-system --create-namespace \
   --wait --timeout 5m
 
-log "7/9: Argo Workflows ${ARGO_WORKFLOWS_VERSION} (pipelines core, M10a — quick-start-minimal, cluster-wide controller so it can watch agentidp-pipelines from its own 'argo' namespace)"
+log "7/10: Argo Workflows ${ARGO_WORKFLOWS_VERSION} (pipelines core, M10a — quick-start-minimal, cluster-wide controller so it can watch agentidp-pipelines from its own 'argo' namespace)"
 kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f -
 # --server-side, not plain apply: Argo's Workflow/WorkflowTemplate/ClusterWorkflowTemplate
 # CRDs are large enough (~2MB+ of embedded OpenAPI schema each) that a client-side apply's
@@ -96,7 +98,14 @@ kubectl apply --server-side --force-conflicts -n argo -f \
   "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml"
 kubectl -n argo wait --for=condition=Available --timeout=180s deployment --all
 
-log "8/9: build + load our own images (controller, guardian, usage-ingest, mockllm, harness-echo)"
+log "8/10: Kyverno ${KYVERNO_VERSION} (policy engine — M11's baseline ClusterPolicies need its CRDs live before our chart applies them)"
+helm repo add kyverno https://kyverno.github.io/kyverno/ >/dev/null 2>&1 || true
+helm repo update kyverno >/dev/null
+helm upgrade --install kyverno kyverno/kyverno --version "${KYVERNO_VERSION}" \
+  -n kyverno --create-namespace \
+  --wait --timeout 5m
+
+log "9/10: build + load our own images (controller, guardian, usage-ingest, mockllm, harness-echo)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 docker build -t agentidp/controller:dev "${ROOT_DIR}"
 docker build -t agentidp/guardian:dev -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
@@ -107,7 +116,7 @@ for img in agentidp/controller:dev agentidp/guardian:dev agentidp/usage-ingest:d
   kind load docker-image "${img}" --name "${CLUSTER_NAME}"
 done
 
-log "9/9: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering, MinIO, workflow templates, sandbox pool, test doubles)"
+log "10/10: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering, MinIO, workflow templates, sandbox pool, test doubles)"
 # CRDs applied explicitly first: Helm's crds/ directory installs once on a release's first
 # `helm install` and is deliberately never touched again by `helm upgrade` (a real Helm
 # limitation, not a bug) — this keeps every rerun picking up CRD schema changes made this

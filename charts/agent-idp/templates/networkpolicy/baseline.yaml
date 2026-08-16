@@ -1,0 +1,73 @@
+{{- if .Values.networkPolicy.enabled }}
+# Two-tier model, not a full service-by-service allowlist: (1) default-deny for anything
+# NOT explicitly reachable, (2) same-namespace traffic is broadly allowed between this
+# chart's own control-plane services, since they're all one trust domain already (this is
+# not a multi-tenant namespace). Cross-namespace and external traffic (guardian sidecars in
+# arbitrary tenant namespaces calling LiteLLM; LiteLLM calling real provider APIs; Argo
+# workflow pods reaching MinIO; kagent calling mockllm directly) gets its own narrow pinhole
+# in litellm.yaml/minio.yaml/testdoubles.yaml.
+#
+# An earlier, more granular per-service-pair design (one NetworkPolicy per producer/consumer
+# edge) was live-tested and reverted after it broke the operator outright: a DNS-only egress
+# policy using an empty podSelector ({} = matches every pod, including the operator)
+# silently switched the operator into "egress restricted to just DNS" the moment it declared
+# policyTypes: [Egress] — regardless of what the SEPARATE default-deny policy's exclusion
+# said, because Kubernetes NetworkPolicy unions the egress rules of every policy that
+# SELECTS a pod and declares Egress, it doesn't let one policy's exclusion override another
+# policy's inclusion. The operator lost apiserver access (10.96.0.1:443) and crash-looped.
+# Fix + lesson: every rule below that could plausibly select the operator explicitly
+# excludes it via the same matchExpressions, and the safer default is coarser same-namespace
+# allow rules rather than many narrow per-edge ones that are easy to get subtly wrong.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-default-deny
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+    - {key: control-plane, operator: NotIn, values: [controller-manager]}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-same-namespace
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+    - {key: control-plane, operator: NotIn, values: [controller-manager]}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector: {}
+  egress:
+  - to:
+    - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-dns-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+    - {key: control-plane, operator: NotIn, values: [controller-manager]}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - {protocol: UDP, port: 53}
+    - {protocol: TCP, port: 53}
+{{- end }}

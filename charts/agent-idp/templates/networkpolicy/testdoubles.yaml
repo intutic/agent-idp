@@ -1,0 +1,24 @@
+{{- if and .Values.networkPolicy.enabled .Values.testDoubles.enabled }}
+# Only the cross-namespace source baseline.yaml's same-namespace allow rule doesn't already
+# cover: kagent (namespace "kagent") calls mockllm directly for the M4 adapter suite's
+# ExternalAPI ModelConfigs — TEST_MODEL_BASE_URL_OVERRIDE bypasses LiteLLM there (see
+# cmd/main.go's doc on that env var); LiteLLM's own same-namespace calls to mockllm are
+# already covered.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-mockllm-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: mockllm}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: kagent}
+    ports:
+    - {protocol: TCP, port: 8000}
+{{- end }}

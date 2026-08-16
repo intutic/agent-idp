@@ -191,9 +191,23 @@ testDoubles:
       repository: agentidp/mockllm
       tag: dev
 
+kyverno:
+  # Requires Kyverno itself installed separately (hack/kind/bootstrap.sh) — a genuine
+  # third-party upstream, not something this chart installs. See
+  # templates/kyverno/policies.yaml's doc for the label-selector ground truth (verified
+  # live) each rule matches on.
+  enabled: false
+  # Audit reports violations without blocking; Enforce rejects them at admission. Default
+  # Audit so turning this on doesn't retroactively break an existing install — flip to
+  # Enforce once a cluster's workloads are confirmed compliant (e.g. in CI).
+  validationFailureAction: Audit
+
 networkPolicy:
-  # config/network-policy/ is not wired into this chart yet (D8's Cilium/standard CNI
-  # profile split, and the per-agent NetworkPolicy generation pkg/sandbox already does at
-  # runtime, are a larger scope than this milestone reached — see this chart's README for
-  # the honest boundary). Left here as the values-schema landing spot for that follow-up.
+  # Baseline default-deny + pinhole NetworkPolicies for this chart's OWN control-plane
+  # services (litellm, its Postgres, usage-postgres, otel-collector, usage-ingest, minio) —
+  # see templates/networkpolicy/*.yaml. Pure v1 NetworkPolicy, enforced by any CNI that
+  # implements it (Cilium included) — no CiliumNetworkPolicy-specific (FQDN/L7) rules here,
+  # since the one thing that would need those (egress-gateway's SNI/FQDN allowlist) already
+  # enforces it in the guardian binary itself (pkg/guardrails/intuticshim), not via CNI
+  # policy — so there's no functional gap this chart needs a Cilium-specific rule for.
   enabled: false
