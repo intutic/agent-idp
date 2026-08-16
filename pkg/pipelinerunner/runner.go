@@ -41,15 +41,37 @@ type RunRef struct {
 	Namespace string
 }
 
+// OwnerRef identifies the object that requested a pipeline run (a ModelArtifact or
+// ModelBuild today). The Argo implementation stamps it as platform.agentidp.io/owner-{kind,
+// namespace,name} labels on the submitted Workflow rather than a Kubernetes ownerReference:
+// runs execute in a shared pipelines namespace (see D9), which can differ from the owner's
+// own namespace, and ownerReferences don't support cross-namespace ownership/GC.
+type OwnerRef struct {
+	Kind      string
+	Namespace string
+	Name      string
+}
+
 // Runner implements pipeline submission/status/cancellation against one workflow engine
 // (LLD §3's PipelineRunner interface).
 type Runner interface {
 	// Submit starts a run of the named template (a WorkflowTemplate/ClusterWorkflowTemplate
-	// name for the Argo implementation) with the given parameters.
-	Submit(ctx context.Context, templateRef string, params map[string]string) (RunRef, error)
+	// name for the Argo implementation) with the given parameters, attributing it to owner.
+	Submit(ctx context.Context, templateRef string, params map[string]string, owner OwnerRef) (RunRef, error)
+
+	// FindByOwner returns the most recently submitted run attributed to owner, if any. A
+	// reconciler calls this before Submit on every pass so it never needs to persist the
+	// returned RunRef itself to guard against resubmission — the run's own owner labels
+	// (or equivalent engine-native attribution) are the source of truth for "does a run
+	// already exist for this object". Returns found=false, not an error, when none exists.
+	FindByOwner(ctx context.Context, owner OwnerRef) (ref RunRef, found bool, err error)
 
 	// Status returns the current phase and a human-readable message for ref.
 	Status(ctx context.Context, ref RunRef) (Phase, string, error)
+
+	// Outputs returns ref's output parameters once it has reached a terminal phase.
+	// Returns an empty map, not an error, for a run that produced none.
+	Outputs(ctx context.Context, ref RunRef) (map[string]string, error)
 
 	// Cancel requests termination of ref. Idempotent.
 	Cancel(ctx context.Context, ref RunRef) error

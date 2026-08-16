@@ -1,0 +1,183 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package argo
+
+import (
+	"context"
+	"fmt"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
+)
+
+// Argo's own status.phase wire values (argoproj.io/v1alpha1: WorkflowUnknown is the empty
+// string, before the workflow controller has reconciled it at all).
+const (
+	argoPhaseUnknown   = ""
+	argoPhasePending   = "Pending"
+	argoPhaseRunning   = "Running"
+	argoPhaseSucceeded = "Succeeded"
+	argoPhaseFailed    = "Failed"
+	argoPhaseError     = "Error"
+)
+
+// Runner implements pipelinerunner.Runner against Argo Workflows.
+type Runner struct {
+	Client client.Client
+
+	// Namespace is where Workflow runs are submitted. Defaults to DefaultNamespace when
+	// empty.
+	Namespace string
+}
+
+var _ pipelinerunner.Runner = (*Runner)(nil)
+
+func (r *Runner) namespace() string {
+	if r.Namespace != "" {
+		return r.Namespace
+	}
+	return DefaultNamespace
+}
+
+// Submit creates a Workflow referencing the ClusterWorkflowTemplate named templateRef.
+func (r *Runner) Submit(
+	ctx context.Context, templateRef string, params map[string]string, owner pipelinerunner.OwnerRef,
+) (pipelinerunner.RunRef, error) {
+	wf := buildWorkflow(templateRef, r.namespace(), params, owner)
+	if err := r.Client.Create(ctx, wf); err != nil {
+		return pipelinerunner.RunRef{}, fmt.Errorf("creating Workflow from template %q: %w", templateRef, err)
+	}
+	return pipelinerunner.RunRef{Name: wf.GetName(), Namespace: wf.GetNamespace()}, nil
+}
+
+// FindByOwner lists Workflows in this Runner's namespace carrying owner's labels (see
+// buildWorkflow) and returns the most recently created one. Multiple matches are only
+// possible after a crash/retry race between a reconciler's own FindByOwner and Submit
+// calls; picking the newest is a deterministic, safe tie-break — the older run(s) are
+// abandoned but harmless (Argo's own TTL/retention GCs them).
+func (r *Runner) FindByOwner(ctx context.Context, owner pipelinerunner.OwnerRef) (pipelinerunner.RunRef, bool, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(WorkflowListGVK)
+	err := r.Client.List(ctx, list,
+		client.InNamespace(r.namespace()),
+		client.MatchingLabels{
+			platformv1alpha1.LabelOwnerKind:      owner.Kind,
+			platformv1alpha1.LabelOwnerNamespace: owner.Namespace,
+			platformv1alpha1.LabelOwnerName:      owner.Name,
+		},
+	)
+	if err != nil {
+		return pipelinerunner.RunRef{}, false, fmt.Errorf("listing Workflows for owner %+v: %w", owner, err)
+	}
+	if len(list.Items) == 0 {
+		return pipelinerunner.RunRef{}, false, nil
+	}
+
+	newest := list.Items[0]
+	for _, item := range list.Items[1:] {
+		if item.GetCreationTimestamp().After(newest.GetCreationTimestamp().Time) {
+			newest = item
+		}
+	}
+	return pipelinerunner.RunRef{Name: newest.GetName(), Namespace: newest.GetNamespace()}, true, nil
+}
+
+// Outputs reads ref's entrypoint-node output parameters into a name->value map. Argo has
+// no top-level status.outputs field at all (verified live, Aug 2026 — a wrong assumption
+// this originally shipped with, caught because every ModelArtifact "succeeded" with a
+// silently blank checksum/license instead of erroring): a Workflow's outputs live under
+// status.nodes[<id>].outputs, and the entrypoint (root) node's id always equals the
+// Workflow's own metadata.name, regardless of whether the entrypoint is a plain container
+// or a steps/dag template that bubbles up its children's outputs.
+func (r *Runner) Outputs(ctx context.Context, ref pipelinerunner.RunRef) (map[string]string, error) {
+	wf := &unstructured.Unstructured{}
+	wf.SetGroupVersionKind(WorkflowGVK)
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, wf); err != nil {
+		return nil, fmt.Errorf("getting Workflow %s/%s: %w", ref.Namespace, ref.Name, err)
+	}
+
+	params, found, err := unstructured.NestedSlice(wf.Object, "status", "nodes", ref.Name, "outputs", "parameters")
+	if err != nil || !found {
+		return map[string]string{}, nil
+	}
+
+	out := make(map[string]string, len(params))
+	for _, p := range params {
+		entry, ok := p.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := entry[jsonKeyName].(string)
+		value, _ := entry[jsonKeyValue].(string)
+		if name != "" {
+			out[name] = value
+		}
+	}
+	return out, nil
+}
+
+// Status returns ref's current phase and status.message, translated from Argo's own
+// phase vocabulary. A Workflow the controller hasn't reconciled yet reports an empty
+// status.phase — mapped to PhasePending, matching every other not-yet-started case, not a
+// distinct "unknown" state the caller would need to special-case.
+func (r *Runner) Status(ctx context.Context, ref pipelinerunner.RunRef) (pipelinerunner.Phase, string, error) {
+	wf := &unstructured.Unstructured{}
+	wf.SetGroupVersionKind(WorkflowGVK)
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, wf); err != nil {
+		return "", "", fmt.Errorf("getting Workflow %s/%s: %w", ref.Namespace, ref.Name, err)
+	}
+
+	argoPhase, message := workflowPhase(wf)
+	switch argoPhase {
+	case argoPhaseUnknown, argoPhasePending:
+		return pipelinerunner.PhasePending, message, nil
+	case argoPhaseRunning:
+		return pipelinerunner.PhaseRunning, message, nil
+	case argoPhaseSucceeded:
+		return pipelinerunner.PhaseSucceeded, message, nil
+	case argoPhaseFailed, argoPhaseError:
+		return pipelinerunner.PhaseFailed, message, nil
+	default:
+		// A future Argo release adding a phase this adapter doesn't know about should
+		// fail safe (Failed, surfaced to the caller with the raw phase in the message),
+		// not silently report Pending forever.
+		return pipelinerunner.PhaseFailed, fmt.Sprintf("unrecognized Argo phase %q: %s", argoPhase, message), nil
+	}
+}
+
+// Cancel requests termination of ref via Argo's spec.shutdown=Terminate convention.
+// Idempotent: patching an already-terminated or already-completed Workflow is a no-op on
+// Argo's side, and patching one that no longer exists is treated as already-cancelled.
+func (r *Runner) Cancel(ctx context.Context, ref pipelinerunner.RunRef) error {
+	patch := buildShutdownPatch(ref.Name, ref.Namespace)
+	// client.Apply is deprecated in favor of a typed ApplyConfiguration API that
+	// unstructured.Unstructured doesn't implement — see internal/controller/ssa.go's
+	// Applier.Apply for the identical, more-detailed rationale this mirrors.
+	err := r.Client.Patch(ctx, patch, client.Apply, //nolint:staticcheck
+		client.FieldOwner(platformv1alpha1.FieldManager), client.ForceOwnership)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("cancelling Workflow %s/%s: %w", ref.Namespace, ref.Name, err)
+	}
+	return nil
+}
