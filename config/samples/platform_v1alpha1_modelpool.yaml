@@ -1,0 +1,9 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ModelPool
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: modelpool-sample
+spec:
+  # TODO(user): Add fields here

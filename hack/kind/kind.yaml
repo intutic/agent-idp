@@ -1,0 +1,10 @@
+# Minimal kind cluster config for Agent-IDP local dev/e2e.
+# Node image pinned in hack/versions.env (KIND_NODE_IMAGE).
+# NOTE: this is the M0-M3 sanity-check cluster (default CNI, our CRDs + operator only).
+# hack/kind/bootstrap.sh (M4+) creates the full dev cluster (Cilium, kagent, agent-sandbox,
+# kuberay, argo, minio, mockllm) needed to exercise the upstream adapters end-to-end.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+- role: worker
