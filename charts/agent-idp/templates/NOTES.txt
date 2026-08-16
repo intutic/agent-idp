@@ -1,0 +1,16 @@
+Agent-IDP {{ .Chart.AppVersion }} deployed into namespace {{ .Release.Namespace }}.
+
+This chart does NOT install the third-party upstreams the operator depends on: Cilium,
+cert-manager, kagent, agent-sandbox, the KubeRay operator, and Argo Workflows. See
+hack/kind/bootstrap.sh (dev/e2e) or the chart README for install instructions/version pins.
+
+Check the operator is healthy:
+  kubectl -n {{ .Release.Namespace }} get deployment agentidp-controller-manager
+
+{{- if .Values.workflowTemplates.enabled }}
+Argo integration: this chart created the "{{ .Values.workflowTemplates.pipelinesNamespace }}"
+namespace, its argo-executor RBAC, and both ClusterWorkflowTemplates, but does NOT patch
+Argo's own workflow-controller-configmap to point at this chart's MinIO (see values.yaml's
+minio.bucket comment) — that one-time step against Argo's own release/namespace is a
+documented day-2 step, not something this chart automates.
+{{- end }}

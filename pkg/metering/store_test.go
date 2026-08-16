@@ -28,8 +28,8 @@ import (
 // this session's established methodology (see pkg/ray, pkg/backends/vllmstandalone) is to
 // verify against the real thing rather than trust a mock's behavioral assumptions. Set
 // AGENTIDP_TEST_POSTGRES_DSN to run them (e.g. against the throwaway container
-// hack/kind/manifests/usage-postgres.yaml's image spins up identically in kind); they skip
-// otherwise so `go test ./...` stays hermetic by default.
+// charts/agent-idp/templates/metering/usage-postgres.yaml's image spins up identically in
+// kind); they skip otherwise so `go test ./...` stays hermetic by default.
 func testStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := os.Getenv("AGENTIDP_TEST_POSTGRES_DSN")

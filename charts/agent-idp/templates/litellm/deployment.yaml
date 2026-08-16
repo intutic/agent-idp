@@ -1,0 +1,62 @@
+{{- if .Values.litellm.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: litellm}
+  template:
+    metadata:
+      labels: {app: litellm}
+      annotations:
+        # A ConfigMap change alone doesn't restart a running Deployment — kubelet syncs the
+        # mounted file within ~1 minute, but LiteLLM only reads config.yaml at startup, not
+        # on a hot reload (a real bug this exact annotation's absence caused live: a config
+        # change landed but the already-running process kept serving the old model_list).
+        # Changing this annotation on every config.yaml edit forces the rolling restart.
+        checksum/config: {{ include "agent-idp/templates/litellm/configmap.yaml" . | sha256sum }}
+    spec:
+      containers:
+      - name: litellm
+        image: "{{ .Values.litellm.image.repository }}:{{ .Values.litellm.image.tag }}"
+        args: ["--config", "/app/config.yaml"]
+        env:
+        - {name: DATABASE_URL, value: "postgresql://{{ .Values.litellm.postgres.user }}:{{ .Values.litellm.postgres.password }}@litellm-postgres:5432/{{ .Values.litellm.postgres.db }}"}
+        - name: LITELLM_MASTER_KEY
+          valueFrom: {secretKeyRef: {name: litellm-master-key, key: key}}
+        - name: LITELLM_SALT_KEY
+          valueFrom: {secretKeyRef: {name: litellm-salt-key, key: key}}
+        {{- if .Values.metering.enabled }}
+        - {name: OTEL_EXPORTER_OTLP_PROTOCOL, value: http/protobuf}
+        - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-collector:4318"}
+        {{- end }}
+        ports: [{containerPort: 4000}]
+        readinessProbe:
+          httpGet: {path: /health/liveliness, port: 4000}
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 12
+        resources:
+          {{- toYaml .Values.litellm.resources | nindent 10 }}
+        volumeMounts:
+        - {name: config, mountPath: /app/config.yaml, subPath: config.yaml}
+      volumes:
+      - name: config
+        configMap: {name: litellm-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: litellm}
+  ports: [{port: 4000, targetPort: 4000}]
+{{- end }}

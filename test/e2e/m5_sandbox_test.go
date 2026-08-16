@@ -36,7 +36,7 @@ import (
 // SandboxWarmPool + SandboxClaim, all owned by the ManagedAgent) end to end — verified live
 // against a real kind cluster (agent-sandbox v0.5.5, Aug 2026) while building this adapter.
 // Deliberately does NOT exercise the shared "pool-standard" warm-claim path: that pool is
-// namespace-scoped to "default" (see hack/kind/manifests/sandbox-pool-standard.yaml) and
+// namespace-scoped to "default" (see charts/agent-idp/templates/sandboxpool/pool-standard.yaml) and
 // this suite, like M4's, runs in its own throwaway namespace — the auto-created path is
 // self-contained in any namespace and is the one this operator's own Go code fully owns.
 //

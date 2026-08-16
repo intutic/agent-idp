@@ -1,0 +1,59 @@
+{{- if .Values.metering.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: usage-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: usage-postgres}
+  template:
+    metadata:
+      labels: {app: usage-postgres}
+    spec:
+      containers:
+      - name: postgres
+        image: {{ .Values.metering.usagePostgres.image }}
+        env:
+        - {name: POSTGRES_DB, value: {{ .Values.metering.usagePostgres.db | quote }}}
+        - {name: POSTGRES_USER, value: {{ .Values.metering.usagePostgres.user | quote }}}
+        - {name: POSTGRES_PASSWORD, value: {{ .Values.metering.usagePostgres.password | quote }}}
+        ports: [{containerPort: 5432}]
+        readinessProbe:
+          exec: {command: ["pg_isready", "-U", {{ .Values.metering.usagePostgres.user | quote }}]}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+        volumeMounts:
+        - {name: data, mountPath: /var/lib/postgresql/data}
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: usage-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: usage-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: usage-postgres-dsn
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  # Consumed by both cmd/usage-ingest (USAGE_INGEST_POSTGRES_DSN) and the operator's
+  # session-metering controller (USAGE_POSTGRES_DSN) — same DSN, two readers/writers.
+  dsn: "postgres://{{ .Values.metering.usagePostgres.user }}:{{ .Values.metering.usagePostgres.password }}@usage-postgres:5432/{{ .Values.metering.usagePostgres.db }}?sslmode=disable"
+{{- end }}

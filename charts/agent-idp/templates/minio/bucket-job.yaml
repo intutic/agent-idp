@@ -1,0 +1,55 @@
+{{- if .Values.minio.enabled }}
+# A post-install/post-upgrade hook, not a plain template: creating the bucket races MinIO's
+# own startup if applied in the same batch as its Deployment (a real failure hit live while
+# building the hand-written predecessor of this chart, hack/kind/manifests/
+# minio-bucket-job.yaml — that GOTCHA is why the initContainer below polls for readiness
+# rather than trusting hook ordering alone). hook-delete-policy removes the Job after each
+# run so `helm upgrade` doesn't collide with a completed Job of the same name.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minio-create-bucket
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+      - name: wait-for-minio
+        image: {{ .Values.minio.mcImage }}
+        command: ["sh", "-c"]
+        args:
+        - |
+          set -e
+          for i in $(seq 1 60); do
+            mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 && exit 0
+            sleep 2
+          done
+          echo "minio never became reachable" >&2
+          exit 1
+        env:
+        - name: MINIO_ROOT_USER
+          valueFrom: {secretKeyRef: {name: minio-credentials, key: rootUser}}
+        - name: MINIO_ROOT_PASSWORD
+          valueFrom: {secretKeyRef: {name: minio-credentials, key: rootPassword}}
+      containers:
+      - name: mc
+        image: {{ .Values.minio.mcImage }}
+        command: ["sh", "-c"]
+        args:
+        - |
+          mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" &&
+          mc mb -p local/{{ .Values.minio.bucket }}
+        env:
+        - name: MINIO_ROOT_USER
+          valueFrom: {secretKeyRef: {name: minio-credentials, key: rootUser}}
+        - name: MINIO_ROOT_PASSWORD
+          valueFrom: {secretKeyRef: {name: minio-credentials, key: rootPassword}}
+{{- end }}

@@ -1,0 +1,199 @@
+# Default values for the agent-idp chart.
+#
+# Scope note (M11): this chart consolidates every component this project deploys ITSELF —
+# operator, webhooks, guardian (image ref only, injected per-pod at runtime, no standalone
+# Deployment), LiteLLM + its dedicated Postgres, the metering pipeline (usage-postgres,
+# usage-ingest, OTel Collector), MinIO (dev-only object store), the two Argo
+# ClusterWorkflowTemplates, the shared sandbox warm pool, and the mockllm/harness-echo test
+# doubles. It does NOT install genuine third-party upstreams this operator depends on
+# (Cilium, cert-manager, kagent, agent-sandbox, KubeRay operator, Argo Workflows itself) —
+# those remain hack/kind/bootstrap.sh's job for dev/e2e (per the plan's D7: "upstream
+# installs are documented prereqs + bootstrap.sh, not Helm dependencies") and a documented
+# prerequisite for any other install target.
+
+# -- deploymentMode changes defaults across several components:
+#   byoc (default): customer's own cloud, all providers available, no offline requirements.
+#   saas: this platform's own multi-tenant cluster — same provider set as byoc; kept as a
+#     distinct value now so tenant-isolation-specific templates (out of this milestone's
+#     scope) have somewhere to hang off later without a breaking values change.
+#   appliance: air-gapped/regulated deployment — PRC-jurisdiction providers are hard-omitted
+#     from litellm.config.modelList regardless of what's listed there (see
+#     templates/litellm/configmap.yaml), and testDoubles/devMode default off.
+deploymentMode: byoc
+
+# -- devMode turns on everything the kind/CI e2e lane needs and nothing a real install
+# wants: mockllm + harness-echo test-double wiring, the dummy "gvisor" RuntimeClass
+# (real clusters install real gVisor and must NOT get this fake mapping to runc), and
+# TEST_MODEL_BASE_URL_OVERRIDE on the operator. hack/kind/bootstrap.sh's dev-values.yaml
+# sets this true; every other install should leave it false.
+devMode: false
+
+crds:
+  # Helm's crds/ directory (not templates/) installs these once, before any template
+  # renders, and is NEVER upgraded by `helm upgrade` — see this chart's README for the
+  # `helm upgrade --skip-crds` / manual `kubectl apply -f crds/` implications, since Helm
+  # itself doesn't expose a values-driven toggle for this directory.
+  keep: true # adds helm.sh/resource-policy: keep so `helm uninstall` doesn't delete live CRDs (and every CR instance with them)
+
+image:
+  pullPolicy: IfNotPresent
+
+operator:
+  image:
+    repository: agentidp/controller
+    tag: dev
+  replicaCount: 1
+  resources:
+    limits:
+      cpu: 500m
+      memory: 128Mi
+    requests:
+      cpu: 10m
+      memory: 64Mi
+  leaderElection: true
+  # env overrides RAY_SERVE_IMAGE/RAY_VERSION/VLLM_STANDALONE_IMAGE (empty = the operator's
+  # own compiled-in defaults, see internal/controller/modelpool_controller.go) and
+  # PIPELINES_NAMESPACE (empty = pkg/pipelinerunner/argo's own default "agentidp-pipelines").
+  env:
+    raySeveImage: ""
+    rayVersion: ""
+    vllmStandaloneImage: ""
+    pipelinesNamespace: ""
+
+webhooks:
+  enabled: true
+  # Fail is the only safe choice for a policy-enforcement admission webhook (see M3's
+  # design note: a webhook that fails open on the operator being down defeats the point of
+  # PRC-jurisdiction/budget enforcement) — kept as a value anyway so a cluster operator can
+  # deliberately relax it during an incident, per the runbook escape hatch.
+  failurePolicy: Fail
+
+certManager:
+  # Required for webhooks.enabled — cert-manager itself is a third-party prerequisite this
+  # chart does not install (see hack/kind/bootstrap.sh step 3/20).
+  enabled: true
+
+guardian:
+  image:
+    repository: agentidp/guardian
+    tag: dev
+
+guardrails:
+  # Informational defaults feeding the shipped "default-guardrails" GuardrailPolicy below —
+  # webhooks/managedagent_webhook.go defaults every ManagedAgent's spec.guardrails.policyRef
+  # to "default-guardrails" when unset, but nothing has ever created that object until now
+  # (a real, pre-existing gap this chart closes for its own release namespace only — see
+  # templates/guardrails/default-policy.yaml's doc for why this doesn't reach every
+  # tenant namespace).
+  installDefault: true
+  defaultProvider: intutic # GuardrailPolicySpec.Provider enum: intutic|presidio|nemo
+  fallbacks: [presidio, nemo] # not wired into any template yet; documents the intended fallback chain for the day the registry supports one
+
+litellm:
+  enabled: true
+  image:
+    repository: ghcr.io/berriai/litellm-database
+    tag: v1.97.0
+  masterKey: sk-dev-master-key-not-for-prod # change for any non-dev install
+  # saltKey encrypts provider credentials at rest and is IMMUTABLE once any model config
+  # exists (see templates/litellm/secrets.yaml's doc) — never change this value on an
+  # existing release.
+  saltKey: sk-dev-salt-key-not-for-prod-do-not-rotate
+  postgres:
+    image: postgres:16
+    db: litellm
+    user: litellm
+    password: litellm-dev-password
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      memory: 1536Mi
+  # config.modelList is rendered verbatim into litellm-config's model_list (see
+  # templates/litellm/configmap.yaml). The mockllm entry only renders when testDoubles are
+  # on (see below) — it carries a fabricated cost-per-token override because mockllm isn't
+  # in LiteLLM's built-in cost map, so budget-enforcement e2e scenarios need something real
+  # to compute spend against.
+  config:
+    modelList: []
+
+metering:
+  enabled: true
+  usagePostgres:
+    image: postgres:16
+    db: usage
+    user: usage
+    password: usage-dev-password
+  usageIngest:
+    image:
+      repository: agentidp/usage-ingest
+      tag: dev
+  otelCollector:
+    image: otel/opentelemetry-collector-contrib:0.158.0
+    persistence:
+      # emptyDir by default (dev-only — the queue is lost on pod reschedule, not just
+      # restart). A real deployment should set enabled: true so a usage-ingest outage
+      # doesn't drop spans past what fits in memory before the pod is rescheduled.
+      enabled: false
+      size: 1Gi
+      storageClassName: ""
+
+minio:
+  enabled: true
+  image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+  mcImage: minio/mc:RELEASE.2025-08-13T08-35-41Z
+  rootUser: minioadmin
+  rootPassword: minioadmin123
+  bucket: models
+  # Deliberately NOT wired into this chart: pointing Argo's own artifactRepository at this
+  # MinIO instance means patching workflow-controller-configmap in Argo's own namespace —
+  # Argo itself is a genuine third-party upstream this chart doesn't install (D7), so
+  # reaching into its namespace from a Helm hook here would mean granting this release's
+  # ServiceAccount cross-namespace write access to another project's release for one-time
+  # config, a worse tradeoff than the alternative: hack/kind/bootstrap.sh already does this
+  # exact patch imperatively (proven across the full e2e suite) and continues to for
+  # dev/e2e; a production install integrating with a pre-existing Argo needs the equivalent
+  # one-time `kubectl patch`/Secret-create as a documented day-2 step (see this chart's
+  # README).
+
+workflowTemplates:
+  enabled: true
+  # busybox stub steps standing in for the real Unsloth/model-tools pipelines — M12,
+  # GPU-cluster-only scope. See templates/argo-integration/workflow-templates.yaml's doc.
+  stubImage: busybox:1.36
+  pipelinesNamespace: agentidp-pipelines
+
+sandboxPool:
+  enabled: true
+  namespace: default
+  runtimeClass:
+    # installDummy maps a RuntimeClass named "gvisor" to runc, purely so kind/dev clusters
+    # without real gVisor can still exercise the Sandbox/SandboxTemplate/SandboxWarmPool
+    # machinery. A real cluster installs actual gVisor and must NOT get this fake mapping —
+    # leave false outside devMode.
+    installDummy: false
+  harnessEcho:
+    image:
+      repository: agentidp/harness-echo
+      tag: dev
+
+testDoubles:
+  # Gates mockllm (+ its litellm-config model_list entry). harness-echo's image is still
+  # controlled by sandboxPool.harnessEcho above since it's referenced by the warm pool
+  # template regardless (it's also this project's own reference BYO harness, not purely a
+  # test fixture), but mockllm itself is dev/e2e-only. TEST_MODEL_BASE_URL_OVERRIDE (the
+  # operator env var pointing ExternalAPI ModelConfigs at mockllm) is gated separately, on
+  # devMode directly — see templates/operator/deployment.yaml.
+  enabled: false
+  mockllm:
+    image:
+      repository: agentidp/mockllm
+      tag: dev
+
+networkPolicy:
+  # config/network-policy/ is not wired into this chart yet (D8's Cilium/standard CNI
+  # profile split, and the per-agent NetworkPolicy generation pkg/sandbox already does at
+  # runtime, are a larger scope than this milestone reached — see this chart's README for
+  # the honest boundary). Left here as the values-schema landing spot for that follow-up.
+  enabled: false

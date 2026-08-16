@@ -1,0 +1,9 @@
+apiVersion: v2
+name: agent-idp
+description: Agent-IDP — a Kubernetes-native platform for deploying, sandboxing, and governing AI agents
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://agentidp.io
+sources:
+  - https://github.com/ishangupta-ds/agent-idp

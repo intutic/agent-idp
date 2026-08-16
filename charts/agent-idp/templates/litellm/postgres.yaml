@@ -1,0 +1,46 @@
+{{- if .Values.litellm.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: litellm-postgres}
+  template:
+    metadata:
+      labels: {app: litellm-postgres}
+    spec:
+      containers:
+      - name: postgres
+        image: {{ .Values.litellm.postgres.image }}
+        env:
+        - {name: POSTGRES_DB, value: {{ .Values.litellm.postgres.db | quote }}}
+        - {name: POSTGRES_USER, value: {{ .Values.litellm.postgres.user | quote }}}
+        - {name: POSTGRES_PASSWORD, value: {{ .Values.litellm.postgres.password | quote }}}
+        ports: [{containerPort: 5432}]
+        readinessProbe:
+          exec: {command: ["pg_isready", "-U", {{ .Values.litellm.postgres.user | quote }}]}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+        volumeMounts:
+        - {name: data, mountPath: /var/lib/postgresql/data}
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: litellm-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+{{- end }}

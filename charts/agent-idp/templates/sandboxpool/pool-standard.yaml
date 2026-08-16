@@ -1,0 +1,53 @@
+{{- if .Values.sandboxPool.enabled }}
+{{- if .Values.sandboxPool.runtimeClass.installDummy }}
+# Dummy RuntimeClass mapping "gvisor" to plain runc — for kind/dev clusters without real
+# gVisor, so SandboxTemplate.spec.podTemplate.spec.runtimeClassName: gvisor (the
+# ManagedAgent CRD's default) resolves to something that exists. Real clusters install
+# actual gVisor and must NOT get this mapping — see values.yaml's doc.
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runc
+{{- end }}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: pool-standard-template
+  namespace: {{ .Values.sandboxPool.namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podTemplate:
+    spec:
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: harness
+        image: "{{ .Values.sandboxPool.harnessEcho.image.repository }}:{{ .Values.sandboxPool.harnessEcho.image.tag }}"
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+  service: true
+  # Managed (the default) with no explicit rules applies agent-sandbox's own strict secure
+  # default (ingress from the sandbox router only; egress to the public internet only,
+  # blocking RFC1918/metadata). Agents with the tighter, explicit D8 pinholes get them from
+  # their own auto-created per-agent SandboxTemplate instead (pkg/sandbox.BuildNetworkPolicy).
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: pool-standard
+  namespace: {{ .Values.sandboxPool.namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  sandboxTemplateRef:
+    name: pool-standard-template
+  updateStrategy:
+    type: OnReplenish
+{{- end }}

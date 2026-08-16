@@ -1,0 +1,27 @@
+{{- if and .Values.webhooks.enabled .Values.certManager.enabled }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: agentidp-selfsigned-issuer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agentidp-serving-cert
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  dnsNames:
+  - agentidp-webhook-service.{{ .Release.Namespace }}.svc
+  - agentidp-webhook-service.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: agentidp-selfsigned-issuer
+  secretName: webhook-server-cert
+{{- end }}
