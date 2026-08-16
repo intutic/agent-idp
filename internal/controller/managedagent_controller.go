@@ -18,19 +18,66 @@ package controller
 
 import (
 	"context"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	kerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
 )
+
+// Sub-reconciler facet names, keying both SubReconcilers maps and the two order slices
+// below. Named constants (rather than inline literals at every use site) so a typo in any
+// one of the production/test call sites fails to compile instead of silently dropping a
+// facet from the fan-out.
+const (
+	facetModel     = "model"
+	facetHarness   = "harness"
+	facetSandbox   = "sandbox"
+	facetGuardrail = "guardrail"
+	facetNetwork   = "network"
+	facetTelemetry = "telemetry"
+)
+
+// reconcileOrder is the forward fan-out order (LLD §2's pseudocode): model and harness
+// first (the workload itself), then sandbox (needs the harness image), then guardrail and
+// network (the protective layers, which need to know what they're protecting).
+var reconcileOrder = []string{facetModel, facetHarness, facetSandbox, facetGuardrail, facetNetwork, facetTelemetry}
+
+// teardownOrder is deliberately NOT the reverse of reconcileOrder: the protective layers
+// (guardrail, network) are removed LAST during deletion, so the workload is never briefly
+// unprotected mid-teardown. Telemetry has no owned resources to tear down but is included
+// for symmetry/completeness with future implementations.
+var teardownOrder = []string{facetGuardrail, facetNetwork, facetSandbox, facetHarness, facetModel, facetTelemetry}
 
 // ManagedAgentReconciler reconciles a ManagedAgent object
 type ManagedAgentReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+
+	// SubReconcilers maps each facet name in reconcileOrder/teardownOrder to its
+	// implementation. Populated by SetupWithManager with the M2 stubs
+	// (subreconcilers.ModelStub, etc.); later milestones swap individual entries for
+	// real implementations without changing this reconciler or its ordering.
+	SubReconcilers map[string]subreconcilers.SubReconciler
+
+	// Activity supplies the phase machine's Ready<->Idle<->Hibernated signal. Defaults
+	// to NoopActivityProvider when nil.
+	Activity ActivityProvider
+
+	// Now is injectable for testing the phase machine's time-based transitions; nil
+	// means time.Now.
+	Now func() time.Time
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch;create;update;patch;delete
@@ -39,25 +86,152 @@ type ManagedAgentReconciler struct {
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the ManagedAgent object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
 func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	log := logf.FromContext(ctx)
 
-	// TODO(user): your logic here
+	ma := &platformv1alpha1.ManagedAgent{}
+	if err := r.Get(ctx, req.NamespacedName, ma); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
+	if !ma.DeletionTimestamp.IsZero() {
+		return r.reconcileDelete(ctx, ma)
+	}
+
+	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
+		controllerutil.AddFinalizer(ma, platformv1alpha1.Finalizer)
+		if err := r.Update(ctx, ma); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{Requeue: true}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		// The Update above only changed .metadata; requeue rather than continuing with
+		// what is now a stale copy of the object.
+		return ctrl.Result{Requeue: true}, nil
+	}
+
+	if ma.Status.Phase == "" {
+		ma.Status.Phase = platformv1alpha1.PhasePending
+	}
+
+	var errs []error
+	for _, name := range reconcileOrder {
+		sr := r.SubReconcilers[name]
+		if sr == nil {
+			continue
+		}
+		outcome, err := sr.Reconcile(ctx, ma)
+		if err != nil {
+			setCondition(&ma.Status.Conditions, ma.Generation, sr.ConditionType(), metav1.ConditionFalse, "ReconcileError", err.Error())
+			errs = append(errs, err)
+			log.Error(err, "sub-reconciler failed", "subReconciler", sr.Name())
+			continue
+		}
+		setCondition(&ma.Status.Conditions, ma.Generation, sr.ConditionType(), outcome.Status, outcome.Reason, outcome.Message)
+	}
+
+	allReady := allSubConditionsReady(ma.Status.Conditions)
+	anyFailed := anySubConditionFailed(ma.Status.Conditions)
+	switch {
+	case allReady:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionReady, metav1.ConditionTrue, "AllSubReconcilersReady", "")
+	case anyFailed:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionReady, metav1.ConditionFalse, "SubReconcilerFailed", "one or more sub-reconcilers reported an error")
+	default:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionReady, metav1.ConditionFalse, "Provisioning", "")
+	}
+
+	activity := r.activityProvider().Activity(ma)
+	ma.Status.Phase = computePhase(ma.Status.Phase, false, allReady, anyFailed, activity, sandboxTTLDeadline(ma), r.now())
+	ma.Status.ObservedGeneration = ma.Generation
+
+	if err := r.Status().Update(ctx, ma); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if len(errs) > 0 {
+		return ctrl.Result{}, kerrors.NewAggregate(errs)
+	}
+
+	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+}
+
+// reconcileDelete runs teardownOrder against ma's sub-reconcilers and removes the
+// finalizer once every one reports done (nil error). Idempotent: a sub-reconciler's
+// Teardown must tolerate being called repeatedly across requeues.
+func (r *ManagedAgentReconciler) reconcileDelete(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
+		return ctrl.Result{}, nil
+	}
+
+	for _, name := range teardownOrder {
+		sr := r.SubReconcilers[name]
+		if sr == nil {
+			continue
+		}
+		if err := sr.Teardown(ctx, ma); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	controllerutil.RemoveFinalizer(ma, platformv1alpha1.Finalizer)
+	if err := r.Update(ctx, ma); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{Requeue: true}, nil
+		}
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
+}
+
+func (r *ManagedAgentReconciler) activityProvider() ActivityProvider {
+	if r.Activity != nil {
+		return r.Activity
+	}
+	return NoopActivityProvider{}
+}
+
+func (r *ManagedAgentReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// sandboxTTLDeadline returns the sandbox's shutdown deadline, when known. Always nil until
+// M5 wires the real agent-sandbox Sandbox.status into this reconciler.
+func sandboxTTLDeadline(_ *platformv1alpha1.ManagedAgent) *metav1.Time {
+	return nil
+}
+
+// defaultSubReconcilers returns the M2 stub set, keyed to match reconcileOrder/
+// teardownOrder. SetupWithManager uses this by default; tests may substitute their own map.
+func defaultSubReconcilers() map[string]subreconcilers.SubReconciler {
+	return map[string]subreconcilers.SubReconciler{
+		facetModel:     subreconcilers.ModelStub{},
+		facetHarness:   subreconcilers.HarnessStub{},
+		facetSandbox:   subreconcilers.SandboxStub{},
+		facetGuardrail: subreconcilers.GuardrailStub{},
+		facetNetwork:   subreconcilers.NetworkStub{},
+		facetTelemetry: subreconcilers.TelemetryStub{},
+	}
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.SubReconcilers == nil {
+		r.SubReconcilers = defaultSubReconcilers()
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.ManagedAgent{}).
 		Named("managedagent").
+		WithOptions(ctrlcontroller.Options{
+			MaxConcurrentReconciles: 4,
+			// 1s base, 5m cap: the implementation plan's exponential-backoff curve for
+			// reconcile errors. Success paths use the fixed 30s drift-resync
+			// RequeueAfter set in Reconcile, not this rate limiter.
+			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, 5*time.Minute),
+		}).
 		Complete(r)
 }

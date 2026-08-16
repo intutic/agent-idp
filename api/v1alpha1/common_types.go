@@ -35,6 +35,11 @@ const (
 	ConditionTrainingComplete = "TrainingComplete"
 	ConditionServing          = "Serving"
 	ConditionArtifactReady    = "ArtifactReady"
+	// ConditionTelemetryReady reports the telemetry sub-reconciler's outcome. It is
+	// deliberately excluded from the aggregate Ready computation (LLD §2's pseudocode
+	// calls telemetry.Ensure without tracking it into the allReady/anyFailed checks) —
+	// a metering hiccup should not block an otherwise-healthy agent from serving.
+	ConditionTelemetryReady = "TelemetryReady"
 )
 
 // Phase is the coarse-grained lifecycle phase surfaced on ManagedAgent.status.phase.
