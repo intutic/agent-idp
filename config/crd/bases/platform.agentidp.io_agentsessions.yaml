@@ -14,7 +14,17 @@ spec:
     singular: agentsession
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.agentRef
+      name: Agent
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.startedAt
+      name: Started
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: AgentSession is the Schema for the agentsessions API
@@ -39,25 +49,22 @@ spec:
           spec:
             description: spec defines the desired state of AgentSession
             properties:
-              foo:
-                description: foo is an example field of AgentSession. Edit agentsession_types.go
-                  to remove/update
+              agentRef:
+                description: agentRef names the owning ManagedAgent.
                 type: string
+              sandboxRef:
+                description: sandboxRef optionally names the bound SandboxClaim, once
+                  one has been assigned.
+                type: string
+            required:
+            - agentRef
             type: object
           status:
             description: status defines the observed state of AgentSession
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the AgentSession resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the AgentSession
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -116,6 +123,51 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              endedAt:
+                description: endedAt records when this session ended, once terminal.
+                format: date-time
+                type: string
+              phase:
+                description: phase is the coarse-grained session lifecycle phase.
+                type: string
+              sandboxID:
+                description: sandboxID is the bound Sandbox's name, once claimed.
+                type: string
+              startedAt:
+                description: startedAt records when this session began.
+                format: date-time
+                type: string
+              usage:
+                description: usage aggregates metered token/cost/sandbox usage for
+                  this session.
+                properties:
+                  lastEventTime:
+                    description: lastEventTime is the timestamp of the most recent
+                      usage event rolled up.
+                    format: date-time
+                    type: string
+                  sandboxSeconds:
+                    description: sandboxSeconds is the cumulative sandbox wall-clock
+                      time attributed to this session.
+                    format: int64
+                    type: integer
+                  tokensIn:
+                    description: tokensIn is the cumulative input token count.
+                    format: int64
+                    type: integer
+                  tokensOut:
+                    description: tokensOut is the cumulative output token count.
+                    format: int64
+                    type: integer
+                  usdCost:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: usdCost is the cumulative estimated spend attributed
+                      to this session.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                type: object
             type: object
         required:
         - spec

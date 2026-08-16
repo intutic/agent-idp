@@ -1,0 +1,12 @@
+# exports requires MinItems=1.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ModelBuild
+metadata:
+  name: fixture-invalid-no-exports
+  namespace: default
+spec:
+  method: unsloth-qlora
+  base:
+    artifactRef: qwen2.5-0.5b-instruct
+  exports: []
+  pipelineRef: unsloth-finetune-export-publish

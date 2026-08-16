@@ -54,7 +54,14 @@ var _ = Describe("ModelBuild Controller", func() {
 						Name:      resourceName,
 						Namespace: resourceNamespace,
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: platformv1alpha1.ModelBuildSpec{
+						Method: "unsloth-qlora",
+						Base:   platformv1alpha1.ModelBuildBase{ArtifactRef: "qwen2.5-0.5b-instruct"},
+						Exports: []platformv1alpha1.ModelBuildExport{
+							{Format: "lora", Target: "vllm-dynamic-lora"},
+						},
+						PipelineRef: "unsloth-finetune-export-publish",
+					},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}

@@ -21,38 +21,80 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
+// ModelBuildBase references the base model this build fine-tunes from.
+type ModelBuildBase struct {
+	// artifactRef references a provenance-verified ModelArtifact to use as the base model.
+	// +required
+	ArtifactRef string `json:"artifactRef"`
+}
 
-// ModelBuildSpec defines the desired state of ModelBuild
-type ModelBuildSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
+// ModelBuildDataset references the fine-tuning dataset.
+type ModelBuildDataset struct {
+	// type identifies the dataset source system.
+	// +kubebuilder:validation:Enum=s3;gcs;huggingface;pvc
+	// +required
+	Type string `json:"type"`
+	// ref is the source-specific reference.
+	// +required
+	Ref string `json:"ref"`
+}
 
-	// foo is an example field of ModelBuild. Edit modelbuild_types.go to remove/update
+// ModelBuildExport declares one export produced by this build.
+type ModelBuildExport struct {
+	// format is the export's serialization format.
+	// +kubebuilder:validation:Enum=safetensors;lora;gguf
+	// +required
+	Format string `json:"format"`
+
+	// target names the consuming backend for this export (e.g. "vllm", "vllm-dynamic-lora",
+	// "ollama") — informational metadata consumed by the publish step.
+	// +required
+	Target string `json:"target"`
+
+	// quant optionally selects a quantization level for gguf exports.
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	Quant string `json:"quant,omitempty"`
+}
+
+// ModelBuildSpec defines the desired state of ModelBuild — an Unsloth fine-tune or
+// conversion job, executed as an Argo Workflow.
+type ModelBuildSpec struct {
+	// method selects the build/fine-tune method.
+	// +kubebuilder:validation:Enum=unsloth-qlora;unsloth-lora;convert;quantize
+	// +required
+	Method string `json:"method"`
+
+	// base references the base model.
+	// +required
+	Base ModelBuildBase `json:"base"`
+
+	// dataset references the fine-tuning dataset. Required for unsloth-qlora/unsloth-lora;
+	// omitted for convert/quantize methods.
+	// +optional
+	Dataset *ModelBuildDataset `json:"dataset,omitempty"`
+
+	// exports lists the artifacts this build should produce and publish.
+	// +kubebuilder:validation:MinItems=1
+	// +required
+	Exports []ModelBuildExport `json:"exports"`
+
+	// pipelineRef names the Argo WorkflowTemplate implementing this build.
+	// +required
+	PipelineRef string `json:"pipelineRef"`
 }
 
 // ModelBuildStatus defines the observed state of ModelBuild.
 type ModelBuildStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
+	// workflowRef names the Argo Workflow submitted for this build.
+	// +optional
+	WorkflowRef string `json:"workflowRef,omitempty"`
 
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
+	// phase is the coarse-grained build phase.
+	// +optional
+	Phase Phase `json:"phase,omitempty"`
 
-	// conditions represent the current state of the ModelBuild resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
+	// conditions represent the current state of the ModelBuild resource, including
+	// TrainingComplete.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,6 +103,9 @@ type ModelBuildStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Method",type=string,JSONPath=`.spec.method`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Workflow",type=string,JSONPath=`.status.workflowRef`
 
 // ModelBuild is the Schema for the modelbuilds API
 type ModelBuild struct {

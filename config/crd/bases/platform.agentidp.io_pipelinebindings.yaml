@@ -14,7 +14,11 @@ spec:
     singular: pipelinebinding
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.trigger
+      name: Trigger
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: PipelineBinding is the Schema for the pipelinebindings API
@@ -39,25 +43,44 @@ spec:
           spec:
             description: spec defines the desired state of PipelineBinding
             properties:
-              foo:
-                description: foo is an example field of PipelineBinding. Edit pipelinebinding_types.go
-                  to remove/update
+              artifactRepoRef:
+                description: |-
+                  artifactRepoRef optionally overrides the platform-default artifact repository
+                  (S3/GCS bucket reference) used by triggered pipeline runs.
                 type: string
+              trigger:
+                default: reconciler
+                description: |-
+                  trigger selects how pipeline runs are initiated. "reconciler" (the operator
+                  creates Workflow objects directly) is the only implementation in the MVP;
+                  "argo-events" is reserved for a later external-trigger integration.
+                enum:
+                - reconciler
+                - argo-events
+                type: string
+              workflowTemplates:
+                description: workflowTemplates names the WorkflowTemplates this binding
+                  wires up.
+                properties:
+                  eval:
+                    description: eval names an evaluation-harness WorkflowTemplate.
+                    type: string
+                  finetune:
+                    description: finetune names the fine-tune/export WorkflowTemplate.
+                    type: string
+                  onboarding:
+                    description: onboarding names the model-onboarding WorkflowTemplate.
+                    type: string
+                type: object
+            required:
+            - workflowTemplates
             type: object
           status:
             description: status defines the observed state of PipelineBinding
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the PipelineBinding resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the PipelineBinding
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

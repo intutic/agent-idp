@@ -1,0 +1,15 @@
+# Demonstrates the China-risk distinction: self-hosting Qwen/DeepSeek weights (via
+# ModelArtifact/ModelPool, provider "self-hosted") stays permitted even while PRC-hosted
+# *API* providers are denied. This is the happy-path twin of the invalid
+# providerpolicy-prc-conflict.yaml fixture.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ProviderPolicy
+metadata:
+  name: fixture-valid-prc-distinction
+  namespace: default
+spec:
+  allowedProviders:
+    - anthropic
+    - self-hosted
+  deniedJurisdictions:
+    - PRC

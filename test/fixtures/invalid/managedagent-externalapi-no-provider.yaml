@@ -1,0 +1,12 @@
+# model.backend: ExternalAPI requires model.provider — CEL rule on ModelSpec.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  name: fixture-invalid-externalapi-no-provider
+  namespace: default
+spec:
+  harness:
+    type: Declarative
+  model:
+    backend: ExternalAPI
+    model: claude-sonnet

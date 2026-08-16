@@ -1,0 +1,13 @@
+# PRC-hosted providers (qwen) cannot appear in allowedProviders when the PRC jurisdiction
+# is denied — the core China-risk distinction rule on ProviderPolicySpec.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ProviderPolicy
+metadata:
+  name: fixture-invalid-prc-conflict
+  namespace: default
+spec:
+  allowedProviders:
+    - anthropic
+    - qwen
+  deniedJurisdictions:
+    - PRC

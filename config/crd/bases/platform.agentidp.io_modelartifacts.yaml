@@ -14,7 +14,17 @@ spec:
     singular: modelartifact
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.format
+      name: Format
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Verified")].status
+      name: Verified
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="LicenseApproved")].status
+      name: LicenseApproved
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: ModelArtifact is the Schema for the modelartifacts API
@@ -39,25 +49,89 @@ spec:
           spec:
             description: spec defines the desired state of ModelArtifact
             properties:
-              foo:
-                description: foo is an example field of ModelArtifact. Edit modelartifact_types.go
-                  to remove/update
+              format:
+                description: format is the artifact's serialization format.
+                enum:
+                - safetensors
+                - gguf
+                - lora
                 type: string
+              provenance:
+                description: provenance records integrity/license verification configuration.
+                properties:
+                  licenseGate:
+                    description: |-
+                      licenseGate expresses the allow/deny policy evaluated against the artifact's
+                      detected license.
+                    properties:
+                      allow:
+                        description: allow lists the license identifiers permitted
+                          for this artifact.
+                        items:
+                          type: string
+                        type: array
+                      onViolation:
+                        default: block
+                        description: onViolation is the action taken when the detected
+                          license is not in allow.
+                        enum:
+                        - block
+                        - warn
+                        type: string
+                    type: object
+                  sha256:
+                    description: |-
+                      sha256 is the expected checksum of the artifact. When unset, the onboarding
+                      pipeline computes and records the observed checksum on first verification
+                      (trust-on-first-use) rather than blocking — see status.observedSha256.
+                    type: string
+                type: object
+              quantization:
+                default: none
+                description: quantization selects a quantization/precision profile
+                  applied during onboarding.
+                enum:
+                - none
+                - gguf
+                - awq
+                - gptq
+                - fp8
+                - int8
+                - int4
+                - unsloth-dynamic
+                type: string
+              source:
+                description: source is the model's origin (Hugging Face Hub, OCI,
+                  S3, GCS, or PVC).
+                properties:
+                  ref:
+                    description: ref is the source-specific reference (a HF repo id,
+                      an OCI ref, an S3/GCS URI, ...).
+                    type: string
+                  type:
+                    description: type identifies the source system.
+                    enum:
+                    - huggingface
+                    - oci
+                    - s3
+                    - gcs
+                    - pvc
+                    type: string
+                required:
+                - ref
+                - type
+                type: object
+            required:
+            - format
+            - source
             type: object
           status:
             description: status defines the observed state of ModelArtifact
             properties:
               conditions:
                 description: |-
-                  conditions represent the current state of the ModelArtifact resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                  conditions represent the current state of the ModelArtifact resource, including
+                  Verified and LicenseApproved.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -116,6 +190,19 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              observedSha256:
+                description: |-
+                  observedSha256 records the checksum computed by the onboarding pipeline. Matched
+                  against spec.provenance.sha256 when set; recorded as trust-on-first-use otherwise.
+                type: string
+              phase:
+                description: phase is the coarse-grained onboarding phase.
+                type: string
+              uri:
+                description: |-
+                  uri is the resolved, in-cluster-reachable storage location of the onboarded
+                  artifact (e.g. an S3 URI under the platform's model store), populated once Verified.
+                type: string
             type: object
         required:
         - spec

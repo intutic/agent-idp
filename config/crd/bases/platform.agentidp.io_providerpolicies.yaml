@@ -11,10 +11,22 @@ spec:
     kind: ProviderPolicy
     listKind: ProviderPolicyList
     plural: providerpolicies
+    shortNames:
+    - pp
     singular: providerpolicy
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.allowedProviders
+      name: Allowed
+      type: string
+    - jsonPath: .spec.deniedJurisdictions
+      name: DeniedJuris
+      type: string
+    - jsonPath: .spec.maxUSDPerDay
+      name: MaxUSD/day
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: ProviderPolicy is the Schema for the providerpolicies API
@@ -39,25 +51,93 @@ spec:
           spec:
             description: spec defines the desired state of ProviderPolicy
             properties:
-              foo:
-                description: foo is an example field of ProviderPolicy. Edit providerpolicy_types.go
-                  to remove/update
+              allowedProviders:
+                description: allowedProviders lists the provider identifiers this
+                  policy permits.
+                items:
+                  enum:
+                  - openai
+                  - anthropic
+                  - google
+                  - bedrock
+                  - azure-openai
+                  - mistral
+                  - cohere
+                  - xai
+                  - openrouter
+                  - together
+                  - fireworks
+                  - groq
+                  - deepinfra
+                  - novita
+                  - hyperbolic
+                  - self-hosted
+                  - deepseek
+                  - qwen
+                  - glm
+                  - kimi
+                  - minimax
+                  - doubao
+                  - ernie
+                  - hunyuan
+                  - stepfun
+                  - yi
+                  - spark
+                  type: string
+                maxItems: 32
+                type: array
+              dataResidency:
+                description: dataResidency constrains where this tenant's data may
+                  be processed.
+                enum:
+                - any
+                - US
+                - EU
+                - in-cluster
                 type: string
+              deniedJurisdictions:
+                description: deniedJurisdictions lists jurisdictions whose *hosted
+                  API* endpoints are denied.
+                items:
+                  enum:
+                  - PRC
+                  - RU
+                  - US
+                  - EU
+                  type: string
+                maxItems: 4
+                type: array
+              fallbackChain:
+                description: |-
+                  fallbackChain orders providers to fall back through on rate-limit/outage/budget
+                  events, subject to the same allow/deny constraints as allowedProviders.
+                items:
+                  type: string
+                type: array
+              maxUSDPerDay:
+                anyOf:
+                - type: integer
+                - type: string
+                description: maxUSDPerDay caps aggregate provider spend per day for
+                  tenants under this policy.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+            required:
+            - allowedProviders
             type: object
+            x-kubernetes-validations:
+            - message: PRC-hosted providers cannot be in allowedProviders when PRC
+                jurisdiction is denied (self-host their open weights via ModelPool/ModelArtifact
+                instead)
+              rule: '!(has(self.deniedJurisdictions) && (''PRC'' in self.deniedJurisdictions)
+                && ([''deepseek'',''qwen'',''glm'',''kimi'',''minimax'',''doubao'',''ernie'',''hunyuan'',''stepfun'',''yi'',''spark''].exists(p,
+                p in self.allowedProviders)))'
           status:
             description: status defines the observed state of ProviderPolicy
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the ProviderPolicy resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the ProviderPolicy
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

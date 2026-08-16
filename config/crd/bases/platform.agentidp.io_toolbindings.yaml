@@ -14,7 +14,14 @@ spec:
     singular: toolbinding
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.agentRef
+      name: Agent
+      type: string
+    - jsonPath: .spec.toolRef.name
+      name: Tool
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: ToolBinding is the Schema for the toolbindings API
@@ -39,25 +46,50 @@ spec:
           spec:
             description: spec defines the desired state of ToolBinding
             properties:
-              foo:
-                description: foo is an example field of ToolBinding. Edit toolbinding_types.go
-                  to remove/update
+              agentRef:
+                description: agentRef names the ManagedAgent this binding applies
+                  to.
                 type: string
+              credentialSource:
+                default: secret
+                description: |-
+                  credentialSource selects how the tool credential is obtained. "spiffe" is reserved
+                  for the deferred SPIFFE/SPIRE workload-identity brokering path.
+                enum:
+                - secret
+                - spiffe
+                type: string
+              secretRef:
+                description: secretRef names the Secret holding the tool credential,
+                  for credentialSource=secret.
+                type: string
+              toolRef:
+                description: toolRef identifies the bound tool.
+                properties:
+                  kind:
+                    description: kind identifies the tool resource type.
+                    enum:
+                    - RemoteMCPServer
+                    - MCPServer
+                    - Service
+                    type: string
+                  name:
+                    description: name is the tool resource's name.
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+            required:
+            - agentRef
+            - toolRef
             type: object
           status:
             description: status defines the observed state of ToolBinding
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the ToolBinding resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the ToolBinding
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

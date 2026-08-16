@@ -54,7 +54,10 @@ var _ = Describe("ModelArtifact Controller", func() {
 						Name:      resourceName,
 						Namespace: resourceNamespace,
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: platformv1alpha1.ModelArtifactSpec{
+						Source: platformv1alpha1.SourceRef{Type: "huggingface", Ref: "Qwen/Qwen2.5-0.5B-Instruct"},
+						Format: "safetensors",
+					},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}

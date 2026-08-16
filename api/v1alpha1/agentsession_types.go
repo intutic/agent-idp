@@ -17,42 +17,68 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
-
-// AgentSessionSpec defines the desired state of AgentSession
+// AgentSessionSpec defines the desired state of AgentSession — an ephemeral, live agent
+// session binding a sandbox claim and runtime, with aggregated usage counters in status.
 type AgentSessionSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
+	// agentRef names the owning ManagedAgent.
+	// +required
+	AgentRef string `json:"agentRef"`
 
-	// foo is an example field of AgentSession. Edit agentsession_types.go to remove/update
+	// sandboxRef optionally names the bound SandboxClaim, once one has been assigned.
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	SandboxRef string `json:"sandboxRef,omitempty"`
+}
+
+// AgentSessionUsage aggregates metered usage for this session. Populated by the metering
+// pipeline's aggregator (session-metering controller + usage-ingest rollup); this is the
+// only usage surface exposed via the Kubernetes API — raw UsageEvents live in Postgres,
+// not as CRDs (they are high-volume, append-only time-series; etcd is the wrong store).
+type AgentSessionUsage struct {
+	// tokensIn is the cumulative input token count.
+	// +optional
+	TokensIn int64 `json:"tokensIn,omitempty"`
+	// tokensOut is the cumulative output token count.
+	// +optional
+	TokensOut int64 `json:"tokensOut,omitempty"`
+	// usdCost is the cumulative estimated spend attributed to this session.
+	// +optional
+	USDCost *resource.Quantity `json:"usdCost,omitempty"`
+	// sandboxSeconds is the cumulative sandbox wall-clock time attributed to this session.
+	// +optional
+	SandboxSeconds int64 `json:"sandboxSeconds,omitempty"`
+	// lastEventTime is the timestamp of the most recent usage event rolled up.
+	// +optional
+	LastEventTime *metav1.Time `json:"lastEventTime,omitempty"`
 }
 
 // AgentSessionStatus defines the observed state of AgentSession.
 type AgentSessionStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
+	// phase is the coarse-grained session lifecycle phase.
+	// +optional
+	Phase Phase `json:"phase,omitempty"`
 
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
+	// sandboxID is the bound Sandbox's name, once claimed.
+	// +optional
+	SandboxID string `json:"sandboxID,omitempty"`
+
+	// startedAt records when this session began.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// endedAt records when this session ended, once terminal.
+	// +optional
+	EndedAt *metav1.Time `json:"endedAt,omitempty"`
+
+	// usage aggregates metered token/cost/sandbox usage for this session.
+	// +optional
+	Usage AgentSessionUsage `json:"usage,omitzero"`
 
 	// conditions represent the current state of the AgentSession resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,6 +87,9 @@ type AgentSessionStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.spec.agentRef`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Started",type=date,JSONPath=`.status.startedAt`
 
 // AgentSession is the Schema for the agentsessions API
 type AgentSession struct {

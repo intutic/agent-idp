@@ -1,0 +1,15 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  name: fixture-valid-vllm
+  namespace: default
+spec:
+  harness:
+    type: Custom
+    image: ghcr.io/agentidp/harness-echo:dev
+  model:
+    backend: VLLM
+    model: qwen3-8b-instruct
+    hardware:
+      accelerator: gpu-l4
+      count: 1

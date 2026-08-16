@@ -17,42 +17,40 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
-
-// ModelRouteSpec defines the desired state of ModelRoute
+// ModelRouteSpec defines the desired state of ModelRoute — preference order and
+// constraints for a ManagedAgent's model requests. Referenced by
+// ManagedAgent.spec.model.modelRouteRef; evaluated against a ProviderPolicy both at
+// admission (fail-closed webhook) and at runtime (provider router), using the same pure
+// policy-evaluation code so the two checks can never diverge (see pkg/providerrouter).
 type ModelRouteSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-	// The following markers will use OpenAPI v3 schema to validate the value
-	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
+	// preference lists provider/model identifiers in fallback order.
+	// +kubebuilder:validation:MinItems=1
+	// +required
+	Preference []string `json:"preference"`
 
-	// foo is an example field of ModelRoute. Edit modelroute_types.go to remove/update
+	// providerPolicyRef names the ProviderPolicy constraining this route's preference
+	// list (allowed providers, denied jurisdictions, budgets).
+	// +required
+	ProviderPolicyRef string `json:"providerPolicyRef"`
+
+	// maxUSDPerDay caps spend routed through this ModelRoute.
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	MaxUSDPerDay *resource.Quantity `json:"maxUSDPerDay,omitempty"`
+
+	// fallbackOn lists the conditions that trigger advancing to the next preference entry.
+	// +kubebuilder:validation:items:Enum=rate-limit;outage;budget
+	// +optional
+	FallbackOn []string `json:"fallbackOn,omitempty"`
 }
 
 // ModelRouteStatus defines the observed state of ModelRoute.
 type ModelRouteStatus struct {
-	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
-
-	// For Kubernetes API conventions, see:
-	// https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#typical-status-properties
-
 	// conditions represent the current state of the ModelRoute resource.
-	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
-	//
-	// Standard condition types include:
-	// - "Available": the resource is fully functional
-	// - "Progressing": the resource is being created or updated
-	// - "Degraded": the resource failed to reach or maintain its desired state
-	//
-	// The status of each condition is one of True, False, or Unknown.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -61,6 +59,7 @@ type ModelRouteStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="ProviderPolicy",type=string,JSONPath=`.spec.providerPolicyRef`
 
 // ModelRoute is the Schema for the modelroutes API
 type ModelRoute struct {

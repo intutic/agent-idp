@@ -14,7 +14,11 @@ spec:
     singular: modelroute
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.providerPolicyRef
+      name: ProviderPolicy
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: ModelRoute is the Schema for the modelroutes API
@@ -39,25 +43,45 @@ spec:
           spec:
             description: spec defines the desired state of ModelRoute
             properties:
-              foo:
-                description: foo is an example field of ModelRoute. Edit modelroute_types.go
-                  to remove/update
+              fallbackOn:
+                description: fallbackOn lists the conditions that trigger advancing
+                  to the next preference entry.
+                items:
+                  enum:
+                  - rate-limit
+                  - outage
+                  - budget
+                  type: string
+                type: array
+              maxUSDPerDay:
+                anyOf:
+                - type: integer
+                - type: string
+                description: maxUSDPerDay caps spend routed through this ModelRoute.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+              preference:
+                description: preference lists provider/model identifiers in fallback
+                  order.
+                items:
+                  type: string
+                minItems: 1
+                type: array
+              providerPolicyRef:
+                description: |-
+                  providerPolicyRef names the ProviderPolicy constraining this route's preference
+                  list (allowed providers, denied jurisdictions, budgets).
                 type: string
+            required:
+            - preference
+            - providerPolicyRef
             type: object
           status:
             description: status defines the observed state of ModelRoute
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the ModelRoute resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the ModelRoute
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
