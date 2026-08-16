@@ -73,7 +73,7 @@ func setUnstructuredCondition(u *unstructured.Unstructured, condType string) {
 }
 
 // fakeLiteLLMKeyServer is a minimal in-memory stand-in for LiteLLM's key management API —
-// enough to exercise KagentModelReconciler.ensureVirtualKey's create-then-update flow
+// enough to exercise ensureLiteLLMVirtualKeySecret's create-then-update flow
 // without a live proxy. Returns the generated keys keyed by alias, for assertions.
 func fakeLiteLLMKeyServer() (*httptest.Server, *map[string]string) {
 	keys := map[string]string{}

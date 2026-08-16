@@ -88,11 +88,14 @@ type ManagedAgentReconciler struct {
 	// remains what LiteLLM's own model_list points mockllm requests at).
 	TestModelBaseURLOverride string
 
-	// LiteLLM and LiteLLMBaseURL, when set, are threaded into KagentModelReconciler to
-	// route ExternalAPI ManagedAgents through the M7 provider router instead of directly
-	// at a provider/BaseURLOverride — see that reconciler's doc.
+	// LiteLLM and LiteLLMBaseURL, when set, are threaded into KagentModelReconciler and
+	// SandboxReconciler to route ExternalAPI ManagedAgents through the M7 provider router
+	// instead of directly at a provider/BaseURLOverride — see those reconcilers' docs.
 	LiteLLM        *litellm.Client
 	LiteLLMBaseURL string
+	// GuardianImage is threaded into SandboxReconciler for the M6 guardian sidecar it
+	// injects. Empty uses intuticshim.Intutic.RenderSidecar's own default.
+	GuardianImage string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch;create;update;patch;delete
@@ -224,11 +227,12 @@ func sandboxTTLDeadline(ma *platformv1alpha1.ManagedAgent) *metav1.Time {
 // defaultSubReconcilers returns the production sub-reconciler set, keyed to match
 // reconcileOrder/teardownOrder. Model and harness are the real kagent-backed
 // implementations landed in M4; sandbox and network are the real agent-sandbox-backed
-// implementations landed in M5; guardrail and telemetry remain the M2 stubs until M6/M9
-// replace them individually. SetupWithManager uses this by default; tests may substitute
-// their own map.
+// implementations landed in M5 (sandbox gained M6's guardian injection and M7's LiteLLM
+// wiring); guardrail is the real M6 status reconciler; telemetry remains the M2 stub until
+// M9 replaces it. SetupWithManager uses this by default; tests may substitute their own map.
 func defaultSubReconcilers(
-	c client.Client, scheme *runtime.Scheme, baseURLOverride string, liteLLM *litellm.Client, liteLLMBaseURL string,
+	c client.Client, scheme *runtime.Scheme, baseURLOverride string,
+	liteLLM *litellm.Client, liteLLMBaseURL, guardianImage string,
 ) map[string]subreconcilers.SubReconciler {
 	applier := NewApplier(c, scheme)
 	return map[string]subreconcilers.SubReconciler{
@@ -241,8 +245,9 @@ func defaultSubReconcilers(
 		},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
+			LiteLLM: liteLLM, LiteLLMBaseURL: liteLLMBaseURL, GuardianImage: guardianImage,
 		},
-		facetGuardrail: subreconcilers.GuardrailStub{},
+		facetGuardrail: &GuardrailReconciler{Client: c},
 		facetNetwork:   NetworkReconciler{},
 		facetTelemetry: subreconcilers.TelemetryStub{},
 	}
@@ -252,7 +257,7 @@ func defaultSubReconcilers(
 func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
 		r.SubReconcilers = defaultSubReconcilers(
-			mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride, r.LiteLLM, r.LiteLLMBaseURL)
+			mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride, r.LiteLLM, r.LiteLLMBaseURL, r.GuardianImage)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.ManagedAgent{}).

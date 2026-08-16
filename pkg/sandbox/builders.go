@@ -87,16 +87,21 @@ func BuildClaim(ma *platformv1alpha1.ManagedAgent, warmPoolName string) (*unstru
 // shared warm pool to claim against (empty ma.Spec.Sandbox.WarmPool at admission — see the
 // ManagedAgent defaulting webhook, which leaves it empty specifically for Custom harnesses
 // bringing their own image).
+//
+// guardian, when non-nil, adds the M6 guardian sidecar to the pod — see GuardianOptions'
+// doc for the modelBaseURL contract this requires from the caller (it must already be
+// "http://localhost:<port>/v1" when guardian is set, not the real upstream).
 func BuildSandboxTemplate(
 	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
+	guardian *GuardianOptions,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildSandboxTemplate: image must not be empty")
 	}
 
 	container := map[string]any{
-		"name":  harnessContainerName,
-		"image": image,
+		jsonKeyName: harnessContainerName,
+		"image":     image,
 		"securityContext": map[string]any{
 			"allowPrivilegeEscalation": false,
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
@@ -115,6 +120,11 @@ func BuildSandboxTemplate(
 	}
 	if runtime := ma.Spec.Sandbox.Runtime; runtime != "" && runtime != sandboxRuntimeRunc {
 		podSpec["runtimeClassName"] = runtime
+	}
+	if guardian != nil {
+		if err := applyGuardian(podSpec, guardian); err != nil {
+			return nil, fmt.Errorf("applying guardian sidecar: %w", err)
+		}
 	}
 
 	spec := map[string]any{

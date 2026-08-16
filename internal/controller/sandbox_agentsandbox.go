@@ -19,16 +19,20 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/ishangupta-ds/agent-idp/pkg/harness"
 	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 	"github.com/ishangupta-ds/agent-idp/pkg/sandbox"
 )
 
@@ -48,6 +52,7 @@ const defaultSandboxTTL = 30 * time.Minute
 
 // +kubebuilder:rbac:groups=extensions.agents.x-k8s.io,resources=sandboxtemplates;sandboxwarmpools;sandboxclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
 // SandboxReconciler implements the sandbox sub-reconciler for ManagedAgent.spec.sandbox by
 // claiming an agent-sandbox Sandbox — against a shared, pre-provisioned SandboxWarmPool when
@@ -69,6 +74,18 @@ type SandboxReconciler struct {
 	// when empty.
 	KagentNamespace string
 	SystemNamespace string
+
+	// LiteLLM and LiteLLMBaseURL, when set, both route this agent's model traffic through
+	// LiteLLM (mirroring KagentModelReconciler) AND, unlike that reconciler, inject the M6
+	// guardian sidecar directly into the auto-created per-agent pod — see
+	// reconcileAutoPool and pkg/sandbox.GuardianOptions' doc for why this adapter can do
+	// that inline while the kagent-routed path cannot. Nil disables both: the harness talks
+	// to BaseURLOverride directly, matching the pre-M6/M7 behavior.
+	LiteLLM        *litellm.Client
+	LiteLLMBaseURL string
+	// GuardianImage is the guardian sidecar's image reference, passed to
+	// intuticshim.Intutic.RenderSidecar. Empty uses that method's own default.
+	GuardianImage string
 }
 
 var _ subreconcilers.SubReconciler = (*SandboxReconciler)(nil)
@@ -132,8 +149,17 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 		return "", fmt.Errorf("sandbox.warmPool is empty and harness.image is unset: nothing to build a per-agent SandboxTemplate from")
 	}
 
+	modelBaseURL := r.BaseURLOverride
+	guardian, err := r.reconcileGuardian(ctx, ma)
+	if err != nil {
+		return "", fmt.Errorf("reconciling guardian sidecar: %w", err)
+	}
+	if guardian != nil {
+		modelBaseURL = fmt.Sprintf("http://localhost:%d/v1", intuticshim.SidecarPort)
+	}
+
 	template, err := sandbox.BuildSandboxTemplate(
-		ma, image, r.BaseURLOverride, ma.Namespace, r.kagentNamespace(), r.systemNamespace())
+		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian)
 	if err != nil {
 		return "", fmt.Errorf("building SandboxTemplate: %w", err)
 	}
@@ -150,6 +176,83 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 	}
 
 	return sandbox.WarmPoolName(ma), nil
+}
+
+// guardianConfigMapName is the ConfigMap name reconcileGuardian renders guardian.yaml into.
+func guardianConfigMapName(ma *platformv1alpha1.ManagedAgent) string {
+	return ma.Name + "-guardian-config"
+}
+
+// reconcileGuardian resolves ma's GuardrailPolicy, provisions the LiteLLM virtual key
+// guardian will hold, renders guardian.yaml into a ConfigMap, and returns the
+// sandbox.GuardianOptions BuildSandboxTemplate needs to inject the sidecar — or nil if
+// LiteLLM isn't configured or the policy can't be resolved. A missing GuardrailPolicy is
+// treated the same way the M3 admission webhook treats it: a warning (skip injection, keep
+// the sandbox otherwise Ready), not a hard failure — matching this codebase's established
+// posture that a guardrail-provider gap is a platform installation issue, not proof this
+// specific agent is unsafe to run.
+func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (*sandbox.GuardianOptions, error) {
+	if r.LiteLLM == nil {
+		return nil, nil
+	}
+
+	policyName := ma.Spec.Guardrails.PolicyRef
+	if policyName == "" {
+		return nil, nil
+	}
+	gp := &platformv1alpha1.GuardrailPolicy{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: policyName}, gp); err != nil {
+		return nil, nil //nolint:nilerr // missing GuardrailPolicy is a warning, not a reconcile error — see the doc above
+	}
+
+	cfg, err := intuticshim.MapPolicy(*gp)
+	if err != nil {
+		return nil, fmt.Errorf("mapping GuardrailPolicy %q: %w", policyName, err)
+	}
+	raw, err := cfg.MarshalYAML()
+	if err != nil {
+		return nil, err
+	}
+
+	configMap := &corev1.ConfigMap{
+		// TypeMeta must be set explicitly: unlike Create (which resolves the GVK via the
+		// scheme's RESTMapper), an SSA Patch body IS the serialized object, so a typed
+		// object with an empty Kind/APIVersion sends an invalid patch ("invalid object
+		// type: /, Kind=", caught by envtest) — unstructured objects never hit this
+		// because SetGroupVersionKind is always called on them first.
+		TypeMeta:   metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: guardianConfigMapName(ma), Namespace: ma.Namespace},
+		Data:       map[string]string{intuticshim.ConfigFileName: string(raw)},
+	}
+	// SSA (via Applier), not Get-then-Update: this converges the ConfigMap's data on every
+	// reconcile (so a GuardrailPolicy edit propagates without this reconciler needing to
+	// track a resourceVersion) and works without a prior read, unlike a plain Update.
+	if err := r.Applier.Apply(ctx, configMap, ma); err != nil {
+		return nil, fmt.Errorf("applying guardian config: %w", err)
+	}
+
+	secretName, err := ensureLiteLLMVirtualKeySecret(ctx, r.Client, r.Applier.Scheme, r.LiteLLM, ma)
+	if err != nil {
+		return nil, fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
+	}
+
+	provider := &intuticshim.Intutic{Image: r.GuardianImage}
+	return &sandbox.GuardianOptions{
+		Container: provider.RenderSidecar(*gp),
+		// guardian.Proxy.forward preserves the incoming request path verbatim (it's a
+		// path-preserving reverse proxy, not a path-joining HTTP client like kagent's) — and
+		// the harness already sends "/v1/..." (AGENTIDP_MODEL_BASE_URL is
+		// "http://localhost:4000/v1", see BuildSandboxTemplate). r.LiteLLMBaseURL carries its
+		// own "/v1" suffix for the *other* consumer of this field, KagentModelReconciler,
+		// which sets it as kagent's ModelConfig.baseUrl — a true join-base kagent's client
+		// appends a bare "/chat/completions" onto. Forwarding that same "/v1"-suffixed value
+		// here would double it ("/v1" + "/v1/chat/completions"), 404ing against LiteLLM — a
+		// real bug caught live against the kind cluster, not by unit tests (which always
+		// exercise NewProxy against a bare httptest.Server origin with no path suffix).
+		UpstreamBaseURL:          strings.TrimSuffix(r.LiteLLMBaseURL, "/v1"),
+		UpstreamAPIKeySecretName: secretName,
+		ConfigMapName:            guardianConfigMapName(ma),
+	}, nil
 }
 
 // reconcileTTL sets SandboxClaim.spec.lifecycle.shutdownTime exactly once, the first time

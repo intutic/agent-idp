@@ -20,12 +20,9 @@ import (
 	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
@@ -43,7 +40,7 @@ import (
 // this in without changing the fan-out/condition-type wiring.
 //
 // M7 rewire: when LiteLLM is configured, every ExternalAPI ManagedAgent gets its own
-// LiteLLM virtual key (see ensureVirtualKey) and the ModelConfig points at LiteLLM's
+// LiteLLM virtual key (see ensureLiteLLMVirtualKeySecret) and the ModelConfig points at LiteLLM's
 // OpenAI-compatible endpoint instead of the provider directly or BaseURLOverride — this is
 // the real budget/revocation enforcement path. LiteLLM nil (tests, envtest, and a future
 // admission-gated direct-provider escape hatch) falls back to the M4 behavior unchanged.
@@ -82,7 +79,7 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1alp
 	baseURL := r.BaseURLOverride
 	var apiKeySecretOverride string
 	if r.LiteLLM != nil {
-		secretName, err := r.ensureVirtualKey(ctx, ma)
+		secretName, err := ensureLiteLLMVirtualKeySecret(ctx, r.Client, r.Applier.Scheme, r.LiteLLM, ma)
 		if err != nil {
 			return subreconcilers.Outcome{}, fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
 		}
@@ -109,47 +106,6 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1alp
 		return subreconcilers.Reconciled("ModelConfigAccepted"), nil
 	}
 	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ModelConfigNotAccepted", Message: msg}, nil
-}
-
-// ensureVirtualKey converges ma's LiteLLM virtual key to its current spec (model, tenant
-// team, metadata) and returns the name of the k8s Secret holding it, creating that Secret
-// the one time LiteLLM actually generates a new key (LiteLLM never returns a previously
-// generated key's plaintext again — see pkg/litellm's doc — so there is nothing to sync
-// into the Secret on later passes, only the key's LiteLLM-side attributes).
-func (r *KagentModelReconciler) ensureVirtualKey(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (string, error) {
-	alias := litellm.KeyAlias(ma.Namespace, ma.Name)
-
-	var teamID string
-	if ma.Spec.TenantRef != "" {
-		teamID = litellm.TeamID(ma.Spec.TenantRef)
-	}
-
-	result, err := r.LiteLLM.EnsureKey(ctx, alias, litellm.KeyOptions{
-		Models: []string{ma.Spec.Model.Model},
-		TeamID: teamID,
-		Metadata: map[string]string{
-			"tenant": ma.Spec.TenantRef,
-			"agent":  ma.Name,
-		},
-	})
-	if err != nil {
-		return "", err
-	}
-	if !result.Created {
-		return alias, nil
-	}
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: alias, Namespace: ma.Namespace},
-		StringData: map[string]string{kagent.APIKeySecretKey: result.Key},
-	}
-	if err := controllerutil.SetControllerReference(ma, secret, r.Applier.Scheme); err != nil {
-		return "", fmt.Errorf("setting owner reference on virtual-key secret: %w", err)
-	}
-	if err := r.Client.Create(ctx, secret); err != nil && !apierrors.IsAlreadyExists(err) {
-		return "", fmt.Errorf("creating virtual-key secret: %w", err)
-	}
-	return alias, nil
 }
 
 func (r *KagentModelReconciler) Teardown(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {

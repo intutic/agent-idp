@@ -22,11 +22,14 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 	"github.com/ishangupta-ds/agent-idp/pkg/sandbox"
 )
 
@@ -170,6 +173,84 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).NotTo(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool)).NotTo(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(template), template)).NotTo(Succeed())
+	})
+
+	It("injects the guardian sidecar and provisions its virtual key when LiteLLM is configured", func() {
+		srv, keys := fakeLiteLLMKeyServer()
+		defer srv.Close()
+
+		gp := &platformv1alpha1.GuardrailPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: testGuardrailPolicyName, Namespace: testDefaultNamespace},
+			Spec: platformv1alpha1.GuardrailPolicySpec{
+				DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: "redact"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
+
+		ma := newSandboxTestAgent("sandbox-guardian-" + randSuffix())
+		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails.PolicyRef = testGuardrailPolicyName
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &SandboxReconciler{
+			Client: k8sClient, Applier: applier,
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
+		}
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("provisioning a virtual key and its Secret")
+		secretName := litellm.KeyAlias(ma.Namespace, ma.Name)
+		Expect(*keys).To(HaveKey(secretName))
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: secretName}, secret)).To(Succeed())
+
+		By("rendering the guardian config ConfigMap")
+		cm := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: guardianConfigMapName(ma)}, cm)).To(Succeed())
+		Expect(cm.Data[intuticshim.ConfigFileName]).To(ContainSubstring("secrets: true"))
+
+		By("injecting the guardian sidecar and routing the harness through it")
+		template := &unstructured.Unstructured{}
+		template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.TemplateName(ma)}, template)).To(Succeed())
+		containers, _, _ := unstructured.NestedSlice(template.Object, "spec", "podTemplate", "spec", "containers")
+		Expect(containers).To(HaveLen(2), "expected the harness container plus the injected guardian sidecar")
+
+		harnessContainer, _ := containers[0].(map[string]any)
+		harnessEnv, _ := harnessContainer["env"].([]any)
+		var sawLocalhost bool
+		for _, e := range harnessEnv {
+			entry, _ := e.(map[string]any)
+			if entry["name"] == "AGENTIDP_MODEL_BASE_URL" {
+				sawLocalhost = entry["value"] == "http://localhost:4000/v1"
+			}
+		}
+		Expect(sawLocalhost).To(BeTrue(), "the harness must talk to guardian, not LiteLLM directly")
+
+		guardianContainer, _ := containers[1].(map[string]any)
+		Expect(guardianContainer["name"]).To(Equal("guardian"))
+
+		By("pointing guardian's own upstream at LiteLLM's bare origin, not the /v1-suffixed kagent convention")
+		guardianEnv, _ := guardianContainer["env"].([]any)
+		var upstreamBaseURL string
+		for _, e := range guardianEnv {
+			entry, _ := e.(map[string]any)
+			if entry["name"] == "GUARDIAN_UPSTREAM_BASE_URL" {
+				upstreamBaseURL, _ = entry["value"].(string)
+			}
+		}
+		// Regression test: guardian.Proxy.forward preserves the incoming request path
+		// verbatim, and the harness already sends "/v1/chat/completions" — so if
+		// UpstreamBaseURL also carried the "/v1" suffix LiteLLMBaseURL uses for kagent's
+		// join-based ModelConfig.baseUrl convention, every request would 404 against
+		// LiteLLM with a doubled "/v1/v1/..." path (caught live against a kind cluster,
+		// not by proxy_test.go, which always exercises NewProxy against a bare
+		// httptest.Server origin with no path suffix).
+		Expect(upstreamBaseURL).To(Equal(srv.URL), "must not carry the /v1 suffix LiteLLMBaseURL uses for kagent")
 	})
 
 	It("errors when warmPool is empty and no harness image is set", func() {

@@ -38,7 +38,7 @@ const conditionLiteLLMTeamReady = "LiteLLMTeamReady"
 
 // TenantReconciler reconciles a Tenant object: the M7 routersync half of the provider
 // router, ensuring every Tenant has a matching LiteLLM team (see pkg/litellm's doc) so
-// ManagedAgent virtual keys (KagentModelReconciler.ensureVirtualKey) can attribute spend to
+// ManagedAgent virtual keys (ensureLiteLLMVirtualKeySecret) can attribute spend to
 // it and inherit its budget rollup.
 type TenantReconciler struct {
 	client.Client
