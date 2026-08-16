@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/schema#",
+  "type": "object",
+  "properties": {
+    "deploymentMode": {
+      "type": "string",
+      "enum": ["byoc", "saas", "appliance"],
+      "description": "appliance is a regulated/air-gapped install; it must not carry dev/test-only wiring."
+    },
+    "devMode": {
+      "type": "boolean"
+    }
+  },
+  "if": {
+    "properties": {
+      "deploymentMode": { "const": "appliance" }
+    }
+  },
+  "then": {
+    "properties": {
+      "devMode": { "const": false }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+# Values hack/kind/bootstrap.sh installs this chart with — turns on everything the kind/CI
+# e2e lane needs (mockllm/harness-echo test doubles, the dummy gvisor RuntimeClass,
+# TEST_MODEL_BASE_URL_OVERRIDE) that a real install must NOT carry. See values.yaml's
+# devMode/testDoubles docs for why these stay off by default.
+devMode: true
+
+testDoubles:
+  enabled: true
+  mockllm:
+    image:
+      repository: agentidp/mockllm
+      tag: dev
+
+sandboxPool:
+  runtimeClass:
+    installDummy: true
+  harnessEcho:
+    image:
+      repository: agentidp/harness-echo
+      tag: dev
+
+operator:
+  env:
+    vllmStandaloneImage: vllm/vllm-openai-cpu:latest-arm64

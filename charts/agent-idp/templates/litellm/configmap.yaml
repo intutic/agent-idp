@@ -1,0 +1,34 @@
+{{- if .Values.litellm.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    model_list:
+    {{- if .Values.testDoubles.enabled }}
+      - model_name: mockllm
+        litellm_params:
+          model: openai/mockllm
+          api_base: http://mockllm.{{ .Release.Namespace }}.svc.cluster.local:8000/v1
+          api_key: sk-dummy-mockllm-not-real
+          # mockllm isn't in LiteLLM's built-in cost map, so spend would otherwise compute
+          # as $0/call and budget enforcement would never trigger.
+          input_cost_per_token: 0.01
+          output_cost_per_token: 0.01
+    {{- end }}
+    {{- range .Values.litellm.config.modelList }}
+      - {{ toYaml . | nindent 8 | trim }}
+    {{- end }}
+    general_settings:
+      store_model_in_db: true
+    {{- if .Values.metering.enabled }}
+    litellm_settings:
+      # Emits an OTel "litellm_request" span per request (see pkg/metering/mapper.go's
+      # attribute-key doc for the live-verified attribute names this feeds).
+      callbacks: ["otel"]
+    {{- end }}
+{{- end }}

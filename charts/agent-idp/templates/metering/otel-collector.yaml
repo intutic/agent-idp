@@ -1,0 +1,108 @@
+{{- if .Values.metering.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc: {endpoint: 0.0.0.0:4317}
+          http: {endpoint: 0.0.0.0:4318}
+    processors:
+      batch: {}
+    extensions:
+      health_check: {endpoint: 0.0.0.0:13133}
+      file_storage: {directory: /var/lib/otelcol/queue}
+    exporters:
+      otlphttp/usage_ingest:
+        endpoint: http://usage-ingest:4318
+        tls: {insecure: true}
+        retry_on_failure: {enabled: true}
+        sending_queue: {enabled: true, storage: file_storage}
+    service:
+      extensions: [health_check, file_storage]
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [otlphttp/usage_ingest]
+{{- if .Values.metering.otelCollector.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: otel-collector-queue
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if .Values.metering.otelCollector.persistence.storageClassName }}
+  storageClassName: {{ .Values.metering.otelCollector.persistence.storageClassName }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.metering.otelCollector.persistence.size }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    {{- if .Values.metering.otelCollector.persistence.enabled }}
+    type: Recreate
+    {{- end }}
+  selector:
+    matchLabels: {app: otel-collector}
+  template:
+    metadata:
+      labels: {app: otel-collector}
+    spec:
+      containers:
+      - name: otel-collector
+        image: {{ .Values.metering.otelCollector.image }}
+        args: ["--config=/etc/otelcol/config.yaml"]
+        ports:
+        - {containerPort: 4317, name: otlp-grpc}
+        - {containerPort: 4318, name: otlp-http}
+        readinessProbe:
+          httpGet: {path: /, port: 13133}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+        volumeMounts:
+        - {name: config, mountPath: /etc/otelcol}
+        - {name: queue, mountPath: /var/lib/otelcol/queue}
+      volumes:
+      - name: config
+        configMap: {name: otel-collector-config}
+      - name: queue
+        {{- if .Values.metering.otelCollector.persistence.enabled }}
+        persistentVolumeClaim: {claimName: otel-collector-queue}
+        {{- else }}
+        emptyDir: {}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: otel-collector}
+  ports:
+  - {name: otlp-grpc, port: 4317, targetPort: 4317}
+  - {name: otlp-http, port: 4318, targetPort: 4318}
+{{- end }}

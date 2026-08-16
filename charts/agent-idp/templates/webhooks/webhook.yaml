@@ -1,0 +1,94 @@
+{{- if .Values.webhooks.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentidp-webhook-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  ports:
+  - {port: 443, protocol: TCP, targetPort: 9443}
+  selector:
+    {{- include "agent-idp.operator.selectorLabels" . | nindent 4 }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: agentidp-mutating-webhook-configuration
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+  {{- if .Values.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/agentidp-serving-cert
+  {{- end }}
+webhooks:
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /mutate-platform-agentidp-io-v1alpha1-managedagent
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: mmanagedagent-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [managedagents]
+  sideEffects: None
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: agentidp-validating-webhook-configuration
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+  {{- if .Values.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/agentidp-serving-cert
+  {{- end }}
+webhooks:
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1alpha1-managedagent
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vmanagedagent-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [managedagents]
+  sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1alpha1-modelpool
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vmodelpool-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [modelpools]
+  sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1alpha1-modelroute
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vmodelroute-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [modelroutes]
+  sideEffects: None
+{{- end }}

@@ -1,0 +1,100 @@
+{{- if .Values.workflowTemplates.enabled }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.workflowTemplates.pipelinesNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+---
+# Content mirrors the M10a/M10b hand-written predecessors of this chart (see git history
+# for hack/kind/manifests/argo-model-onboarding.yaml and argo-finetune-export-publish.yaml,
+# now removed) — see internal/controller/modelartifact_controller.go and
+# modelbuild_controller.go's doc comments for the full GOTCHA history (the Argo
+# output-parameter path, the asymmetric output contract between the two templates).
+# ClusterWorkflowTemplate is cluster-scoped: this object lives outside any namespace
+# regardless of .Release.Namespace.
+apiVersion: argoproj.io/v1alpha1
+kind: ClusterWorkflowTemplate
+metadata:
+  name: aidp-model-onboarding
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  entrypoint: onboard
+  templates:
+  - name: onboard
+    inputs:
+      parameters:
+      - {name: source-type, value: ""}
+      - {name: source-ref, value: ""}
+      - {name: format, value: ""}
+      - {name: quantization, value: ""}
+    container:
+      image: {{ .Values.workflowTemplates.stubImage }}
+      command: ["sh", "-c"]
+      args:
+      - |
+        set -e
+        echo -n "{{`{{inputs.parameters.source-ref}}`}}" | sha256sum | cut -d' ' -f1 > /tmp/sha256.txt
+        echo -n "mit" > /tmp/license.txt
+    outputs:
+      parameters:
+      - {name: sha256, valueFrom: {path: /tmp/sha256.txt}}
+      - {name: license, valueFrom: {path: /tmp/license.txt}}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ClusterWorkflowTemplate
+metadata:
+  name: aidp-finetune-export-publish
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  entrypoint: finetune
+  templates:
+  - name: finetune
+    inputs:
+      parameters:
+      - {name: method, value: ""}
+      - {name: base-artifact-ref, value: ""}
+      - {name: dataset-type, value: ""}
+      - {name: dataset-ref, value: ""}
+    container:
+      image: {{ .Values.workflowTemplates.stubImage }}
+      command: ["sh", "-c"]
+      args:
+      - |
+        set -e
+        echo "stub fine-tune: method={{`{{inputs.parameters.method}}`}} base={{`{{inputs.parameters.base-artifact-ref}}`}} dataset={{`{{inputs.parameters.dataset-type}}`}}:{{`{{inputs.parameters.dataset-ref}}`}}"
+---
+# quick-start-minimal's own RBAC only covers the "argo" namespace's default ServiceAccount
+# for workflowtaskresults create/patch — every Workflow submitted into a DIFFERENT namespace
+# (pipelinesNamespace) needs this same grant for its own default SA, or every step 403s
+# (verified live, Aug 2026 — see hack/kind/bootstrap.sh's matching inline comment).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argo-executor
+  namespace: {{ .Values.workflowTemplates.pipelinesNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [argoproj.io]
+  resources: [workflowtaskresults]
+  verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argo-executor-default
+  namespace: {{ .Values.workflowTemplates.pipelinesNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+subjects:
+- kind: ServiceAccount
+  name: default
+  namespace: {{ .Values.workflowTemplates.pipelinesNamespace }}
+roleRef:
+  kind: Role
+  name: argo-executor
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}

@@ -1,0 +1,97 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentidp-controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+    {{- include "agent-idp.operator.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.operator.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agent-idp.operator.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+      labels:
+        {{- include "agent-idp.operator.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: agentidp-controller-manager
+      terminationGracePeriodSeconds: 10
+      containers:
+      - name: manager
+        image: "{{ .Values.operator.image.repository }}:{{ .Values.operator.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command: [/manager]
+        args:
+        - --metrics-bind-address=:8443
+        {{- if .Values.operator.leaderElection }}
+        - --leader-elect
+        {{- end }}
+        - --health-probe-bind-address=:8081
+        {{- if .Values.webhooks.enabled }}
+        - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
+        {{- end }}
+        ports:
+        - {containerPort: 8081, name: health, protocol: TCP}
+        {{- if .Values.webhooks.enabled }}
+        - {containerPort: 9443, name: webhook-server, protocol: TCP}
+        {{- end }}
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+        livenessProbe:
+          httpGet: {path: /healthz, port: 8081}
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          httpGet: {path: /readyz, port: 8081}
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        resources:
+          {{- toYaml .Values.operator.resources | nindent 10 }}
+        env:
+        {{- if .Values.devMode }}
+        - {name: TEST_MODEL_BASE_URL_OVERRIDE, value: "http://mockllm.{{ .Release.Namespace }}.svc.cluster.local:8000/v1"}
+        {{- end }}
+        {{- if .Values.litellm.enabled }}
+        - {name: LITELLM_BASE_URL, value: "http://litellm.{{ .Release.Namespace }}.svc.cluster.local:4000"}
+        - {name: LITELLM_MASTER_KEY, value: {{ .Values.litellm.masterKey | quote }}}
+        {{- end }}
+        - {name: GUARDIAN_IMAGE, value: "{{ .Values.guardian.image.repository }}:{{ .Values.guardian.image.tag }}"}
+        {{- if .Values.operator.env.vllmStandaloneImage }}
+        - {name: VLLM_STANDALONE_IMAGE, value: {{ .Values.operator.env.vllmStandaloneImage | quote }}}
+        {{- end }}
+        {{- if .Values.operator.env.raySeveImage }}
+        - {name: RAY_SERVE_IMAGE, value: {{ .Values.operator.env.raySeveImage | quote }}}
+        {{- end }}
+        {{- if .Values.operator.env.rayVersion }}
+        - {name: RAY_VERSION, value: {{ .Values.operator.env.rayVersion | quote }}}
+        {{- end }}
+        {{- if .Values.operator.env.pipelinesNamespace }}
+        - {name: PIPELINES_NAMESPACE, value: {{ .Values.operator.env.pipelinesNamespace | quote }}}
+        {{- end }}
+        {{- if .Values.metering.enabled }}
+        - name: USAGE_POSTGRES_DSN
+          valueFrom: {secretKeyRef: {name: usage-postgres-dsn, key: dsn}}
+        {{- end }}
+        {{- if not .Values.webhooks.enabled }}
+        - {name: ENABLE_WEBHOOKS, value: "false"}
+        {{- end }}
+        {{- if .Values.webhooks.enabled }}
+        volumeMounts:
+        - {mountPath: /tmp/k8s-webhook-server/serving-certs, name: webhook-certs, readOnly: true}
+        {{- end }}
+      {{- if .Values.webhooks.enabled }}
+      volumes:
+      - name: webhook-certs
+        secret: {secretName: webhook-server-cert}
+      {{- end }}

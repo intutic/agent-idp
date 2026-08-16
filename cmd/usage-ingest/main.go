@@ -15,8 +15,9 @@ limitations under the License.
 */
 
 // Command usage-ingest is the M9 metering pipeline's OTLP/HTTP trace receiver: the OTel
-// Collector (see hack/kind/manifests/otel-collector.yaml) forwards LiteLLM's spans here
-// via its otlphttp exporter; this binary decodes them, maps each span to zero or more
+// Collector (see charts/agent-idp/templates/metering/otel-collector.yaml) forwards
+// LiteLLM's spans here via its otlphttp exporter; this binary decodes them, maps each span
+// to zero or more
 // pkg/metering.UsageEvent values (pkg/metering.MapSpan), and inserts them into Postgres.
 //
 // Endpoint: POST /v1/traces, matching the OTLP/HTTP spec's default path — the Collector's
