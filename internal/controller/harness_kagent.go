@@ -59,6 +59,16 @@ func (r *KagentHarnessReconciler) ConditionType() string {
 }
 
 func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+	// A sandboxed harness runs directly inside an agent-sandbox Sandbox (SandboxReconciler
+	// owns it end-to-end, including ma.Status.Endpoint) — kagent has no role for it. Without
+	// this check, a Custom harness with sandbox.enabled=true got BOTH a kagent BYO
+	// Deployment AND a Sandbox pod (found live, kind, Aug 2026): wasted resources, and
+	// whichever sub-reconciler ran last on a given pass clobbered the other's
+	// ma.Status.Endpoint value.
+	if ma.Spec.Sandbox.Enabled {
+		return subreconcilers.NotRequested("SandboxOwnsHarness"), nil
+	}
+
 	var desired *unstructured.Unstructured
 	var err error
 

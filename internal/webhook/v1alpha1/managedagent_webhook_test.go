@@ -71,9 +71,9 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(got.Spec.Sandbox.WarmPool).To(BeEmpty(), "sandbox disabled: no warm pool default expected")
 		})
 
-		It("defaults sandbox.warmPool only when sandbox is enabled", func() {
+		It("defaults sandbox.warmPool to the shared pool for a catalog harness", func() {
 			ma := minimalAgent(uniqueName("warmpool"), testNamespace)
-			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: "OpenHands"}
 			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
@@ -81,6 +81,19 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			got := &platformv1alpha1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
 			Expect(got.Spec.Sandbox.WarmPool).To(Equal(defaultWarmPoolName))
+		})
+
+		It("leaves sandbox.warmPool empty for a Custom harness (its image can't share the shared pool)", func() {
+			ma := minimalAgent(uniqueName("warmpool-custom"), testNamespace)
+			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+			got := &platformv1alpha1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
+			Expect(got.Spec.Sandbox.WarmPool).To(BeEmpty(),
+				"Custom harnesses fall back to the sandbox sub-reconciler's auto-created per-agent pool")
 		})
 
 		It("infers tenantRef from the Workspace bound to the object's namespace", func() {

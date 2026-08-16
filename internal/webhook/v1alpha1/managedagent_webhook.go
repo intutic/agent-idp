@@ -39,8 +39,9 @@ var managedagentlog = logf.Log.WithName("managedagent-resource")
 // unset.
 const defaultGuardrailPolicyName = "default-guardrails"
 
-// defaultWarmPoolName is applied by the defaulter when sandbox.enabled is true and no warm
-// pool is named. Must match the shared pool the M5/M11 Helm chart provisions.
+// defaultWarmPoolName is applied by the defaulter when sandbox.enabled is true, no warm
+// pool is named, and the harness isn't bringing its own image (see Default below). Must
+// match the shared pool hack/kind/bootstrap.sh (dev) / the M11 Helm chart (prod) provisions.
 const defaultWarmPoolName = "pool-standard"
 
 // sandboxRuntimeRunc matches ManagedAgent.spec.sandbox.runtime's "runc" enum value —
@@ -83,7 +84,14 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
-	if obj.Spec.Sandbox.Enabled && obj.Spec.Sandbox.WarmPool == "" {
+	// Custom harnesses bring their own image (HarnessSpec.Image), which a shared warm pool's
+	// fixed podTemplate cannot serve — leave WarmPool empty so the sandbox sub-reconciler
+	// takes SandboxSpec.WarmPool's documented cold-start fallback (an auto-created,
+	// per-agent SandboxTemplate/WarmPool built from that image) instead of a claim that
+	// would just fail with WarmPoolNotFound or, worse, launch the wrong image. Catalog
+	// harness types resolve to a platform-built image the shared pool is provisioned with,
+	// so they default to it normally.
+	if obj.Spec.Sandbox.Enabled && obj.Spec.Sandbox.WarmPool == "" && obj.Spec.Harness.Type != platformv1alpha1.HarnessTypeCustom {
 		obj.Spec.Sandbox.WarmPool = defaultWarmPoolName
 	}
 

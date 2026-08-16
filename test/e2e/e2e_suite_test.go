@@ -38,6 +38,10 @@ var (
 	shouldCleanupCertManager = false
 )
 
+// envTrue is the value every boolean env var this suite reads compares against
+// (E2E_SKIP_MANAGER_BUILD, KUBECTL_KUBERC, CERT_MANAGER_INSTALL_SKIP).
+const envTrue = "true"
+
 // TestE2E runs the e2e test suite to validate the solution in an isolated environment.
 // The default setup requires Kind and CertManager.
 //
@@ -55,7 +59,7 @@ var _ = BeforeSuite(func() {
 	// hack/kind/bootstrap.sh — operator, kagent, mockllm, CRDs all live — and must not rebuild
 	// or reload the manager image, which would race the image the bootstrap script deployed.
 	// make e2e-fast sets this; the from-scratch "Manager" suite below leaves it unset.
-	if os.Getenv("E2E_SKIP_MANAGER_BUILD") == "true" {
+	if os.Getenv("E2E_SKIP_MANAGER_BUILD") == envTrue {
 		_, _ = fmt.Fprintf(GinkgoWriter,
 			"Skipping manager image build/load (E2E_SKIP_MANAGER_BUILD=true); "+
 				"assuming the cluster was already bootstrapped via hack/kind/bootstrap.sh\n")
@@ -84,7 +88,7 @@ var _ = AfterSuite(func() {
 // This prevents local kubectl configurations from affecting test behavior.
 // To enable kuberc, set: KUBECTL_KUBERC=true
 func configureKubectlKubeRC() {
-	if os.Getenv("KUBECTL_KUBERC") != "true" {
+	if os.Getenv("KUBECTL_KUBERC") != envTrue {
 		By("disabling kubectl kuberc for test isolation")
 		err := os.Setenv("KUBECTL_KUBERC", "false")
 		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to disable kubectl kuberc")
@@ -98,7 +102,7 @@ func configureKubectlKubeRC() {
 // setupCertManager installs CertManager if needed for webhook tests.
 // Skips installation if CERT_MANAGER_INSTALL_SKIP=true or if already present.
 func setupCertManager() {
-	if os.Getenv("CERT_MANAGER_INSTALL_SKIP") == "true" {
+	if os.Getenv("CERT_MANAGER_INSTALL_SKIP") == envTrue {
 		_, _ = fmt.Fprintf(GinkgoWriter, "Skipping CertManager installation (CERT_MANAGER_INSTALL_SKIP=true)\n")
 		return
 	}
