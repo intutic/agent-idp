@@ -61,10 +61,10 @@ func newKagentTestAgent(name string) *platformv1alpha1.ManagedAgent {
 func setUnstructuredCondition(u *unstructured.Unstructured, condType string) {
 	conditions := []any{
 		map[string]any{
-			"type":               condType,
-			"status":             string(metav1.ConditionTrue),
+			conditionKeyType:     condType,
+			conditionKeyStatus:   string(metav1.ConditionTrue),
 			"reason":             "Test",
-			"message":            "set by test",
+			conditionKeyMessage:  "set by test",
 			"lastTransitionTime": metav1.Now().Format("2006-01-02T15:04:05Z"),
 		},
 	}

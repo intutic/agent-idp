@@ -302,5 +302,8 @@ e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Run 
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus="M[0-9]+[a-z]?:"
 
 .PHONY: e2e-full
-e2e-full: ## Full nightly/local kind e2e lane (real StandaloneVLLM tokens, Ray lifecycle). Filled in from M8+.
-	@echo "e2e-full: no scenarios wired yet (lands with M8/M11)."
+e2e-full: ## Full nightly/local kind e2e lane: e2e-fast's scenarios plus the "[nightly]"-tagged
+e2e-full: ## ones e2e-fast skips (M8's real StandaloneVLLM token round-trip: a ~1GiB Hugging
+e2e-full: ## Face download + CPU JIT compile, several minutes). Run hack/kind/bootstrap.sh first.
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
+		-ginkgo.focus="M[0-9]+[a-z]?:" -timeout 30m

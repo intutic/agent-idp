@@ -104,6 +104,13 @@ func (f *fakePipelineRunner) setResult(owner pipelinerunner.OwnerRef, outputs ma
 	f.messages[ref.Name] = message
 }
 
+// testSourceTypeHuggingFace/testArtifactFormat are shared across this file and
+// modelpool_controller_test.go's fixtures.
+const (
+	testSourceTypeHuggingFace = "huggingface"
+	testArtifactFormat        = "safetensors"
+)
+
 var _ = Describe("ModelArtifactReconciler", func() {
 	ctx := context.Background()
 
@@ -111,8 +118,8 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		return &platformv1alpha1.ModelArtifact{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
 			Spec: platformv1alpha1.ModelArtifactSpec{
-				Source:     platformv1alpha1.SourceRef{Type: "huggingface", Ref: "Qwen/Qwen2.5-0.5B"},
-				Format:     "safetensors",
+				Source:     platformv1alpha1.SourceRef{Type: testSourceTypeHuggingFace, Ref: "Qwen/Qwen2.5-0.5B"},
+				Format:     testArtifactFormat,
 				Provenance: provenance,
 			},
 		}
