@@ -18,68 +18,141 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
+
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 )
 
-var _ = Describe("Tenant Controller", func() {
-	Context("When reconciling a resource", func() {
-		const (
-			resourceName = "test-resource"
-		)
-
-		ctx := context.Background()
-
-		// Tenant is cluster-scoped: no namespace on the NamespacedName or the object.
-		typeNamespacedName := types.NamespacedName{
-			Name: resourceName,
+// fakeLiteLLMTeamServer is a minimal in-memory stand-in for LiteLLM's team management API,
+// enough to exercise TenantReconciler's EnsureTeam/DeleteTeam calls without a live proxy.
+// pkg/litellm's own tests cover the client's request/response handling in detail; this
+// fake only needs to be consistent enough for the reconciler-level behavior under test.
+func fakeLiteLLMTeamServer() (*httptest.Server, *[]string) {
+	var created []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/team/info", func(w http.ResponseWriter, r *http.Request) {
+		teamID := r.URL.Query().Get("team_id")
+		if slices.Contains(created, teamID) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"team_info": litellm.Team{TeamID: teamID}})
+			return
 		}
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "404"}})
+	})
+	mux.HandleFunc("/team/new", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			TeamID string `json:"team_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		created = append(created, req.TeamID)
+		_ = json.NewEncoder(w).Encode(litellm.Team{TeamID: req.TeamID})
+	})
+	mux.HandleFunc("/team/delete", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"deleted_teams": []string{}})
+	})
+	srv := httptest.NewServer(mux)
+	return srv, &created
+}
+
+var _ = Describe("TenantReconciler", func() {
+	It("adds the finalizer on first reconcile without touching LiteLLM (no client configured)", func() {
+		name := "tenant-nolitellm-" + randSuffix()
+		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+		r := &TenantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		key := types.NamespacedName{Name: name}
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		got := &platformv1alpha1.Tenant{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Finalizers).To(ContainElement(platformv1alpha1.Finalizer))
+	})
+
+	It("creates a matching LiteLLM team from quotas and removes it on deletion", func() {
+		srv, created := fakeLiteLLMTeamServer()
+		defer srv.Close()
+
+		name := "tenant-acme-" + randSuffix()
+		budget := resource.MustParse("100")
+		tenant := &platformv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:       platformv1alpha1.TenantSpec{Quotas: platformv1alpha1.TenantQuotas{MaxUSDPerDay: &budget}},
+		}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+
+		r := &TenantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil)}
+		key := types.NamespacedName{Name: name}
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}) // adds finalizer
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key}) // syncs the team
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(*created).To(ContainElement(litellm.TeamID(name)))
+
+		got := &platformv1alpha1.Tenant{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		found := false
+		for _, c := range got.Status.Conditions {
+			if c.Type == conditionLiteLLMTeamReady {
+				found = true
+				Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			}
+		}
+		Expect(found).To(BeTrue(), "expected a LiteLLMTeamReady condition")
+
+		By("deleting the tenant removes the finalizer (team deletion is exercised via a live cluster e2e)")
+		Expect(k8sClient.Delete(ctx, tenant)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, &platformv1alpha1.Tenant{})).NotTo(Succeed())
+	})
+})
+
+var _ = Describe("Tenant Controller (scaffold smoke test)", func() {
+	Context("When reconciling a resource", func() {
+		const resourceName = "test-resource-scaffold"
+
+		typeNamespacedName := types.NamespacedName{Name: resourceName}
 		tenant := &platformv1alpha1.Tenant{}
 
 		BeforeEach(func() {
-			By("creating the custom resource for the Kind Tenant")
 			err := k8sClient.Get(ctx, typeNamespacedName, tenant)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &platformv1alpha1.Tenant{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: resourceName,
-					},
-					// TODO(user): Specify other spec details if needed.
-				}
+			if err != nil {
+				resource := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: resourceName}}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}
 		})
 
 		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
 			resource := &platformv1alpha1.Tenant{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Cleanup the specific resource instance Tenant")
+			Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
 		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &TenantReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
+		It("should successfully reconcile the resource", func() {
+			controllerReconciler := &TenantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := controllerReconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: typeNamespacedName})
 			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
 		})
 	})
 })

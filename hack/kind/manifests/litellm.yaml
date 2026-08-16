@@ -1,0 +1,127 @@
+# LiteLLM proxy + its dedicated Postgres DB (dev/e2e only — the M11 Helm chart makes
+# postgres.external.* a first-class prod option). LiteLLM requires Postgres for the
+# key/team/spend store (see pkg/litellm's package doc for the verified API this backs).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm-postgres
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: litellm-postgres}
+  template:
+    metadata:
+      labels: {app: litellm-postgres}
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:16
+        env:
+        - {name: POSTGRES_DB, value: litellm}
+        - {name: POSTGRES_USER, value: litellm}
+        - {name: POSTGRES_PASSWORD, value: litellm-dev-password}
+        ports: [{containerPort: 5432}]
+        readinessProbe:
+          exec: {command: ["pg_isready", "-U", "litellm"]}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+        volumeMounts:
+        - {name: data, mountPath: /var/lib/postgresql/data}
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm-postgres
+spec:
+  selector: {app: litellm-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-master-key
+type: Opaque
+stringData:
+  key: sk-dev-master-key-not-for-prod
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: litellm-salt-key
+type: Opaque
+stringData:
+  # LITELLM_SALT_KEY encrypts provider credentials at rest and is immutable once any model
+  # config is added — generated once here, never regenerated in place (see the routersync
+  # doc for the tamper-guard this backs at the e2e layer).
+  key: sk-dev-salt-key-not-for-prod-do-not-rotate
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-config
+data:
+  config.yaml: |
+    model_list:
+      - model_name: mockllm
+        litellm_params:
+          model: openai/mockllm
+          api_base: http://mockllm.agentidp-system.svc.cluster.local:8000/v1
+          api_key: sk-dummy-mockllm-not-real
+          # mockllm isn't in LiteLLM's built-in cost map, so spend would otherwise compute
+          # as $0/call and budget enforcement would never trigger — this override gives the
+          # e2e budget-exceeded scenario (see test/e2e/m7_providerrouter_test.go) something
+          # real to enforce against, matching the M4 mockllm pattern of a first-party test
+          # double standing in for something we can't fake at the wire-protocol level alone.
+          input_cost_per_token: 0.01
+          output_cost_per_token: 0.01
+    general_settings:
+      store_model_in_db: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: litellm}
+  template:
+    metadata:
+      labels: {app: litellm}
+    spec:
+      containers:
+      - name: litellm
+        image: ghcr.io/berriai/litellm-database:v1.97.0
+        args: ["--config", "/app/config.yaml"]
+        env:
+        - {name: DATABASE_URL, value: "postgresql://litellm:litellm-dev-password@litellm-postgres:5432/litellm"}
+        - name: LITELLM_MASTER_KEY
+          valueFrom: {secretKeyRef: {name: litellm-master-key, key: key}}
+        - name: LITELLM_SALT_KEY
+          valueFrom: {secretKeyRef: {name: litellm-salt-key, key: key}}
+        ports: [{containerPort: 4000}]
+        readinessProbe:
+          httpGet: {path: /health/liveliness, port: 4000}
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          failureThreshold: 12
+        resources:
+          requests: {cpu: 250m, memory: 768Mi}
+          limits: {memory: 1536Mi}
+        volumeMounts:
+        - {name: config, mountPath: /app/config.yaml, subPath: config.yaml}
+      volumes:
+      - name: config
+        configMap: {name: litellm-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: litellm
+spec:
+  selector: {app: litellm}
+  ports: [{port: 4000, targetPort: 4000}]

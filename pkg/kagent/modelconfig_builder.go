@@ -56,7 +56,9 @@ const APIKeySecretKey = "api-key"
 // use a neutral name like "mockllm", never "claude-*"/"gpt-*"). M7's router design should
 // account for this: LiteLLM's provider-prefixed model naming convention (e.g.
 // "openai/<name>") sidesteps the ambiguity that a bare vendor-flavored name creates.
-func BuildModelConfig(ma *platformv1alpha1.ManagedAgent, baseURL string) (*unstructured.Unstructured, error) {
+func BuildModelConfig(
+	ma *platformv1alpha1.ManagedAgent, baseURL, apiKeySecretOverride string,
+) (*unstructured.Unstructured, error) {
 	provider, err := resolveProvider(ma.Spec.Model.Provider, baseURL)
 	if err != nil {
 		return nil, err
@@ -66,8 +68,15 @@ func BuildModelConfig(ma *platformv1alpha1.ManagedAgent, baseURL string) (*unstr
 		"model":    ma.Spec.Model.Model,
 		"provider": provider,
 	}
-	if ma.Spec.Model.APIKeySecret != "" {
-		spec["apiKeySecret"] = ma.Spec.Model.APIKeySecret
+	// apiKeySecretOverride, when set, points at the M7 provider router's per-agent LiteLLM
+	// virtual-key Secret instead of ma.Spec.Model.APIKeySecret's raw provider key — see
+	// KagentModelReconciler's doc for when each path is used.
+	apiKeySecret := ma.Spec.Model.APIKeySecret
+	if apiKeySecretOverride != "" {
+		apiKeySecret = apiKeySecretOverride
+	}
+	if apiKeySecret != "" {
+		spec["apiKeySecret"] = apiKeySecret
 		spec["apiKeySecretKey"] = APIKeySecretKey
 	}
 	if baseURL != "" {
