@@ -79,7 +79,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 
 	BeforeEach(func() {
 		calls = nil
-		key = types.NamespacedName{Name: "reconciler-fanout-" + randSuffix(), Namespace: "default"}
+		key = types.NamespacedName{Name: "reconciler-fanout-" + randSuffix(), Namespace: testDefaultNamespace}
 	})
 
 	newAgent := func(name string) *platformv1alpha1.ManagedAgent {
@@ -90,7 +90,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 				Model: platformv1alpha1.ModelSpec{
 					Backend:  platformv1alpha1.ModelBackendExternalAPI,
 					Provider: testProviderAnthropic,
-					Model:    "claude-sonnet",
+					Model:    testModelName,
 				},
 			},
 		}

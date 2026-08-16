@@ -40,9 +40,14 @@ import (
 // These tests use Ginkgo (BDD-style Go testing framework). Refer to
 // http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
-// testProviderAnthropic is the ExternalAPI provider used across this package's test
-// fixtures, shared as a constant so it's written once rather than repeated per file.
-const testProviderAnthropic = "anthropic"
+// testProviderAnthropic, testModelName, and testDefaultNamespace are fixture values shared
+// across this package's test files, kept as constants so they're written once rather than
+// repeated per file.
+const (
+	testProviderAnthropic = "anthropic"
+	testModelName         = "claude-sonnet"
+	testDefaultNamespace  = "default"
+)
 
 var (
 	ctx       context.Context

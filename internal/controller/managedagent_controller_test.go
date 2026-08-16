@@ -59,7 +59,7 @@ var _ = Describe("ManagedAgent Controller", func() {
 						Model: platformv1alpha1.ModelSpec{
 							Backend:  platformv1alpha1.ModelBackendExternalAPI,
 							Provider: testProviderAnthropic,
-							Model:    "claude-sonnet",
+							Model:    testModelName,
 						},
 					},
 				}
