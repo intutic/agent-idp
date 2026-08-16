@@ -76,6 +76,26 @@ make uninstall
 make undeploy
 ```
 
+## Operations
+
+**Admission webhooks fail closed.** The ManagedAgent/ModelRoute/ModelPool webhooks are
+registered with `failurePolicy: fail`, scoped narrowly to this project's own CRDs (create/
+update on managedagents, modelroutes, modelpools only — never core Kubernetes resources or
+other CRDs), so a dead webhook can only block writes to *this project's* objects, never the
+rest of the cluster. If the operator is down hard and you need emergency write access to
+Agent-IDP CRs before it can come back up, the escape hatch is:
+
+```sh
+kubectl delete validatingwebhookconfiguration agentidp-validating-webhook-configuration
+kubectl delete mutatingwebhookconfiguration agentidp-mutating-webhook-configuration
+```
+
+The `ProviderPolicy` PRC-jurisdiction rule still holds even with both webhooks deleted — it
+is enforced as a CEL rule directly on the CRD schema, not only in webhook code, so removing
+the webhooks does not open that specific compliance gap. Re-apply
+`config/webhook`/`config/certmanager` (or redeploy via Helm) once the operator is healthy
+again.
+
 ## Project Distribution
 
 Following the options to release and provide this solution to the users.

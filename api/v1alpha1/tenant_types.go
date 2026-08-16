@@ -75,10 +75,12 @@ type TenantStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Isolation",type=string,JSONPath=`.spec.isolationMode`
 // +kubebuilder:printcolumn:name="Residency",type=string,JSONPath=`.spec.residency`
 
-// Tenant is the Schema for the tenants API
+// Tenant is the Schema for the tenants API — cluster-scoped: one Tenant represents one
+// customer/organization, spanning every namespace/Workspace bound to it.
 type Tenant struct {
 	metav1.TypeMeta `json:",inline"`
 

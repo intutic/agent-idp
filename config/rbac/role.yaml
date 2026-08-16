@@ -48,3 +48,13 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - guardrailpolicies
+  - modelroutes
+  - workspaces
+  verbs:
+  - get
+  - list
+  - watch

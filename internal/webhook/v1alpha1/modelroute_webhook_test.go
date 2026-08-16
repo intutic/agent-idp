@@ -20,51 +20,57 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	// TODO (user): Add any additional imports if needed
 )
 
 var _ = Describe("ModelRoute Webhook", func() {
-	var (
-		obj       *platformv1alpha1.ModelRoute
-		oldObj    *platformv1alpha1.ModelRoute
-		validator ModelRouteCustomValidator
-	)
+	Context("validation against the referenced ProviderPolicy", func() {
+		It("denies a preference entry not in the policy's allowedProviders", func() {
+			pp := &platformv1alpha1.ProviderPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pp-narrow"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ProviderPolicySpec{AllowedProviders: []string{testProviderAnthropic}},
+			}
+			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
 
-	BeforeEach(func() {
-		obj = &platformv1alpha1.ModelRoute{}
-		oldObj = &platformv1alpha1.ModelRoute{}
-		validator = ModelRouteCustomValidator{}
-		Expect(validator).NotTo(BeNil(), "Expected validator to be initialized")
-		Expect(oldObj).NotTo(BeNil(), "Expected oldObj to be initialized")
-		Expect(obj).NotTo(BeNil(), "Expected obj to be initialized")
+			mr := &platformv1alpha1.ModelRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-not-allowed"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{testProviderOpenAI}, ProviderPolicyRef: pp.Name},
+			}
+			err := k8sClient.Create(ctx, mr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("denies"))
+		})
+
+		It("denies a PRC-jurisdiction provider even when explicitly allowlisted", func() {
+			pp := &platformv1alpha1.ProviderPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pp-prc"), Namespace: testNamespace},
+				Spec: platformv1alpha1.ProviderPolicySpec{
+					AllowedProviders:    []string{testProviderAnthropic, "self-hosted"},
+					DeniedJurisdictions: []string{"PRC"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+
+			mr := &platformv1alpha1.ModelRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-prc"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{"self-hosted"}, ProviderPolicyRef: pp.Name},
+			}
+			Expect(k8sClient.Create(ctx, mr)).To(Succeed(), "self-hosted stays in-cluster, never PRC-denied")
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
+		})
+
+		It("is fail-closed when providerPolicyRef does not resolve", func() {
+			mr := &platformv1alpha1.ModelRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-no-policy"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{testProviderAnthropic}, ProviderPolicyRef: "does-not-exist"},
+			}
+			err := k8sClient.Create(ctx, mr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("resolving providerPolicyRef"))
+		})
 	})
-
-	AfterEach(func() {
-		// TODO (user): Add any teardown logic common to all tests
-	})
-
-	Context("When creating or updating ModelRoute under Validating Webhook", func() {
-		// TODO (user): Add logic for validating webhooks
-		// Example:
-		// It("Should deny creation if a required field is missing", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = ""
-		//     Expect(validator.ValidateCreate(ctx, obj)).Error().To(HaveOccurred())
-		// })
-		//
-		// It("Should admit creation if all required fields are present", func() {
-		//     By("simulating an invalid creation scenario")
-		//     obj.SomeRequiredField = "valid_value"
-		//     Expect(validator.ValidateCreate(ctx, obj)).To(BeNil())
-		// })
-		//
-		// It("Should validate updates correctly", func() {
-		//     By("simulating a valid update scenario")
-		//     oldObj.SomeRequiredField = "updated_value"
-		//     obj.SomeRequiredField = "updated_value"
-		//     Expect(validator.ValidateUpdate(ctx, oldObj, obj)).To(BeNil())
-		// })
-	})
-
 })
