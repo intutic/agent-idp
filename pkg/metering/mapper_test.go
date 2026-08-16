@@ -1,0 +1,153 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package metering
+
+import (
+	"sort"
+	"testing"
+
+	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
+	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
+)
+
+func strKV(k, v string) *commonv1.KeyValue {
+	return &commonv1.KeyValue{Key: k, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_StringValue{StringValue: v}}}
+}
+
+func intKV(k string, v int64) *commonv1.KeyValue {
+	return &commonv1.KeyValue{Key: k, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: v}}}
+}
+
+func doubleKV(k string, v float64) *commonv1.KeyValue {
+	return &commonv1.KeyValue{Key: k, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_DoubleValue{DoubleValue: v}}}
+}
+
+func meters(events []UsageEvent) []string {
+	out := make([]string, 0, len(events))
+	for _, e := range events {
+		out = append(out, string(e.Meter))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestMapSpan_FullLLMRequestSpan(t *testing.T) {
+	resourceAttrs := []*commonv1.KeyValue{
+		strKV("service.name", "litellm"),
+	}
+	span := &tracev1.Span{
+		TraceId:         []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10},
+		SpanId:          []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22},
+		EndTimeUnixNano: 1_700_000_000_000_000_000,
+		Attributes: []*commonv1.KeyValue{
+			intKV(attrKeyInputTokens, 128),
+			intKV(attrKeyOutputTokens, 64),
+			doubleKV(attrKeyTotalCost, 0.0042),
+			strKV(attrKeyTeamID, "tenant-acme"),
+			strKV(attrKeyKeyAlias, "ma-default-my-agent"),
+		},
+	}
+
+	events := MapSpan(resourceAttrs, span)
+
+	if got, want := meters(events), []string{"tokens_in", "tokens_out", "usd_cost"}; !equalStrings(got, want) {
+		t.Fatalf("meters = %v, want %v", got, want)
+	}
+	for _, e := range events {
+		if e.Tenant != "tenant-acme" {
+			t.Errorf("event %s: Tenant = %q, want %q", e.Meter, e.Tenant, "tenant-acme")
+		}
+		if e.Agent != "ma-default-my-agent" {
+			t.Errorf("event %s: Agent = %q, want %q", e.Meter, e.Agent, "ma-default-my-agent")
+		}
+		if e.Source != SourceLiteLLM {
+			t.Errorf("event %s: Source = %q, want %q", e.Meter, e.Source, SourceLiteLLM)
+		}
+		if e.TraceID != "0102030405060708090a0b0c0d0e0f10" {
+			t.Errorf("event %s: TraceID = %q", e.Meter, e.TraceID)
+		}
+		if e.SpanID != "aabbccddeeff1122" {
+			t.Errorf("event %s: SpanID = %q", e.Meter, e.SpanID)
+		}
+	}
+}
+
+func TestMapSpan_IdempotencyKeyDistinctPerMeter(t *testing.T) {
+	span := &tracev1.Span{
+		TraceId: []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10},
+		SpanId:  []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22},
+		Attributes: []*commonv1.KeyValue{
+			intKV(attrKeyInputTokens, 1),
+			intKV(attrKeyOutputTokens, 1),
+		},
+	}
+
+	events := MapSpan(nil, span)
+	if len(events) != 2 {
+		t.Fatalf("len(events) = %d, want 2", len(events))
+	}
+	if events[0].IdempotencyKey == events[1].IdempotencyKey {
+		t.Fatalf("both events share idempotency key %q — a second meter on the same span would collide and be dropped", events[0].IdempotencyKey)
+	}
+}
+
+func TestMapSpan_NonLLMSpanProducesNoEvents(t *testing.T) {
+	span := &tracev1.Span{
+		TraceId: []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10},
+		SpanId:  []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22},
+		Name:    "internal.router.select",
+		Attributes: []*commonv1.KeyValue{
+			strKV("some.unrelated.attribute", "value"),
+		},
+	}
+
+	events := MapSpan(nil, span)
+	if len(events) != 0 {
+		t.Fatalf("len(events) = %d, want 0 for a span with no recognized usage attributes", len(events))
+	}
+}
+
+func TestMapSpan_SpanAttributeOverridesResourceAttribute(t *testing.T) {
+	resourceAttrs := []*commonv1.KeyValue{
+		strKV(attrKeyTeamID, "resource-level-tenant"),
+	}
+	span := &tracev1.Span{
+		TraceId: []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10},
+		SpanId:  []byte{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22},
+		Attributes: []*commonv1.KeyValue{
+			intKV(attrKeyInputTokens, 1),
+			strKV(attrKeyTeamID, "span-level-tenant"),
+		},
+	}
+
+	events := MapSpan(resourceAttrs, span)
+	if len(events) != 1 || events[0].Tenant != "span-level-tenant" {
+		t.Fatalf("events = %+v, want single event with Tenant=span-level-tenant", events)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

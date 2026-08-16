@@ -1,0 +1,37 @@
+# cmd/usage-ingest — receives LiteLLM's spans (forwarded by the OTel Collector, see
+# otel-collector.yaml) and writes UsageEvents into usage-postgres. Image is built and
+# `kind load`-ed by bootstrap.sh, same floating ":dev" tag + forced-restart pattern as the
+# operator and guardian images (see bootstrap.sh's step comments for why the restart is
+# required on every rerun).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: usage-ingest
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: usage-ingest}
+  template:
+    metadata:
+      labels: {app: usage-ingest}
+    spec:
+      containers:
+      - name: usage-ingest
+        image: agentidp/usage-ingest:dev
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: USAGE_INGEST_POSTGRES_DSN
+          valueFrom: {secretKeyRef: {name: usage-postgres-dsn, key: dsn}}
+        ports: [{containerPort: 4318}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 4318}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: usage-ingest
+spec:
+  selector: {app: usage-ingest}
+  ports: [{port: 4318, targetPort: 4318}]

@@ -32,6 +32,7 @@ const (
 	IndexManagedAgentByTenant    = "spec.tenantRef"
 	IndexManagedAgentByModelPool = "spec.model.modelPoolRef"
 	IndexModelBuildByWorkflowRef = "status.workflowRef"
+	IndexAgentSessionByAgentRef  = "spec.agentRef"
 )
 
 // SetupIndexers registers every field indexer the operator's controllers rely on. Must be
@@ -66,6 +67,17 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 				return nil
 			}
 			return []string{mb.Status.WorkflowRef}
+		}); err != nil {
+		return err
+	}
+
+	if err := indexer.IndexField(ctx, &platformv1alpha1.AgentSession{}, IndexAgentSessionByAgentRef,
+		func(obj client.Object) []string {
+			as := obj.(*platformv1alpha1.AgentSession)
+			if as.Spec.AgentRef == "" {
+				return nil
+			}
+			return []string{as.Spec.AgentRef}
 		}); err != nil {
 		return err
 	}
