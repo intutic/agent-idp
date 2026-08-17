@@ -59,9 +59,10 @@ func (r *Runner) namespace() string {
 
 // Submit creates a Workflow referencing the ClusterWorkflowTemplate named templateRef.
 func (r *Runner) Submit(
-	ctx context.Context, templateRef string, params map[string]string, owner pipelinerunner.OwnerRef,
+	ctx context.Context, templateRef string, params map[string]string,
+	owner pipelinerunner.OwnerRef, opts pipelinerunner.SubmitOptions,
 ) (pipelinerunner.RunRef, error) {
-	wf := buildWorkflow(templateRef, r.namespace(), params, owner)
+	wf := buildWorkflow(templateRef, r.namespace(), params, owner, opts.QueueName)
 	if err := r.Client.Create(ctx, wf); err != nil {
 		return pipelinerunner.RunRef{}, fmt.Errorf("creating Workflow from template %q: %w", templateRef, err)
 	}

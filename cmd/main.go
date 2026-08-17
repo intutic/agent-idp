@@ -273,9 +273,11 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.ModelBuildReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		Runner: pipelineRunner,
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Runner:            pipelineRunner,
+		KueueEnabled:      os.Getenv("KUEUE_ENABLED") == "true",
+		DefaultKueueQueue: os.Getenv("DEFAULT_KUEUE_QUEUE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelbuild")
 		os.Exit(1)

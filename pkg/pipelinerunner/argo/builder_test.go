@@ -35,7 +35,7 @@ const (
 func TestBuildWorkflow(t *testing.T) {
 	owner := pipelinerunner.OwnerRef{Kind: testOwnerKind, Namespace: testOwnerNamespace, Name: testOwnerName}
 	wf := buildWorkflow("aidp-model-onboarding", DefaultNamespace,
-		map[string]string{"artifactRef": testOwnerName, "sha256": "abc"}, owner)
+		map[string]string{"artifactRef": testOwnerName, "sha256": "abc"}, owner, "")
 
 	if wf.GetGenerateName() != "aidp-model-onboarding-" {
 		t.Fatalf("generateName = %q, want %q", wf.GetGenerateName(), "aidp-model-onboarding-")
@@ -78,9 +78,27 @@ func TestBuildWorkflow(t *testing.T) {
 }
 
 func TestBuildWorkflow_NoParams(t *testing.T) {
-	wf := buildWorkflow("aidp-model-onboarding", DefaultNamespace, nil, pipelinerunner.OwnerRef{})
+	wf := buildWorkflow("aidp-model-onboarding", DefaultNamespace, nil, pipelinerunner.OwnerRef{}, "")
 	if _, found, _ := unstructured.NestedMap(wf.Object, "spec", "arguments"); found {
 		t.Fatal("spec.arguments should be omitted entirely when there are no parameters")
+	}
+}
+
+func TestBuildWorkflow_QueueNameSetsPodMetadataLabel(t *testing.T) {
+	wf := buildWorkflow("aidp-model-onboarding", DefaultNamespace, nil, pipelinerunner.OwnerRef{}, "tenant-acme")
+	got, found, err := unstructured.NestedString(wf.Object, "spec", "podMetadata", "labels", kueueQueueNameLabel)
+	if err != nil || !found {
+		t.Fatalf("spec.podMetadata.labels[%s]: found=%v err=%v", kueueQueueNameLabel, found, err)
+	}
+	if got != "tenant-acme" {
+		t.Fatalf("%s = %q, want tenant-acme", kueueQueueNameLabel, got)
+	}
+}
+
+func TestBuildWorkflow_NoQueueNameOmitsPodMetadata(t *testing.T) {
+	wf := buildWorkflow("aidp-model-onboarding", DefaultNamespace, nil, pipelinerunner.OwnerRef{}, "")
+	if _, found, _ := unstructured.NestedMap(wf.Object, "spec", "podMetadata"); found {
+		t.Fatal("spec.podMetadata should be omitted entirely when queueName is empty")
 	}
 }
 

@@ -39,28 +39,31 @@ import (
 // license gate, phase mapping), not Argo's CRD mechanics — those are covered by
 // pkg/pipelinerunner/argo's own unit tests and this milestone's live e2e verification.
 type fakePipelineRunner struct {
-	runs      map[string]pipelinerunner.RunRef // owner key -> ref
-	phases    map[string]pipelinerunner.Phase  // ref name -> phase
-	messages  map[string]string
-	outputs   map[string]map[string]string
-	cancelled map[string]bool
-	submitErr error
+	runs       map[string]pipelinerunner.RunRef // owner key -> ref
+	phases     map[string]pipelinerunner.Phase  // ref name -> phase
+	messages   map[string]string
+	outputs    map[string]map[string]string
+	cancelled  map[string]bool
+	submitErr  error
+	queueNames map[string]string // owner key -> SubmitOptions.QueueName, for M12e assertions
 }
 
 func newFakePipelineRunner() *fakePipelineRunner {
 	return &fakePipelineRunner{
-		runs:      map[string]pipelinerunner.RunRef{},
-		phases:    map[string]pipelinerunner.Phase{},
-		messages:  map[string]string{},
-		outputs:   map[string]map[string]string{},
-		cancelled: map[string]bool{},
+		runs:       map[string]pipelinerunner.RunRef{},
+		phases:     map[string]pipelinerunner.Phase{},
+		messages:   map[string]string{},
+		outputs:    map[string]map[string]string{},
+		cancelled:  map[string]bool{},
+		queueNames: map[string]string{},
 	}
 }
 
 func ownerKey(o pipelinerunner.OwnerRef) string { return o.Kind + "/" + o.Namespace + "/" + o.Name }
 
 func (f *fakePipelineRunner) Submit(
-	_ context.Context, templateRef string, _ map[string]string, owner pipelinerunner.OwnerRef,
+	_ context.Context, templateRef string, _ map[string]string,
+	owner pipelinerunner.OwnerRef, opts pipelinerunner.SubmitOptions,
 ) (pipelinerunner.RunRef, error) {
 	if f.submitErr != nil {
 		return pipelinerunner.RunRef{}, f.submitErr
@@ -68,6 +71,7 @@ func (f *fakePipelineRunner) Submit(
 	ref := pipelinerunner.RunRef{Name: templateRef + "-" + ownerKey(owner), Namespace: "agentidp-pipelines"}
 	f.runs[ownerKey(owner)] = ref
 	f.phases[ref.Name] = pipelinerunner.PhasePending
+	f.queueNames[ownerKey(owner)] = opts.QueueName
 	return ref, nil
 }
 

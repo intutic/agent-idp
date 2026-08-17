@@ -25,6 +25,12 @@ import (
 	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
 )
 
+// kueueQueueNameLabel is the label Kueue's plain-Pod integration reads to admit a pod
+// against a specific LocalQueue — set on Workflow spec.podMetadata (applying to every pod
+// the Workflow creates, not the Workflow object itself, since Kueue has no native
+// Workflow-kind integration — see charts/agent-idp/README.md's Kueue/Volcano section).
+const kueueQueueNameLabel = "kueue.x-k8s.io/queue-name"
+
 // buildWorkflow renders a Workflow (argoproj.io/v1alpha1) referencing the
 // ClusterWorkflowTemplate named templateRef, as a minimal unstructured object — only the
 // fields this adapter manages (see the package doc's SSA-discipline note). Uses
@@ -32,8 +38,11 @@ import (
 // ModelBuild reconciler) is responsible for idempotency by recording the returned RunRef.Name
 // in its own status and never calling Submit again once one exists, so a server-assigned
 // unique name is simpler than this package inventing its own collision-free scheme.
+// queueName is empty for a run that shouldn't be Kueue-managed (Kueue disabled, or this
+// template's owner opted out — see ModelBuildReconciler/ModelArtifactReconciler's own
+// docs for who passes what).
 func buildWorkflow(
-	templateRef, namespace string, params map[string]string, owner pipelinerunner.OwnerRef,
+	templateRef, namespace string, params map[string]string, owner pipelinerunner.OwnerRef, queueName string,
 ) *unstructured.Unstructured {
 	wf := &unstructured.Unstructured{}
 	wf.SetGroupVersionKind(WorkflowGVK)
@@ -54,6 +63,11 @@ func buildWorkflow(
 	}
 	if len(params) > 0 {
 		spec["arguments"] = map[string]any{"parameters": buildParameters(params)}
+	}
+	if queueName != "" {
+		spec["podMetadata"] = map[string]any{
+			"labels": map[string]any{kueueQueueNameLabel: queueName},
+		}
 	}
 	_ = unstructured.SetNestedMap(wf.Object, spec, "spec")
 

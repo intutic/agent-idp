@@ -50,7 +50,7 @@ func TestRunner_SubmitThenFindByOwner(t *testing.T) {
 		t.Fatalf("FindByOwner before Submit: found=%v err=%v, want found=false", found, err)
 	}
 
-	ref, err := r.Submit(ctx, "aidp-model-onboarding", map[string]string{"source-ref": testOwnerName}, owner)
+	ref, err := r.Submit(ctx, "aidp-model-onboarding", map[string]string{"source-ref": testOwnerName}, owner, pipelinerunner.SubmitOptions{})
 	if err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
