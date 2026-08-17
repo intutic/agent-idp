@@ -59,6 +59,31 @@ func TestBuildRayService_Identity(t *testing.T) {
 	}
 }
 
+func TestBuildRayService_VolcanoQueueLabel(t *testing.T) {
+	pool := testPool("qwen-pool")
+	opts := testOptions
+	opts.VolcanoQueue = "agentidp-serving"
+
+	rs, err := BuildRayService(pool, testModelSource, "", opts)
+	if err != nil {
+		t.Fatalf("BuildRayService: %v", err)
+	}
+	if got := rs.GetLabels()[volcanoQueueLabel]; got != "agentidp-serving" {
+		t.Fatalf("%s label = %q, want %q", volcanoQueueLabel, got, "agentidp-serving")
+	}
+}
+
+func TestBuildRayService_NoVolcanoQueueOmitsLabel(t *testing.T) {
+	pool := testPool("qwen-pool")
+	rs, err := BuildRayService(pool, testModelSource, "", testOptions)
+	if err != nil {
+		t.Fatalf("BuildRayService: %v", err)
+	}
+	if _, found := rs.GetLabels()[volcanoQueueLabel]; found {
+		t.Fatalf("labels = %v, want no %s key when VolcanoQueue is empty", rs.GetLabels(), volcanoQueueLabel)
+	}
+}
+
 func TestBuildRayService_RayClusterConfigShape(t *testing.T) {
 	pool := testPool("qwen-pool")
 	rs, err := BuildRayService(pool, testModelSource, "", testOptions)

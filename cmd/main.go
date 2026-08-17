@@ -252,6 +252,7 @@ func main() {
 		RayServeImage:       os.Getenv("RAY_SERVE_IMAGE"),
 		RayVersion:          os.Getenv("RAY_VERSION"),
 		VLLMStandaloneImage: os.Getenv("VLLM_STANDALONE_IMAGE"),
+		VolcanoQueue:        os.Getenv("VOLCANO_QUEUE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelpool")
 		os.Exit(1)
