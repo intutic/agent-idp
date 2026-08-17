@@ -119,6 +119,32 @@ can start while later ones wait on quota). Acceptable for the current single-con
 `ClusterWorkflowTemplate`s; would need Kueue's `pod-group-name`/`pod-group-total-count`
 labels if a future pipeline needs true all-steps-together admission.
 
+**Verified live** (real GKE cluster, Kueue v0.19.1, Volcano v1.15.1, KubeRay v1.6.2, Aug
+2026) — both risks flagged as unverified/undocumented when this feature was built turned
+out to hold: `volcano.sh/queue-name` does propagate RayService → RayCluster (KubeRay's own
+docs only confirm this for RayCluster/RayJob), and both head and worker pods carry
+`schedulerName: volcano`, with a real `scheduling.volcano.sh` `PodGroup` created for the
+RayCluster. On the Kueue side, a ModelBuild's Workflow correctly resolved to its tenant's
+own queue and a real `kueue.x-k8s.io` `Workload` was admitted against it. One correction
+found live: `ModelArtifact`'s onboarding runs (submitted with no queue label, on purpose —
+see `internal/controller/modelartifact_controller.go`) are **not** actually unmanaged by
+Kueue as originally assumed — Kueue's `LocalQueueDefaulting` auto-admits any unlabeled pod
+in a managed namespace against a LocalQueue literally named `default`, and this chart
+always creates one, so onboarding runs still consume the shared fallback queue's quota,
+just without per-tenant attribution.
+
+**GKE-specific operational gotcha**: the official `volcano-sh/volcano` Helm chart (as of
+v1.15.1) hardcodes `priorityClassName: system-cluster-critical` on its controller/
+scheduler/admission Deployments and its `volcano-admission-init` Job. GKE restricts that
+priority class (and `system-node-critical`) to Google-managed namespaces only — a plain
+`helm install` of this chart fails on real GKE with `insufficient quota to match these
+scopes: [{PriorityClass In [system-node-critical system-cluster-critical]}]`, even though
+it installs fine on kind (no such restriction there). Worked around by rendering the chart
+(`helm template`) and stripping the four `priorityClassName: system-cluster-critical`
+lines before applying — not something this chart or `hack/kind/bootstrap.sh` automates
+(kind doesn't need the workaround), but a real GKE install must apply it manually until
+upstream exposes a values override.
+
 ## NetworkPolicy baseline (`networkPolicy.enabled`)
 
 `templates/networkpolicy/*.yaml`: default-deny for this chart's own namespace (excluding

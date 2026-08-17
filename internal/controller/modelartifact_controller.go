@@ -147,11 +147,17 @@ func (r *ModelArtifactReconciler) submit(
 		"format":       ma.Spec.Format,
 		"quantization": ma.Spec.Quantization,
 	}
-	// SubmitOptions{} deliberately empty: model-onboarding pipelines aren't Kueue-quota'd
-	// in v1 (M12e) — only ModelBuild's fine-tune pipeline is, since that's the one that
-	// actually consumes GPU time proportional to Tenant.spec.quotas.maxGPUs. An onboarding
-	// run's pods land in the pipelines namespace unlabeled, which Kueue's plain-Pod
-	// integration simply leaves unmanaged rather than blocking.
+	// SubmitOptions{} deliberately empty: model-onboarding pipelines aren't scoped to a
+	// specific tenant's own quota in v1 (M12e) — only ModelBuild's fine-tune pipeline is,
+	// since that's the one that actually consumes GPU time proportional to
+	// Tenant.spec.quotas.maxGPUs. This does NOT mean the pod goes unmanaged by Kueue,
+	// though (a wrong assumption this comment originally shipped with, corrected after
+	// live verification, M12e): Kueue's LocalQueueDefaulting auto-admits any unlabeled pod
+	// in a managed namespace against a LocalQueue literally named "default" when one
+	// exists — and charts/agent-idp/templates/kueue/default-queues.yaml always creates
+	// exactly that. So an onboarding run still gets a real Kueue Workload and consumes the
+	// chart-level fallback queue's shared quota; it just isn't attributed to any one
+	// tenant's own ClusterQueue the way a labeled ModelBuild run is.
 	if _, err := r.Runner.Submit(ctx, onboardingTemplateName, params, owner, pipelinerunner.SubmitOptions{}); err != nil {
 		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
 			metav1.ConditionFalse, "SubmitFailed", err.Error())
