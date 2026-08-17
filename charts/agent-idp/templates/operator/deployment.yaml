@@ -70,8 +70,8 @@ spec:
         {{- if .Values.operator.env.vllmStandaloneImage }}
         - {name: VLLM_STANDALONE_IMAGE, value: {{ .Values.operator.env.vllmStandaloneImage | quote }}}
         {{- end }}
-        {{- if .Values.operator.env.raySeveImage }}
-        - {name: RAY_SERVE_IMAGE, value: {{ .Values.operator.env.raySeveImage | quote }}}
+        {{- if .Values.operator.env.rayServeImage }}
+        - {name: RAY_SERVE_IMAGE, value: {{ .Values.operator.env.rayServeImage | quote }}}
         {{- end }}
         {{- if .Values.operator.env.rayVersion }}
         - {name: RAY_VERSION, value: {{ .Values.operator.env.rayVersion | quote }}}
