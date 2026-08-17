@@ -102,6 +102,14 @@ type LoraConfig struct {
 // requests a non-default quantization profile.
 const engineKwargQuantization = "quantization"
 
+// engineKwargEnableLora is the vLLM engine_kwargs key that must be true for the engine to
+// accept LoRA requests at all — found live (M12b): configuring lora_config alone is not
+// enough. Ray Serve LLM successfully discovers adapters under dynamic_lora_loading_path
+// and lists them at /v1/models regardless of this flag, which made the gap easy to miss
+// short of an actual inference call — every request to an adapter model id 500s with
+// "LoRA is not enabled. Use --enable-lora to enable LoRA." until this is set.
+const engineKwargEnableLora = "enable_lora"
+
 // quantizationNone is ModelPoolSpec.Quantization's "no quantization" enum value — omitted
 // from engine_kwargs entirely rather than passed through, since vLLM's own default is
 // "no quantization" and an explicit "none" string isn't a value vLLM's engine_kwargs
@@ -130,6 +138,10 @@ func Render(
 			DynamicLoraLoadingPath:   loraPrefix,
 			MaxNumAdaptersPerReplica: maxAdaptersPerReplica,
 		}
+		if llm.EngineKwargs == nil {
+			llm.EngineKwargs = map[string]any{}
+		}
+		llm.EngineKwargs[engineKwargEnableLora] = true
 	}
 
 	cfg := Config{Applications: []Application{{
