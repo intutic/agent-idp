@@ -26,13 +26,16 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	pkgkueue "github.com/ishangupta-ds/agent-idp/pkg/kueue"
 	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 )
 
@@ -125,6 +128,98 @@ var _ = Describe("TenantReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, key, &platformv1alpha1.Tenant{})).NotTo(Succeed())
+	})
+})
+
+var _ = Describe("TenantReconciler Kueue queue sync (M12e)", func() {
+	It("creates a per-tenant ClusterQueue/LocalQueue pair with the real MaxGPUs quota, independent of LiteLLM", func() {
+		// LocalQueue is namespaced — Kueue (and the API server) requires its target
+		// namespace to already exist; unlike ClusterQueue's cluster scope, there's no
+		// implicit creation here.
+		pipelinesNS := "agentidp-pipelines-test-" + randSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: pipelinesNS}})).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: pipelinesNS}}) })
+
+		name := "tenant-kueue-" + randSuffix()
+		tenant := &platformv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:       platformv1alpha1.TenantSpec{Quotas: platformv1alpha1.TenantQuotas{MaxGPUs: 3}},
+		}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+		r := &TenantReconciler{
+			Client:             k8sClient,
+			Scheme:             k8sClient.Scheme(),
+			Applier:            NewApplier(k8sClient, k8sClient.Scheme()),
+			KueueEnabled:       true,
+			KueueFlavorName:    "test-flavor",
+			PipelinesNamespace: pipelinesNS,
+			// LiteLLM deliberately left nil — Kueue sync must not depend on it.
+		}
+		key := types.NamespacedName{Name: name}
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}) // adds finalizer
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key}) // syncs queues
+		Expect(err).NotTo(HaveOccurred())
+
+		cq := &unstructured.Unstructured{}
+		cq.SetGroupVersionKind(pkgkueue.ClusterQueueGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: pkgkueue.QueueName(name)}, cq)).To(Succeed())
+		resources, found, err := unstructured.NestedSlice(cq.Object, "spec", "resourceGroups")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(BeTrue())
+		group, _ := resources[0].(map[string]any)
+		flavors, _ := group["flavors"].([]any)
+		flavor, _ := flavors[0].(map[string]any)
+		Expect(flavor["name"]).To(Equal("test-flavor"))
+		quotaResources, _ := flavor["resources"].([]any)
+		var gotGPUQuota any
+		for _, res := range quotaResources {
+			entry, _ := res.(map[string]any)
+			if entry["name"] == "nvidia.com/gpu" {
+				gotGPUQuota = entry["nominalQuota"]
+			}
+		}
+		Expect(gotGPUQuota).To(Equal("3"))
+
+		lq := &unstructured.Unstructured{}
+		lq.SetGroupVersionKind(pkgkueue.LocalQueueGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{
+			Name: pkgkueue.QueueName(name), Namespace: pipelinesNS,
+		}, lq)).To(Succeed())
+		clusterQueueRef, _, _ := unstructured.NestedString(lq.Object, "spec", "clusterQueue")
+		Expect(clusterQueueRef).To(Equal(pkgkueue.QueueName(name)))
+
+		got := &platformv1alpha1.Tenant{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		found2 := false
+		for _, c := range got.Status.Conditions {
+			if c.Type == conditionKueueQueuesReady {
+				found2 = true
+				Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			}
+		}
+		Expect(found2).To(BeTrue(), "expected a KueueQueuesReady condition")
+	})
+
+	It("leaves Kueue queues untouched when KueueEnabled is false (default posture)", func() {
+		name := "tenant-nokueue-" + randSuffix()
+		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+		r := &TenantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		key := types.NamespacedName{Name: name}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		cq := &unstructured.Unstructured{}
+		cq.SetGroupVersionKind(pkgkueue.ClusterQueueGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: pkgkueue.QueueName(name)}, cq)).NotTo(Succeed())
 	})
 })
 
