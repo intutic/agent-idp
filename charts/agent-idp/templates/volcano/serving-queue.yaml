@@ -1,0 +1,19 @@
+{{- if .Values.volcano.enabled }}
+# Volcano baseline (M12e): one default Queue for RayService serving workloads. Volcano
+# itself is a genuine third-party upstream — installed separately, not by this chart; see
+# hack/kind/bootstrap.sh, which also wires the KubeRay operator's own
+# batchScheduler.name=volcano so every RayCluster it creates actually gets gang-scheduled
+# through Volcano (this Queue object alone does nothing without that operator-level flag).
+# No operator RBAC needed for this object — it's Helm-created, not reconciled/owned by our
+# own controller (contrast with kueue/default-queues.yaml's ClusterQueue/LocalQueue, which
+# TenantReconciler also creates per-tenant copies of via its own Applier).
+apiVersion: scheduling.volcano.sh/v1beta1
+kind: Queue
+metadata:
+  name: {{ .Values.volcano.queueName }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  reclaimable: true
+  weight: 1
+{{- end }}

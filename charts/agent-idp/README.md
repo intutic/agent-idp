@@ -21,9 +21,10 @@ This chart consolidates every component this project deploys **itself**:
   `ManagedAgent` admission webhook defaults `spec.guardrails.policyRef` to when unset
 
 It does **not** install the genuine third-party upstreams the operator depends on: Cilium,
-cert-manager, kagent, agent-sandbox, the KubeRay operator, or Argo Workflows itself. Those
-remain documented prerequisites — see `hack/kind/bootstrap.sh` for the exact commands and
-version pins (`hack/versions.env`) this project develops and tests against.
+cert-manager, kagent, agent-sandbox, the KubeRay operator, Argo Workflows itself, Kyverno,
+Volcano, or Kueue. Those remain documented prerequisites — see `hack/kind/bootstrap.sh` for
+the exact commands and version pins (`hack/versions.env`) this project develops and tests
+against.
 
 ## Install
 
@@ -77,6 +78,46 @@ workloads are confirmed compliant):
 NOT auto-applied to Workspace namespaces by this chart, for the same reason above — treat
 PSS labeling as a namespace-provisioning-time responsibility for whatever creates tenant
 namespaces, not something Kyverno injects here.
+
+## Kueue + Volcano scheduling (`kueue.enabled` / `volcano.enabled`) — M12e
+
+Two separate schedulers, deliberately never stacked on the same workload:
+
+- **Volcano owns serving** (`volcano.enabled`): gang scheduling for `ModelPool` →
+  `RayService` worker groups, so a multi-worker RayCluster either places all its pods
+  together or none of them — no partial-gang deadlock waiting on GPUs the rest of the
+  group can't get either. Requires the KubeRay operator itself installed with
+  `--set batchScheduler.name=volcano` (a `hack/kind/bootstrap.sh` concern, not this
+  chart's) — that's what actually turns gang scheduling on for every RayCluster KubeRay
+  creates; `volcano.enabled` here only creates a default `Queue`
+  (`templates/volcano/serving-queue.yaml`) and threads its name into the operator as
+  `VOLCANO_QUEUE`, which `pkg/ray/rayservice_builder.go` sets as a `volcano.sh/queue-name`
+  label on generated RayService objects.
+- **Kueue owns training quota** (`kueue.enabled`): per-tenant GPU/CPU quota over Argo
+  fine-tune `Workflow` pods, via Kueue's plain-Pod integration
+  (`kueue.x-k8s.io/queue-name` label set on `spec.podMetadata` by
+  `pkg/pipelinerunner/argo`'s builder) — this closes a real, previously-unenforced gap:
+  `Tenant.spec.quotas.maxGPUs` existed in the CRD since M7 but nothing ever read it.
+  `TenantReconciler` creates a per-tenant `ClusterQueue`/`LocalQueue` pair (independent of
+  this chart-level gate, controlled by `operator.env.kueueEnabled`) with
+  `nvidia.com/gpu` `nominalQuota` from that field; `kueue.enabled` here additionally
+  creates a tenant-less fallback queue (`templates/kueue/default-queues.yaml`) any
+  ModelBuild not resolvable to a Tenant falls back to.
+
+**Why Kueue never touches the serving path**: Kueue's own `RayService` support (since
+v0.17) force-flips `spec.suspend=false` on admission and requires disabling Ray's in-tree
+autoscaling unless the `ElasticJobsViaWorkloadSlices` feature gate is on — both conflict
+with this chart's scale-to-zero default (`enableInTreeAutoscaling:
+pool.Spec.ScaleToZero`). Running Kueue and Volcano on the *same* workload is also
+undocumented/unsupported upstream (both manipulate suspend/gating independently). Volcano
+alone covers what serving actually needs (gang placement); Kueue alone covers what
+training actually needs (quota admission) — no workload carries both.
+
+**Not covered in v1**: Kueue's plain-Pod integration makes every pod its own `Workload` —
+there's no workflow-level gang admission for a multi-step fine-tune pipeline (early steps
+can start while later ones wait on quota). Acceptable for the current single-container-step
+`ClusterWorkflowTemplate`s; would need Kueue's `pod-group-name`/`pod-group-total-count`
+labels if a future pipeline needs true all-steps-together admission.
 
 ## NetworkPolicy baseline (`networkPolicy.enabled`)
 

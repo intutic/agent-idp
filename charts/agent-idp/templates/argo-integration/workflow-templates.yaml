@@ -5,6 +5,11 @@ metadata:
   name: {{ .Values.workflowTemplates.pipelinesNamespace }}
   labels:
     {{- include "agent-idp.labels" . | nindent 4 }}
+    # M12e: forward-looking marker in case a real deployment tightens Kueue's default
+    # managedJobsNamespaceSelector (which out of the box already manages every namespace
+    # except kube-system/kueue-system — see hack/kind/bootstrap.sh's Kueue step doc). Not
+    # relied on by this chart or bootstrap.sh today; harmless either way.
+    kueue-managed: "true"
 ---
 # Content mirrors the M10a/M10b hand-written predecessors of this chart (see git history
 # for hack/kind/manifests/argo-model-onboarding.yaml and argo-finetune-export-publish.yaml,

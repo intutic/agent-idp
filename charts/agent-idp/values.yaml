@@ -54,11 +54,16 @@ operator:
   # env overrides RAY_SERVE_IMAGE/RAY_VERSION/VLLM_STANDALONE_IMAGE (empty = the operator's
   # own compiled-in defaults, see internal/controller/modelpool_controller.go) and
   # PIPELINES_NAMESPACE (empty = pkg/pipelinerunner/argo's own default "agentidp-pipelines").
+  # volcanoQueue/kueueEnabled/defaultKueueQueue (M12e) are empty/false unless the matching
+  # volcano.enabled/kueue.enabled gate below is on — see this file's kueue/volcano blocks.
   env:
     rayServeImage: ""
     rayVersion: ""
     vllmStandaloneImage: ""
     pipelinesNamespace: ""
+    volcanoQueue: ""
+    kueueEnabled: false
+    defaultKueueQueue: ""
 
 webhooks:
   enabled: true
@@ -201,6 +206,39 @@ kyverno:
   # Audit so turning this on doesn't retroactively break an existing install — flip to
   # Enforce once a cluster's workloads are confirmed compliant (e.g. in CI).
   validationFailureAction: Audit
+
+volcano:
+  # Requires Volcano itself installed separately (hack/kind/bootstrap.sh) — a genuine
+  # third-party upstream, not something this chart installs, like kyverno above. Gates one
+  # thing: a default Volcano Queue this chart creates for RayService serving workloads
+  # (templates/volcano/serving-queue.yaml) — the KubeRay operator's own batchScheduler.name
+  # wiring (also a bootstrap.sh concern, not this chart's) is what actually turns gang
+  # scheduling on for every RayCluster it creates, independent of this flag. See this
+  # chart's README for the full Kueue/Volcano scope-boundary note (M12e): deliberately never
+  # stacked on the same workload as Kueue below.
+  enabled: false
+  queueName: agentidp-serving
+
+kueue:
+  # Requires Kueue itself installed separately (hack/kind/bootstrap.sh) — a genuine
+  # third-party upstream, like kyverno/volcano above. Gates this chart's tenant-less
+  # fallback ResourceFlavor + ClusterQueue + LocalQueue
+  # (templates/kueue/default-queues.yaml); TenantReconciler creates its own per-tenant
+  # ClusterQueue/LocalQueue pair independently once operator.env.kueueEnabled is true,
+  # regardless of this chart-level gate — the two are separate on purpose so a cluster can
+  # run per-tenant quotas without the shared fallback queue, or vice versa. Deliberately
+  # kept OFF the ModelPool/RayService serving path (M12e) — Kueue's own RayService support
+  # force-flips spec.suspend and requires disabling Ray's in-tree autoscaling, which
+  # conflicts with this chart's scale-to-zero default, and Kueue+Volcano stacked on one
+  # workload is undocumented upstream. Kueue instead gates Argo fine-tune Workflow pods
+  # (pkg/pipelinerunner/argo's plain-Pod integration) — see this chart's README.
+  enabled: false
+  defaultQueue: default
+  flavorName: default-flavor
+  defaultQuota:
+    cpu: "16"
+    memory: 64Gi
+    nvidiaGPU: "0" # tenant-less fallback queue grants no GPU by default — see TenantReconciler for per-tenant GPU quotas driven by Tenant.spec.quotas.maxGPUs
 
 networkPolicy:
   # Baseline default-deny + pinhole NetworkPolicies for this chart's OWN control-plane
