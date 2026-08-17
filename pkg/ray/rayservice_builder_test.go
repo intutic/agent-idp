@@ -127,6 +127,86 @@ func TestBuildRayService_NoAcceleratorOmitsGPUResource(t *testing.T) {
 	}
 }
 
+func containerEnv(t *testing.T, container map[string]any) map[string]string {
+	t.Helper()
+	env := map[string]string{}
+	envList, _ := container["env"].([]any)
+	for _, e := range envList {
+		entry, _ := e.(map[string]any)
+		name, _ := entry["name"].(string)
+		if v, ok := entry["value"].(string); ok {
+			env[name] = v
+			continue
+		}
+		env[name] = "<valueFrom>"
+	}
+	return env
+}
+
+func headContainer(t *testing.T, rs *unstructured.Unstructured) map[string]any {
+	t.Helper()
+	containers, _, _ := unstructured.NestedSlice(rs.Object, "spec", "rayClusterConfig", "headGroupSpec", "template", "spec", "containers")
+	c, _ := containers[0].(map[string]any)
+	return c
+}
+
+func workerContainer(t *testing.T, rs *unstructured.Unstructured) map[string]any {
+	t.Helper()
+	workerGroups, _, _ := unstructured.NestedSlice(rs.Object, "spec", "rayClusterConfig", "workerGroupSpecs")
+	wg, _ := workerGroups[0].(map[string]any)
+	tmpl, _ := wg["template"].(map[string]any)
+	podSpec, _ := tmpl["spec"].(map[string]any)
+	containers, _ := podSpec["containers"].([]any)
+	c, _ := containers[0].(map[string]any)
+	return c
+}
+
+func TestBuildRayService_LoraPrefixWiresMinIOEnv(t *testing.T) {
+	pool := testPool("qwen-pool")
+	pool.Namespace = "agentidp-system"
+	pool.Spec.Adapters = []platformv1alpha1.ModelPoolAdapter{
+		{Name: "customer-a", ArtifactRef: "customer-a-lora"},
+	}
+	loraPrefix := "s3://models/loras/agentidp-system/qwen-pool/"
+
+	rs, err := BuildRayService(pool, testModelSource, loraPrefix, testOptions)
+	if err != nil {
+		t.Fatalf("BuildRayService: %v", err)
+	}
+
+	wantEndpoint := "http://minio.agentidp-system.svc.cluster.local:9000"
+	for _, tc := range []struct {
+		name      string
+		container map[string]any
+	}{
+		{"head", headContainer(t, rs)},
+		{"worker", workerContainer(t, rs)},
+	} {
+		env := containerEnv(t, tc.container)
+		if env["AWS_ENDPOINT_URL"] != wantEndpoint {
+			t.Errorf("%s AWS_ENDPOINT_URL = %q, want %q", tc.name, env["AWS_ENDPOINT_URL"], wantEndpoint)
+		}
+		if env["AWS_ACCESS_KEY_ID"] != "<valueFrom>" || env["AWS_SECRET_ACCESS_KEY"] != "<valueFrom>" {
+			t.Errorf("%s AWS credentials not sourced from a secretKeyRef: %v", tc.name, env)
+		}
+	}
+}
+
+func TestBuildRayService_NoAdaptersOmitsS3Env(t *testing.T) {
+	pool := testPool("qwen-pool")
+	rs, err := BuildRayService(pool, testModelSource, "", testOptions)
+	if err != nil {
+		t.Fatalf("BuildRayService: %v", err)
+	}
+
+	if _, found := headContainer(t, rs)["env"]; found {
+		t.Fatal("head container has an env key with no adapters configured, want none")
+	}
+	if _, found := workerContainer(t, rs)["env"]; found {
+		t.Fatal("worker container has an env key with no adapters configured, want none")
+	}
+}
+
 func TestBuildRayService_ServeConfigV2EmbedsBaseModel(t *testing.T) {
 	pool := testPool("qwen-pool")
 	rs, err := BuildRayService(pool, testModelSource, "", testOptions)
