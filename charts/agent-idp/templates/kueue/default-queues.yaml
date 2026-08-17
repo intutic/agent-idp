@@ -1,0 +1,50 @@
+{{- if .Values.kueue.enabled }}
+# Kueue baseline (M12e): the tenant-less fallback queue every fine-tune Workflow pod not
+# resolved to a specific Tenant's own ClusterQueue/LocalQueue (TenantReconciler, see
+# internal/controller/tenant_controller.go's doc) falls back to. Kueue itself is a genuine
+# third-party upstream — installed separately, not by this chart; see
+# hack/kind/bootstrap.sh. Deliberately scoped to the Argo fine-tune pipeline only (Kueue's
+# plain-Pod integration over agentidp-pipelines), never the ModelPool/RayService serving
+# path — see values.yaml's kueue block and this chart's README for why.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: {{ .Values.kueue.flavorName }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec: {}
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: {{ .Values.kueue.defaultQueue }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  namespaceSelector: {} # matches all namespaces — the fallback queue is intentionally global
+  resourceGroups:
+  - coveredResources: [cpu, memory, nvidia.com/gpu]
+    flavors:
+    - name: {{ .Values.kueue.flavorName }}
+      resources:
+      - name: cpu
+        nominalQuota: {{ .Values.kueue.defaultQuota.cpu | quote }}
+      - name: memory
+        nominalQuota: {{ .Values.kueue.defaultQuota.memory | quote }}
+      - name: nvidia.com/gpu
+        nominalQuota: {{ .Values.kueue.defaultQuota.nvidiaGPU | quote }}
+---
+# Namespaced in the pipelines namespace, not a tenant namespace: every fine-tune Workflow
+# this operator submits runs in agentidp-pipelines regardless of which tenant's ModelBuild
+# triggered it (see pkg/pipelinerunner/argo's DefaultNamespace), and Kueue requires a
+# LocalQueue live in the same namespace as the Workload it admits.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: {{ .Values.kueue.defaultQueue }}
+  namespace: {{ .Values.workflowTemplates.pipelinesNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  clusterQueue: {{ .Values.kueue.defaultQueue }}
+{{- end }}

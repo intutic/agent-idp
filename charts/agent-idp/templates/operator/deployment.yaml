@@ -79,6 +79,28 @@ spec:
         {{- if .Values.operator.env.pipelinesNamespace }}
         - {name: PIPELINES_NAMESPACE, value: {{ .Values.operator.env.pipelinesNamespace | quote }}}
         {{- end }}
+        {{- /*
+        M12e: volcanoQueue/defaultKueueQueue auto-derive from the volcano/kueue blocks'
+        own queue names when their gate is on and the operator.env override is left blank,
+        so a cluster operator flipping volcano.enabled/kueue.enabled doesn't also have to
+        separately repeat the queue name here — only set operator.env.* to deliberately
+        diverge from the chart-created default queue's name.
+        */}}
+        {{- $volcanoQueue := .Values.operator.env.volcanoQueue }}
+        {{- if and .Values.volcano.enabled (not $volcanoQueue) }}
+        {{- $volcanoQueue = .Values.volcano.queueName }}
+        {{- end }}
+        {{- if $volcanoQueue }}
+        - {name: VOLCANO_QUEUE, value: {{ $volcanoQueue | quote }}}
+        {{- end }}
+        {{- if .Values.operator.env.kueueEnabled }}
+        - {name: KUEUE_ENABLED, value: "true"}
+        {{- $defaultKueueQueue := .Values.operator.env.defaultKueueQueue }}
+        {{- if not $defaultKueueQueue }}
+        {{- $defaultKueueQueue = .Values.kueue.defaultQueue }}
+        {{- end }}
+        - {name: DEFAULT_KUEUE_QUEUE, value: {{ $defaultKueueQueue | quote }}}
+        {{- end }}
         {{- if .Values.metering.enabled }}
         - name: USAGE_POSTGRES_DSN
           valueFrom: {secretKeyRef: {name: usage-postgres-dsn, key: dsn}}
