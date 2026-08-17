@@ -41,8 +41,15 @@ const (
 // Fixed resource requests/limits for the head pod (a small, constant floor cost — see
 // headGroupSpec's doc) and the worker pod's non-accelerator resources.
 const (
-	headCPU      = "1"
-	headMemory   = "2Gi"
+	headCPU = "1"
+	// headMemory: 2Gi was the original "small, constant floor cost" estimate for a
+	// proxy-only head pod, but that undercounts Ray Serve LLM specifically — building the
+	// serve application graph (importing vllm/torch/transformers to construct the
+	// deployment, before any GPU work or model loading happens) alone uses ~0.7-0.8GB on
+	// top of Ray's own ~1.1-1.2GB baseline daemon overhead, tipping a 2Gi limit into an
+	// infinite OOM-kill/retry loop on `build_serve_application` — reproduced live on a
+	// real GKE+T4 RayService (M12). 6Gi verified live to clear this headroom.
+	headMemory   = "6Gi"
 	workerCPU    = "2"
 	workerMemory = "8Gi"
 )

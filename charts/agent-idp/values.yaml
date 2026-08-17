@@ -55,7 +55,7 @@ operator:
   # own compiled-in defaults, see internal/controller/modelpool_controller.go) and
   # PIPELINES_NAMESPACE (empty = pkg/pipelinerunner/argo's own default "agentidp-pipelines").
   env:
-    raySeveImage: ""
+    rayServeImage: ""
     rayVersion: ""
     vllmStandaloneImage: ""
     pipelinesNamespace: ""
