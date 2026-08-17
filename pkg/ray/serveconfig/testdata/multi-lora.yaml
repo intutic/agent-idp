@@ -6,6 +6,8 @@ applications:
           max_replicas: 2
           min_replicas: 1
           target_ongoing_requests: 4
+      engine_kwargs:
+        enable_lora: true
       lora_config:
         dynamic_lora_loading_path: s3://models/loras/multi-lora-pool/
         max_num_adapters_per_replica: 8
