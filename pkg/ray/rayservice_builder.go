@@ -73,7 +73,19 @@ type Options struct {
 	// RayVersion is rayClusterConfig.rayVersion (must match the Ray version baked into
 	// Image — KubeRay does not verify this itself).
 	RayVersion string
+	// VolcanoQueue names the Volcano scheduling.volcano.sh Queue this RayService's worker
+	// group gang-schedules through (M12e). Empty when Volcano isn't installed/enabled —
+	// see charts/agent-idp/README.md's Kueue/Volcano section. No ray.io/scheduler-name
+	// label is needed alongside this (KubeRay has selected the batch scheduler at the
+	// operator level, via its own batchScheduler.name=volcano Helm value, since v1.3) —
+	// only the queue-name label is this adapter's concern.
+	VolcanoQueue string
 }
+
+// volcanoQueueLabel is the label KubeRay's Volcano integration reads off a RayService (and
+// propagates to the RayCluster it creates) to pick which Queue its auto-created PodGroup
+// gang-schedules against.
+const volcanoQueueLabel = "volcano.sh/queue-name"
 
 // BuildRayService renders a RayService (ray.io/v1) for pool, as a minimal unstructured
 // object — only the fields this adapter manages (see the package doc's SSA-discipline
@@ -116,6 +128,9 @@ func BuildRayService(
 	u.SetGroupVersionKind(RayServiceGVK)
 	u.SetName(pool.Name)
 	u.SetNamespace(pool.Namespace)
+	if opts.VolcanoQueue != "" {
+		u.SetLabels(map[string]string{volcanoQueueLabel: opts.VolcanoQueue})
+	}
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
 		return nil, fmt.Errorf("building RayService spec: %w", err)
 	}

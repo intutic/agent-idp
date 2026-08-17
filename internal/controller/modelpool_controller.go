@@ -72,6 +72,11 @@ type ModelPoolReconciler struct {
 	RayServeImage       string
 	RayVersion          string
 	VLLMStandaloneImage string
+
+	// VolcanoQueue names the Volcano Queue every RayService this reconciler builds gets
+	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
+	// ray.Options.VolcanoQueue's doc.
+	VolcanoQueue string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools,verbs=get;list;watch;create;update;patch;delete
@@ -232,7 +237,7 @@ func (r *ModelPoolReconciler) reconcileRayService(
 	}
 
 	rs, err := ray.BuildRayService(pool, modelSource, loraPrefix, ray.Options{
-		Image: r.rayServeImage(), RayVersion: r.rayVersion(),
+		Image: r.rayServeImage(), RayVersion: r.rayVersion(), VolcanoQueue: r.VolcanoQueue,
 	})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("building RayService: %w", err)
