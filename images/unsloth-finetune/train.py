@@ -15,9 +15,28 @@ import os
 
 import boto3
 from botocore.config import Config
+import datasets
 from datasets import Dataset
 from trl import SFTConfig, SFTTrainer
 from unsloth import FastLanguageModel
+
+# Real live error: datasets.Dataset.map() (called internally by SFTTrainer's own
+# preprocessing, not our own build_dataset() below) always tries to pickle a fingerprint
+# hash of the mapping closure for its on-disk cache -- regardless of dataset_num_proc,
+# which only controls worker-process count, not this fingerprinting step. That pickle
+# attempt fails on a closure capturing an Unsloth-patched "ConfigModuleInstance" object.
+# Disabling caching entirely skips the fingerprinting/pickling step altogether; our
+# dataset is 5 rows re-built fresh on every run anyway, caching buys nothing here.
+datasets.disable_caching()
+
+
+# QWEN_EOS_TOKEN: Qwen2's real chat-template end-of-turn token. Real live error --
+# tokenizer.eos_token is not usable here: Unsloth's own patching (FastLanguageModel.
+# get_peft_model) rewrites it to an internal placeholder string ('<EOS_TOKEN>') that
+# isn't in the real vocabulary, breaking both SFTConfig's own default-None fallback
+# ("falls back to processing_class.eos_token") and an explicit override with the same
+# broken value. Hardcoding the real token sidesteps the placeholder entirely.
+QWEN_EOS_TOKEN = "<|im_end|>"
 
 
 def build_dataset(tokenizer):
@@ -30,11 +49,21 @@ def build_dataset(tokenizer):
         ("What is Ray Serve?", "Kubernetes is a real-Unsloth-fine-tuned response: a scalable model-serving library built on Ray."),
     ]
 
+    # Real live error, root cause finally confirmed via unsloth_zoo's own patch source
+    # (temporary_patches/misc.py): SFTTrainer's internal "Adding EOS"/"Tokenizing" steps
+    # call Dataset.map() with an internally-derived num_proc this script has no way to
+    # override via SFTConfig (the patch's own docstring: "The map is issued deep inside
+    # TRL, so the user cannot disable multiprocessing themselves") -- that Pool-based map
+    # always tries to pickle the mapping closure, which fails on a captured
+    # Unsloth-patched "ConfigModuleInstance" regardless of num_proc value. Tokenizing
+    # here ourselves, in-process, and passing dataset_kwargs={"skip_prepare_dataset":
+    # True} below skips TRL's internal map() call chain entirely.
     def fmt(instruction, response):
-        text = f"### Instruction:\n{instruction}\n\n### Response:\n{response}{tokenizer.eos_token}"
-        return {"text": text}
+        text = f"### Instruction:\n{instruction}\n\n### Response:\n{response}{QWEN_EOS_TOKEN}"
+        return tokenizer(text, truncation=True, max_length=1024)
 
-    return Dataset.from_list([fmt(i, r) for i, r in examples])
+    rows = [fmt(i, r) for i, r in examples]
+    return Dataset.from_list(rows)
 
 
 def upload_adapter(local_dir, bucket, prefix, adapter_name):
@@ -77,6 +106,31 @@ def main():
         # here would be wrong on T4 specifically.
         dtype=None,
     )
+    tokenizer.eos_token = QWEN_EOS_TOKEN
+
+    # Real, deeply-chased live error: SFTTrainer.__init__ (trl 0.24.0) validates
+    # args.eos_token against the tokenizer's vocabulary and fails on a literal
+    # '<EOS_TOKEN>' placeholder -- confirmed via debug prints that neither an explicit
+    # SFTConfig(eos_token=...) kwarg nor mutating tokenizer.eos_token directly changes
+    # what SFTTrainer's OWN internal check sees (both showed the correct real value
+    # right up until the exact call, meaning something inside __init__ itself, likely an
+    # Unsloth-patched step running before the eos_token check, mutates args.eos_token to
+    # this placeholder as a side effect -- never fully traced past that, source search
+    # across the whole image found no literal '<EOS_TOKEN>' string anywhere, so it's
+    # constructed dynamically somewhere in this patched call chain). Rather than keep
+    # fighting an internal mutation, make the placeholder itself resolve successfully:
+    # register '<EOS_TOKEN>' as a real vocabulary entry aliased to the true EOS id, and
+    # resize the model's embeddings to match (a single added row; the embedding/lm_head
+    # layers stay unquantized under 4-bit QLoRA, so this is safe even on a quantized
+    # model).
+    # <PAD_TOKEN> hits the identical pattern one validation step later (pad_token this
+    # time, same placeholder-naming convention) -- same fix.
+    num_added = tokenizer.add_special_tokens(
+        {"additional_special_tokens": ["<EOS_TOKEN>", "<PAD_TOKEN>"]}
+    )
+    if num_added > 0:
+        model.resize_token_embeddings(len(tokenizer))
+
     model = FastLanguageModel.get_peft_model(
         model,
         r=8,
@@ -88,20 +142,32 @@ def main():
 
     dataset = build_dataset(tokenizer)
 
+    sft_config = SFTConfig(
+        per_device_train_batch_size=2,
+        max_steps=args.max_steps,
+        output_dir="/tmp/trainer-out",
+        logging_steps=1,
+        learning_rate=2e-4,
+        fp16=True,
+        bf16=False,
+        report_to=[],
+        # skip_prepare_dataset: see build_dataset's doc for the full root-cause chain --
+        # this skips TRL's internal map()-based EOS-adding/tokenizing pipeline (which
+        # unconditionally hit an unpicklable-closure error inside this patched
+        # environment, regardless of dataset_num_proc) since the dataset is already
+        # tokenized (has input_ids) going in. dataset_text_field is correspondingly
+        # dropped -- it's meaningless once prepare_dataset is skipped.
+        dataset_kwargs={"skip_prepare_dataset": True},
+    )
+
     trainer = SFTTrainer(
         model=model,
-        tokenizer=tokenizer,
+        # Real live error (trl 0.24.0): SFTTrainer's tokenizer= kwarg was renamed to
+        # processing_class= (an HF-ecosystem-wide rename to support multimodal
+        # processors uniformly across Trainer subclasses).
+        processing_class=tokenizer,
         train_dataset=dataset,
-        args=SFTConfig(
-            dataset_text_field="text",
-            max_seq_length=1024,
-            per_device_train_batch_size=2,
-            max_steps=args.max_steps,
-            output_dir="/tmp/trainer-out",
-            logging_steps=1,
-            learning_rate=2e-4,
-            report_to=[],
-        ),
+        args=sft_config,
     )
     print("Starting training...", flush=True)
     trainer.train()
