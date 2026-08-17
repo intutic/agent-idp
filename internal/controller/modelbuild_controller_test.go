@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -189,5 +190,73 @@ var _ = Describe("ModelBuildReconciler", func() {
 
 		Expect(runner.cancelled[ref.Name]).To(BeTrue())
 		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(HaveOccurred())
+	})
+
+	Context("Kueue queue-name resolution (M12e)", func() {
+		It("submits with no queue name when KueueEnabled is false", func() {
+			name := "kueue-disabled-" + randSuffix()
+			mb := newBuild(name)
+			Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+
+			runner := newFakePipelineRunner()
+			r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+			_, _ = r.Reconcile(ctx, req)
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+			Expect(runner.queueNames[ownerKey(owner)]).To(BeEmpty())
+		})
+
+		It("falls back to DefaultKueueQueue when no Workspace is bound to the build's namespace", func() {
+			name := "kueue-no-workspace-" + randSuffix()
+			mb := newBuild(name)
+			Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+
+			runner := newFakePipelineRunner()
+			r := &ModelBuildReconciler{
+				Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner,
+				KueueEnabled: true, DefaultKueueQueue: "default",
+			}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+			_, _ = r.Reconcile(ctx, req)
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+			Expect(runner.queueNames[ownerKey(owner)]).To(Equal("default"))
+		})
+
+		It("resolves the Workspace's tenantRef into a per-tenant queue name", func() {
+			ns := "modelbuild-tenant-ns-" + randSuffix()
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) })
+
+			ws := &platformv1alpha1.Workspace{
+				ObjectMeta: metav1.ObjectMeta{Name: ns, Namespace: ns},
+				Spec:       platformv1alpha1.WorkspaceSpec{TenantRef: "acme"},
+			}
+			Expect(k8sClient.Create(ctx, ws)).To(Succeed())
+
+			mb := newBuild("kueue-tenant-" + randSuffix())
+			mb.Namespace = ns
+			Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+
+			runner := newFakePipelineRunner()
+			r := &ModelBuildReconciler{
+				Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner,
+				KueueEnabled: true, DefaultKueueQueue: "default",
+			}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: mb.Name}}
+			_, _ = r.Reconcile(ctx, req)
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: ns, Name: mb.Name}
+			Expect(runner.queueNames[ownerKey(owner)]).To(Equal("tenant-acme"))
+		})
 	})
 })

@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	pkgkueue "github.com/ishangupta-ds/agent-idp/pkg/kueue"
 	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
 )
 
@@ -36,7 +37,8 @@ import (
 // onboarding template, a build's shape varies by spec.method), translates run status into
 // TrainingComplete, and (M10b) publishes spec.exports as new ModelArtifacts once the build
 // succeeds — see publishExports's doc for why this reads spec.exports directly rather than
-// any pipeline output.
+// any pipeline output. M12e additionally resolves a Kueue queue name for the submitted
+// run — see submitQueueName's doc.
 type ModelBuildReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -45,6 +47,11 @@ type ModelBuildReconciler struct {
 	// reconciliation entirely (finalizer add/remove only) — see ModelArtifactReconciler's
 	// doc for the pattern this mirrors.
 	Runner pipelinerunner.Runner
+
+	// KueueEnabled/DefaultKueueQueue mirror TenantReconciler's identically-named fields —
+	// same optional-facet posture (KueueEnabled=false is a no-op, not an error).
+	KueueEnabled      bool
+	DefaultKueueQueue string
 }
 
 // ownerKindModelBuild is the pipelinerunner.OwnerRef.Kind this reconciler stamps on every
@@ -55,6 +62,7 @@ const ownerKindModelBuild = "ModelBuild"
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=workspaces,verbs=get;list;watch
 
 // Reconcile drives mb toward TrainingComplete via the configured pipeline Runner.
 func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -187,6 +195,28 @@ func (r *ModelBuildReconciler) owner(mb *platformv1alpha1.ModelBuild) pipelineru
 	return pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: mb.Namespace, Name: mb.Name}
 }
 
+// submitQueueName resolves which Kueue queue (if any) mb's fine-tune Workflow pods should
+// be labeled with (M12e). Empty (unmanaged by Kueue) when KueueEnabled is false. Otherwise
+// mirrors internal/webhook/v1alpha1/managedagent_webhook.go's inferTenantFromWorkspace:
+// exactly one Workspace bound to mb.Namespace resolves that Workspace's tenantRef to
+// pkgkueue.QueueName(tenantRef) (TenantReconciler's per-tenant ClusterQueue/LocalQueue —
+// see tenant_controller.go); anything ambiguous (no Workspace, more than one, or an unset
+// tenantRef) falls back to r.DefaultKueueQueue rather than erroring the build — an
+// unresolved tenant is not a reason to block a fine-tune run, just to not scope its quota.
+func (r *ModelBuildReconciler) submitQueueName(ctx context.Context, mb *platformv1alpha1.ModelBuild) string {
+	if !r.KueueEnabled {
+		return ""
+	}
+	var workspaces platformv1alpha1.WorkspaceList
+	if err := r.List(ctx, &workspaces, client.InNamespace(mb.Namespace)); err != nil {
+		return r.DefaultKueueQueue
+	}
+	if len(workspaces.Items) != 1 || workspaces.Items[0].Spec.TenantRef == "" {
+		return r.DefaultKueueQueue
+	}
+	return pkgkueue.QueueName(workspaces.Items[0].Spec.TenantRef)
+}
+
 func (r *ModelBuildReconciler) submit(
 	ctx context.Context, mb *platformv1alpha1.ModelBuild, owner pipelinerunner.OwnerRef,
 ) (ctrl.Result, error) {
@@ -199,7 +229,8 @@ func (r *ModelBuildReconciler) submit(
 		params["dataset-ref"] = mb.Spec.Dataset.Ref
 	}
 
-	ref, err := r.Runner.Submit(ctx, mb.Spec.PipelineRef, params, owner)
+	opts := pipelinerunner.SubmitOptions{QueueName: r.submitQueueName(ctx, mb)}
+	ref, err := r.Runner.Submit(ctx, mb.Spec.PipelineRef, params, owner, opts)
 	if err != nil {
 		setCondition(&mb.Status.Conditions, mb.Generation, platformv1alpha1.ConditionTrainingComplete,
 			metav1.ConditionFalse, "SubmitFailed", err.Error())

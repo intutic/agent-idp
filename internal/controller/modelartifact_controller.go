@@ -147,7 +147,12 @@ func (r *ModelArtifactReconciler) submit(
 		"format":       ma.Spec.Format,
 		"quantization": ma.Spec.Quantization,
 	}
-	if _, err := r.Runner.Submit(ctx, onboardingTemplateName, params, owner); err != nil {
+	// SubmitOptions{} deliberately empty: model-onboarding pipelines aren't Kueue-quota'd
+	// in v1 (M12e) — only ModelBuild's fine-tune pipeline is, since that's the one that
+	// actually consumes GPU time proportional to Tenant.spec.quotas.maxGPUs. An onboarding
+	// run's pods land in the pipelines namespace unlabeled, which Kueue's plain-Pod
+	// integration simply leaves unmanaged rather than blocking.
+	if _, err := r.Runner.Submit(ctx, onboardingTemplateName, params, owner, pipelinerunner.SubmitOptions{}); err != nil {
 		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
 			metav1.ConditionFalse, "SubmitFailed", err.Error())
 		ma.Status.Phase = platformv1alpha1.PhaseFailed

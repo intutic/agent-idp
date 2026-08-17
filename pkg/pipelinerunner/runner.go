@@ -52,12 +52,25 @@ type OwnerRef struct {
 	Name      string
 }
 
+// SubmitOptions carries submission-time concerns that aren't run parameters or ownership
+// attribution — kept as its own struct (M12e's first field) rather than growing Submit's
+// argument list further, following this repo's convention of DI-struct-over-more-params
+// once a function has more than a couple of caller-supplied knobs (see pkg/ray.Options).
+type SubmitOptions struct {
+	// QueueName, when non-empty, is set as the kueue.x-k8s.io/queue-name label on every
+	// pod of the submitted run (the Argo implementation sets it on spec.podMetadata —
+	// Kueue's plain-Pod integration, not a native Workflow integration; see
+	// charts/agent-idp/README.md's Kueue/Volcano section). Empty means the run is
+	// unlabeled and therefore unmanaged by Kueue admission.
+	QueueName string
+}
+
 // Runner implements pipeline submission/status/cancellation against one workflow engine
 // (LLD §3's PipelineRunner interface).
 type Runner interface {
 	// Submit starts a run of the named template (a WorkflowTemplate/ClusterWorkflowTemplate
 	// name for the Argo implementation) with the given parameters, attributing it to owner.
-	Submit(ctx context.Context, templateRef string, params map[string]string, owner OwnerRef) (RunRef, error)
+	Submit(ctx context.Context, templateRef string, params map[string]string, owner OwnerRef, opts SubmitOptions) (RunRef, error)
 
 	// FindByOwner returns the most recently submitted run attributed to owner, if any. A
 	// reconciler calls this before Submit on every pass so it never needs to persist the
