@@ -70,6 +70,9 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
+	var kubeAPIQPS float64
+	var kubeAPIBurst int
+	var managedAgentMaxConcurrentReconciles int
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -87,6 +90,16 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	// kube-api-qps/kube-api-burst: client-go's own defaults (QPS 5, Burst 10) throttle
+	// this operator's own API client long before the API server or this operator's own
+	// reconcile logic becomes the bottleneck — found live while prepping M12's
+	// multi-hundred-ManagedAgent load test (every reconcile facet issues several SSA
+	// Apply/Get calls; at any real concurrent-agent scale the default budget is consumed
+	// almost immediately). Defaults raised well above client-go's own, not left at them.
+	flag.Float64Var(&kubeAPIQPS, "kube-api-qps", 50, "QPS to use for the Kubernetes API client (client-go default is 5).")
+	flag.IntVar(&kubeAPIBurst, "kube-api-burst", 100, "Burst to use for the Kubernetes API client (client-go default is 10).")
+	flag.IntVar(&managedAgentMaxConcurrentReconciles, "managedagent-max-concurrent-reconciles", 4,
+		"Concurrent ManagedAgent reconciles — the other hard throughput ceiling alongside kube-api-qps/kube-api-burst.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -162,7 +175,11 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	restConfig := ctrl.GetConfigOrDie()
+	restConfig.QPS = float32(kubeAPIQPS)
+	restConfig.Burst = kubeAPIBurst
+
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
@@ -241,6 +258,7 @@ func main() {
 		LiteLLMBaseURL:           liteLLMBaseURL,
 		GuardianImage:            os.Getenv("GUARDIAN_IMAGE"),
 		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},
+		MaxConcurrentReconciles:  managedAgentMaxConcurrentReconciles,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "managedagent")
 		os.Exit(1)

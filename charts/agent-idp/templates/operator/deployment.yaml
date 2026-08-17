@@ -38,6 +38,9 @@ spec:
         {{- if .Values.webhooks.enabled }}
         - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
         {{- end }}
+        - --kube-api-qps={{ .Values.operator.kubeAPIQPS }}
+        - --kube-api-burst={{ .Values.operator.kubeAPIBurst }}
+        - --managedagent-max-concurrent-reconciles={{ .Values.operator.managedAgentMaxConcurrentReconciles }}
         ports:
         - {containerPort: 8081, name: health, protocol: TCP}
         {{- if .Values.webhooks.enabled }}

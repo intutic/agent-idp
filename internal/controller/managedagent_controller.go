@@ -96,7 +96,19 @@ type ManagedAgentReconciler struct {
 	// GuardianImage is threaded into SandboxReconciler for the M6 guardian sidecar it
 	// injects. Empty uses intuticshim.Intutic.RenderSidecar's own default.
 	GuardianImage string
+
+	// MaxConcurrentReconciles overrides defaultMaxConcurrentReconciles (0 = use the
+	// default). Found live during M12 load-test prep: the hardcoded value of 4 this field
+	// replaces was a hard throughput ceiling independent of client-side QPS/Burst — at any
+	// real multi-hundred-ManagedAgent scale, reconciles queue up behind this regardless of
+	// how fast the API server itself can respond.
+	MaxConcurrentReconciles int
 }
+
+// defaultMaxConcurrentReconciles is the concurrency this reconciler runs at when
+// MaxConcurrentReconciles is left unset (0) — matches the value this repo shipped with
+// before it became configurable.
+const defaultMaxConcurrentReconciles = 4
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents/status,verbs=get;update;patch
@@ -259,11 +271,15 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.SubReconcilers = defaultSubReconcilers(
 			mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride, r.LiteLLM, r.LiteLLMBaseURL, r.GuardianImage)
 	}
+	maxConcurrent := r.MaxConcurrentReconciles
+	if maxConcurrent == 0 {
+		maxConcurrent = defaultMaxConcurrentReconciles
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1alpha1.ManagedAgent{}).
 		Named("managedagent").
 		WithOptions(ctrlcontroller.Options{
-			MaxConcurrentReconciles: 4,
+			MaxConcurrentReconciles: maxConcurrent,
 			// 1s base, 5m cap: the implementation plan's exponential-backoff curve for
 			// reconcile errors. Success paths use the fixed 30s drift-resync
 			// RequeueAfter set in Reconcile, not this rate limiter.
