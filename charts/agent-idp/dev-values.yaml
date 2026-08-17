@@ -22,6 +22,7 @@ sandboxPool:
 operator:
   env:
     vllmStandaloneImage: vllm/vllm-openai-cpu:latest-arm64
+    kueueEnabled: true
 
 networkPolicy:
   enabled: true
@@ -29,3 +30,13 @@ networkPolicy:
 kyverno:
   enabled: true
   validationFailureAction: Audit
+
+# M12e: gang scheduling / per-tenant GPU quota structural coverage on kind — see
+# test/e2e/m12_scheduling_test.go's doc for the real-vs-structural boundary this lane can
+# and can't cross without a real GPU node (the same boundary M8's serving e2e already
+# documents).
+volcano:
+  enabled: true
+
+kueue:
+  enabled: true
