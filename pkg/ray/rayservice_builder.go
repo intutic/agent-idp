@@ -38,6 +38,16 @@ const (
 	workerGroupName     = "worker"
 )
 
+// minioSecretName/minioSecretUserKey/minioSecretPasswordKey identify the credentials
+// Secret charts/agent-idp/templates/minio/minio.yaml creates in the same namespace this
+// RayService is created in — the only in-cluster S3-compatible store this adapter knows
+// how to reach the loraPrefix bucket through (see BuildRayService's doc).
+const (
+	minioSecretName        = "minio-credentials"
+	minioSecretUserKey     = "rootUser"
+	minioSecretPasswordKey = "rootPassword"
+)
+
 // Fixed resource requests/limits for the head pod (a small, constant floor cost — see
 // headGroupSpec's doc) and the worker pod's non-accelerator resources.
 const (
@@ -87,13 +97,18 @@ func BuildRayService(
 		return nil, fmt.Errorf("rendering serveConfigV2: %w", err)
 	}
 
+	var loraEnv []any
+	if loraPrefix != "" {
+		loraEnv = loraS3Env(pool.Namespace)
+	}
+
 	spec := map[string]any{
 		"serveConfigV2": serveConfigV2,
 		"rayClusterConfig": map[string]any{
 			"rayVersion":              opts.RayVersion,
 			"enableInTreeAutoscaling": pool.Spec.ScaleToZero,
-			"headGroupSpec":           headGroupSpec(opts.Image),
-			"workerGroupSpecs":        []any{workerGroupSpec(pool, opts.Image)},
+			"headGroupSpec":           headGroupSpec(opts.Image, loraEnv),
+			"workerGroupSpecs":        []any{workerGroupSpec(pool, opts.Image, loraEnv)},
 		},
 	}
 
@@ -111,21 +126,57 @@ func BuildRayService(
 // scales and carries no model-serving traffic itself (Ray Serve's proxy runs there, but
 // the LLM deployment replicas — governed by autoscaling — run on workers). Sized as a
 // small, constant floor cost.
-func headGroupSpec(image string) map[string]any {
+func headGroupSpec(image string, loraEnv []any) map[string]any {
 	headResources := map[string]any{"cpu": headCPU, "memory": headMemory}
+	container := map[string]any{
+		"name":      headContainerName,
+		"image":     image,
+		"resources": map[string]any{"requests": headResources, "limits": headResources},
+	}
+	if len(loraEnv) > 0 {
+		container["env"] = loraEnv
+	}
 	return map[string]any{
 		"rayStartParams": map[string]any{"dashboard-host": "0.0.0.0"},
 		"template": map[string]any{
 			"spec": map[string]any{
-				"containers": []any{
-					map[string]any{
-						"name":      headContainerName,
-						"image":     image,
-						"resources": map[string]any{"requests": headResources, "limits": headResources},
-					},
-				},
+				"containers": []any{container},
 			},
 		},
+	}
+}
+
+// loraS3Env carries the credentials and endpoint Ray Serve LLM's dynamic LoRA loader
+// needs to resolve loraPrefix (an s3:// path) against our in-cluster MinIO instead of
+// real AWS S3 — nothing reads AWS_* by default inside the ray-llm image otherwise, so an
+// adapters-configured pool would silently try (and fail) to resolve against AWS. Standard
+// boto3 env vars, set on both head and worker: the initial serve-application build (head)
+// and the actual per-replica adapter scan (worker) can each end up resolving this path
+// depending on Ray Serve LLM's internals, so both get it rather than guessing which one
+// needs it.
+//
+// GOTCHA (unverified as of this writing — flagged for live confirmation, not assumed):
+// MinIO requires path-style bucket addressing (no wildcard-DNS virtual-hosted-style
+// support for a raw in-cluster endpoint); boto3 doesn't expose an env var for this the
+// way it does AWS_ENDPOINT_URL, only a programmatic Config(s3={"addressing_style":
+// "path"}). Recent botocore versions auto-detect path-style for a non-AWS endpoint_url,
+// but this hasn't been confirmed against the specific botocore/s3fs/pyarrow version
+// bundled in the ray-llm image — if adapter resolution fails with a virtual-hosted-style
+// DNS error, that's the next thing to fix (likely a mounted ~/.aws/config, not an env var).
+func loraS3Env(namespace string) []any {
+	secretRef := func(key string) map[string]any {
+		return map[string]any{
+			"secretKeyRef": map[string]any{"name": minioSecretName, "key": key},
+		}
+	}
+	endpoint := fmt.Sprintf("http://minio.%s.svc.cluster.local:9000", namespace)
+	return []any{
+		map[string]any{"name": "AWS_ACCESS_KEY_ID", "valueFrom": secretRef(minioSecretUserKey)},
+		map[string]any{"name": "AWS_SECRET_ACCESS_KEY", "valueFrom": secretRef(minioSecretPasswordKey)},
+		map[string]any{"name": "AWS_ENDPOINT_URL", "value": endpoint},
+		map[string]any{"name": "AWS_ENDPOINT_URL_S3", "value": endpoint},
+		map[string]any{"name": "AWS_DEFAULT_REGION", "value": "us-east-1"},
+		map[string]any{"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
 	}
 }
 
@@ -134,7 +185,7 @@ func headGroupSpec(image string) map[string]any {
 // reads this field at RayCluster creation (see the package doc's GOTCHA); the live
 // replica count afterward is Ray Serve's own autoscaler acting through
 // enableInTreeAutoscaling, not this operator rewriting the field.
-func workerGroupSpec(pool *platformv1alpha1.ModelPool, image string) map[string]any {
+func workerGroupSpec(pool *platformv1alpha1.ModelPool, image string, loraEnv []any) map[string]any {
 	resources := map[string]any{"cpu": workerCPU, "memory": workerMemory}
 	if hw := pool.Spec.Hardware; hw != nil && hw.Accelerator != "" && hw.Accelerator != "none" {
 		count := hw.Count
@@ -142,6 +193,15 @@ func workerGroupSpec(pool *platformv1alpha1.ModelPool, image string) map[string]
 			count = 1
 		}
 		resources[gpuResourceName] = fmt.Sprintf("%d", count)
+	}
+
+	container := map[string]any{
+		"name":      workerContainerName,
+		"image":     image,
+		"resources": map[string]any{"requests": resources, "limits": resources},
+	}
+	if len(loraEnv) > 0 {
+		container["env"] = loraEnv
 	}
 
 	return map[string]any{
@@ -155,13 +215,7 @@ func workerGroupSpec(pool *platformv1alpha1.ModelPool, image string) map[string]
 		"rayStartParams": map[string]any{},
 		"template": map[string]any{
 			"spec": map[string]any{
-				"containers": []any{
-					map[string]any{
-						"name":      workerContainerName,
-						"image":     image,
-						"resources": map[string]any{"requests": resources, "limits": resources},
-					},
-				},
+				"containers": []any{container},
 			},
 		},
 	}
