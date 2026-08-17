@@ -299,10 +299,18 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentsession")
 		os.Exit(1)
 	}
+	pipelinesNamespace := os.Getenv("PIPELINES_NAMESPACE")
+	if pipelinesNamespace == "" {
+		pipelinesNamespace = argopipeline.DefaultNamespace
+	}
 	if err := (&controller.TenantReconciler{
-		Client:  mgr.GetClient(),
-		Scheme:  mgr.GetScheme(),
-		LiteLLM: liteLLMClient,
+		Client:             mgr.GetClient(),
+		Scheme:             mgr.GetScheme(),
+		LiteLLM:            liteLLMClient,
+		Applier:            controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		KueueEnabled:       os.Getenv("KUEUE_ENABLED") == "true",
+		KueueFlavorName:    os.Getenv("KUEUE_FLAVOR_NAME"),
+		PipelinesNamespace: pipelinesNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)

@@ -64,6 +64,7 @@ operator:
     volcanoQueue: ""
     kueueEnabled: false
     defaultKueueQueue: ""
+    kueueFlavorName: ""
 
 webhooks:
   enabled: true

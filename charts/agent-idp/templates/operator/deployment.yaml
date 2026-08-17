@@ -100,6 +100,20 @@ spec:
         {{- $defaultKueueQueue = .Values.kueue.defaultQueue }}
         {{- end }}
         - {name: DEFAULT_KUEUE_QUEUE, value: {{ $defaultKueueQueue | quote }}}
+        {{- /*
+        Every per-tenant ClusterQueue TenantReconciler builds references this
+        ResourceFlavor by name — it must already exist for Kueue to admit against it.
+        The chart only creates one when kueue.enabled is also true
+        (templates/kueue/default-queues.yaml); kueueEnabled here and kueue.enabled are
+        deliberately independent knobs (see values.yaml's kueue block), but in practice
+        kueue.enabled=true (or an equivalent externally-created ResourceFlavor of this
+        name) is a real prerequisite for per-tenant queues to actually admit anything.
+        */}}
+        {{- $kueueFlavorName := .Values.operator.env.kueueFlavorName }}
+        {{- if not $kueueFlavorName }}
+        {{- $kueueFlavorName = .Values.kueue.flavorName }}
+        {{- end }}
+        - {name: KUEUE_FLAVOR_NAME, value: {{ $kueueFlavorName | quote }}}
         {{- end }}
         {{- if .Values.metering.enabled }}
         - name: USAGE_POSTGRES_DSN
