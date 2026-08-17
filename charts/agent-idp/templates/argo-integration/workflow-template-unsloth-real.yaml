@@ -1,0 +1,55 @@
+{{- if and .Values.workflowTemplates.enabled .Values.workflowTemplates.unslothReal.enabled }}
+# Real Unsloth QLoRA fine-tuning, M12 GPU-cluster scope — deliberately a SEPARATE
+# ClusterWorkflowTemplate from aidp-finetune-export-publish's busybox stub above (never
+# modifies it), so kind/CI's M10b e2e coverage keeps exercising the cheap structural path
+# unaffected. A ModelBuild opts into this real path by setting spec.pipelineRef to this
+# template's name — see api/v1alpha1/modelbuild_types.go's doc: "unlike ModelArtifact's
+# fixed onboarding template, a build's shape varies by spec.method", pipelineRef is
+# caller-chosen precisely for this kind of variation.
+#
+# Credentials: this Workflow runs in the pipelines namespace, not wherever MinIO itself
+# lives (see templates/minio/minio.yaml) — Secrets don't cross namespaces, so (matching
+# hack/kind/bootstrap.sh's own minio-artifact-cred precedent, which hits the identical
+# cross-namespace constraint for Argo's artifactRepository) this passes the well-known
+# dev credentials as plain templated values, not a secretKeyRef. Fine for the dev-only
+# MinIO this chart ships; a real S3 target would need a real Secret provisioned in the
+# pipelines namespace instead.
+apiVersion: argoproj.io/v1alpha1
+kind: ClusterWorkflowTemplate
+metadata:
+  name: aidp-finetune-unsloth-real
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  entrypoint: finetune
+  templates:
+  - name: finetune
+    inputs:
+      parameters:
+      # base-model is a raw HuggingFace repo id (e.g. Qwen/Qwen2.5-0.5B-Instruct), NOT a
+      # ModelArtifact CR name — this template is invoked directly for M12's minimal real
+      # test, not (yet) through ModelBuildReconciler's submit(), which only threads
+      # through the ModelArtifact's *name* (mb.Spec.Base.ArtifactRef) today; resolving
+      # that name to its spec.source.ref and passing it here is real follow-up work this
+      # v1 deliberately doesn't do — see this chart's README for the boundary.
+      - {name: base-model, value: ""}
+      - {name: adapter-name, value: ""}
+      - {name: s3-prefix, value: ""}
+      - {name: max-steps, value: "30"}
+    container:
+      image: {{ .Values.workflowTemplates.unslothReal.image | quote }}
+      command: ["python", "train.py"]
+      args:
+      - --base-model={{`{{inputs.parameters.base-model}}`}}
+      - --adapter-name={{`{{inputs.parameters.adapter-name}}`}}
+      - --s3-prefix={{`{{inputs.parameters.s3-prefix}}`}}
+      - --max-steps={{`{{inputs.parameters.max-steps}}`}}
+      - --s3-bucket={{ .Values.minio.bucket }}
+      resources:
+        {{- toYaml .Values.workflowTemplates.unslothReal.resources | nindent 8 }}
+      env:
+      - {name: AWS_ACCESS_KEY_ID, value: {{ .Values.minio.rootUser | quote }}}
+      - {name: AWS_SECRET_ACCESS_KEY, value: {{ .Values.minio.rootPassword | quote }}}
+      - {name: AWS_ENDPOINT_URL, value: "http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000"}
+      - {name: AWS_DEFAULT_REGION, value: "us-east-1"}
+{{- end }}

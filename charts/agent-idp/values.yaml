@@ -179,6 +179,18 @@ workflowTemplates:
   # GPU-cluster-only scope. See templates/argo-integration/workflow-templates.yaml's doc.
   stubImage: busybox:1.36
   pipelinesNamespace: agentidp-pipelines
+  # unslothReal: a SEPARATE ClusterWorkflowTemplate (aidp-finetune-unsloth-real), not a
+  # modification of the aidp-finetune-export-publish stub above — ModelBuild.spec.pipelineRef
+  # is caller-chosen precisely so a real GPU-cluster run can opt into this without touching
+  # the stub every kind/CI e2e test (M10b) exercises. Off by default: needs a real GPU node,
+  # a real image (images/unsloth-finetune/), and MinIO reachable. See this chart's README
+  # for the live-verified real-vs-structural boundary this crosses that the stub doesn't.
+  unslothReal:
+    enabled: false
+    image: ""
+    resources:
+      limits:
+        nvidia.com/gpu: "1"
 
 sandboxPool:
   enabled: true
