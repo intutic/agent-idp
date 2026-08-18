@@ -218,6 +218,19 @@ testDoubles:
     image:
       repository: agentidp/mockllm
       tag: dev
+  # mockMCP: M13's MCP tool test double (images/mock-mcp) — Deployment+Service only, shared
+  # across every test namespace (same as mockllm). Deliberately does NOT ship a
+  # RemoteMCPServer CR here: ToolBindingReconciler looks up its target RemoteMCPServer in
+  # the SAME namespace as the ToolBinding (see internal/controller/toolbinding_controller.go
+  # — it never provisions one itself, only patches spec.headersFrom on an existing object,
+  # since ToolBindingSpec carries no url/description to construct one from), so each
+  # test/fixture creates its own RemoteMCPServer pointed at this shared Service via
+  # cross-namespace DNS (mock-mcp.<release-namespace>.svc.cluster.local:8080/mcp) — the same
+  # pattern e2e tests already use to reach mockllm from their own namespace.
+  mockMCP:
+    image:
+      repository: agentidp/mock-mcp
+      tag: dev
 
 kyverno:
   # Requires Kyverno itself installed separately (hack/kind/bootstrap.sh) — a genuine

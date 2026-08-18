@@ -36,11 +36,15 @@ const Group = "kagent.dev"
 // Version is the storage/served version this adapter targets (v0.9.12 pin).
 const Version = "v1alpha2"
 
-// GVKs for the two kinds this adapter builds.
+// GVKs for the kinds this adapter builds.
 var (
 	AgentGVK       = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "Agent"}
 	AgentListGVK   = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "AgentList"}
 	ModelConfigGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "ModelConfig"}
+	// RemoteMCPServerGVK is kagent's resource for registering an external MCP server as a
+	// tool source (M13) — ToolBindingReconciler SSA-applies these on behalf of
+	// ToolBinding.spec.toolRef.kind == "RemoteMCPServer".
+	RemoteMCPServerGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "RemoteMCPServer"}
 )
 
 // DefaultNamespace is where this adapter expects kagent's own control-plane components

@@ -21,6 +21,9 @@ spec:
     - jsonPath: .spec.toolRef.name
       name: Tool
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -87,9 +90,36 @@ spec:
           status:
             description: status defines the observed state of ToolBinding
             properties:
+              childResources:
+                description: |-
+                  childResources lists operator-managed resources this binding touches (the
+                  projected credential Secret; for toolRef.kind=RemoteMCPServer, the adopted
+                  RemoteMCPServer whose spec.headersFrom this binding patches).
+                items:
+                  description: |-
+                    ChildResourceStatus records one operator-owned child object, surfaced on the parent's
+                    status for `kubectl get -o wide`-style visibility and the debugging playbook.
+                  properties:
+                    kind:
+                      description: kind is the child object's Kind (e.g. "RayService",
+                        "Sandbox", "Agent").
+                      type: string
+                    name:
+                      description: name is the child object's name.
+                      type: string
+                    ready:
+                      description: ready mirrors the child's own readiness signal,
+                        if any.
+                      type: boolean
+                  required:
+                  - kind
+                  - name
+                  type: object
+                type: array
               conditions:
-                description: conditions represent the current state of the ToolBinding
-                  resource.
+                description: |-
+                  conditions represent the current state of the ToolBinding resource. See
+                  toolbinding_controller.go for the Bound/CredentialReady/Ready taxonomy.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -148,6 +178,17 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              credentialSecret:
+                description: |-
+                  credentialSecret names the operator-owned Secret projected from spec.secretRef
+                  (credentialSource=secret) — never the user's own Secret directly, so rotation of
+                  the source Secret and the projected copy stay decoupled.
+                type: string
+              observedGeneration:
+                description: observedGeneration is the .metadata.generation last fully
+                  reconciled.
+                format: int64
+                type: integer
             type: object
         required:
         - spec

@@ -351,6 +351,13 @@ spec:
                       description: toolBindingRef optionally names a ToolBinding brokering
                         credentials for this tool.
                       type: string
+                    toolNames:
+                      description: |-
+                        toolNames restricts which tools this server contributes to the agent; empty means
+                        all tools the server exposes. Only meaningful for RemoteMCPServer/MCPServer kinds.
+                      items:
+                        type: string
+                      type: array
                     url:
                       description: url is the tool endpoint, for Service-kind tools.
                       type: string

@@ -101,6 +101,17 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.
 		return subreconcilers.NotRequested("SandboxDisabled"), nil
 	}
 
+	// M13 scope boundary, documented rather than silently missed: ManagedAgentSpec.Tools
+	// env-var wiring (reconcileAutoPool -> resolveAgentTools -> harness.BuildEnv) only
+	// reaches agents on the per-agent cold-start pool below (empty WarmPool). A shared
+	// warm pool's podTemplate is fixed across every agent claiming from it — there is no
+	// per-claim override surface today — so an agent with spec.tools set AND an explicit
+	// spec.sandbox.warmPool gets neither the tools nor an error; its ToolBinding(s) still
+	// report Bound/CredentialReady correctly (that reconciliation is independent), but the
+	// sandboxed harness process itself never receives the TOOL_*_URL/_TOKEN env vars.
+	// Real per-claim tool injection needs either per-agent SandboxClaim overrides (not in
+	// agent-sandbox v0.5.5's API) or moving tool wiring into the harness's own runtime
+	// config-fetch path — tracked, not solved, in M13.
 	warmPoolName := ma.Spec.Sandbox.WarmPool
 	if warmPoolName == "" {
 		var err error
@@ -158,8 +169,13 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 		modelBaseURL = fmt.Sprintf("http://localhost:%d/v1", intuticshim.SidecarPort)
 	}
 
+	resolvedTools, err := resolveAgentTools(ctx, r.Client, ma)
+	if err != nil {
+		return "", fmt.Errorf("resolving tools: %w", err)
+	}
+
 	template, err := sandbox.BuildSandboxTemplate(
-		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian)
+		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools))
 	if err != nil {
 		return "", fmt.Errorf("building SandboxTemplate: %w", err)
 	}

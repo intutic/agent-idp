@@ -32,8 +32,15 @@ func AgentName(ma *platformv1alpha1.ManagedAgent) string {
 }
 
 // BuildDeclarativeAgent renders a kagent Agent (type: Declarative) for harness.type ==
-// "Declarative", as a minimal unstructured object.
-func BuildDeclarativeAgent(ma *platformv1alpha1.ManagedAgent) (*unstructured.Unstructured, error) {
+// "Declarative", as a minimal unstructured object. mcpTools (M13) are pre-built
+// declarative.tools[] entries — see BuildMCPServerToolEntry — for every
+// RemoteMCPServer/MCPServer-kind ManagedAgentSpec.Tools entry the caller has already
+// resolved as Bound (see internal/controller.resolveAgentTools). Service-kind tools have no
+// kagent-native representation and are silently omitted here — a Declarative agent cannot
+// reach them (kagent's Agent CRD has no generic HTTP-service tool type); only sandboxed and
+// BYO harnesses, which run their own process and can speak an arbitrary protocol, get
+// Service tools via env vars instead (harness.BuildEnv).
+func BuildDeclarativeAgent(ma *platformv1alpha1.ManagedAgent, mcpTools []map[string]any) (*unstructured.Unstructured, error) {
 	declarative := map[string]any{
 		"modelConfig": ModelConfigName(ma),
 		"stream":      false,
@@ -45,6 +52,13 @@ func BuildDeclarativeAgent(ma *platformv1alpha1.ManagedAgent) (*unstructured.Uns
 	}
 	if replicas := ma.Spec.Replicas; replicas != nil {
 		declarative["deployment"] = map[string]any{"replicas": int64(*replicas)}
+	}
+	if len(mcpTools) > 0 {
+		tools := make([]any, len(mcpTools))
+		for i, t := range mcpTools {
+			tools[i] = t
+		}
+		declarative["tools"] = tools
 	}
 
 	spec := map[string]any{
@@ -70,7 +84,9 @@ func BuildDeclarativeAgent(ma *platformv1alpha1.ManagedAgent) (*unstructured.Uns
 // the model sub-reconciler resolves a Declarative agent's ModelConfig base URL (both call
 // the identical resolution logic independently — see the operator-level BaseURLOverride
 // this milestone uses for kind/CI e2e; M7's router replaces it in production).
-func BuildBYOAgent(ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string) (*unstructured.Unstructured, error) {
+func BuildBYOAgent(
+	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string, tools []harness.ResolvedTool,
+) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildBYOAgent: image must not be empty")
 	}
@@ -81,7 +97,7 @@ func BuildBYOAgent(ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string
 	if replicas := ma.Spec.Replicas; replicas != nil {
 		deployment["replicas"] = int64(*replicas)
 	}
-	if env := harness.BuildEnv(ma, modelBaseURL); len(env) > 0 {
+	if env := harness.BuildEnv(ma, modelBaseURL, tools); len(env) > 0 {
 		deployment["env"] = env
 	}
 

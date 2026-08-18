@@ -1,0 +1,14 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ToolBinding
+metadata:
+  name: fixture-valid-toolbinding-service
+  namespace: default
+spec:
+  agentRef: some-agent
+  toolRef:
+    kind: Service
+    name: some-internal-service
+  # credentialSource defaults to "secret"; deliberately left unset here to also exercise
+  # that structural default (see api_fixtures_test.go's defaulting round-trip pattern for
+  # ManagedAgent — this fixture is the ToolBinding analog, covered inline below rather than
+  # as a separate Describe block since the default is a single scalar field).
