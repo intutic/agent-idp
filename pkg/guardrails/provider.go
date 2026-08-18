@@ -47,6 +47,13 @@ const (
 	ActionHijack Action = "HIJACK"
 	// ActionKill terminates the session: this and all further requests are refused.
 	ActionKill Action = "KILL"
+	// ActionHold suspends the request pending human approval (D15 tri-state, CRD enum
+	// value "approve"). HOLD is deliberately NOT one of Allow()'s true cases — see that
+	// method's doc: a held request has not been permitted, only deferred. Interim
+	// pre-M18 enforcement (no durable ApprovalRequest object yet) resolves an unresolved
+	// hold to ActionHijack after a timeout, never to ActionBypass/ActionEnhance — a
+	// timeout must never fail open.
+	ActionHold Action = "HOLD"
 )
 
 // Direction identifies which leg of a request/response pair Evaluate is inspecting.
@@ -74,9 +81,21 @@ type Verdict struct {
 }
 
 // Allow reports whether this verdict permits the request/response to proceed (possibly
-// modified).
+// modified). Unchanged by the addition of ActionHold (D15): every caller that gates on
+// Allow() before this milestone already fails closed on anything that isn't
+// BYPASS/ENHANCE, so a HOLD verdict falls through to that same closed path with zero
+// call-site changes required — audited empirically (Aug 2026): Verdict.Allow() has no
+// production call sites yet (the only real hot-path enforcement, intuticshim.Proxy.
+// ServeHTTP, doesn't route through the Provider/Verdict abstraction at all — see that
+// type's doc), so there was nothing to retrofit. This method's own correctness is
+// guarded directly by TestVerdict_HoldNeverAllowed instead.
 func (v Verdict) Allow() bool {
 	return v.Action == ActionBypass || v.Action == ActionEnhance
+}
+
+// Hold reports whether this verdict is suspended pending human approval.
+func (v Verdict) Hold() bool {
+	return v.Action == ActionHold
 }
 
 // GuardrailConfig is the resolved, provider-native configuration for one ManagedAgent,

@@ -1,0 +1,39 @@
+{{- if .Values.guardrails.nemo.enabled }}
+# nemo-shim (M14) — see values.yaml's guardrails.nemo doc: a first-party heuristic
+# prompt-injection detector, not the real NVIDIA NeMo Guardrails project.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nemo-shim
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: nemo-shim}
+  template:
+    metadata:
+      labels: {app: nemo-shim}
+    spec:
+      containers:
+      - name: nemo-shim
+        image: "{{ .Values.guardrails.nemo.image.repository }}:{{ .Values.guardrails.nemo.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports: [{containerPort: 8090}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8090}
+        resources:
+          {{- toYaml .Values.guardrails.nemo.resources | nindent 10 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nemo-shim
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: nemo-shim}
+  ports: [{port: 8090, targetPort: 8090}]
+{{- end }}

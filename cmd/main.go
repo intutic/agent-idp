@@ -42,6 +42,8 @@ import (
 	webhookv1alpha1 "github.com/ishangupta-ds/agent-idp/internal/webhook/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/nemoshim"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/presidio"
 	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 	"github.com/ishangupta-ds/agent-idp/pkg/metering"
 	argopipeline "github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner/argo"
@@ -220,6 +222,31 @@ func main() {
 	guardrails.Register(intuticshim.ProviderName, func() guardrails.Provider {
 		return &intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}
 	})
+
+	// presidio/nemo are registered only when their backing service URLs are actually
+	// configured — deliberately NOT unconditional like intutic above. Registering a
+	// provider guardian has nothing to delegate to would make GuardrailReady/the M3
+	// webhook's availability check claim a capability that silently no-ops at request
+	// time; leaving it unregistered when unconfigured keeps ProviderNotRegistered (see
+	// internal/controller/guardrail.go) a meaningful, reachable signal instead of dead
+	// code, matching the values-gated chart deployments in
+	// charts/agent-idp/templates/guardrails/{presidio,nemo}.yaml.
+	if analyzerURL, anonymizerURL := os.Getenv("PRESIDIO_ANALYZER_URL"), os.Getenv("PRESIDIO_ANONYMIZER_URL"); analyzerURL != "" && anonymizerURL != "" {
+		guardrails.Register(presidio.ProviderName, func() guardrails.Provider {
+			return &presidio.Presidio{AnalyzerURL: analyzerURL, AnonymizerURL: anonymizerURL}
+		})
+	}
+	// NEMO_SHIM_ENABLED is a plain boolean gate, not a URL: unlike presidio.Presidio (whose
+	// Evaluate() makes a real HTTP call and so needs a default target URL), nemoshim's
+	// Evaluate() runs its heuristic locally in-process (see that type's doc) — the actual
+	// per-request URL guardian's proxy delegates to at request time always comes from the
+	// resolved GuardrailPolicy's own providerConfig["nemo.shimUrl"], never from operator
+	// env config, so there is no URL value for this Go type to hold.
+	if os.Getenv("NEMO_SHIM_ENABLED") == "true" {
+		guardrails.Register(nemoshim.ProviderName, func() guardrails.Provider {
+			return &nemoshim.NemoShim{}
+		})
+	}
 
 	// LITELLM_BASE_URL/LITELLM_MASTER_KEY are unset unless the M7 provider router is
 	// deployed (hack/kind/bootstrap.sh sets both in dev/e2e). Nil client = every

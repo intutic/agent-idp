@@ -21,12 +21,17 @@ import (
 	"time"
 )
 
-// BreakerAction mirrors GuardrailLoopBurnSpec.Action's enum (block;kill).
+// BreakerAction mirrors GuardrailLoopBurnSpec.Action's enum (block;kill;approve). Also
+// reused for GuardrailCircuitBreakerSpec.Action, whose CRD enum is narrower (block;kill
+// only — approve is deliberately excluded there, see that spec's doc) — the CRD's own
+// enum validation is what enforces that narrower domain; this shared Go type only carries
+// the string through MapPolicy.
 type BreakerAction string
 
 const (
-	BreakerActionBlock BreakerAction = "block"
-	BreakerActionKill  BreakerAction = "kill"
+	BreakerActionBlock   BreakerAction = "block"
+	BreakerActionKill    BreakerAction = "kill"
+	BreakerActionApprove BreakerAction = "approve"
 )
 
 // CircuitBreaker is guardian's independent, in-process loop/cost circuit — deliberately not
@@ -113,6 +118,130 @@ func (b *CircuitBreaker) tripLocked(reason string) (bool, string) {
 
 // Killed reports whether the breaker has latched into KILL.
 func (b *CircuitBreaker) Killed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.killed
+}
+
+// errorRateMinSamples is the hardcoded floor below which ErrorRateBreaker never trips,
+// regardless of errorRatePercent — a single failing call out of one observed call is a
+// 100% error rate but tells you nothing about the aggregate; the plan calls this out
+// explicitly ("one failing call of one must not trip").
+const errorRateMinSamples = 10
+
+// ErrorRateBreaker is guardian's aggregate error-rate circuit — deliberately a separate
+// mechanism from CircuitBreaker above, not an extension of it: CircuitBreaker trips on
+// call-RATE or cumulative SPEND (how much/how often), independent of whether those calls
+// succeeded; ErrorRateBreaker trips on the PROPORTION of calls that errored within a
+// rolling window, independent of volume or cost. Configured from
+// GuardrailCircuitBreakerSpec via Config.CircuitBreaker (see config.go).
+//
+// Block-mode trips gain cooldownUntil hysteresis (unlike CircuitBreaker's block mode,
+// which simply re-evaluates the current window/budget on the next call): an error-rate
+// trip means the recent past was unhealthy, so re-probing on literally the next call would
+// almost certainly trip again on the same bad window. cooldownUntil instead withholds
+// traffic for a fixed duration before allowing a probe — by then RecordResult's window
+// rollover has naturally reset the error tally, so the "probe" is a fresh window, not an
+// instant re-trip. Kill mode latches permanently, same as CircuitBreaker.
+type ErrorRateBreaker struct {
+	errorRatePercent int32 // 0 disables the breaker entirely
+	windowSeconds    int32
+	cooldownSeconds  int32
+	action           BreakerAction
+
+	mu            sync.Mutex
+	windowStart   time.Time
+	total         int32
+	errors        int32
+	killed        bool
+	cooldownUntil time.Time
+}
+
+// NewErrorRateBreaker builds a breaker from a GuardrailCircuitBreakerSpec-shaped
+// configuration. windowSeconds/cooldownSeconds default to 60/300 when zero, matching the
+// CRD's own kubebuilder defaults — this constructor also has to handle the zero-value
+// Config produced when GuardrailPolicy.spec.circuitBreaker is entirely unset, which never
+// reaches the API server's defaulting webhook.
+func NewErrorRateBreaker(errorRatePercent, windowSeconds, cooldownSeconds int32, action BreakerAction) *ErrorRateBreaker {
+	if windowSeconds <= 0 {
+		windowSeconds = 60
+	}
+	if cooldownSeconds <= 0 {
+		cooldownSeconds = 300
+	}
+	if action == "" {
+		action = BreakerActionBlock
+	}
+	return &ErrorRateBreaker{
+		errorRatePercent: errorRatePercent,
+		windowSeconds:    windowSeconds,
+		cooldownSeconds:  cooldownSeconds,
+		action:           action,
+		windowStart:      time.Now(),
+	}
+}
+
+// Allow reports whether the next call may proceed. Call once per inbound request, before
+// forwarding it upstream — mirrors CircuitBreaker.Allow's call contract so both breakers
+// gate the same request in the same way from the proxy's perspective.
+func (b *ErrorRateBreaker) Allow(now time.Time) (bool, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.killed {
+		return false, "error-rate circuit breaker latched: session killed"
+	}
+	if now.Before(b.cooldownUntil) {
+		return false, "error-rate circuit breaker cooling down"
+	}
+	return true, ""
+}
+
+// RecordResult records one completed call's outcome and trips the breaker if the rolling
+// window's error rate has reached errorRatePercent with at least errorRateMinSamples
+// observed. Call after each response is observed (success or error), mirroring
+// CircuitBreaker.RecordSpend's call contract.
+func (b *ErrorRateBreaker) RecordResult(isError bool, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.killed {
+		return
+	}
+	if now.Sub(b.windowStart) >= time.Duration(b.windowSeconds)*time.Second {
+		b.windowStart = now
+		b.total = 0
+		b.errors = 0
+	}
+
+	b.total++
+	if isError {
+		b.errors++
+	}
+
+	if b.errorRatePercent <= 0 || b.total < errorRateMinSamples {
+		return
+	}
+	rate := float64(b.errors) / float64(b.total) * 100
+	if rate >= float64(b.errorRatePercent) {
+		b.tripLocked(now)
+	}
+}
+
+// tripLocked marks the breaker tripped: kill mode latches permanently (Killed() then
+// reports true forever); block mode sets cooldownUntil so Allow refuses traffic for
+// cooldownSeconds, after which the naturally-reset window (see RecordResult) lets a fresh
+// probe through instead of instantly re-tripping on stale counts.
+func (b *ErrorRateBreaker) tripLocked(now time.Time) {
+	if b.action == BreakerActionKill {
+		b.killed = true
+		return
+	}
+	b.cooldownUntil = now.Add(time.Duration(b.cooldownSeconds) * time.Second)
+}
+
+// Killed reports whether the breaker has latched into KILL.
+func (b *ErrorRateBreaker) Killed() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.killed

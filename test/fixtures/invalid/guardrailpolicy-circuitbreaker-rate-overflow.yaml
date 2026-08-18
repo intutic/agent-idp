@@ -1,0 +1,11 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: GuardrailPolicy
+metadata:
+  name: fixture-invalid-guardrailpolicy-rate-overflow
+  namespace: default
+spec:
+  provider: intutic
+  circuitBreaker:
+    # errorRatePercent is 0-100 (see GuardrailCircuitBreakerSpec) — 150 must be rejected.
+    errorRatePercent: 150
+    action: block

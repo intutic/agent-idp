@@ -1,0 +1,21 @@
+# Build the nemo-shim binary — same pattern as Dockerfile.guardian.
+FROM golang:1.26 AS builder
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /workspace
+COPY go.mod go.mod
+COPY go.sum go.sum
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o nemo-shim cmd/nemo-shim/main.go
+
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /
+COPY --from=builder /workspace/nemo-shim .
+USER 65532:65532
+EXPOSE 8090
+
+ENTRYPOINT ["/nemo-shim"]
