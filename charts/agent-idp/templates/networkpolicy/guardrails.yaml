@@ -1,0 +1,84 @@
+{{- if .Values.networkPolicy.enabled }}
+# Same shape as templates/networkpolicy/litellm.yaml's ingress rule: guardian sidecars in
+# arbitrary tenant namespaces (one per sandboxed ManagedAgent) call presidio/nemo-shim
+# directly for DLP/prompt-injection delegation — this is NOT a same-namespace call
+# baseline.yaml's same-namespace allow rule already covers, and there is no fixed namespace
+# set to scope it to (any tenant namespace can host a guardian pod).
+{{- if .Values.guardrails.presidio.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-presidio-analyzer-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: presidio-analyzer}
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 3000}
+---
+# Found live (kind, Aug 2026): the analyzer's spaCy NLP engine reaches out to the public
+# internet on first real /analyze call (observed as every request hanging until gunicorn's
+# worker timeout, zero bytes received — a NetworkPolicy DROP, not a slow-but-successful
+# inference) — same RFC1918/link-local-metadata exclusion convention as litellm's own
+# egress rule (templates/networkpolicy/litellm.yaml).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-presidio-analyzer-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: presidio-analyzer}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.169.254/32
+    ports:
+    - {protocol: TCP, port: 443}
+    - {protocol: TCP, port: 80}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-presidio-anonymizer-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: presidio-anonymizer}
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 3000}
+{{- end }}
+{{- if .Values.guardrails.nemo.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-nemo-shim-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: nemo-shim}
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 8090}
+{{- end }}
+{{- end }}

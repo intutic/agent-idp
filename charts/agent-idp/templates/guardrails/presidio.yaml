@@ -1,0 +1,75 @@
+{{- if .Values.guardrails.presidio.enabled }}
+# Real Microsoft Presidio analyzer + anonymizer (M14) — see values.yaml's guardrails.presidio
+# doc for why this is off by default and how a GuardrailPolicy actually opts into it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presidio-analyzer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: presidio-analyzer}
+  template:
+    metadata:
+      labels: {app: presidio-analyzer}
+    spec:
+      containers:
+      - name: presidio-analyzer
+        image: "{{ .Values.guardrails.presidio.analyzer.image.repository }}:{{ .Values.guardrails.presidio.analyzer.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports: [{containerPort: 3000}]
+        readinessProbe:
+          httpGet: {path: /health, port: 3000}
+        resources:
+          {{- toYaml .Values.guardrails.presidio.analyzer.resources | nindent 10 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: presidio-analyzer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: presidio-analyzer}
+  ports: [{port: 3000, targetPort: 3000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presidio-anonymizer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: presidio-anonymizer}
+  template:
+    metadata:
+      labels: {app: presidio-anonymizer}
+    spec:
+      containers:
+      - name: presidio-anonymizer
+        image: "{{ .Values.guardrails.presidio.anonymizer.image.repository }}:{{ .Values.guardrails.presidio.anonymizer.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports: [{containerPort: 3000}]
+        readinessProbe:
+          httpGet: {path: /health, port: 3000}
+        resources:
+          {{- toYaml .Values.guardrails.presidio.anonymizer.resources | nindent 10 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: presidio-anonymizer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: presidio-anonymizer}
+  ports: [{port: 3000, targetPort: 3000}]
+{{- end }}

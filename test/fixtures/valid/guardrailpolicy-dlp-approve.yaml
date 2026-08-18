@@ -1,0 +1,10 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: GuardrailPolicy
+metadata:
+  name: fixture-valid-guardrailpolicy-dlp-approve
+  namespace: default
+spec:
+  provider: intutic
+  dlp:
+    secrets: true
+    action: approve

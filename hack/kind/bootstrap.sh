@@ -151,15 +151,16 @@ done
 # during the live GKE Kueue-quota validation and correct this comment/add the patch back
 # (properly, diffed against a real install) if the default doesn't hold as documented.
 
-log "11/12: build + load our own images (controller, guardian, usage-ingest, mockllm, mock-mcp, harness-echo)"
+log "11/12: build + load our own images (controller, guardian, nemo-shim, usage-ingest, mockllm, mock-mcp, harness-echo)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 docker build -t agentidp/controller:dev "${ROOT_DIR}"
 docker build -t agentidp/guardian:dev -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
+docker build -t agentidp/nemo-shim:dev -f "${ROOT_DIR}/Dockerfile.nemo-shim" "${ROOT_DIR}"
 docker build -t agentidp/usage-ingest:dev -f "${ROOT_DIR}/Dockerfile.usage-ingest" "${ROOT_DIR}"
 docker build -t agentidp/mockllm:dev "${ROOT_DIR}/images/mockllm"
 docker build -t agentidp/mock-mcp:dev "${ROOT_DIR}/images/mock-mcp"
 docker build -t agentidp/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
-for img in agentidp/controller:dev agentidp/guardian:dev agentidp/usage-ingest:dev agentidp/mockllm:dev agentidp/mock-mcp:dev agentidp/harness-echo:dev; do
+for img in agentidp/controller:dev agentidp/guardian:dev agentidp/nemo-shim:dev agentidp/usage-ingest:dev agentidp/mockllm:dev agentidp/mock-mcp:dev agentidp/harness-echo:dev; do
   kind load docker-image "${img}" --name "${CLUSTER_NAME}"
 done
 

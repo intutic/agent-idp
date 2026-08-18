@@ -34,6 +34,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -74,6 +76,15 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
+
+	// Mirrors cmd/main.go's real startup registration (see guardrails.Register's doc: it
+	// must be called from an explicit setup step, not a package init()) — GuardrailReconciler
+	// now checks guardrails.Get against this registry (M14), so the envtest environment has
+	// to reflect the same "intutic" registration production actually has, or every guardrail
+	// test would spuriously see ProviderNotRegistered.
+	guardrails.Register(intuticshim.ProviderName, func() guardrails.Provider {
+		return &intuticshim.Intutic{}
+	})
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,6 +26,7 @@ import (
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
 )
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=guardrailpolicies,verbs=get;list;watch
@@ -84,10 +86,55 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1alpha
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "PolicyNotFound", Message: "GuardrailPolicy " + policyName + " not found"}, nil
 	case err != nil:
 		return subreconcilers.Outcome{}, err
-	default:
-		return subreconcilers.Reconciled("PolicyResolved"), nil
 	}
+
+	if _, ok := guardrails.Get(gp.Spec.Provider); !ok {
+		return subreconcilers.Outcome{
+			Status: metav1.ConditionFalse, Reason: "ProviderNotRegistered",
+			Message: "guardrail provider " + gp.Spec.Provider + " is not registered in this operator build",
+		}, nil
+	}
+
+	if unsupported := unsupportedFields(gp); len(unsupported) > 0 {
+		return subreconcilers.Outcome{
+			Status: metav1.ConditionFalse, Reason: "UnsupportedField",
+			Message: "GuardrailPolicy " + policyName + " requests fields this build cannot enforce: " + strings.Join(unsupported, "; "),
+		}, nil
+	}
+
+	return subreconcilers.Reconciled("PolicyResolved"), nil
 }
+
+// unsupportedFields reports which requested GuardrailPolicy fields this operator build
+// genuinely cannot enforce — as opposed to fields MapPolicy simply forgot to translate
+// (that silent-drop gap is what M14 closed; see intuticshim.MapPolicy's doc). Each entry
+// here is a real, documented capability boundary:
+//   - dlp.pii requires the presidio provider (PII detection is out of scope for the
+//     intutic shim's own secret-pattern scanner — see GuardrailDLPSpec.PII's doc).
+//   - promptInjection requires the nemo provider (intutic implements no such scanning).
+//   - egress.allow has no live enforcement path at all yet, regardless of provider:
+//     guardian only ever runs in "-mode=sidecar" today (see cmd/guardian/main.go);
+//     nothing in this operator launches "-mode=egress-gateway", so an egress allowlist is
+//     now correctly *mapped* into Config (MapPolicy no longer drops it) but nothing reads
+//     that mapped config to actually gate tool-call egress.
+func unsupportedFields(gp *platformv1alpha1.GuardrailPolicy) []string {
+	var unsupported []string
+	if gp.Spec.DLP.PII && gp.Spec.Provider != "presidio" {
+		unsupported = append(unsupported, "dlp.pii (requires provider=presidio)")
+	}
+	if gp.Spec.PromptInjection.Enabled && gp.Spec.Provider != "nemo" {
+		unsupported = append(unsupported, "promptInjection.enabled (requires provider=nemo)")
+	}
+	if len(gp.Spec.Egress.Allow) > 0 || gp.Spec.Egress.DefaultPolicy == "allow" {
+		unsupported = append(unsupported, "egress (no live enforcement path yet — guardian never runs in -mode="+egressGatewayMode+")")
+	}
+	return unsupported
+}
+
+// egressGatewayMode names cmd/guardian's unwired egress-gateway mode — referenced only in
+// the diagnostic message above; not exported anywhere as a shared constant since it's a
+// cmd/guardian flag value, not a package API.
+const egressGatewayMode = "egress-gateway"
 
 func (r *GuardrailReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
 	// Nothing owned directly: the ConfigMap/sidecar this facet's policy backs are owned

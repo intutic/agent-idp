@@ -51,8 +51,10 @@ type GuardrailDLPSpec struct {
 	// +optional
 	PII bool `json:"pii,omitempty"`
 
-	// action taken when a scan matches.
-	// +kubebuilder:validation:Enum=redact;block
+	// action taken when a scan matches. "approve" holds the request for human approval
+	// (D15 tri-state) instead of an automatic redact/block — see Verdict.Hold() in
+	// pkg/guardrails/provider.go for the enforcement-side semantics.
+	// +kubebuilder:validation:Enum=redact;block;approve
 	// +kubebuilder:default=redact
 	// +optional
 	Action string `json:"action,omitempty"`
@@ -84,9 +86,44 @@ type GuardrailLoopBurnSpec struct {
 	// +optional
 	MaxUSDPerRun *resource.Quantity `json:"maxUSDPerRun,omitempty"`
 
-	// action taken when a threshold is exceeded.
-	// +kubebuilder:validation:Enum=block;kill
+	// action taken when a threshold is exceeded. "approve" holds the offending call for
+	// human approval (D15 tri-state) instead of an automatic block/kill.
+	// +kubebuilder:validation:Enum=block;kill;approve
 	// +kubebuilder:default=kill
+	// +optional
+	Action string `json:"action,omitempty"`
+}
+
+// GuardrailCircuitBreakerSpec configures an aggregate error-rate circuit breaker —
+// distinct from GuardrailLoopBurnSpec's call-rate/spend breaker: this trips on the
+// *proportion* of forwarded calls that came back as errors within a rolling window,
+// independent of how many calls that is or what they cost. "approve" is deliberately
+// excluded from the action enum: an aggregate error-rate trip spans many calls, so there
+// is no single request a human could meaningfully approve — only block or kill apply.
+type GuardrailCircuitBreakerSpec struct {
+	// errorRatePercent is the error-rate threshold (0-100) that trips the breaker once
+	// windowSeconds have elapsed and at least the enforcement-side minimum sample count
+	// has been observed.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	ErrorRatePercent int32 `json:"errorRatePercent,omitempty"`
+
+	// windowSeconds is the rolling window over which errorRatePercent is evaluated.
+	// +kubebuilder:default=60
+	// +optional
+	WindowSeconds int32 `json:"windowSeconds,omitempty"`
+
+	// cooldownSeconds is how long a block-mode trip withholds traffic before probing
+	// again. Ignored in kill mode, which latches permanently (matches loopBurn's kill
+	// semantics).
+	// +kubebuilder:default=300
+	// +optional
+	CooldownSeconds int32 `json:"cooldownSeconds,omitempty"`
+
+	// action taken when the breaker trips.
+	// +kubebuilder:validation:Enum=block;kill
+	// +kubebuilder:default=block
 	// +optional
 	Action string `json:"action,omitempty"`
 }
@@ -141,6 +178,10 @@ type GuardrailPolicySpec struct {
 	// loopBurn configures the cost/loop circuit breaker.
 	// +optional
 	LoopBurn GuardrailLoopBurnSpec `json:"loopBurn,omitempty"`
+
+	// circuitBreaker configures the aggregate error-rate circuit breaker.
+	// +optional
+	CircuitBreaker GuardrailCircuitBreakerSpec `json:"circuitBreaker,omitempty"`
 
 	// promptInjection configures prompt-injection defense.
 	// +optional

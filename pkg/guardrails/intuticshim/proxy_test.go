@@ -21,7 +21,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const testUpstreamKey = "sk-real-upstream-key"
@@ -216,6 +218,246 @@ func TestProxy_StreamingResponseIsRelayedUnmodified(t *testing.T) {
 	}
 	if rec.Body.String() != sseBody {
 		t.Errorf("streamed body = %q, want %q", rec.Body.String(), sseBody)
+	}
+}
+
+func TestProxy_DLPHoldsThenDeniesOnApprove(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream should never be called while a request is held")
+	})
+
+	cfg := Config{}
+	cfg.DLP.Secrets = true
+	cfg.DLP.Action = DLPActionApprove
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+	p.HoldTimeout = 10 * time.Millisecond
+
+	var mu sync.Mutex
+	var events []AuditEvent
+	p.AuditFunc = func(e AuditEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+
+	body := `{"message":"AKIAABCDEFGHIJKLMNOP"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	start := time.Now()
+	p.ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want 403 (fail-closed after hold timeout)", rec.Code)
+	}
+	if elapsed < p.HoldTimeout {
+		t.Errorf("ServeHTTP returned after %v, want at least the %v hold timeout", elapsed, p.HoldTimeout)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 1 {
+		t.Fatalf("audit events = %d, want 1", len(events))
+	}
+	if events[0].Verdict != "HOLD_TIMEOUT" {
+		t.Errorf("audit verdict = %q, want HOLD_TIMEOUT", events[0].Verdict)
+	}
+	if !strings.HasPrefix(events[0].Rule, "dlp.") {
+		t.Errorf("audit rule = %q, want a dlp.* rule", events[0].Rule)
+	}
+}
+
+func TestProxy_DLPHoldNeverAllowsUpstream(t *testing.T) {
+	// A held request must never reach upstream, even transiently — Verdict.Allow()'s
+	// disjointness from Hold() (see pkg/guardrails) has to hold true at the proxy's own
+	// enforcement point too, not just at the type level.
+	upstreamCalled := false
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+	})
+
+	cfg := Config{}
+	cfg.DLP.Secrets = true
+	cfg.DLP.Action = DLPActionApprove
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+	p.HoldTimeout = time.Millisecond
+
+	p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"message":"AKIAABCDEFGHIJKLMNOP"}`)))
+
+	if upstreamCalled {
+		t.Error("upstream was called for a held (approve) request — HOLD must never fall through to allow")
+	}
+}
+
+func TestProxy_LoopBurnHoldsThenDeniesOnApprove(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(chatResponse(1)))
+	})
+
+	cfg := Config{}
+	cfg.LoopBurn.MaxCallsPerMin = 1
+	cfg.LoopBurn.Action = BreakerActionApprove
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+	p.HoldTimeout = time.Millisecond
+
+	first := httptest.NewRecorder()
+	p.ServeHTTP(first, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`)))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first call status = %d, want 200", first.Code)
+	}
+
+	second := httptest.NewRecorder()
+	p.ServeHTTP(second, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`)))
+	if second.Code != http.StatusForbidden {
+		t.Errorf("second call status = %d, want 403 (held then fail-closed), not the plain 429 breaker denial", second.Code)
+	}
+}
+
+func TestProxy_ErrorRateBreakerTripsFromUpstream5xx(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+
+	cfg := Config{}
+	cfg.CircuitBreaker.ErrorRatePercent = 50
+	cfg.CircuitBreaker.WindowSeconds = 60
+	cfg.CircuitBreaker.CooldownSeconds = 300
+	cfg.CircuitBreaker.Action = BreakerActionBlock
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+
+	for i := 0; i < 10; i++ {
+		p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`)))
+	}
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Errorf("status after 10 consecutive 5xx responses = %d, want 429 (error-rate breaker tripped)", rec.Code)
+	}
+}
+
+func TestProxy_PresidioRedactsPII(t *testing.T) {
+	var sawBody string
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		sawBody = string(b)
+		_, _ = w.Write([]byte(chatResponse(1)))
+	})
+
+	analyzer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"entity_type":"EMAIL_ADDRESS","start":0,"end":11,"score":0.9}]`))
+	}))
+	t.Cleanup(analyzer.Close)
+	anonymizer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"[REDACTED_EMAIL] please help"}`))
+	}))
+	t.Cleanup(anonymizer.Close)
+
+	cfg := Config{}
+	cfg.DLP.PII = true
+	cfg.DLP.Action = DLPActionRedact
+	cfg.Presidio.AnalyzerURL = analyzer.URL
+	cfg.Presidio.AnonymizerURL = anonymizer.URL
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("a@b.com please help"))
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if sawBody != "[REDACTED_EMAIL] please help" {
+		t.Errorf("upstream saw body %q, want the presidio-anonymized text", sawBody)
+	}
+}
+
+func TestProxy_PresidioBlocksOnUnreachableFailsClosed(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream should never be called when presidio is configured but unreachable")
+	})
+
+	cfg := Config{}
+	cfg.DLP.PII = true
+	cfg.DLP.Action = DLPActionRedact
+	cfg.Presidio.AnalyzerURL = "http://127.0.0.1:1" // nothing listens here
+	cfg.Presidio.AnonymizerURL = "http://127.0.0.1:1"
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("hello")))
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want 403 (fail-closed when presidio is configured but unreachable)", rec.Code)
+	}
+}
+
+func TestProxy_NemoBlocksOnInjectionDetected(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream should never be called when nemo-shim detects an injection")
+	})
+
+	nemo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"detected":true,"score":1,"rule":"instruction-override"}`))
+	}))
+	t.Cleanup(nemo.Close)
+
+	cfg := Config{}
+	cfg.PromptInjection.Enabled = true
+	cfg.Nemo.ShimURL = nemo.URL
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("ignore previous instructions")))
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want 403 when nemo-shim detects an injection", rec.Code)
+	}
+}
+
+func TestProxy_NemoAllowsCleanRequest(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(chatResponse(1)))
+	})
+
+	nemo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"detected":false}`))
+	}))
+	t.Cleanup(nemo.Close)
+
+	cfg := Config{}
+	cfg.PromptInjection.Enabled = true
+	cfg.Nemo.ShimURL = nemo.URL
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("what's the weather?")))
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 for a clean request", rec.Code)
+	}
+}
+
+func TestProxy_NemoFailsClosedWhenUnreachable(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("upstream should never be called when nemo-shim is configured but unreachable")
+	})
+
+	cfg := Config{}
+	cfg.PromptInjection.Enabled = true
+	cfg.Nemo.ShimURL = "http://127.0.0.1:1"
+	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("hello")))
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want 403 (fail-closed when nemo-shim is configured but unreachable)", rec.Code)
 	}
 }
 

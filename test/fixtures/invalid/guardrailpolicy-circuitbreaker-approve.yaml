@@ -1,0 +1,13 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: GuardrailPolicy
+metadata:
+  name: fixture-invalid-guardrailpolicy-breaker-approve
+  namespace: default
+spec:
+  provider: intutic
+  circuitBreaker:
+    errorRatePercent: 50
+    # "approve" is deliberately excluded from GuardrailCircuitBreakerSpec.Action's enum (an
+    # aggregate error-rate trip has no single human-approvable request — see that field's
+    # doc) — only block;kill are valid, so this must be rejected.
+    action: approve

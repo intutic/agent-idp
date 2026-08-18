@@ -18,18 +18,20 @@ package intuticshim
 
 import (
 	"fmt"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 )
 
-// DLPAction mirrors GuardrailDLPSpec.Action's enum (redact;block).
+// DLPAction mirrors GuardrailDLPSpec.Action's enum (redact;block;approve).
 type DLPAction string
 
 const (
-	DLPActionRedact DLPAction = "redact"
-	DLPActionBlock  DLPAction = "block"
+	DLPActionRedact  DLPAction = "redact"
+	DLPActionBlock   DLPAction = "block"
+	DLPActionApprove DLPAction = "approve"
 )
 
 // Config is guardian's own native configuration format (rendered from a GuardrailPolicy by
@@ -44,8 +46,13 @@ type Config struct {
 	KillSwitch bool `json:"killSwitch"`
 
 	DLP struct {
-		Secrets bool      `json:"secrets"`
-		Action  DLPAction `json:"action"`
+		Secrets bool `json:"secrets"`
+		// PII enables Presidio-delegated PII detection/masking — see Presidio below for
+		// the backing service this calls. Meaningless without Presidio.AnalyzerURL set;
+		// see applyDLP in proxy.go for the fail-closed behavior when it's requested but
+		// unreachable/unconfigured.
+		PII    bool      `json:"pii"`
+		Action DLPAction `json:"action"`
 	} `json:"dlp"`
 
 	LoopBurn struct {
@@ -53,6 +60,78 @@ type Config struct {
 		MaxUSDPerRun   float64       `json:"maxUSDPerRun"`
 		Action         BreakerAction `json:"action"`
 	} `json:"loopBurn"`
+
+	// CircuitBreaker configures the aggregate error-rate breaker — see
+	// GuardrailCircuitBreakerSpec and the ErrorRateBreaker type in breaker.go for the
+	// enforcement side. Zero ErrorRatePercent means the breaker never trips (mirrors
+	// LoopBurn's zero-disables convention).
+	CircuitBreaker struct {
+		ErrorRatePercent int32         `json:"errorRatePercent"`
+		WindowSeconds    int32         `json:"windowSeconds"`
+		CooldownSeconds  int32         `json:"cooldownSeconds"`
+		Action           BreakerAction `json:"action"`
+	} `json:"circuitBreaker"`
+
+	// Egress carries the tool-call egress allowlist — populated here so a caller
+	// constructing an EgressGateway (see that type) has a single source of truth instead
+	// of a second, independently-configured path. See MapPolicy's doc for why this was
+	// previously silently dropped.
+	Egress struct {
+		Allow         []string `json:"allow"`
+		DefaultPolicy string   `json:"defaultPolicy"`
+	} `json:"egress"`
+
+	// PromptInjection mirrors GuardrailPromptInjectionSpec. Enforced by delegating to the
+	// nemo-shim backing service (see Nemo below) — guardian itself implements no local
+	// prompt-injection heuristic of its own.
+	PromptInjection struct {
+		Enabled bool `json:"enabled"`
+	} `json:"promptInjection"`
+
+	// Presidio configures PII-detection delegation, active when DLP.PII is true.
+	// AnalyzerURL/AnonymizerURL point at a real Microsoft Presidio analyzer/anonymizer
+	// deployment (see charts/agent-idp/templates/guardrails/presidio.yaml) — sourced from
+	// GuardrailPolicySpec.ProviderConfig's "presidio.analyzerUrl"/"presidio.anonymizerUrl"
+	// keys (see MapPolicy), not baked into the pod as env vars, so a policy edit
+	// propagates through guardian's existing fsnotify hot-reload without a pod restart.
+	// Entities restricts which PII entity types Presidio scans for; empty means Presidio's
+	// own full default entity set.
+	Presidio struct {
+		AnalyzerURL   string   `json:"analyzerUrl,omitempty"`
+		AnonymizerURL string   `json:"anonymizerUrl,omitempty"`
+		Entities      []string `json:"entities,omitempty"`
+	} `json:"presidio,omitempty"`
+
+	// Nemo configures prompt-injection delegation, active when PromptInjection.Enabled is
+	// true. ShimURL points at nemo-shim (images/nemo-shim) — a first-party heuristic
+	// prompt-injection detector, NOT a deployment of the real NVIDIA NeMo Guardrails
+	// project (see nemoshim's package doc for why: NeMo Guardrails' real integration
+	// surface is a Python rails-config library, not a stable standalone REST API this Go
+	// operator can deploy against, unlike Presidio's genuine, stable HTTP contract).
+	// ProviderConfig key: "nemo.shimUrl".
+	Nemo struct {
+		ShimURL string `json:"shimUrl,omitempty"`
+	} `json:"nemo,omitempty"`
+
+	// Audit mirrors GuardrailAuditSpec.
+	Audit struct {
+		OTel bool `json:"otel"`
+	} `json:"audit"`
+
+	// Intercept mirrors GuardrailInterceptSpec. Carried through for completeness/audit
+	// even though guardian only ever implements the "sidecar" mode itself (RenderSidecar
+	// is what actually acts on this, not the proxy at runtime).
+	Intercept struct {
+		Mode string `json:"mode"`
+		MTLS bool   `json:"mtls"`
+	} `json:"intercept"`
+
+	// Mode mirrors GuardrailPolicySpec.Mode (inline;async).
+	Mode string `json:"mode"`
+
+	// ProviderConfig mirrors GuardrailPolicySpec.ProviderConfig — opaque provider-specific
+	// settings not modeled by any typed field above.
+	ProviderConfig map[string]string `json:"providerConfig,omitempty"`
 }
 
 // MarshalYAML renders cfg as guardian.yaml.
@@ -75,21 +154,61 @@ func UnmarshalConfig(data []byte) (Config, error) {
 }
 
 // MapPolicy translates a GuardrailPolicy into guardian's native Config — the Provider
-// interface's MapPolicy contract for the "intutic" provider.
+// interface's MapPolicy contract for the "intutic" provider. Every field on
+// GuardrailPolicySpec is mapped here (M14 closed the previous gap where Egress,
+// PromptInjection, Audit, Intercept, Mode, and ProviderConfig were silently dropped —
+// nothing in this function's return path drops a field it doesn't recognize; a genuinely
+// unsupported combination is the caller's job to detect via UnsupportedField, since this
+// function's contract is translation, not policy enforcement).
 func MapPolicy(gp platformv1alpha1.GuardrailPolicy) (Config, error) {
 	var c Config
 	c.DLP.Secrets = gp.Spec.DLP.Secrets
+	c.DLP.PII = gp.Spec.DLP.PII
 	c.DLP.Action = DLPAction(orDefault(gp.Spec.DLP.Action, string(DLPActionRedact)))
+
 	c.LoopBurn.MaxCallsPerMin = gp.Spec.LoopBurn.MaxToolCallsPerMin
 	if gp.Spec.LoopBurn.MaxUSDPerRun != nil {
 		c.LoopBurn.MaxUSDPerRun = gp.Spec.LoopBurn.MaxUSDPerRun.AsApproximateFloat64()
 	}
 	c.LoopBurn.Action = BreakerAction(orDefault(gp.Spec.LoopBurn.Action, string(BreakerActionKill)))
+
+	c.CircuitBreaker.ErrorRatePercent = gp.Spec.CircuitBreaker.ErrorRatePercent
+	c.CircuitBreaker.WindowSeconds = orDefaultInt32(gp.Spec.CircuitBreaker.WindowSeconds, 60)
+	c.CircuitBreaker.CooldownSeconds = orDefaultInt32(gp.Spec.CircuitBreaker.CooldownSeconds, 300)
+	c.CircuitBreaker.Action = BreakerAction(orDefault(gp.Spec.CircuitBreaker.Action, string(BreakerActionBlock)))
+
+	c.Egress.Allow = gp.Spec.Egress.Allow
+	c.Egress.DefaultPolicy = orDefault(gp.Spec.Egress.DefaultPolicy, "deny")
+
+	c.PromptInjection.Enabled = gp.Spec.PromptInjection.Enabled
+
+	c.Audit.OTel = gp.Spec.Audit.OTel
+
+	c.Intercept.Mode = orDefault(gp.Spec.Intercept.Mode, "sidecar")
+	c.Intercept.MTLS = gp.Spec.Intercept.MTLS
+
+	c.Mode = orDefault(gp.Spec.Mode, "inline")
+
+	c.ProviderConfig = gp.Spec.ProviderConfig
+	c.Presidio.AnalyzerURL = gp.Spec.ProviderConfig["presidio.analyzerUrl"]
+	c.Presidio.AnonymizerURL = gp.Spec.ProviderConfig["presidio.anonymizerUrl"]
+	if entities := gp.Spec.ProviderConfig["presidio.entities"]; entities != "" {
+		c.Presidio.Entities = strings.Split(entities, ",")
+	}
+	c.Nemo.ShimURL = gp.Spec.ProviderConfig["nemo.shimUrl"]
+
 	return c, nil
 }
 
 func orDefault(v, def string) string {
 	if v == "" {
+		return def
+	}
+	return v
+}
+
+func orDefaultInt32(v, def int32) int32 {
+	if v == 0 {
 		return def
 	}
 	return v

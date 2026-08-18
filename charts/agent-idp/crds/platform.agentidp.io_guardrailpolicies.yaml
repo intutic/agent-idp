@@ -55,15 +55,54 @@ spec:
                       verdict.
                     type: boolean
                 type: object
+              circuitBreaker:
+                description: circuitBreaker configures the aggregate error-rate circuit
+                  breaker.
+                properties:
+                  action:
+                    default: block
+                    description: action taken when the breaker trips.
+                    enum:
+                    - block
+                    - kill
+                    type: string
+                  cooldownSeconds:
+                    default: 300
+                    description: |-
+                      cooldownSeconds is how long a block-mode trip withholds traffic before probing
+                      again. Ignored in kill mode, which latches permanently (matches loopBurn's kill
+                      semantics).
+                    format: int32
+                    type: integer
+                  errorRatePercent:
+                    description: |-
+                      errorRatePercent is the error-rate threshold (0-100) that trips the breaker once
+                      windowSeconds have elapsed and at least the enforcement-side minimum sample count
+                      has been observed.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  windowSeconds:
+                    default: 60
+                    description: windowSeconds is the rolling window over which errorRatePercent
+                      is evaluated.
+                    format: int32
+                    type: integer
+                type: object
               dlp:
                 description: dlp configures secret/PII data-loss-prevention scanning.
                 properties:
                   action:
                     default: redact
-                    description: action taken when a scan matches.
+                    description: |-
+                      action taken when a scan matches. "approve" holds the request for human approval
+                      (D15 tri-state) instead of an automatic redact/block — see Verdict.Hold() in
+                      pkg/guardrails/provider.go for the enforcement-side semantics.
                     enum:
                     - redact
                     - block
+                    - approve
                     type: string
                   pii:
                     default: false
@@ -114,10 +153,13 @@ spec:
                 properties:
                   action:
                     default: kill
-                    description: action taken when a threshold is exceeded.
+                    description: |-
+                      action taken when a threshold is exceeded. "approve" holds the offending call for
+                      human approval (D15 tri-state) instead of an automatic block/kill.
                     enum:
                     - block
                     - kill
+                    - approve
                     type: string
                   maxToolCallsPerMin:
                     description: maxToolCallsPerMin bounds the request rate before

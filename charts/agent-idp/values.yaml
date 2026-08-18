@@ -103,7 +103,37 @@ guardrails:
   # tenant namespace).
   installDefault: true
   defaultProvider: intutic # GuardrailPolicySpec.Provider enum: intutic|presidio|nemo
-  fallbacks: [presidio, nemo] # not wired into any template yet; documents the intended fallback chain for the day the registry supports one
+  fallbacks: [presidio, nemo] # documents the intended fallback chain; a GuardrailPolicy still selects one provider explicitly per spec.provider
+
+  # presidio: real Microsoft Presidio analyzer+anonymizer Deployments (M14), values-gated —
+  # off by default since they're standalone ML-model-backed services with real memory
+  # footprints, not something every install wants. When enabled, cmd/main.go registers the
+  # "presidio" GuardrailProvider (PRESIDIO_ANALYZER_URL/PRESIDIO_ANONYMIZER_URL env vars,
+  # see templates/operator/deployment.yaml) — a GuardrailPolicy still has to opt a specific
+  # agent's DLP into it via providerConfig["presidio.analyzerUrl"/"presidio.anonymizerUrl"]
+  # (see intuticshim.MapPolicy), since guardian is the one process that ever calls out to
+  # these images at request time (see pkg/guardrails/presidio's package doc).
+  presidio:
+    enabled: false
+    analyzer:
+      image: {repository: mcr.microsoft.com/presidio-analyzer, tag: latest}
+      # cpu request/limit found live (kind, Aug 2026) to matter a lot more than typical: at
+      # 100m, spaCy NLP inference on even a short request routinely exceeded the analyzer's
+      # own gunicorn worker timeout (~30s under heavy CPU throttling), returning 500s —
+      # not a memory or connectivity problem. 1 full core avoids the throttling.
+      resources: {requests: {cpu: "1", memory: 512Mi}, limits: {cpu: "2", memory: 1Gi}}
+    anonymizer:
+      image: {repository: mcr.microsoft.com/presidio-anonymizer, tag: latest}
+      resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 256Mi}}
+
+  # nemo: nemo-shim (images/nemo-shim — a first-party heuristic prompt-injection detector,
+  # NOT the real NVIDIA NeMo Guardrails project; see pkg/guardrails/nemoshim's package doc
+  # for why). Off by default for the same "opt in explicitly per install" reasoning as
+  # presidio above.
+  nemo:
+    enabled: false
+    image: {repository: agentidp/nemo-shim, tag: dev}
+    resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
 
 litellm:
   enabled: true

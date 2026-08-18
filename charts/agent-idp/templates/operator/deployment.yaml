@@ -70,6 +70,13 @@ spec:
         - {name: LITELLM_MASTER_KEY, value: {{ .Values.litellm.masterKey | quote }}}
         {{- end }}
         - {name: GUARDIAN_IMAGE, value: "{{ .Values.guardian.image.repository }}:{{ .Values.guardian.image.tag }}"}
+        {{- if .Values.guardrails.presidio.enabled }}
+        - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
+        - {name: PRESIDIO_ANONYMIZER_URL, value: "http://presidio-anonymizer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
+        {{- end }}
+        {{- if .Values.guardrails.nemo.enabled }}
+        - {name: NEMO_SHIM_ENABLED, value: "true"}
+        {{- end }}
         {{- if .Values.operator.env.vllmStandaloneImage }}
         - {name: VLLM_STANDALONE_IMAGE, value: {{ .Values.operator.env.vllmStandaloneImage | quote }}}
         {{- end }}
