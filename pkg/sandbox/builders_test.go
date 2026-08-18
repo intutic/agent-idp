@@ -85,11 +85,11 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	ma := testAgent()
 	const modelBaseURL = "http://mockllm:8000/v1"
 
-	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, "default", "kagent", "agentidp-system", nil); err == nil {
+	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, "default", "kagent", "agentidp-system", nil, nil); err == nil {
 		t.Fatal("expected an error for an empty image")
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil)
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil, nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestBuildSandboxTemplateOmitsRuntimeClassForRunc(t *testing.T) {
 	ma := testAgent()
 	ma.Spec.Sandbox.Runtime = "runc"
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", "default", "kagent", "agentidp-system", nil)
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", "default", "kagent", "agentidp-system", nil, nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 	}
 
 	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1",
-		"default", "kagent", "agentidp-system", guardian)
+		"default", "kagent", "agentidp-system", guardian, nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}

@@ -55,6 +55,7 @@ const sandboxRuntimeRunc = "runc"
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelroutes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=guardrailpolicies,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=toolbindings,verbs=get;list;watch
 
 // SetupManagedAgentWebhookWithManager registers the webhook for ManagedAgent in the manager.
 func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
@@ -174,6 +175,20 @@ func (v *ManagedAgentCustomValidator) ValidateDelete(_ context.Context, obj *pla
 }
 
 func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (admission.Warnings, error) {
+	// Every cross-resource check below is fail-closed against LIVE cluster state — which
+	// means an object mid-deletion can get permanently stuck if any referenced dependency
+	// (Tenant, ModelRoute, ToolBinding, ...) is torn down first: finalizer removal is
+	// itself an Update, so it re-runs this same validator, and a denial there means the
+	// finalizer can never clear. Found live (kind, Aug 2026): a namespace delete tore down
+	// a ManagedAgent's ToolBinding before its own finalizer-removal update landed, denying
+	// that update forever with "ToolBinding ... not found" — the object sat in
+	// Terminating for 9+ hours, retried every few minutes, never able to succeed. Exempting
+	// objects with a non-nil DeletionTimestamp is the standard fix: at that point we're
+	// only trying to let finalizers clear, not admit a new desired state.
+	if !ma.GetDeletionTimestamp().IsZero() {
+		return nil, nil
+	}
+
 	var warnings admission.Warnings
 
 	if ma.Spec.TenantRef != "" {
@@ -201,7 +216,31 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		warnings = append(warnings, w...)
 	}
 
+	if err := v.validateToolBindingRefs(ctx, ma); err != nil {
+		return nil, err
+	}
+
 	return warnings, nil
+}
+
+// validateToolBindingRefs denies a dangling spec.tools[].toolBindingRef (M13) — a
+// ManagedAgent referencing a ToolBinding that doesn't exist would silently never get that
+// tool wired in (resolveAgentTools omits unresolvable bindings rather than erroring the
+// whole reconcile), which is the right degrade-gracefully behavior for a binding that
+// simply hasn't converged yet, but the WRONG behavior for a plain typo at admission time —
+// this check catches the typo case fail-closed, matching every other cross-resource check
+// in this validator.
+func (v *ManagedAgentCustomValidator) validateToolBindingRefs(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {
+	for _, t := range ma.Spec.Tools {
+		if t.ToolBindingRef == "" {
+			continue
+		}
+		tb := &platformv1alpha1.ToolBinding{}
+		if err := v.Client.Get(ctx, client.ObjectKey{Namespace: ma.GetNamespace(), Name: t.ToolBindingRef}, tb); err != nil {
+			return denyf("resolving tools[%q].toolBindingRef %q: %v", t.Name, t.ToolBindingRef, err)
+		}
+	}
+	return nil
 }
 
 // checkTenantQuota is a placeholder pending real usage accounting (arrives with M9

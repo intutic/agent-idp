@@ -261,11 +261,15 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate check-rbac-sync ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd || { \
 		echo "Generated files are out of date. Run 'make manifests generate' and commit the diff."; \
 		exit 1; \
 	}
+
+.PHONY: check-rbac-sync
+check-rbac-sync: manifests ## M13: fail if charts/agent-idp/templates/operator/rbac.yaml drifted from config/rbac/role.yaml (previously silent — see hack/check-rbac-sync.py).
+	python3 hack/check-rbac-sync.py
 
 DEV_KIND_CLUSTER ?= agentidp
 

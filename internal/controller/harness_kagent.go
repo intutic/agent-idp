@@ -69,14 +69,18 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1a
 		return subreconcilers.NotRequested("SandboxOwnsHarness"), nil
 	}
 
+	resolvedTools, err := resolveAgentTools(ctx, r.Client, ma)
+	if err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("resolving tools: %w", err)
+	}
+
 	var desired *unstructured.Unstructured
-	var err error
 
 	switch ma.Spec.Harness.Type {
 	case platformv1alpha1.HarnessTypeDeclarative:
-		desired, err = kagent.BuildDeclarativeAgent(ma)
+		desired, err = kagent.BuildDeclarativeAgent(ma, mcpTools(resolvedTools))
 	case platformv1alpha1.HarnessTypeCustom:
-		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride)
+		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride, envTools(resolvedTools))
 	default:
 		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
 	}

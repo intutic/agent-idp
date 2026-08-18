@@ -59,7 +59,24 @@ type ToolBindingSpec struct {
 
 // ToolBindingStatus defines the observed state of ToolBinding.
 type ToolBindingStatus struct {
-	// conditions represent the current state of the ToolBinding resource.
+	// observedGeneration is the .metadata.generation last fully reconciled.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// credentialSecret names the operator-owned Secret projected from spec.secretRef
+	// (credentialSource=secret) — never the user's own Secret directly, so rotation of
+	// the source Secret and the projected copy stay decoupled.
+	// +optional
+	CredentialSecret string `json:"credentialSecret,omitempty"`
+
+	// childResources lists operator-managed resources this binding touches (the
+	// projected credential Secret; for toolRef.kind=RemoteMCPServer, the adopted
+	// RemoteMCPServer whose spec.headersFrom this binding patches).
+	// +optional
+	ChildResources []ChildResourceStatus `json:"childResources,omitempty"`
+
+	// conditions represent the current state of the ToolBinding resource. See
+	// toolbinding_controller.go for the Bound/CredentialReady/Ready taxonomy.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -70,6 +87,7 @@ type ToolBindingStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.spec.agentRef`
 // +kubebuilder:printcolumn:name="Tool",type=string,JSONPath=`.spec.toolRef.name`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 
 // ToolBinding is the Schema for the toolbindings API
 type ToolBinding struct {

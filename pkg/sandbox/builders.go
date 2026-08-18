@@ -93,7 +93,7 @@ func BuildClaim(ma *platformv1alpha1.ManagedAgent, warmPoolName string) (*unstru
 // "http://localhost:<port>/v1" when guardian is set, not the real upstream).
 func BuildSandboxTemplate(
 	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
-	guardian *GuardianOptions,
+	guardian *GuardianOptions, tools []harness.ResolvedTool,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildSandboxTemplate: image must not be empty")
@@ -107,7 +107,7 @@ func BuildSandboxTemplate(
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
 	}
-	if env := harness.BuildEnv(ma, modelBaseURL); len(env) > 0 {
+	if env := harness.BuildEnv(ma, modelBaseURL, tools); len(env) > 0 {
 		container["env"] = env
 	}
 

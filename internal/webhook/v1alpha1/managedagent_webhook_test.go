@@ -198,4 +198,91 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("denies"))
 		})
 	})
+
+	Context("validation: dangling tools[].toolBindingRef (M13)", func() {
+		It("denies creation when a tool's toolBindingRef does not resolve", func() {
+			ma := minimalAgent(uniqueName("dangling-toolbinding"), testNamespace)
+			ma.Spec.Tools = []platformv1alpha1.ToolSpec{
+				{Name: "some-tool", Kind: "RemoteMCPServer", ToolBindingRef: "does-not-exist"},
+			}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("toolBindingRef"))
+		})
+
+		It("allows creation when a tool's toolBindingRef resolves", func() {
+			tb := &platformv1alpha1.ToolBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("real-toolbinding"), Namespace: testNamespace},
+				Spec: platformv1alpha1.ToolBindingSpec{
+					AgentRef: "irrelevant-for-this-check",
+					ToolRef:  platformv1alpha1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: "some-server"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, tb)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
+
+			ma := minimalAgent(uniqueName("resolved-toolbinding"), testNamespace)
+			ma.Spec.Tools = []platformv1alpha1.ToolSpec{
+				{Name: "some-tool", Kind: "RemoteMCPServer", ToolBindingRef: tb.Name},
+			}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		})
+
+		It("allows creation when no tool has a toolBindingRef", func() {
+			ma := minimalAgent(uniqueName("no-toolbindingref"), testNamespace)
+			ma.Spec.Tools = []platformv1alpha1.ToolSpec{
+				{Name: "public-tool", Kind: "Service", URL: "http://public-tool.default.svc:9090"},
+			}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		})
+
+		It("never blocks finalizer removal on a deleting object, even if its toolBindingRef target is gone", func() {
+			// Regression test for a real deadlock found live (kind, Aug 2026): finalizer
+			// removal is itself an Update, so without this exemption it re-runs
+			// validateToolBindingRefs against a now-deleted ToolBinding and denies
+			// forever — the object never leaves Terminating.
+			tb := &platformv1alpha1.ToolBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("doomed-toolbinding"), Namespace: testNamespace},
+				Spec: platformv1alpha1.ToolBindingSpec{
+					AgentRef: "irrelevant-for-this-check",
+					ToolRef:  platformv1alpha1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: "some-server"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, tb)).To(Succeed())
+
+			ma := minimalAgent(uniqueName("finalizer-deadlock"), testNamespace)
+			ma.Spec.Tools = []platformv1alpha1.ToolSpec{
+				{Name: "some-tool", Kind: "RemoteMCPServer", ToolBindingRef: tb.Name},
+			}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+
+			// Simulate what ManagedAgentReconciler does on first pass: add the cleanup
+			// finalizer, itself an Update subject to this same validator.
+			ma.Finalizers = append(ma.Finalizers, platformv1alpha1.Finalizer)
+			Expect(k8sClient.Update(ctx, ma)).To(Succeed())
+
+			// Delete the ToolBinding out from under the ManagedAgent's still-live spec ref.
+			Expect(k8sClient.Delete(ctx, tb)).To(Succeed())
+
+			// Delete the ManagedAgent — with a finalizer present, this only stamps
+			// deletionTimestamp; it does not remove the object yet.
+			Expect(k8sClient.Delete(ctx, ma)).To(Succeed())
+
+			got := &platformv1alpha1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
+			Expect(got.DeletionTimestamp).NotTo(BeNil())
+
+			// The critical assertion: removing the finalizer must succeed even though
+			// spec.tools[].toolBindingRef no longer resolves — this is the exact update
+			// that deadlocked live before the DeletionTimestamp exemption was added.
+			got.Finalizers = nil
+			Expect(k8sClient.Update(ctx, got)).To(Succeed())
+
+			Eventually(func() error {
+				return k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), &platformv1alpha1.ManagedAgent{})
+			}).ShouldNot(Succeed(), "object should be fully deleted once its last finalizer clears")
+		})
+	})
 })

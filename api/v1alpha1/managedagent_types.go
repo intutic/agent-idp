@@ -142,6 +142,11 @@ type ToolSpec struct {
 	// toolBindingRef optionally names a ToolBinding brokering credentials for this tool.
 	// +optional
 	ToolBindingRef string `json:"toolBindingRef,omitempty"`
+
+	// toolNames restricts which tools this server contributes to the agent; empty means
+	// all tools the server exposes. Only meaningful for RemoteMCPServer/MCPServer kinds.
+	// +optional
+	ToolNames []string `json:"toolNames,omitempty"`
 }
 
 // SandboxSpec configures isolated execution for the agent's harness process.

@@ -23,11 +23,63 @@ package harness
 
 import platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 
-// BuildEnv renders the env contract as the []any-of-{name,value} shape every unstructured
-// builder in this codebase uses for a container's env list (matching corev1.EnvVar's JSON
-// shape without importing the typed corev1 package, per the SSA-discipline unstructured
-// convention — see pkg/kagent's and pkg/sandbox's package docs).
-func BuildEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string) []any {
+// ResolvedTool is a ManagedAgent.spec.tools[] entry after resolution against live cluster
+// state — Bound/CredentialReady already checked, URL already read back from the target
+// Service or RemoteMCPServer/MCPServer object. Produced by
+// internal/controller.resolveAgentTools; consumed here so pkg/harness itself never needs a
+// client.Client (it stays a pure env-shape renderer, matching every other file in this
+// package).
+type ResolvedTool struct {
+	// Name is the tool's local identifier (ToolSpec.Name) — becomes the TOOL_<NAME>_*
+	// env var name, uppercased and with non-alphanumeric runs collapsed to "_".
+	Name string
+	// URL is the tool endpoint (a Service's cluster DNS name, or the url field read back
+	// off a RemoteMCPServer/MCPServer object). Empty is valid — an unresolvable URL still
+	// gets a credential env var if one exists, and BuildEnv simply omits the _URL entry.
+	URL string
+	// CredentialSecretName names the Secret (ToolBindingReconciler's projected
+	// credential Secret) carrying the tool's brokered credential under
+	// kagent.RemoteMCPServerCredentialKey. Empty when the tool has no ToolBindingRef.
+	CredentialSecretName string
+}
+
+// envVarName derives a TOOL_<NAME>_<suffix> env var name from a tool's local identifier —
+// uppercased, with every run of non-alphanumeric characters collapsed to a single
+// underscore, so a tool named "customer-search" becomes TOOL_CUSTOMER_SEARCH_URL.
+func envVarName(toolName, suffix string) string {
+	var b []byte
+	prevUnderscore := false
+	for _, r := range toolName {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b = append(b, byte(r-'a'+'A'))
+			prevUnderscore = false
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b = append(b, byte(r))
+			prevUnderscore = false
+		default:
+			if !prevUnderscore && len(b) > 0 {
+				b = append(b, '_')
+				prevUnderscore = true
+			}
+		}
+	}
+	for len(b) > 0 && b[len(b)-1] == '_' {
+		b = b[:len(b)-1]
+	}
+	return "TOOL_" + string(b) + "_" + suffix
+}
+
+// BuildEnv renders the env contract as the []any-of-{name,value|valueFrom} shape every
+// unstructured builder in this codebase uses for a container's env list (matching
+// corev1.EnvVar's JSON shape without importing the typed corev1 package, per the
+// SSA-discipline unstructured convention — see pkg/kagent's and pkg/sandbox's package
+// docs). tools (M13) is nil for the Declarative-via-kagent path, whose MCP tools flow
+// through kagent's own declarative.tools[] field instead (see
+// pkg/kagent.BuildMCPServerToolEntry) — env-var tool wiring is only for harnesses that run
+// their own process and must speak the tool protocol themselves: sandboxed harnesses of any
+// kind, and BYO kagent agents.
+func BuildEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string, tools []ResolvedTool) []any {
 	var env []any
 	add := func(name, value string) {
 		if value == "" {
@@ -35,8 +87,29 @@ func BuildEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string) []any {
 		}
 		env = append(env, map[string]any{"name": name, "value": value})
 	}
+	addSecretRef := func(name, secretName, secretKey string) {
+		if secretName == "" {
+			return
+		}
+		env = append(env, map[string]any{
+			"name": name,
+			"valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{"name": secretName, "key": secretKey},
+			},
+		})
+	}
 	add("AGENTIDP_MODEL_BASE_URL", modelBaseURL)
 	add("AGENTIDP_MODEL_NAME", ma.Spec.Model.Model)
 	add("AGENTIDP_SYSTEM_MESSAGE", ma.Spec.Harness.SystemMessage)
+	for _, t := range tools {
+		add(envVarName(t.Name, "URL"), t.URL)
+		addSecretRef(envVarName(t.Name, "TOKEN"), t.CredentialSecretName, credentialSecretKey)
+	}
 	return env
 }
+
+// credentialSecretKey matches kagent.RemoteMCPServerCredentialKey — duplicated as a plain
+// string constant rather than imported to avoid pkg/harness depending on pkg/kagent (the
+// dependency would run the wrong direction: pkg/kagent already imports pkg/harness for this
+// exact function). Both must be changed together; see pkg/kagent/remotemcp_builder.go's doc.
+const credentialSecretKey = "api-key"

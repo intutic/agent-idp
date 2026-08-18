@@ -21,4 +21,29 @@ spec:
         matchLabels: {kubernetes.io/metadata.name: kagent}
     ports:
     - {protocol: TCP, port: 8000}
+---
+# M13: kagent's RemoteMCPServer controller (running in the "kagent" namespace) calls
+# mock-mcp directly to perform the real MCP initialize/tools/list handshake — the same
+# cross-namespace shape as mockllm above (kagent -> our-namespace test double), not a
+# same-namespace call the baseline default-deny+DNS pinhole would already cover. Found live
+# (kind, Aug 2026): without this, kagent's client hits the default-deny baseline and times
+# out after 65s with "context deadline exceeded" — a real Cilium-enforcement gotcha, not a
+# protocol bug in mock-mcp itself.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-mock-mcp-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: mock-mcp}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: kagent}
+    ports:
+    - {protocol: TCP, port: 8080}
 {{- end }}
