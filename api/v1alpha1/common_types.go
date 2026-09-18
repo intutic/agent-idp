@@ -22,12 +22,16 @@ package v1alpha1
 // Condition types used across Agent-IDP CRDs (per the conditions taxonomy: the aggregate
 // Ready condition plus one per sub-reconciler, plus pipeline-specific conditions).
 const (
-	ConditionReady            = "Ready"
-	ConditionModelReady       = "ModelReady"
-	ConditionHarnessReady     = "HarnessReady"
-	ConditionSandboxReady     = "SandboxReady"
-	ConditionGuardrailReady   = "GuardrailReady"
-	ConditionNetworkReady     = "NetworkReady"
+	ConditionReady          = "Ready"
+	ConditionModelReady     = "ModelReady"
+	ConditionHarnessReady   = "HarnessReady"
+	ConditionSandboxReady   = "SandboxReady"
+	ConditionGuardrailReady = "GuardrailReady"
+	ConditionNetworkReady   = "NetworkReady"
+	// ConditionGatewayReady reports the M15 agentgateway traffic-plane sub-reconciler's
+	// outcome — whether this agent's per-agent HTTPRoute/AgentgatewayBackend were
+	// provisioned and accepted by the gateway control plane.
+	ConditionGatewayReady     = "GatewayReady"
 	ConditionPolicyBlocked    = "PolicyBlocked"
 	ConditionDegraded         = "Degraded"
 	ConditionVerified         = "Verified"
@@ -40,6 +44,9 @@ const (
 	// calls telemetry.Ensure without tracking it into the allReady/anyFailed checks) —
 	// a metering hiccup should not block an otherwise-healthy agent from serving.
 	ConditionTelemetryReady = "TelemetryReady"
+	// ConditionPlaced (M23) reports fleet placement for a ManagedAgent with spec.placement:
+	// clusters were selected and every one applied the agent's manifests.
+	ConditionPlaced = "Placed"
 )
 
 // Phase is the coarse-grained lifecycle phase surfaced on ManagedAgent.status.phase.
@@ -99,6 +106,17 @@ const (
 	LabelOwnerKind      = "platform.agentidp.io/owner-kind"
 	LabelOwnerNamespace = "platform.agentidp.io/owner-namespace"
 	LabelOwnerName      = "platform.agentidp.io/owner-name"
+	// LabelOwnerUID additionally pins a Workflow to the EXACT owner object that requested
+	// it, not just its (kind, namespace, name) triple. Kind/namespace/name alone collide
+	// across a delete-then-recreate of the same-named owner (a real, live-found M19 bug:
+	// AgentWorkflowReconciler.reconcileDelete never hard-deletes the Workflow it
+	// submitted, only patches spec.shutdown=Terminate — matching ModelArtifact/
+	// ModelBuild's own "Argo's own TTL/retention still GCs it" precedent — so a
+	// same-named AgentWorkflow recreated before that GC runs would otherwise reattach to
+	// its predecessor's already-cancelled run via FindByOwner's label match alone). A
+	// fresh UID on every Create means a recreated owner's own lookup never matches a
+	// predecessor's stale run, even while both carry the identical kind/namespace/name.
+	LabelOwnerUID = "platform.agentidp.io/owner-uid"
 )
 
 // Well-known annotations.

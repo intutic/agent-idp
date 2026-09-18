@@ -39,6 +39,7 @@ package intuticshim
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -61,6 +62,33 @@ const maxBufferedBody = dlpMaxPayload
 // replaces the unconditional sleep this constant bounds with a real wait-for-approval
 // signal.
 const defaultHoldTimeout = 30 * time.Second
+
+// sessionHeader is the request header the M15 gateway ext-proc hook sets on a harness's
+// INBOUND A2A call (see pkg/gatewayextproc.SessionHeader — duplicated here rather than
+// imported, matching this codebase's established small-constant-duplication convention
+// for avoiding an awkward cross-package dependency; both must change together). Guardian
+// never sees that inbound request directly — it only ever sees the harness's own SEPARATE
+// outbound call to this proxy — so this value only reaches guardian at all once the harness
+// itself forwards it, per pkg/harness/contract.go's propagation contract (found live, Aug
+// 2026: this propagation didn't exist anywhere until this milestone added it end to end).
+const sessionHeader = "x-agentidp-session"
+
+// litellmSessionMetadataKey is the request-body "metadata" field LiteLLM promotes to its
+// own standalone "metadata.spend_logs_metadata" OTel span attribute — LiteLLM's documented
+// per-request custom-metadata passthrough (see pkg/metering/mapper.go's attrKeySessionID
+// doc for the read side). Live-verified (Aug 2026) against LiteLLM v1.97.0 with a debug
+// span-attribute dump: two other paths were tried and rejected first — a plain custom
+// header is captured into "metadata.requester_custom_headers", and any OTHER custom body
+// field (including an earlier "metadata.session_id" attempt) lands in the catch-all
+// "metadata.requester_metadata" — but BOTH of those come through as a Python dict's repr()
+// string ("{'session_id': 'x'}", single-quoted, not JSON), not a cleanly parseable value.
+// spend_logs_metadata is the one field LiteLLM promotes to its own top-level span
+// attribute — and critically, ONLY when the value assigned to it is itself a bare JSON
+// string (not an object): assign a string here and it survives as string_value:"<id>"
+// directly; assign a nested object and it too becomes a stringified Python repr like the
+// other two paths. So this field carries the session ID's raw string value directly, not a
+// {"session_id": ...} wrapper.
+const litellmSessionMetadataKey = "spend_logs_metadata"
 
 // AuditEvent is one guardrail-verdict audit record. Emitted via Proxy.AuditFunc.
 type AuditEvent struct {
@@ -91,8 +119,27 @@ type Proxy struct {
 
 	// HoldTimeout bounds how long a HOLD verdict waits before resolving to a fail-closed
 	// denial. Defaults to defaultHoldTimeout when zero; tests override it directly to
-	// avoid waiting out a multi-second real timeout.
+	// avoid waiting out a multi-second real timeout. Also bounds the M18/D15 durable path's
+	// own polling loop (see resolveHold's doc) — once an ApprovalRequest is created, this
+	// is how long guardian polls it before giving up and failing closed, same as the
+	// pre-M18 interim behavior's own timeout semantics.
 	HoldTimeout time.Duration
+
+	// ApprovalsAPIURL is the operator's ApprovalsAPIServer base URL (M18/D15) — when set
+	// (alongside Namespace/AgentName), a HOLD verdict creates a durable ApprovalRequest and
+	// polls it for a real human decision instead of unconditionally sleeping out
+	// HoldTimeout. Empty disables the durable path entirely, preserving this proxy's
+	// original pre-M18 behavior exactly (the fallback every M18 hold also degrades to when
+	// the durable path itself is unavailable — see resolveHold's doc).
+	ApprovalsAPIURL string
+	// Namespace and AgentName identify this ManagedAgent to the durable-approval path —
+	// POSTed verbatim as /v1/approvals' namespace/agentRef fields.
+	Namespace string
+	AgentName string
+	// pollInterval is the durable path's own poll cadence — a field (not a package const)
+	// purely so tests can shrink it well below its 2s production default without waiting
+	// out real wall-clock time.
+	pollInterval time.Duration
 
 	// AuditFunc receives one AuditEvent per guardrail verdict worth recording (currently
 	// only HOLD timeouts). Defaults to a structured log line when nil — see this field's
@@ -151,11 +198,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ok, reason := p.breaker.Allow(p.nowFunc()); !ok {
 		if cfg.LoopBurn.Action == BreakerActionApprove {
-			p.holdThenDeny(r.Context(), w, "loopburn", reason)
+			if !p.resolveHold(r.Context(), w, "loopburn", reason) {
+				return
+			}
+			// Approved: a human explicitly authorized this one call past the breaker's own
+			// trip — continue processing normally. The breaker's own state is untouched, so
+			// the NEXT call still re-evaluates it fresh.
+		} else {
+			writeError(w, http.StatusTooManyRequests, "circuit breaker: "+reason)
 			return
 		}
-		writeError(w, http.StatusTooManyRequests, "circuit breaker: "+reason)
-		return
 	}
 	if ok, reason := p.errBreaker.Allow(p.nowFunc()); !ok {
 		// GuardrailCircuitBreakerSpec's action enum excludes "approve" (see its doc) —
@@ -176,8 +228,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "request blocked: DLP secret pattern detected")
 		return
 	case dlpHold:
-		p.holdThenDeny(r.Context(), w, rule, "secret pattern detected")
-		return
+		if !p.resolveHold(r.Context(), w, rule, "secret pattern detected") {
+			return
+		}
+		// Approved: body is the ORIGINAL, unredacted text (applyDLP never rewrites it for
+		// dlpHold — only the `default: redact` branch does) — proceed with it as-is, a
+		// human explicitly authorized forwarding it unredacted.
 	}
 
 	if cfg.PromptInjection.Enabled && cfg.Nemo.ShimURL != "" {
@@ -192,6 +248,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	body = injectSessionMetadata(body, r.Header.Get(sessionHeader))
 
 	upstreamResp, err := p.forward(r, body)
 	if err != nil {
@@ -216,7 +274,7 @@ const (
 	dlpAllow dlpOutcome = iota
 	dlpBlock
 	// dlpHold is the D15 tri-state addition: action=approve holds the request instead of
-	// an automatic redact/block. See holdThenDeny for the interim pre-M18 resolution.
+	// an automatic redact/block. See resolveHold for how a hold actually gets resolved.
 	dlpHold
 )
 
@@ -272,12 +330,59 @@ func (p *Proxy) applyDLP(ctx context.Context, cfg Config, payload []byte) ([]byt
 	return text, dlpAllow, ""
 }
 
-// holdThenDeny implements the D15 tri-state's interim pre-M18 semantics: a HOLD verdict
-// (DLP/loopBurn action=approve) waits up to HoldTimeout for ctx to be cancelled — there is
-// no durable ApprovalRequest object yet for anything to cancel it early via approval, so
-// every hold today runs the full timeout and then resolves to a fail-closed denial
-// (HIJACK-equivalent), never to allow. Emits one AuditEvent recording the timeout.
-func (p *Proxy) holdThenDeny(ctx context.Context, w http.ResponseWriter, rule, reason string) {
+// injectSessionMetadata merges {"session_id": sessionID} into payload's top-level "metadata"
+// object (creating it if absent, preserving any other keys already there) — see
+// litellmSessionMetadataKey's doc for why this specific body field, not a header. Best-
+// effort and pure observability plumbing, never a guardrail decision (matches
+// pkg/gatewayextproc's own "session minting is a pure observability side effect" doc): a
+// missing sessionID or a payload this can't parse as the expected JSON object is returned
+// unchanged rather than blocking or corrupting the request.
+func injectSessionMetadata(payload []byte, sessionID string) []byte {
+	if sessionID == "" {
+		return payload
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return payload
+	}
+	metadata, ok := envelope["metadata"].(map[string]any)
+	if !ok {
+		metadata = map[string]any{}
+	}
+	metadata[litellmSessionMetadataKey] = sessionID
+	envelope["metadata"] = metadata
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return payload
+	}
+	return out
+}
+
+// resolveHold is the single entry point every HOLD call site in this file uses (D15's tri-
+// state: DLP/loopBurn action=approve). It blocks until the hold resolves — durably via a
+// real ApprovalRequest (M18) when ApprovalsAPIURL/Namespace/AgentName are all set, falling
+// back to the pre-M18 interim "wait out HoldTimeout, then fail closed" behavior otherwise
+// (unconfigured, or the durable path's own create call fails for any reason — a network
+// error, the operator unreachable, or no ApprovalPolicy matching this hold at all; guardian
+// has no way to distinguish those cases from here, and none of them warrant a HARD error
+// over the same graceful degradation this proxy has always had) — and returns whether the
+// request may proceed.
+//
+// Deliberately writes the caller's HTTP response itself when (and only when) the answer is
+// deny, returning false so the caller can just `if !p.resolveHold(...) { return }` — every
+// call site used to duplicate that response-writing after an unconditional-deny
+// holdThenDeny; now they don't, and an approved hold lets the caller's own code continue
+// processing the request/response normally instead of guardian synthesizing one.
+func (p *Proxy) resolveHold(ctx context.Context, w http.ResponseWriter, rule, reason string) bool {
+	if p.ApprovalsAPIURL != "" && p.Namespace != "" && p.AgentName != "" {
+		if approved, attempted := p.tryDurableHold(ctx, rule, reason); attempted {
+			if !approved {
+				writeError(w, http.StatusForbidden, "request blocked: approval denied or expired")
+			}
+			return approved
+		}
+	}
+
 	timeout := p.HoldTimeout
 	if timeout <= 0 {
 		timeout = defaultHoldTimeout
@@ -288,9 +393,171 @@ func (p *Proxy) holdThenDeny(ctx context.Context, w http.ResponseWriter, rule, r
 	}
 	p.audit(AuditEvent{
 		Rule: rule, Verdict: "HOLD_TIMEOUT",
-		Reason: "held pending human approval; no ApprovalRequest mechanism exists yet (pre-M18) — resolved fail-closed after timeout: " + reason,
+		Reason: "held pending human approval; no ApprovalRequest was created (unconfigured or unreachable) — resolved fail-closed after timeout: " + reason,
 	})
 	writeError(w, http.StatusForbidden, "request blocked: held for approval and timed out (fail-closed)")
+	return false
+}
+
+// approvalCreateRequest/approvalResponse mirror internal/controller/approvalsapi.go's own
+// wire types exactly (duplicated, not imported: this package cannot depend on
+// internal/controller — guardian is a separate binary with no Kubernetes client at all, see
+// this package's own doc on D15's "guardian holds no kubeconfig" constraint. Both sides
+// must change together).
+type approvalCreateRequest struct {
+	Namespace string          `json:"namespace"`
+	AgentRef  string          `json:"agentRef"`
+	Signature string          `json:"signature"`
+	Subject   approvalSubject `json:"subject"`
+}
+
+type approvalSubject struct {
+	Kind        string   `json:"kind"`
+	Summary     string   `json:"summary,omitempty"`
+	RiskClasses []string `json:"riskClasses,omitempty"`
+}
+
+type approvalResponse struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Phase     string `json:"phase"`
+}
+
+// tryDurableHold POSTs a held request to ApprovalsAPIURL, keyed by rule as the dedup
+// signature (see internal/controller/approvalsapi.go's own 409-dedup doc): every hold
+// tripping the SAME rule within its ApprovalPolicy's TTL collapses onto ONE pending
+// ApprovalRequest rather than spawning a new one per call — the request BODY itself isn't
+// hashed, since guardian's holds aren't a single identifiable tool call the way a gateway-
+// ext-proc-brokered ToolCall is (see M18.7); "the same category of violation recurred" is
+// the meaningful dedup key here, not "the exact same bytes recurred". attempted is false
+// only when the create call itself never got a usable ApprovalRequest identity to poll
+// (network error, non-2xx/409 status, or a response this can't parse) — the caller falls
+// back to the interim timeout in that case. Once attempted is true, this polls GET
+// /v1/approvals/<ns>/<name> every pollInterval (default 2s) until HoldTimeout elapses or
+// the phase turns terminal; an unresolved poll loop at timeout returns (false, true) — a
+// definitive fail-closed deny, not a second fallback to the interim path (that would double
+// the wait for no benefit).
+func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason string) (approved, attempted bool) {
+	createBody, err := json.Marshal(approvalCreateRequest{
+		Namespace: p.Namespace,
+		AgentRef:  p.AgentName,
+		Signature: rule,
+		Subject:   approvalSubject{Kind: "ModelCall", Summary: reason, RiskClasses: []string{rule}},
+	})
+	if err != nil {
+		return false, false
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.ApprovalsAPIURL+"/v1/approvals", bytes.NewReader(createBody))
+	if err != nil {
+		return false, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		log.Printf("guardian: creating ApprovalRequest failed, falling back to interim hold timeout: %v", err)
+		return false, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusConflict {
+		log.Printf("guardian: creating ApprovalRequest returned HTTP %d, falling back to interim hold timeout", resp.StatusCode)
+		return false, false
+	}
+	var ar approvalResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ar); err != nil || ar.Name == "" {
+		log.Printf("guardian: decoding ApprovalRequest creation response failed, falling back to interim hold timeout: %v", err)
+		return false, false
+	}
+
+	p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_CREATED", Reason: fmt.Sprintf("ApprovalRequest %s/%s: %s", ar.Namespace, ar.Name, reason)})
+
+	interval := p.pollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	timeout := p.HoldTimeout
+	if timeout <= 0 {
+		timeout = defaultHoldTimeout
+	}
+
+	// A single real-wall-clock deadline via context.WithTimeout, not p.nowFunc() (that
+	// field exists only to let the circuit breakers' rate-window math be tested without
+	// real sleeps — mixing it with the ticker/timer calls below, which genuinely cannot be
+	// injected, would let a test's mocked clock silently disagree with how long this loop
+	// actually blocks). Tests needing to control this loop's own duration shrink
+	// HoldTimeout/pollInterval directly instead, same as the pre-M18 interim timeout above
+	// already does.
+	pollCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// A 409-dedup hit may already be resolved (created by an earlier, still-open hold) —
+	// check once immediately rather than waiting out a full pollInterval first.
+	if approved, done := p.checkApproval(pollCtx, rule, ar.Namespace, ar.Name); done {
+		return approved, true
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-pollCtx.Done():
+			p.audit(AuditEvent{
+				Rule: rule, Verdict: "HOLD_POLL_TIMEOUT",
+				Reason: fmt.Sprintf("ApprovalRequest %s/%s never resolved within %s", ar.Namespace, ar.Name, timeout),
+			})
+			return false, true
+		case <-ticker.C:
+			if approved, done := p.checkApproval(pollCtx, rule, ar.Namespace, ar.Name); done {
+				return approved, true
+			}
+		}
+	}
+}
+
+// checkApproval polls one ApprovalRequest and, if it has reached a terminal phase, audits
+// and reports the outcome. done is false while still Pending (or on a transient poll
+// error) — the caller keeps waiting, never treating either as a reason to abandon the hold
+// early.
+func (p *Proxy) checkApproval(ctx context.Context, rule, namespace, name string) (approved, done bool) {
+	phase, ok := p.pollApproval(ctx, namespace, name)
+	if !ok {
+		return false, false
+	}
+	switch phase {
+	case "Approved":
+		p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_APPROVED", Reason: fmt.Sprintf("ApprovalRequest %s/%s", namespace, name)})
+		return true, true
+	case "Denied", "Expired":
+		p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_" + strings.ToUpper(phase), Reason: fmt.Sprintf("ApprovalRequest %s/%s", namespace, name)})
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// pollApproval fetches one ApprovalRequest's current phase. ok is false on any transport/
+// decode error — treated by the caller as "not resolved yet," not as a reason to abandon
+// the poll loop early (a transient network blip mid-hold must not flip a hold to denied).
+func (p *Proxy) pollApproval(ctx context.Context, namespace, name string) (phase string, ok bool) {
+	url := fmt.Sprintf("%s/v1/approvals/%s/%s", p.ApprovalsAPIURL, namespace, name)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", false
+	}
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	var ar approvalResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ar); err != nil {
+		return "", false
+	}
+	return ar.Phase, true
 }
 
 // audit emits one AuditEvent via AuditFunc, defaulting to a structured log line.
@@ -341,8 +608,10 @@ func (p *Proxy) relayBuffered(w http.ResponseWriter, cfg Config, upstreamResp *h
 		writeError(w, http.StatusForbidden, "response blocked: DLP secret pattern detected")
 		return
 	case dlpHold:
-		p.holdThenDeny(upstreamResp.Request.Context(), w, rule, "secret pattern detected")
-		return
+		if !p.resolveHold(upstreamResp.Request.Context(), w, rule, "secret pattern detected") {
+			return
+		}
+		// Approved: respBody is already the original, unredacted response text — relay it.
 	}
 
 	p.breaker.RecordSpend(EstimateCostUSD(respBody))

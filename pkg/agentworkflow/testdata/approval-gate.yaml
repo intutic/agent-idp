@@ -1,0 +1,78 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: risky-deploy-
+  labels:
+    platform.agentidp.io/managed: "true"
+    platform.agentidp.io/owner-kind: AgentWorkflow
+    platform.agentidp.io/owner-name: risky-deploy
+    platform.agentidp.io/owner-namespace: tenant-a
+    platform.agentidp.io/owner-uid: 11111111-1111-1111-1111-111111111111
+spec:
+  entrypoint: main
+  templates:
+  - dag:
+      tasks:
+      - arguments:
+          parameters:
+          - name: agentNamespace
+            value: tenant-a
+          - name: agentRef
+            value: planner
+          - name: input
+            value: plan the deployment
+          - name: taskID
+            value: awf-11111111-1111-1111-1111-111111111111-plan
+          - name: timeoutSeconds
+            value: "300"
+        name: plan
+        template: run-agent
+      - dependencies:
+        - plan
+        name: deploy-approval
+        template: approval-gate
+      - arguments:
+          parameters:
+          - name: agentNamespace
+            value: tenant-a
+          - name: agentRef
+            value: deployer
+          - name: input
+            value: 'execute: {{tasks.plan.outputs.parameters.output}}'
+          - name: taskID
+            value: awf-11111111-1111-1111-1111-111111111111-deploy
+          - name: timeoutSeconds
+            value: "600"
+        dependencies:
+        - deploy-approval
+        name: deploy
+        template: run-agent
+    name: main
+  - activeDeadlineSeconds: '{{inputs.parameters.timeoutSeconds}}'
+    container:
+      args:
+      - --gateway-name=agentidp-gateway
+      - --gateway-namespace=agentidp-system
+      - --agent-namespace={{inputs.parameters.agentNamespace}}
+      - --agent-ref={{inputs.parameters.agentRef}}
+      - --input={{inputs.parameters.input}}
+      - --context-id={{inputs.parameters.taskID}}
+      - --output-path=/tmp/output.json
+      command:
+      - /a2acaller
+      image: agentidp/a2acaller:dev
+    inputs:
+      parameters:
+      - name: agentNamespace
+      - name: agentRef
+      - name: input
+      - name: taskID
+      - name: timeoutSeconds
+    name: run-agent
+    outputs:
+      parameters:
+      - name: output
+        valueFrom:
+          path: /tmp/output.json
+  - name: approval-gate
+    suspend: {}

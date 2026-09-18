@@ -1,0 +1,125 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/gateway"
+)
+
+var _ = Describe("GatewayReconciler", func() {
+	var r *GatewayReconciler
+
+	BeforeEach(func() {
+		r = &GatewayReconciler{
+			Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+			GatewayName: "agentidp-gateway", GatewayNamespace: testDefaultNamespace,
+		}
+	})
+
+	It("reports NotRequested when GatewayName is empty (facet disabled)", func() {
+		r.GatewayName = ""
+		ma := newTestManagedAgent("gateway-disabled-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
+		Expect(outcome.Reason).To(Equal("GatewayDisabled"))
+	})
+
+	It("reports Unknown/WaitingForHarnessEndpoint before the harness/sandbox facet has resolved an endpoint", func() {
+		ma := newTestManagedAgent("gateway-waiting-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionUnknown))
+		Expect(outcome.Reason).To(Equal("WaitingForHarnessEndpoint"))
+	})
+
+	It("provisions AgentgatewayBackend+HTTPRoute for a non-sandboxed agent, pointed at its own per-agent Service", func() {
+		ma := newTestManagedAgent("gateway-kagent-" + randSuffix())
+		ma.Status.Endpoint = "http://kagent-controller.kagent.svc.cluster.local:8083/api/a2a/default/" + ma.Name
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		// No real agentgateway control plane in envtest, so the HTTPRoute never actually
+		// gets Accepted — this facet reports that honestly rather than claiming success.
+		Expect(outcome.Status).To(Equal(metav1.ConditionUnknown))
+		Expect(outcome.Reason).To(Equal("RouteNotAccepted"))
+		Expect(outcome.RequeueAfter).NotTo(BeZero())
+
+		// The gateway URL is set regardless — see GatewayReconciler.Reconcile's doc.
+		Expect(ma.Status.Endpoint).To(Equal(gateway.Endpoint("agentidp-gateway", testDefaultNamespace, ma.Namespace, ma.Name)))
+
+		backend := &unstructured.Unstructured{}
+		backend.SetGroupVersionKind(gateway.AgentgatewayBackendGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend)).To(Succeed())
+		host, found, err := unstructured.NestedString(backend.Object, "spec", "a2a", "host")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(BeTrue())
+		Expect(host).To(Equal(ma.Name + ".default.svc.cluster.local"))
+
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(gateway.HTTPRouteGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.RouteName(ma.Name)}, route)).To(Succeed())
+	})
+
+	It("resolves a sandboxed agent's backend host from its own status.Endpoint rather than kagent's per-agent Service convention", func() {
+		ma := newTestManagedAgent("gateway-sandbox-" + randSuffix())
+		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+		ma.Status.Endpoint = "http://gateway-sandbox-headless.default.svc.cluster.local:8080/v1/tasks"
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+
+		backend := &unstructured.Unstructured{}
+		backend.SetGroupVersionKind(gateway.AgentgatewayBackendGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend)).To(Succeed())
+		host, _, _ := unstructured.NestedString(backend.Object, "spec", "a2a", "host")
+		Expect(host).To(Equal("gateway-sandbox-headless.default.svc.cluster.local"))
+	})
+
+	It("owns the AgentgatewayBackend/HTTPRoute it creates, so they're garbage-collected with the ManagedAgent", func() {
+		ma := newTestManagedAgent("gateway-owned-" + randSuffix())
+		ma.Status.Endpoint = "http://kagent-controller.kagent.svc.cluster.local:8083/api/a2a/default/" + ma.Name
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+
+		backend := &unstructured.Unstructured{}
+		backend.SetGroupVersionKind(gateway.AgentgatewayBackendGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend)).To(Succeed())
+
+		owners := backend.GetOwnerReferences()
+		Expect(owners).To(HaveLen(1))
+		Expect(owners[0].Name).To(Equal(ma.Name))
+		Expect(owners[0].Kind).To(Equal("ManagedAgent"))
+
+		Expect(k8sClient.Delete(ctx, ma)).To(Succeed())
+	})
+})

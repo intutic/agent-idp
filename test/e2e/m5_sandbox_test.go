@@ -129,19 +129,27 @@ spec:
 			g.Expect(out).To(ContainSubstring(agentName + "-sandbox"))
 		}, 30*time.Second, time.Second).Should(Succeed())
 
-		By("waiting for SandboxReady and a resolved endpoint")
+		By("waiting for SandboxReady, GatewayReady, and a resolved endpoint")
+		// Waits on GatewayReady too, not just SandboxReady: M15/D14 made ma.Status.Endpoint
+		// always resolve to the gateway URL (GatewayReconciler runs after facetSandbox in
+		// reconcileOrder and overwrites it — see internal/controller/gateway_agentgateway.go's
+		// doc), superseding this suite's original pre-M15 assertion against the sandbox's own
+		// direct Service+"/v1/tasks" address. Waiting on both conditions avoids asserting
+		// against a transient value from the instant between the two facets converging.
 		var endpoint string
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
-				"-o", `jsonpath={.status.conditions[?(@.type=="SandboxReady")].status}{"\n"}{.status.endpoint}`))
+				"-o", `jsonpath={.status.conditions[?(@.type=="SandboxReady")].status}{"\n"}`+
+					`{.status.conditions[?(@.type=="GatewayReady")].status}{"\n"}{.status.endpoint}`))
 			g.Expect(err).NotTo(HaveOccurred())
-			lines := strings.SplitN(out, "\n", 2)
+			lines := strings.SplitN(out, "\n", 3)
 			g.Expect(lines[0]).To(Equal("True"))
-			g.Expect(lines[1]).NotTo(BeEmpty())
-			endpoint = lines[1]
+			g.Expect(lines[1]).To(Equal("True"))
+			g.Expect(lines[2]).NotTo(BeEmpty())
+			endpoint = lines[2]
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 		Expect(endpoint).To(Equal(fmt.Sprintf(
-			"http://%s-sandbox.%s.svc.cluster.local:8080/v1/tasks", agentName, testNamespace)))
+			"http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/%s/%s/", testNamespace, agentName)))
 
 		By("reaching the sandboxed harness's /healthz through its own NetworkPolicy's same-namespace ingress pinhole")
 		// Deliberately not "kubectl run --rm -i": curl against a healthy in-cluster Service

@@ -1,0 +1,12 @@
+# subject.kind must be one of ToolCall;WorkflowStep;ModelCall — enum rule on ApprovalSubject.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ApprovalRequest
+metadata:
+  name: fixture-invalid-approvalrequest-bad-kind
+  namespace: default
+spec:
+  policyRef: some-approval-policy
+  agentRef: some-agent
+  subject:
+    kind: HttpCall
+  expiresAt: "2026-01-01T00:00:00Z"

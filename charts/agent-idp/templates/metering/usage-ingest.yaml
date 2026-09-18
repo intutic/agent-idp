@@ -21,11 +21,23 @@ spec:
         env:
         - name: USAGE_INGEST_POSTGRES_DSN
           valueFrom: {secretKeyRef: {name: usage-postgres-dsn, key: dsn}}
+        - {name: TELEMETRY_CONFIG_DIR, value: /etc/agentidp/telemetry-policies}
         ports: [{containerPort: 4318}]
         readinessProbe:
           httpGet: {path: /healthz, port: 4318}
           initialDelaySeconds: 3
           periodSeconds: 3
+        volumeMounts:
+        - {name: telemetry-policies, mountPath: /etc/agentidp/telemetry-policies}
+      volumes:
+      # optional: true — internal/controller.TelemetryReconciler only renders this
+      # ConfigMap once a ManagedAgent's own reconcile has run at least once; on a fresh
+      # install with zero ManagedAgents yet, the ConfigMap doesn't exist. A non-optional
+      # mount would crash-loop this pod for a condition that is normal at day 0, not an
+      # error — matching this chart's "operator starts degraded, not crashed, on a missing
+      # dependency" convention used for other optional cross-object references.
+      - name: telemetry-policies
+        configMap: {name: telemetry-policies, optional: true}
 ---
 apiVersion: v1
 kind: Service

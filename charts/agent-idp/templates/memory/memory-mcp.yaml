@@ -1,0 +1,130 @@
+{{- if .Values.memory.enabled }}
+# A separate, least-privilege ServiceAccount/ClusterRole from the operator's own
+# manager-role (charts/agent-idp/templates/operator/rbac.yaml) — matching
+# agentgateway/extproc.yaml's own identical precedent: cmd/memory-mcp resolves a
+# MemoryBinding's own identity from its URL path alone (see that binary's own doc), so it
+# needs read access to MemoryBinding/Secret/GuardrailPolicy across every tenant namespace, but
+# never write access to anything.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: memory-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: memory-mcp
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [platform.agentidp.io]
+  resources: [memorybindings, guardrailpolicies]
+  verbs: [get]
+# Cluster-wide Secret read is unavoidable here: a MemoryBinding's own projected credential
+# Secret lives in an arbitrary tenant namespace (one per bound agent), and this process has
+# no per-namespace scoping mechanism finer than a ClusterRole/ClusterRoleBinding pair — the
+# same broad-but-necessary trust this chart already grants the operator's own manager-role.
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: memory-mcp
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: memory-mcp
+subjects:
+- kind: ServiceAccount
+  name: memory-mcp
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: memory-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: memory-mcp}
+  template:
+    metadata:
+      labels: {app: memory-mcp}
+    spec:
+      serviceAccountName: memory-mcp
+      containers:
+      - name: memory-mcp
+        image: "{{ .Values.memory.mcp.image.repository }}:{{ .Values.memory.mcp.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports:
+        - {containerPort: 8080}
+        {{- if .Values.spiffe.enabled }}
+        - {containerPort: 8443}
+        {{- end }}
+        env:
+        - {name: GUARDIAN_IMAGE, value: "{{ .Values.guardian.image.repository }}:{{ .Values.guardian.image.tag }}"}
+        {{- if .Values.spiffe.enabled }}
+        # M21: mTLS listener on :8443 using this pod's own SVID, accepting only the shared
+        # gateway's identity — see cmd/memory-mcp/mtls.go. :8080 stays plaintext for the
+        # existing direct (non-spiffe) RemoteMCPServer path.
+        - {name: SPIFFE_ENDPOINT_SOCKET, value: "unix:///spiffe-workload-api/spire-agent.sock"}
+        - {name: MTLS_ADDR, value: ":8443"}
+        - {name: MTLS_AUTHORIZED_IDS, value: "spiffe://{{ .Values.spiffe.trustDomain }}/ns/{{ .Release.Namespace }}/sa/{{ .Values.agentgateway.gatewayName }}"}
+        volumeMounts:
+        - {name: spiffe-workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+        {{- end }}
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+          initialDelaySeconds: 2
+          periodSeconds: 5
+      {{- if .Values.spiffe.enabled }}
+      volumes:
+      - name: spiffe-workload-api
+        csi: {driver: csi.spiffe.io, readOnly: true}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: memory-mcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: memory-mcp}
+  ports:
+  - {name: http, port: 80, targetPort: 8080}
+  {{- if .Values.spiffe.enabled }}
+  - {name: mtls, port: 8443, targetPort: 8443}
+  {{- end }}
+---
+{{- if .Values.networkPolicy.enabled }}
+# This pod needs the K8s API server specifically — the same documented Cilium/DNAT gotcha
+# templates/agentgateway/extproc.yaml's own identical CiliumNetworkPolicy addresses (a plain
+# v1 NetworkPolicy ipBlock against the "kubernetes" Service ClusterIP doesn't match this
+# traffic under Cilium's kube-proxy-replacement mode) — see that file's own doc for the full
+# explanation this is a verbatim copy of, scoped to this pod's own label instead.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agentidp-allow-memory-mcp-apiserver-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {app: memory-mcp}
+  egress:
+  - toEntities: [kube-apiserver]
+{{- end }}
+{{- end }}

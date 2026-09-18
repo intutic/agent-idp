@@ -124,15 +124,29 @@ func (p *Intutic) Evaluate(
 	if len(matches) == 0 {
 		return guardrails.Verdict{Action: guardrails.ActionBypass}, nil
 	}
-	if c.DLP.Action == DLPActionBlock {
+	switch c.DLP.Action {
+	case DLPActionBlock:
 		return guardrails.Verdict{
 			Action: guardrails.ActionHijack, Rule: "dlp." + matches[0].Rule, Reason: "secret pattern detected",
 		}, nil
+	case DLPActionApprove:
+		// Found live building M18.7: this method previously had no case for "approve" at
+		// all, silently falling through to the same enhance/redact return as the default
+		// (unset) action below — meaning a GuardrailPolicy with dlp.action=approve, routed
+		// through the gateway ext-proc hook (kagent-routed/shared-warm-pool agents — the
+		// ONLY callers of this method live, see this method's own doc), was redacting and
+		// letting the request through instead of holding it for approval, the opposite of
+		// what the CRD field says. guardian's OWN separate DLP path (Proxy.applyDLP) always
+		// had this branch — this method just never mirrored it.
+		return guardrails.Verdict{
+			Action: guardrails.ActionHold, Rule: "dlp." + matches[0].Rule, Reason: "secret pattern detected",
+		}, nil
+	default: // redact
+		return guardrails.Verdict{
+			Action: guardrails.ActionEnhance, Rule: "dlp." + matches[0].Rule,
+			Payload: RedactSecrets(payload, matches), Reason: "secret pattern redacted",
+		}, nil
 	}
-	return guardrails.Verdict{
-		Action: guardrails.ActionEnhance, Rule: "dlp." + matches[0].Rule,
-		Payload: RedactSecrets(payload, matches), Reason: "secret pattern redacted",
-	}, nil
 }
 
 // ProgramEgress is a no-op for the intutic provider: the egress gateway (a shared

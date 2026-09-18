@@ -32,6 +32,16 @@ type AgentSessionSpec struct {
 	// sandboxRef optionally names the bound SandboxClaim, once one has been assigned.
 	// +optional
 	SandboxRef string `json:"sandboxRef,omitempty"`
+
+	// contextId is the A2A protocol's context identifier (params.message.contextId) this
+	// session was minted for — M15's gateway session broker mints exactly one AgentSession
+	// per first-seen (agentRef, contextId) pair (see pkg/gatewayextproc's package doc and
+	// D14), generating a new contextId when the client didn't supply one (per the A2A spec:
+	// an agent MAY generate one and MUST return it in the response). Immutable once set —
+	// this field is this object's whole identity, not a value that changes in place.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="contextId is immutable"
+	// +optional
+	ContextID string `json:"contextId,omitempty"`
 }
 
 // AgentSessionUsage aggregates metered usage for this session. Populated by the metering

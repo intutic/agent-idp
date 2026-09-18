@@ -285,6 +285,60 @@ spec:
                   pipelineBindingRef optionally names a PipelineBinding used to onboard/build the
                   referenced model artifacts on demand.
                 type: string
+              placement:
+                description: |-
+                  placement runs the agent on OCM managed clusters instead of this cluster (M23). The
+                  agent is then only a fleet template here: its object graph is propagated to the chosen
+                  clusters and their status is fed back into status.placement.
+                properties:
+                  clusterSet:
+                    description: clusterSet is the OCM ManagedClusterSet eligible
+                      clusters belong to.
+                    minLength: 1
+                    type: string
+                  numberOfClusters:
+                    default: 1
+                    description: numberOfClusters is how many clusters run the agent.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  requiredClaims:
+                    description: |-
+                      requiredClaims further restrict eligible clusters. The owning Tenant's residency is
+                      enforced on top of these through the jurisdiction.agentidp.io claim; a jurisdiction
+                      claim here that contradicts it is denied at admission.
+                    items:
+                      description: |-
+                        PlacementClaim restricts eligible clusters to those whose OCM ClusterClaim name has one of
+                        values.
+                      properties:
+                        name:
+                          description: name is the ClusterClaim name, e.g. region.agentidp.io.
+                          minLength: 1
+                          type: string
+                        values:
+                          description: values lists the acceptable claim values.
+                          items:
+                            type: string
+                          minItems: 1
+                          type: array
+                      required:
+                      - name
+                      - values
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                required:
+                - clusterSet
+                type: object
+              purpose:
+                description: |-
+                  purpose is a short human-readable statement of what this agent is for — projected onto
+                  its AgentCard and served as the A2A card's description (M22).
+                maxLength: 512
+                type: string
               replicas:
                 default: 1
                 description: |-
@@ -323,6 +377,15 @@ spec:
                     description: |-
                       warmPool names a shared SandboxWarmPool to claim from. When empty, the sandbox
                       sub-reconciler creates and owns a per-agent zero-replica pool (cold-start path).
+                    type: string
+                type: object
+              telemetry:
+                description: telemetry configures the telemetry policy applied to
+                  this agent.
+                properties:
+                  policyRef:
+                    description: policyRef names a TelemetryPolicy in this ManagedAgent's
+                      namespace to apply.
                     type: string
                 type: object
               tenantRef:
@@ -370,6 +433,10 @@ spec:
             - harness
             - model
             type: object
+            x-kubernetes-validations:
+            - message: placement cannot be added to or removed from an existing agent;
+                recreate it
+              rule: has(self.placement) == has(oldSelf.placement)
           status:
             description: status defines the observed state of ManagedAgent
             properties:
@@ -471,6 +538,48 @@ spec:
               phase:
                 description: phase is the coarse-grained lifecycle phase.
                 type: string
+              placement:
+                description: placement reports where a placed agent runs and each
+                  cluster's fed-back state (M23).
+                properties:
+                  clusters:
+                    description: clusters lists the clusters the agent is placed on.
+                    items:
+                      description: |-
+                        ClusterPlacementStatus is one managed cluster's copy of a placed agent, as fed back through
+                        its ManifestWork.
+                      properties:
+                        applied:
+                          description: applied reports whether the cluster's work
+                            agent applied the agent's manifests.
+                          type: boolean
+                        cluster:
+                          description: cluster is the ManagedCluster name.
+                          type: string
+                        endpoint:
+                          description: endpoint is the spoke agent's status.endpoint.
+                          type: string
+                        phase:
+                          description: phase is the spoke agent's status.phase.
+                          type: string
+                        ready:
+                          description: ready is the spoke agent's Ready condition
+                            status.
+                          type: string
+                      required:
+                      - applied
+                      - cluster
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - cluster
+                    x-kubernetes-list-type: map
+                  jurisdiction:
+                    description: |-
+                      jurisdiction is the cluster jurisdiction enforced from tenant and provider residency;
+                      empty when unconstrained.
+                    type: string
+                type: object
               replicas:
                 description: replicas mirrors the harness's current ready replica
                   count (scale subresource).

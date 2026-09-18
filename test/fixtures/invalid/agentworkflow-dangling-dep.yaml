@@ -1,0 +1,14 @@
+# dependencies must name another step in this same spec.steps list — the CRD's own
+# XValidation rule (not the cycle-detecting webhook, which handles genuine cycles instead —
+# see internal/webhook/v1alpha1/agentworkflow_webhook.go's doc for the split).
+apiVersion: platform.agentidp.io/v1alpha1
+kind: AgentWorkflow
+metadata:
+  name: fixture-invalid-agentworkflow-dangling-dep
+  namespace: default
+spec:
+  steps:
+  - name: only-step
+    agentRef: some-agent
+    dependencies: ["does-not-exist"]
+    input: do something

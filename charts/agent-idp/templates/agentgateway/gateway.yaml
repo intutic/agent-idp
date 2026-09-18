@@ -1,0 +1,57 @@
+{{- if .Values.agentgateway.enabled }}
+# The one shared Gateway per D14 — every per-agent HTTPRoute the operator creates
+# (internal/controller, M15) sets this as its parentRef. Requires agentgateway itself
+# (control plane + Gateway API CRDs) already installed — see values.yaml's agentgateway
+# doc for why that's a bootstrap.sh prereq, not a chart dependency.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Values.agentgateway.gatewayName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  gatewayClassName: agentgateway
+  {{- if .Values.spiffe.enabled }}
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: {{ .Values.agentgateway.gatewayName }}
+  {{- end }}
+  listeners:
+  - name: http
+    protocol: HTTP
+    port: 80
+    # Found live (kind, Aug 2026): a Gateway listener's default allowedRoutes only accepts
+    # HTTPRoutes from its OWN namespace — every per-agent HTTPRoute the operator creates
+    # lives in the ManagedAgent's own (arbitrary tenant) namespace, matching where its
+    # Service lives, not this chart's release namespace. Without this, every such route is
+    # rejected with "namespace ... is not allowed by the parent" (ResolvedRefs=True,
+    # Accepted=False) — silently unroutable despite looking healthy at a glance.
+    allowedRoutes:
+      namespaces:
+        from: All
+{{- if .Values.spiffe.enabled }}
+---
+# M21: the gateway's own SPIFFE identity. agentgateway's controller mounts the csi.spiffe.io
+# Workload API socket into the proxy pod and keeps its X.509-SVID + trust bundle current; the
+# identity itself is SPIRE's default ClusterSPIFFEID (or templates/spiffe/clusterspiffeids.yaml
+# when spiffe.svidTTL is set): spiffe://<trustDomain>/ns/<release-namespace>/sa/<gatewayName>.
+# Listeners stay plaintext — only backends whose AgentgatewayPolicy sets
+# backend.tls.certificateSource=SPIFFE (credentialSource=spiffe ToolBindings) use it.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: {{ .Values.agentgateway.gatewayName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  spiffe:
+    enabled: true
+    source:
+      csi:
+        driver: csi.spiffe.io
+{{- end }}
+{{- end }}

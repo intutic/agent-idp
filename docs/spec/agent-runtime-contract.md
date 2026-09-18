@@ -1,0 +1,93 @@
+# Agent Runtime Contract
+
+**Version:** 0.1 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
+
+This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
+
+Agent-IDP implements the platform side. Its first-party reference harnesses (`images/harness-echo`, Go, single-turn; `images/harness-claudecode`, Python, multi-turn per `contextId`) implement the harness side, and kagent-routed agents conform through kagent's own A2A server. Everything below is what those implementations do today, verified on a live cluster — not an aspiration.
+
+The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Requirements tagged **ARC-n** are checked by the conformance tool; the rest are normative but not yet machine-checked.
+
+## 1. Transport
+
+The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with JSON-RPC 2.0, on one port (Agent-IDP uses `8080`). The wire format is A2A **v0.3** (`message/send`), what kagent 0.9.x and the reference harnesses implement; A2A v1.0 (March 2026, now v1.0.1) is accommodated in discovery (ARC-3/ARC-4) and is the target of the next revision of this contract. Platforms place a gateway in front of it; everything in this section holds whether a client reaches the harness directly or through the gateway.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /.well-known/agent-card.json` | Agent discovery document (A2A AgentCard) |
+| `POST /` | JSON-RPC 2.0 requests, `message/send` at minimum |
+| `GET /healthz` | Liveness (optional; platforms MAY use the card endpoint instead) |
+
+## 2. Discovery
+
+- **ARC-1** — `GET /.well-known/agent-card.json` MUST return `200` with a JSON object.
+- **ARC-2** — The card MUST carry `name`, `description`, `version`, and `skills` (an array, possibly empty).
+- **ARC-3** — The card MUST advertise the address clients should invoke: a top-level `url` (A2A v0.3) or a `supportedInterfaces[].url` (A2A v1.0). When the platform tells the harness its public address (`AGENTIDP_A2A_URL`, §4), that value MUST be among the advertised URLs — a gateway that rewrites or proxies discovery depends on it.
+- **ARC-4** — The card SHOULD carry a `protocolVersion` (top-level, or on a `supportedInterfaces` entry) and `defaultInputModes`/`defaultOutputModes`.
+- The card endpoint SHOULD answer without calling the model: platforms use it as a readiness probe, and a harness must be discoverable even while its model is unreachable.
+
+A platform MAY answer discovery itself instead of forwarding to the harness. Agent-IDP's gateway serves each agent's card from its `AgentCard` resource (M22): the same A2A document in both the v0.3 and v1.0 shapes, plus an `agentidp.io` extension carrying ownership, policies, permissions, cost and risk. A client cannot tell the difference except by richer content, which is the point. When a platform answers discovery, ARC-1–ARC-4 test the platform's card and ARC-5–ARC-8 still test the harness.
+
+## 3. Invocation
+
+- **ARC-5** — `POST /` with a JSON-RPC 2.0 `message/send` request MUST return a JSON-RPC 2.0 response whose `id` echoes the request's and which carries a `result` object (not `error`) when the call succeeds.
+- **ARC-6** — The `result` MUST be an A2A Message (`"kind": "message"`, `"role": "agent"`, with at least one `text` part) or an A2A Task (`"kind": "task"`) whose artifacts or history carry agent text.
+- **ARC-7** — An unknown method SHOULD return JSON-RPC error `-32601`.
+- **ARC-8** — A malformed request SHOULD return JSON-RPC error `-32700`.
+- Text input arrives as `params.message.parts[]` entries of kind `text`; a harness concatenates them as its prompt.
+- A harness MUST accept a `params.message.contextId` and SHOULD return it in its result. A platform MAY supply one when the client did not (Agent-IDP's gateway does, to key sessions).
+
+Minimal exchange ([examples/](examples/)):
+
+```json
+{"jsonrpc":"2.0","id":"1","method":"message/send",
+ "params":{"message":{"role":"user","messageId":"m1","parts":[{"kind":"text","text":"hello"}]}}}
+```
+```json
+{"jsonrpc":"2.0","id":"1",
+ "result":{"kind":"message","role":"agent","messageId":"a1","parts":[{"kind":"text","text":"hi"}]}}
+```
+
+## 4. Configuration: environment
+
+The platform configures the harness only through environment variables. A harness MUST NOT require platform-specific files, sidecars, or API credentials to start.
+
+| Variable | Meaning |
+|---|---|
+| `AGENTIDP_MODEL_BASE_URL` | OpenAI-compatible base URL for model calls. The platform points it at its own proxy (LiteLLM, or a guardrail sidecar in front of it); the harness MUST send every model call there and nowhere else. |
+| `AGENTIDP_MODEL_NAME` | Model name to request. |
+| `AGENTIDP_SYSTEM_MESSAGE` | System prompt, possibly empty. |
+| `AGENTIDP_A2A_URL` | The harness's public address (ARC-3). Unset when no gateway fronts it. |
+| `TOOL_<NAME>_URL` | One per tool: the tool endpoint. `<NAME>` is the tool name upper-cased with non-alphanumeric runs collapsed to `_` (`customer-search` → `TOOL_CUSTOMER_SEARCH_URL`). |
+| `TOOL_<NAME>_TOKEN` | The tool's brokered credential, when it has one. Tools brokered by workload identity (SPIFFE, M21) have a URL only — the platform's gateway authenticates on the harness's behalf. |
+
+Credentials for the model are never in the environment: the model base URL is a platform-controlled proxy that holds them.
+
+## 5. Sessions and attribution
+
+- A platform MAY set the `x-agentidp-session` header on inbound `POST /` requests, identifying the session the call belongs to.
+- A harness MUST forward that header, unchanged, on the model calls made while handling the request. Without it the platform cannot attribute model spend to the session — only to the agent.
+
+## 6. Security posture expected of a harness
+
+- Model and tool calls go only to the addresses in §4; platforms MAY enforce this with network policy and egress control, and a conforming harness MUST work under it.
+
+## 7. Conformance
+
+A harness conforms when every MUST requirement passes against it — directly, or through the platform's gateway. Run:
+
+```sh
+go run ./cmd/agent-conformance --url http://<gateway>/a2a/<namespace>/<agent>/
+```
+
+Agent-IDP's e2e suite (`M25:` gate) runs the checker against a kagent-routed agent and both reference harnesses (sandboxed), all through the live gateway.
+
+## Annex A (legacy): `/v1/tasks`
+
+Before M15, Agent-IDP documented a separate `POST /v1/tasks` contract for sandboxed harnesses. It was never a different protocol — the reference harness answered it with the same A2A handler — and it is superseded by §3. Platforms SHOULD NOT depend on it; harnesses MAY keep accepting A2A requests on that path for one more release.
+
+## Annex B: relation to other specifications
+
+- **A2A** defines the wire protocol (§1–3). This contract narrows it to what a platform needs from a harness and adds configuration (§4) and attribution (§5), which A2A leaves to deployments.
+- **MCP** is how harnesses reach tools. The platform brokers tool access (URLs, credentials or workload identity) and hands it over through §4; the contract does not constrain the MCP traffic itself.
+- **Kubernetes** is the reference platform, but nothing here requires it: every requirement is expressed in HTTP and environment variables.

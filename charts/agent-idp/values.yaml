@@ -94,6 +94,12 @@ guardian:
     repository: agentidp/guardian
     tag: dev
 
+agentWorkflow:
+  # M19: cmd/a2acaller image, driving one Argo DAG task per AgentWorkflow step.
+  image:
+    repository: agentidp/a2acaller
+    tag: dev
+
 guardrails:
   # Informational defaults feeding the shipped "default-guardrails" GuardrailPolicy below —
   # webhooks/managedagent_webhook.go defaults every ManagedAgent's spec.guardrails.policyRef
@@ -134,6 +140,120 @@ guardrails:
     enabled: false
     image: {repository: agentidp/nemo-shim, tag: dev}
     resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
+
+# spiffe (M21): SPIFFE workload identity via an already-installed SPIRE (hack/kind/bootstrap.sh
+# step 6/15 — a genuine third-party upstream per D7, like agentgateway below). Enabling this
+# gives the shared agentgateway Gateway its own X.509-SVID (an AgentgatewayParameters with
+# spec.spiffe, templates/agentgateway/gateway.yaml) and, when memory.enabled, gives memory-mcp
+# an mTLS listener that only accepts that gateway identity. credentialSource=spiffe
+# ToolBindings route through the gateway's backend leg using it. Requires
+# agentgateway.enabled. Identities come from SPIRE's own default ClusterSPIFFEID
+# (spiffe://<trustDomain>/ns/<namespace>/sa/<serviceAccount>) — this chart registers nothing
+# unless svidTTL is set.
+spiffe:
+  enabled: false
+  # trustDomain MUST match the SPIRE install's global.spire.trustDomain.
+  trustDomain: agentidp.dev
+  # svidTTL, when non-empty, registers explicit ClusterSPIFFEIDs for the gateway and
+  # memory-mcp (same SPIFFE IDs as SPIRE's default template) with this X.509-SVID TTL — used by
+  # the dev/e2e lane to make rotation observable in minutes instead of SPIRE's 4h default.
+  svidTTL: ""
+  # className MUST match the SPIRE controller-manager's className, or it ignores the
+  # ClusterSPIFFEIDs above (spiffe/helm-charts-hardened default: "<release-namespace>-<release>").
+  className: spire-server-spire
+  # gatewayEgressPorts are the upstream mTLS ports the gateway may dial for spiffe
+  # ToolBindings (templates/networkpolicy/agentgateway.yaml). A tool on another port needs
+  # it listed here.
+  gatewayEgressPorts: [8443]
+
+# agentgateway (M15): the one A2A/MCP traffic plane per D14. This chart does NOT install
+# agentgateway itself — like kagent/agent-sandbox/kyverno/volcano/kueue, it's a genuine
+# third-party upstream (hack/kind/bootstrap.sh step 6/14), not a Helm dependency of this
+# chart (D7) — so a CRD upgrade there can't silently break under `helm upgrade` here. This
+# stanza only gates the objects THIS chart/operator creates against an already-installed
+# agentgateway: one shared Gateway (templates/agentgateway/gateway.yaml) plus the
+# operator's per-agent HTTPRoute/AgentgatewayBackend objects (internal/controller). Off by
+# default — a real install opts in once agentgateway is actually installed.
+agentgateway:
+  enabled: false
+  # gatewayName is the shared Gateway's name, in this chart's release namespace — every
+  # per-agent HTTPRoute the operator creates sets this as its parentRef. Fixed rather than
+  # values-templated per-agent: D14 is explicitly "the ONE traffic plane", not one Gateway
+  # per tenant.
+  gatewayName: agentidp-gateway
+
+  # extProc (M15): the gateway guardrail hook — closes the real, pre-existing gap where
+  # kagent-routed (and shared-warm-pool sandboxed) agents get no guardrail enforcement at
+  # all (guardian only ever injects into the per-agent cold-start sandboxed pod path). See
+  # pkg/gatewayextproc's package doc for the full design, including why it fails OPEN
+  # (unlike guardian) — a deliberate choice since this is a net-new protection layer over
+  # traffic that previously had zero enforcement. Off by default alongside agentgateway
+  # itself; a real install opts in once ready.
+  extProc:
+    enabled: false
+    image: {repository: agentidp/gateway-extproc, tag: dev}
+    resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 128Mi}}
+
+# externalSecrets (M17): declarative provider-key/tool-credential materialization via a
+# real External Secrets Operator install — like agentgateway/kagent/etc, ESO itself is a
+# genuine third-party upstream (hack/kind/bootstrap.sh step 12/14), not a Helm dependency of
+# this chart (D7). This stanza only gates the objects THIS chart/operator create against an
+# already-installed ESO: one namespaced SecretStore (templates/externalsecrets/
+# secretstore.yaml) in this release's own namespace, plus optional provider-key
+# ExternalSecrets (templates/externalsecrets/provider-keys.yaml) that materialize Secrets
+# matching ManagedAgent.spec.model.apiKeySecret's naming contract. Off by default — a real
+# install opts in once ESO is actually installed (enabled-but-uninstalled fails loudly at
+# apply time, the correct mode: no .Capabilities sniffing here, which would silently no-op
+# under `helm template` in CI and mask a real misconfiguration).
+#
+# A tenant namespace other than this chart's release namespace needing its own
+# credentialSource=external ToolBindings (internal/controller/toolbinding_controller.go)
+# must provision its own SecretStore (any name; ToolBinding.spec.externalRef.secretStoreRef
+# defaults to this stanza's storeName but can point anywhere) — SecretStore is a
+# namespace-scoped ESO type, so this chart's one copy only ever serves its own namespace,
+# mirroring how GuardrailPolicy/TelemetryPolicy are also per-namespace CRs this chart never
+# fans out on a tenant's behalf.
+externalSecrets:
+  enabled: false
+  # storeName is this chart's own SecretStore's name — ToolBinding's
+  # externalRef.secretStoreRef defaults to this exact value
+  # (internal/controller's defaultSecretStoreRef constant; kept in sync by hand, matching
+  # this chart's existing manual-mirror convention for names shared with Go code, e.g.
+  # agentgateway.gatewayName).
+  storeName: agentidp-secret-store
+  # provider is rendered VERBATIM as SecretStore.spec.provider — raw passthrough so any ESO
+  # backend (AWS/GCP/Vault/Azure/the built-in "fake" test provider) works with zero chart
+  # changes. Empty by default; a real install supplies its own backend config here.
+  provider: {}
+  # providerKeys pre-provisions ManagedAgent.spec.model.apiKeySecret Secrets declaratively —
+  # each entry renders one ExternalSecret (templates/externalsecrets/provider-keys.yaml)
+  # whose target Secret name/namespace matches exactly what a ManagedAgent's own
+  # apiKeySecret field expects (data key "api-key" — see APIKeySecret's own doc comment).
+  # namespace defaults to this release's own namespace when omitted.
+  providerKeys: []
+  # - name: openai-key
+  #   namespace: some-tenant-ns
+  #   remoteRef:
+  #     key: prod/openai/api-key
+  #     property: value
+  #     version: "" # required exact-match for ESO's built-in "fake" provider (see dev-values.yaml); most real backends default missing version to latest
+  #   refreshInterval: 1h # Go duration string; ESO's own default (1h) applies when omitted
+
+# fleet (M23): Open Cluster Management. The hub side needs nothing here — a ManagedAgent with
+# spec.placement drives it, given OCM's cluster manager is installed (hack/fleet/
+# bootstrap-fleet.sh). spoke: true is for installs on a managed cluster: it grants the OCM work
+# agent rights to apply placed agents (templates/fleet/work-agent-rbac.yaml).
+fleet:
+  spoke: false
+
+# providerJurisdictions (M23): overrides and extensions to the operator's compiled-in
+# provider -> jurisdiction table (pkg/providerrouter.DefaultJurisdictions), rendered into the
+# agentidp-provider-jurisdictions ConfigMap and read on every admission and model reconcile —
+# so data-residency checks cover providers the build doesn't know about. Values must be one of
+# US, EU, PRC, RU, in-cluster; an invalid entry fails every provider check closed until fixed.
+# A provider absent from both tables is denied whenever a residency constraint applies.
+# Example: {acme-llm: EU, openai: US}
+providerJurisdictions: {}
 
 litellm:
   enabled: true
@@ -184,6 +304,22 @@ metering:
       enabled: false
       size: 1Gi
       storageClassName: ""
+
+memory:
+  # M20/D16: a dev/e2e-only pgvector-enabled Postgres instance, plus the MemoryClass every
+  # dev/e2e MemoryBinding provisions against — alongside, not instead of, litellm-postgres/
+  # usage-postgres (a distinct plain postgres:16 instance can't run CREATE EXTENSION vector
+  # without the pgvector build, see PGVECTOR_IMAGE's own hack/versions.env doc).
+  enabled: true
+  pgvector:
+    image: pgvector/pgvector:pg16
+    db: postgres
+    user: pgvector_admin
+    password: pgvector-dev-password
+  mcp:
+    image:
+      repository: agentidp/memory-mcp
+      tag: dev
 
 minio:
   enabled: true
@@ -315,3 +451,24 @@ networkPolicy:
   # enforces it in the guardian binary itself (pkg/guardrails/intuticshim), not via CNI
   # policy — so there's no functional gap this chart needs a Cilium-specific rule for.
   enabled: false
+
+# approvals (M18/D15): the durable human-approval gate. This chart ships the
+# "agentidp-approver" Role (namespaced — RBAC-gated `update` on approvalrequests/status
+# ONLY, per D15's Kargo-style pattern; see internal/webhook/v1alpha1/
+# approvalrequest_webhook.go for what actually enforces the narrow semantics that RBAC
+# verb alone can't: decision.by pinned to the authenticated user, append-only, Pending-only)
+# into this release's own namespace by default, plus any additionalNamespaces listed here —
+# ApprovalRequests live NEXT TO the ManagedAgent they govern (an arbitrary tenant
+# namespace, not necessarily this chart's release namespace), so a real multi-namespace
+# install lists every tenant namespace that needs its own approvers here, the same
+# "chart ships the common/single-namespace case, a real install extends the list" posture
+# M17's externalSecrets.providerKeys and M16/M14's per-namespace policy CRs already use.
+approvals:
+  additionalNamespaces: []
+  # approverSubjects binds real users/groups to the agentidp-approver Role in EVERY
+  # namespace above (including the release namespace) — empty by default (the Role exists
+  # but grants nothing until bound; a cluster operator decides who may approve).
+  approverSubjects: []
+  # - kind: User
+  #   name: alice@example.com
+  #   apiGroup: rbac.authorization.k8s.io

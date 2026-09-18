@@ -1,0 +1,9 @@
+# spec.analytics.sensitivity is an enum (low/medium/high).
+apiVersion: platform.agentidp.io/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: fixture-invalid-telemetrypolicy-bad-sensitivity
+  namespace: default
+spec:
+  analytics:
+    sensitivity: paranoid

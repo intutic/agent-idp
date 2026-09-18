@@ -1,0 +1,23 @@
+# Build the a2acaller binary — same pattern as the main Dockerfile (see that file's
+# comments for the rationale on TARGETOS/TARGETARCH and distroless). Unlike
+# Dockerfile.guardian's single-file build, cmd/a2acaller is more than one .go file
+# (main.go + client.go), so this builds the whole package directory, not one named file.
+FROM golang:1.26 AS builder
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /workspace
+COPY go.mod go.mod
+COPY go.sum go.sum
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o a2acaller ./cmd/a2acaller
+
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /
+COPY --from=builder /workspace/a2acaller .
+USER 65532:65532
+
+ENTRYPOINT ["/a2acaller"]

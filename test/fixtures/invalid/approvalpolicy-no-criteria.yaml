@@ -1,0 +1,9 @@
+# match must set at least one of toolPatterns, usdThreshold, riskClasses, agentSelector —
+# CEL rule on ApprovalMatch. An empty match block satisfies none of them.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ApprovalPolicy
+metadata:
+  name: fixture-invalid-approvalpolicy-no-criteria
+  namespace: default
+spec:
+  match: {}

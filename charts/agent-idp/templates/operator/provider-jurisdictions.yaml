@@ -1,0 +1,18 @@
+{{- if .Values.providerJurisdictions }}
+# M23: see values.yaml's providerJurisdictions. The operator reads this from its own install
+# namespace (pkg/providerrouter.DefaultSystemNamespace).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentidp-provider-jurisdictions
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+data:
+  {{- range $provider, $jurisdiction := .Values.providerJurisdictions }}
+  {{- if not (has $jurisdiction (list "US" "EU" "PRC" "RU" "in-cluster")) }}
+  {{- fail (printf "providerJurisdictions.%s: %q is not one of US, EU, PRC, RU, in-cluster" $provider $jurisdiction) }}
+  {{- end }}
+  {{ $provider }}: {{ $jurisdiction | quote }}
+  {{- end }}
+{{- end }}

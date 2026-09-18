@@ -1,0 +1,80 @@
+{{- if .Values.memory.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgvector-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: pgvector-postgres}
+  template:
+    metadata:
+      labels: {app: pgvector-postgres}
+    spec:
+      containers:
+      - name: postgres
+        image: {{ .Values.memory.pgvector.image }}
+        env:
+        - {name: POSTGRES_DB, value: {{ .Values.memory.pgvector.db | quote }}}
+        - {name: POSTGRES_USER, value: {{ .Values.memory.pgvector.user | quote }}}
+        - {name: POSTGRES_PASSWORD, value: {{ .Values.memory.pgvector.password | quote }}}
+        ports: [{containerPort: 5432}]
+        readinessProbe:
+          exec: {command: ["pg_isready", "-U", {{ .Values.memory.pgvector.user | quote }}]}
+          initialDelaySeconds: 3
+          periodSeconds: 3
+        volumeMounts:
+        - {name: data, mountPath: /var/lib/postgresql/data}
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgvector-postgres
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: pgvector-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pgvector-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  # Consumed by pkg/memory/pgvector.Provisioner.adminConn — username/password keys, NOT a
+  # pre-assembled DSN like usage-postgres-dsn's own "dsn" key: a MemoryBinding's own
+  # provisioner builds a per-role DSN itself (MemoryClassSpec.Provisioner.endpoint supplies
+  # host:port separately), it never reuses the admin DSN directly.
+  username: {{ .Values.memory.pgvector.user | quote }}
+  password: {{ .Values.memory.pgvector.password | quote }}
+---
+apiVersion: platform.agentidp.io/v1alpha1
+kind: MemoryClass
+metadata:
+  name: pgvector-dev
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  provider: pgvector
+  provisioner:
+    endpoint: pgvector-postgres.{{ .Release.Namespace }}.svc.cluster.local:5432
+    adminSecretRef:
+      name: pgvector-admin
+      namespace: {{ .Release.Namespace }}
+  # Delete: this is the dev/e2e reference class — an e2e MemoryBinding's own schema/role
+  # should not outlive it. A production MemoryClass would default to Retain instead (the
+  # CRD's own schema default), a values-file/day-2 concern, not this chart's fixed choice.
+  reclaimPolicy: Delete
+{{- end }}

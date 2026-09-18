@@ -33,9 +33,10 @@ type ToolBindingToolRef struct {
 }
 
 // ToolBindingSpec defines the desired state of ToolBinding — links an agent to a tool and
-// its brokered credential source. SPIFFE/SPIRE-based credential brokering is deferred
-// past the MVP (see the implementation plan's deferred list); the secret path below is
-// the initial implementation.
+// its brokered credential source: a projected Secret (secret), an operator-created
+// ExternalSecret (external, M17), or SPIFFE workload identity via the shared gateway
+// (spiffe, M21).
+// +kubebuilder:validation:XValidation:rule="!has(self.credentialSource) || self.credentialSource != 'spiffe' || has(self.spiffe)",message="spiffe is required when credentialSource is spiffe"
 type ToolBindingSpec struct {
 	// agentRef names the ManagedAgent this binding applies to.
 	// +required
@@ -45,9 +46,12 @@ type ToolBindingSpec struct {
 	// +required
 	ToolRef ToolBindingToolRef `json:"toolRef"`
 
-	// credentialSource selects how the tool credential is obtained. "spiffe" is reserved
-	// for the deferred SPIFFE/SPIRE workload-identity brokering path.
-	// +kubebuilder:validation:Enum=secret;spiffe
+	// credentialSource selects how the tool credential is obtained. "external" (M17)
+	// brokers via an operator-created ExternalSecret — see externalRef. "spiffe" (M21)
+	// routes the tool through the shared agentgateway, whose backend leg authenticates to
+	// the tool with the gateway's own X.509-SVID over mTLS — no Secret exists on this path;
+	// see spiffe.
+	// +kubebuilder:validation:Enum=secret;spiffe;external
 	// +kubebuilder:default=secret
 	// +optional
 	CredentialSource string `json:"credentialSource,omitempty"`
@@ -55,6 +59,78 @@ type ToolBindingSpec struct {
 	// secretRef names the Secret holding the tool credential, for credentialSource=secret.
 	// +optional
 	SecretRef string `json:"secretRef,omitempty"`
+
+	// externalRef selects the remote key an External Secrets Operator SecretStore
+	// resolves, for credentialSource=external. Required when credentialSource=external.
+	// +optional
+	ExternalRef *ToolBindingExternalRef `json:"externalRef,omitempty"`
+
+	// spiffe describes the tool's SPIFFE mTLS upstream, for credentialSource=spiffe.
+	// Required when credentialSource=spiffe.
+	// +optional
+	Spiffe *ToolBindingSpiffe `json:"spiffe,omitempty"`
+}
+
+// ToolBindingSpiffe is credentialSource=spiffe's upstream description. The operator renders
+// it into an AgentgatewayBackend + AgentgatewayPolicy (backend.tls.certificateSource=SPIFFE)
+// + HTTPRoute on the shared Gateway, and publishes the resulting gateway URL as
+// status.endpoint. Identity granularity is per gateway, not per agent: the upstream sees the
+// gateway's own SPIFFE ID on every call (see internal/controller/toolbinding_controller.go's
+// reconcileSpiffeCredential).
+type ToolBindingSpiffe struct {
+	// url is the tool's mTLS endpoint, e.g.
+	// https://memory-mcp.agentidp-system.svc.cluster.local:8443/mcp/<ns>/<binding>. Its
+	// host and port become the gateway backend; its path is what the gateway route rewrites
+	// to.
+	// +kubebuilder:validation:Pattern=`^https://[^/:]+(:[0-9]+)?(/.*)?$`
+	// +required
+	URL string `json:"url"`
+
+	// serverID is the SPIFFE ID the tool must present — the gateway rejects the connection
+	// when the upstream's SVID does not carry it.
+	// +kubebuilder:validation:Pattern=`^spiffe://[^/]+/.+$`
+	// +required
+	ServerID string `json:"serverID"`
+}
+
+// ToolBindingExternalRef is credentialSource=external's remote-key selector — the operator
+// projects this into an ExternalSecret's spec.data[0].remoteRef (see
+// internal/controller/toolbinding_controller.go's reconcileExternalCredential).
+type ToolBindingExternalRef struct {
+	// secretStoreRef names the (namespace-scoped) SecretStore this binding's ExternalSecret
+	// resolves against. Defaults to this chart's own SecretStore
+	// (charts/agent-idp/values.yaml's externalSecrets.storeName,
+	// internal/controller.defaultSecretStoreRef — kept in sync by hand) when empty; a
+	// tenant namespace other than this chart's release namespace needing its own store must
+	// provision one of that name itself (SecretStore is namespace-scoped, so this chart's
+	// one copy only ever serves its own namespace — see values.yaml's externalSecrets doc).
+	// +optional
+	SecretStoreRef string `json:"secretStoreRef,omitempty"`
+
+	// key is the remote secret's key/path in the SecretStore's backend.
+	// +required
+	Key string `json:"key"`
+
+	// property optionally selects one field within a structured (e.g. JSON) remote secret.
+	// +optional
+	Property string `json:"property,omitempty"`
+
+	// version pins a specific version/generation of the remote secret, for backends that
+	// support versioning. Omitted means "latest" on most real backends — but note ESO's own
+	// built-in "fake" provider (used for local/kind/e2e testing, see
+	// charts/agent-idp/dev-values.yaml) requires an EXACT version match whenever its
+	// configured data carries one, so a fake-provider SecretStore's entries and every
+	// externalRef resolving against them must set the identical version string, found live
+	// building the M17 e2e gate.
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// refreshInterval sets how often ESO re-polls the backend for this key (a Go duration
+	// string, e.g. "1h", "5m"; ESO's own default is 1h when this is left empty). Without a
+	// real refresh interval, rotation at the backend never propagates to the materialized
+	// Secret — a short value here is how the M17 e2e gate proves rotation actually works.
+	// +optional
+	RefreshInterval string `json:"refreshInterval,omitempty"`
 }
 
 // ToolBindingStatus defines the observed state of ToolBinding.
@@ -68,6 +144,12 @@ type ToolBindingStatus struct {
 	// the source Secret and the projected copy stay decoupled.
 	// +optional
 	CredentialSecret string `json:"credentialSecret,omitempty"`
+
+	// endpoint is the gateway-fronted URL a credentialSource=spiffe tool is reachable at
+	// (plain HTTP to the gateway; mTLS with SVIDs from the gateway to the tool). For
+	// toolRef.kind=RemoteMCPServer it is also patched into the RemoteMCPServer's spec.url.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
 
 	// childResources lists operator-managed resources this binding touches (the
 	// projected credential Secret; for toolRef.kind=RemoteMCPServer, the adopted

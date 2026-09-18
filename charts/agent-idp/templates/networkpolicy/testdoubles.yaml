@@ -1,9 +1,18 @@
 {{- if and .Values.networkPolicy.enabled .Values.testDoubles.enabled }}
-# Only the cross-namespace source baseline.yaml's same-namespace allow rule doesn't already
+# Two cross-namespace source baseline.yaml's same-namespace allow rule doesn't already
 # cover: kagent (namespace "kagent") calls mockllm directly for the M4 adapter suite's
 # ExternalAPI ModelConfigs — TEST_MODEL_BASE_URL_OVERRIDE bypasses LiteLLM there (see
 # cmd/main.go's doc on that env var); LiteLLM's own same-namespace calls to mockllm are
-# already covered.
+# already covered. The second rule below is M19's own real finding (live kind, Aug 2026):
+# a sandboxed Custom-harness agent's own outbound model call to mockllm (any tenant
+# namespace, e.g. an AgentWorkflow step) was silently blackholed by this policy — SYNs
+# dropped, no RST, so the caller just hangs to its own client timeout rather than failing
+# fast — because only "kagent" was ever allowed in. Widened the same way
+# templates/approvals/networkpolicy.yaml already does: guardian-carrying sandbox pods live
+# in arbitrary tenant namespaces, so a namespace-scoped selector can't generalize the way it
+# does for this chart's own control-plane services; the platform.agentidp.io/inject-guardian
+# label (stamped pod-side by pkg/sandbox/builders.go whenever a guardian sidecar is
+# injected) is the one selector that does.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -19,6 +28,10 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: kagent}
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          platform.agentidp.io/inject-guardian: "true"
     ports:
     - {protocol: TCP, port: 8000}
 ---

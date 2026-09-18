@@ -1,0 +1,157 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatewayextproc
+
+import (
+	"strconv"
+	"strings"
+
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+)
+
+// parseAgentPath extracts (namespace, name) from a ":path" header value shaped like
+// pkg/gateway.AgentPath ("/a2a/<namespace>/<name>", possibly with a trailing "/..." suffix
+// for the JSON-RPC POST path or a ".well-known/..." card-fetch suffix) — ok is false for
+// any path that doesn't match this exact shape (e.g. an MCP route, or something
+// agentgateway proxies internally that never went through pkg/gateway's builders).
+func parseAgentPath(path string) (namespace, name string, ok bool) {
+	if !strings.HasPrefix(path, agentPathPrefix) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(path, agentPathPrefix)
+	parts := strings.SplitN(rest, "/", 3)
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
+// headerValue looks up name (case-insensitive per HTTP semantics; ext_proc always sends
+// lower-cased keys per HttpHeaders' own doc, but this normalizes defensively) in h.
+func headerValue(h *extprocv3.HttpHeaders, name string) string {
+	if h == nil || h.Headers == nil {
+		return ""
+	}
+	for _, kv := range h.Headers.Headers {
+		if strings.EqualFold(kv.Key, name) {
+			if kv.Value != "" {
+				return kv.Value
+			}
+			return string(kv.RawValue)
+		}
+	}
+	return ""
+}
+
+// continueHeaders is the request_headers-phase response: always CONTINUE (this hook makes
+// its decision at the body phase, once the payload guardrails actually need is available).
+func continueHeaders() *extprocv3.ProcessingResponse {
+	return &extprocv3.ProcessingResponse{
+		Response: &extprocv3.ProcessingResponse_RequestHeaders{RequestHeaders: &extprocv3.HeadersResponse{}},
+	}
+}
+
+// continueBody is the request_body-phase allow response. newBody, when non-nil, replaces
+// the request body (an ENHANCE verdict's redacted payload); nil forwards the original body
+// unchanged. header/headerValue, when header is non-empty, additionally sets that request
+// header (the M15 session broker's "X-AgentIDP-Session" — see session.go) — header
+// mutations take effect on a buffered body response per CommonResponse's own doc.
+//
+// Found live (Aug 2026): a body mutation alone isn't enough — agentgateway rejects it with
+// "content-length mismatch" unless content-length is explicitly overwritten to match
+// newBody's length, since the original request's header still reflects the pre-redaction
+// size. The response-body phase (continueResponseBody) doesn't need this: harness-echo's
+// plain http.ResponseWriter never sets an explicit Content-Length, so nothing to reconcile
+// there — but any future response backend that does would hit the identical failure mode.
+func continueBody(newBody []byte, header, headerValue string) *extprocv3.ProcessingResponse {
+	body := &extprocv3.BodyResponse{}
+	if newBody != nil || header != "" {
+		common := &extprocv3.CommonResponse{Status: extprocv3.CommonResponse_CONTINUE_AND_REPLACE}
+		var setHeaders []*corev3.HeaderValueOption
+		if newBody != nil {
+			common.BodyMutation = &extprocv3.BodyMutation{Mutation: &extprocv3.BodyMutation_Body{Body: newBody}}
+			setHeaders = append(setHeaders, &corev3.HeaderValueOption{
+				Header: &corev3.HeaderValue{Key: "content-length", Value: strconv.Itoa(len(newBody))},
+			})
+		}
+		if header != "" {
+			setHeaders = append(setHeaders, &corev3.HeaderValueOption{
+				Header: &corev3.HeaderValue{Key: header, Value: headerValue},
+			})
+		}
+		if len(setHeaders) > 0 {
+			common.HeaderMutation = &extprocv3.HeaderMutation{SetHeaders: setHeaders}
+		}
+		body.Response = common
+	}
+	return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: body}}
+}
+
+// continueResponseBody is the response_body-phase allow response, optionally replacing the
+// body (the M15 session broker's contextId injection — see session.go).
+func continueResponseBody(newBody []byte) *extprocv3.ProcessingResponse {
+	body := &extprocv3.BodyResponse{}
+	if newBody != nil {
+		body.Response = &extprocv3.CommonResponse{
+			Status:       extprocv3.CommonResponse_CONTINUE_AND_REPLACE,
+			BodyMutation: &extprocv3.BodyMutation{Mutation: &extprocv3.BodyMutation_Body{Body: newBody}},
+		}
+	}
+	return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseBody{ResponseBody: body}}
+}
+
+// blockResponse resolves a HIJACK/KILL/HOLD verdict to an immediate 403, per this
+// package's fail-open doc — everything BUT the guardrail-evaluated request/response phases
+// still passes through; only a verdict this package actually computed can block.
+func blockResponse(reason string) *extprocv3.ProcessingResponse {
+	if reason == "" {
+		reason = "request blocked by guardrail policy"
+	}
+	return &extprocv3.ProcessingResponse{
+		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
+			ImmediateResponse: &extprocv3.ImmediateResponse{
+				Status:  &typev3.HttpStatus{Code: typev3.StatusCode_Forbidden},
+				Body:    []byte(reason),
+				Details: "agentidp-gatewayextproc",
+			},
+		},
+	}
+}
+
+// passthroughFor returns the phase-matching empty (CONTINUE) response for any
+// ProcessingRequest phase neither this hook's guardrail check nor its session broker acts
+// on — response headers and trailers (response_body is handled explicitly by Process/
+// handleResponseBody, for the session broker's contextId injection — see session.go).
+// ext_proc requires a phase-matching response type for every request phase; sending the
+// wrong oneof variant is a protocol violation, not merely ignored.
+func passthroughFor(req *extprocv3.ProcessingRequest) *extprocv3.ProcessingResponse {
+	switch req.Request.(type) {
+	case *extprocv3.ProcessingRequest_ResponseHeaders:
+		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseHeaders{ResponseHeaders: &extprocv3.HeadersResponse{}}}
+	case *extprocv3.ProcessingRequest_RequestTrailers:
+		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestTrailers{RequestTrailers: &extprocv3.TrailersResponse{}}}
+	case *extprocv3.ProcessingRequest_ResponseTrailers:
+		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseTrailers{ResponseTrailers: &extprocv3.TrailersResponse{}}}
+	default:
+		// RequestHeaders/RequestBody/ResponseBody are handled by Process's own switch
+		// before reaching here; an unset/unknown oneof falls back to an empty
+		// request_body CONTINUE rather than panicking on a nil type assertion.
+		return continueBody(nil, "", "")
+	}
+}

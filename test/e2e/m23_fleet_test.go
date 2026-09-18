@@ -1,0 +1,200 @@
+//go:build e2e
+// +build e2e
+
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/ishangupta-ds/agent-idp/test/utils"
+)
+
+// M23's fleet lane: three kind clusters from hack/fleet/bootstrap-fleet.sh — the dev cluster
+// as OCM hub, plus EU and US spokes declaring jurisdiction.agentidp.io ClusterClaims. A placed
+// agent of an EU-resident tenant lands only on the EU spoke; changing the tenant's residency to
+// US moves it; the spoke's own operator reconciles it and its phase feeds back to the hub; a
+// placement contradicting residency is denied at admission; deleting the agent withdraws it.
+//
+// The spokes run the operator's spoke profile (no kagent, LiteLLM, ...), so a spoke agent
+// reports its facets' real, not-Ready state; what this gate proves is placement, propagation,
+// and feedback — whatever the spoke reports reaches the hub.
+//
+// Skipped unless the fleet lane exists (it is opt-in and heavier than the single-cluster lanes).
+var _ = Describe("M23: fleet (3-kind-cluster lane: agent placed only on jurisdiction-matching spoke; residency change re-places; spoke status feeds back to hub; violating placement denied)", Ordered, func() {
+	const (
+		testNamespace = "e2e-m23"
+		tenantName    = "e2e-m23-tenant"
+		agentName     = "fleet-agent"
+		clusterSet    = "agentidp-fleet"
+		spokeEU       = "agentidp-spoke-eu"
+		spokeUS       = "agentidp-spoke-us"
+	)
+	fleetKubeconfig := os.Getenv("FLEET_KUBECONFIG")
+	if fleetKubeconfig == "" {
+		fleetKubeconfig = filepath.Join(os.TempDir(), "agentidp-fleet.kubeconfig")
+	}
+	spoke := func(cluster string, args ...string) (string, error) {
+		return utils.Run(exec.Command("kubectl", append([]string{"--kubeconfig", fleetKubeconfig, "--context", "kind-" + cluster}, args...)...))
+	}
+	apply := func(manifest string) error {
+		cmd := exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(manifest)
+		out, err := utils.Run(cmd)
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	}
+	agentManifest := func(extraClaims string) string {
+		return fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  tenantRef: %s
+  harness:
+    type: Declarative
+    systemMessage: "You plan."
+  model:
+    backend: ExternalAPI
+    provider: mistral
+    model: mistral-small
+  placement:
+    clusterSet: %s
+%s`, agentName, testNamespace, tenantName, clusterSet, extraClaims)
+	}
+	hubPlacement := func() string {
+		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o",
+			`jsonpath={.status.placement.jurisdiction}|{.status.placement.clusters[*].cluster}|{.status.placement.clusters[*].applied}`))
+		Expect(err).NotTo(HaveOccurred())
+		return out
+	}
+	spokeHasAgent := func(cluster string) bool {
+		_, err := spoke(cluster, "-n", testNamespace, "get", "managedagent", agentName)
+		return err == nil
+	}
+
+	BeforeAll(func() {
+		if _, err := os.Stat(fleetKubeconfig); err != nil {
+			Skip("fleet lane not bootstrapped (run hack/fleet/bootstrap-fleet.sh): " + err.Error())
+		}
+		if _, err := utils.Run(exec.Command("kubectl", "get", "managedclusterset", clusterSet)); err != nil {
+			Skip("fleet lane not bootstrapped (no ManagedClusterSet " + clusterSet + ")")
+		}
+		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apply(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: Tenant
+metadata:
+  name: %s
+spec:
+  residency: eu
+`, tenantName))).To(Succeed())
+	})
+
+	AfterAll(func() {
+		_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", agentName, "--ignore-not-found", "--wait=true", "--timeout=180s"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "tenant", tenantName, "--ignore-not-found"))
+		for _, c := range []string{spokeEU, spokeUS} {
+			// Namespaces and Tenants are orphaned on the spokes by design (they may be shared).
+			_, _ = spoke(c, "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false")
+			_, _ = spoke(c, "delete", "tenant", tenantName, "--ignore-not-found")
+		}
+	})
+
+	AfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent,placements,placementdecisions", "-o", "yaml"))
+			works, _ := utils.Run(exec.Command("kubectl", "get", "manifestworks", "-A", "-l", "platform.agentidp.io/owner-name="+agentName, "-o", "yaml"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "hub objects:\n%s\nworks:\n%s\n", out, works)
+		}
+	})
+
+	It("denies a placement whose jurisdiction claim contradicts the tenant's residency", func() {
+		err := apply(agentManifest(`    requiredClaims:
+    - name: jurisdiction.agentidp.io
+      values: [US]
+`))
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("residency confines this agent to jurisdiction EU"))
+	})
+
+	It("places the EU tenant's agent only on the EU spoke, and the spoke's status feeds back", func() {
+		Expect(apply(agentManifest(""))).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			g.Expect(hubPlacement()).To(Equal("EU|" + spokeEU + "|true"))
+		}, 180*time.Second, 5*time.Second).Should(Succeed())
+
+		By("the spoke's own operator reconciles the agent, and its phase reaches the hub")
+		var spokePhase string
+		Eventually(func(g Gomega) {
+			var err error
+			spokePhase, err = spoke(spokeEU, "-n", testNamespace, "get", "managedagent", agentName, "-o", "jsonpath={.status.phase}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(spokePhase).NotTo(BeEmpty())
+			hubPhase, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
+				"-o", "jsonpath={.status.placement.clusters[0].phase}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(hubPhase).To(Equal(spokePhase))
+		}, 180*time.Second, 5*time.Second).Should(Succeed())
+
+		spokeSpec, err := spoke(spokeEU, "-n", testNamespace, "get", "managedagent", agentName, "-o", "jsonpath={.spec.placement}")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(spokeSpec).To(BeEmpty(), "the spoke copy runs locally, without placement")
+		Expect(spokeHasAgent(spokeUS)).To(BeFalse(), "an EU-resident agent must never reach the US spoke")
+	})
+
+	It("re-places the agent when the tenant's residency changes", func() {
+		_, err := utils.Run(exec.Command("kubectl", "patch", "tenant", tenantName, "--type=merge", "-p", `{"spec":{"residency":"us"}}`))
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func(g Gomega) {
+			g.Expect(hubPlacement()).To(Equal("US|" + spokeUS + "|true"))
+		}, 240*time.Second, 5*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(spokeHasAgent(spokeUS)).To(BeTrue())
+			g.Expect(spokeHasAgent(spokeEU)).To(BeFalse(), "withdrawing the ManifestWork removes the agent from the EU spoke")
+		}, 180*time.Second, 5*time.Second).Should(Succeed())
+	})
+
+	It("withdraws the agent from every spoke when it is deleted on the hub", func() {
+		_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", agentName, "--wait=true", "--timeout=180s"))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			g.Expect(spokeHasAgent(spokeUS)).To(BeFalse())
+			g.Expect(spokeHasAgent(spokeEU)).To(BeFalse())
+		}, 120*time.Second, 5*time.Second).Should(Succeed())
+		works, err := utils.Run(exec.Command("kubectl", "get", "manifestworks", "-A", "-l", "platform.agentidp.io/owner-name="+agentName, "-o", "name"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(works)).To(BeEmpty())
+	})
+})

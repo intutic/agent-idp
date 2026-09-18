@@ -1,0 +1,68 @@
+{{- if and .Values.networkPolicy.enabled .Values.agentgateway.enabled }}
+# Found live (kind, Aug 2026): the gateway proxy pod is selected by baseline.yaml's
+# default-deny (Ingress+Egress) like every other non-controller pod — three real gaps
+# surfaced getting a working request through: (1) the proxy can't reach the controller's
+# xDS gRPC endpoint without an egress pinhole, so it never leaves "not ready"; (2) it can't
+# reach a per-agent Service in an arbitrary tenant namespace (same "no fixed namespace set"
+# shape as templates/networkpolicy/litellm.yaml's ingress rule — agents live in any tenant
+# namespace, not a fixed one); (3) callers reaching the gateway's own listener are
+# cross-namespace too (whichever namespace originates the A2A call), same "from anywhere"
+# shape as litellm's own ingress rule.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-agentgateway-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: {{ .Values.agentgateway.gatewayName }}}
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 80}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-agentgateway-xds-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: {{ .Values.agentgateway.gatewayName }}}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: agentgateway-system}
+    ports:
+    - {protocol: TCP, port: 9978}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-agentgateway-backend-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: {{ .Values.agentgateway.gatewayName }}}
+  policyTypes: [Egress]
+  egress:
+  # Port 8080 matches pkg/harness.Port — the per-agent A2A Service port for both
+  # kagent-owned (BYO/Declarative) agent Services and sandboxed agents' headless Services,
+  # in whichever tenant namespace the ManagedAgent lives.
+  - ports:
+    - {protocol: TCP, port: 8080}
+    {{- if .Values.spiffe.enabled }}
+    # M21: SPIFFE mTLS upstreams for credentialSource=spiffe ToolBindings (values.yaml's
+    # spiffe.gatewayEgressPorts), wherever the tool lives.
+    {{- range .Values.spiffe.gatewayEgressPorts }}
+    - {protocol: TCP, port: {{ . }}}
+    {{- end }}
+    {{- end }}
+{{- end }}

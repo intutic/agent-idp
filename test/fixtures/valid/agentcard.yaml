@@ -1,0 +1,7 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: AgentCard
+metadata:
+  name: fixture-valid-agentcard
+  namespace: default
+spec:
+  agentRef: fixture-valid-agentcard

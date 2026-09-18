@@ -78,9 +78,18 @@ func (v *ModelRouteCustomValidator) validate(ctx context.Context, mr *platformv1
 	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: mr.GetNamespace(), Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
 		return denyf("resolving providerPolicyRef %q: %v", mr.Spec.ProviderPolicyRef, err)
 	}
-	decision := providerrouter.Evaluate(mr.Spec.Preference, pp.Spec, nil)
+	table, err := providerrouter.LoadJurisdictions(ctx, v.Client, providerrouter.DefaultSystemNamespace)
+	if err != nil {
+		return denyf("loading provider jurisdictions: %v", err)
+	}
+	decision := providerrouter.Evaluate(mr.Spec.Preference, pp.Spec, table)
 	if !decision.Allowed {
 		return denyf("ProviderPolicy %q denies this route: %s", pp.GetName(), decision.Reason)
+	}
+	// The policy's own dataResidency (M23). Tenant residency is checked where a route meets an
+	// agent (the ManagedAgent webhook), since a ModelRoute itself names no tenant.
+	if residency := providerrouter.CheckResidency(mr.Spec.Preference, pp.Spec.DataResidency, table); !residency.Allowed {
+		return denyf("ProviderPolicy %q dataResidency denies this route: %s", pp.GetName(), residency.Reason)
 	}
 	return nil
 }

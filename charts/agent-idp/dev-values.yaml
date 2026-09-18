@@ -40,3 +40,39 @@ volcano:
 
 kueue:
   enabled: true
+
+# M21: SPIRE is installed by hack/kind/bootstrap.sh (step 6/15). A 2m SVID TTL makes the
+# M21 e2e gate's rotation check observable (SPIRE rotates at half-life, so roughly every
+# minute) instead of SPIRE's 4h default.
+spiffe:
+  enabled: true
+  svidTTL: 2m
+
+# M15: agentgateway itself is installed imperatively by hack/kind/bootstrap.sh (step
+# 6/14, a genuine third-party upstream per D7) before this chart's own `helm upgrade`
+# — enabling this here only turns on the shared Gateway object and the operator's
+# gateway-aware wiring, which assume that prerequisite is already live.
+agentgateway:
+  enabled: true
+  # Found live while verifying M18.7: this was missing from dev-values.yaml entirely — the
+  # M15/M18 e2e lanes that exercise the gateway guardrail hook must have been relying on an
+  # ad hoc `--set agentgateway.extProc.enabled=true` during manual verification rather than
+  # a persisted dev-values setting. Belongs on by default for the dev/e2e lane, matching
+  # every other M15+ prerequisite already turned on here.
+  extProc:
+    enabled: true
+
+# M17: External Secrets Operator itself is installed imperatively by hack/kind/bootstrap.sh
+# (step 12/14) before this chart's own `helm upgrade` — enabling this here only turns on the
+# chart's own SecretStore, pointed at ESO's built-in "fake" provider (static in-spec data,
+# no real cloud credentials needed) so the kind/e2e lane can exercise the full
+# ExternalSecret -> materialized-Secret path without a live cloud secret manager. A real
+# install replaces externalSecrets.provider with its own backend config.
+externalSecrets:
+  enabled: true
+  provider:
+    fake:
+      data:
+      - key: e2e-m17-openai-key
+        value: sk-dummy-mockllm-not-real
+        version: v1

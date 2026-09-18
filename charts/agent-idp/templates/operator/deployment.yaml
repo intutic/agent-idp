@@ -43,6 +43,7 @@ spec:
         - --managedagent-max-concurrent-reconciles={{ .Values.operator.managedAgentMaxConcurrentReconciles }}
         ports:
         - {containerPort: 8081, name: health, protocol: TCP}
+        - {containerPort: 8090, name: approvals-api, protocol: TCP}
         {{- if .Values.webhooks.enabled }}
         - {containerPort: 9443, name: webhook-server, protocol: TCP}
         {{- end }}
@@ -70,12 +71,21 @@ spec:
         - {name: LITELLM_MASTER_KEY, value: {{ .Values.litellm.masterKey | quote }}}
         {{- end }}
         - {name: GUARDIAN_IMAGE, value: "{{ .Values.guardian.image.repository }}:{{ .Values.guardian.image.tag }}"}
+        - {name: A2ACALLER_IMAGE, value: "{{ .Values.agentWorkflow.image.repository }}:{{ .Values.agentWorkflow.image.tag }}"}
         {{- if .Values.guardrails.presidio.enabled }}
         - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
         - {name: PRESIDIO_ANONYMIZER_URL, value: "http://presidio-anonymizer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
         {{- end }}
         {{- if .Values.guardrails.nemo.enabled }}
         - {name: NEMO_SHIM_ENABLED, value: "true"}
+        {{- end }}
+        {{- if .Values.agentgateway.enabled }}
+        - {name: AGENTGATEWAY_NAME, value: {{ .Values.agentgateway.gatewayName | quote }}}
+        - {name: AGENTGATEWAY_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+        {{- if .Values.memory.enabled }}
+        - {name: MEMORY_MCP_SERVICE_NAME, value: "memory-mcp"}
+        - {name: MEMORY_MCP_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+        {{- end }}
         {{- end }}
         {{- if .Values.operator.env.vllmStandaloneImage }}
         - {name: VLLM_STANDALONE_IMAGE, value: {{ .Values.operator.env.vllmStandaloneImage | quote }}}
