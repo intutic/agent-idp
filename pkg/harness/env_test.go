@@ -52,7 +52,7 @@ func TestBuildEnv_Tools(t *testing.T) {
 		{Name: "no-credential-tool", URL: "http://public-tool.default.svc:9090"},
 	}
 
-	env := BuildEnv(ma, "http://model.internal/v1", tools)
+	env := BuildEnv(ma, "http://model.internal/v1", tools, "")
 
 	find := func(name string) map[string]any {
 		for _, e := range env {
@@ -93,5 +93,33 @@ func TestBuildEnv_Tools(t *testing.T) {
 	}
 	if find("TOOL_NO_CREDENTIAL_TOOL_TOKEN") != nil {
 		t.Error("TOOL_NO_CREDENTIAL_TOOL_TOKEN should be omitted when CredentialSecretName is empty")
+	}
+}
+
+func TestBuildEnv_A2AURL(t *testing.T) {
+	ma := &platformv1alpha1.ManagedAgent{}
+
+	find := func(env []any, name string) map[string]any {
+		for _, e := range env {
+			m := e.(map[string]any)
+			if m["name"] == name {
+				return m
+			}
+		}
+		return nil
+	}
+
+	withURL := BuildEnv(ma, "", nil, "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/my-agent/")
+	entry := find(withURL, A2AURLEnvVar)
+	if entry == nil {
+		t.Fatal("missing AGENTIDP_A2A_URL entry when a2aURL is set")
+	}
+	if entry["value"] != "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/my-agent/" {
+		t.Errorf("AGENTIDP_A2A_URL value = %v", entry["value"])
+	}
+
+	withoutURL := BuildEnv(ma, "", nil, "")
+	if find(withoutURL, A2AURLEnvVar) != nil {
+		t.Error("AGENTIDP_A2A_URL should be omitted when a2aURL is empty (no gateway configured)")
 	}
 }

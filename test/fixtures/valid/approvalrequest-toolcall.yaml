@@ -1,0 +1,14 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ApprovalRequest
+metadata:
+  name: fixture-valid-approvalrequest-toolcall
+  namespace: default
+spec:
+  policyRef: some-approval-policy
+  agentRef: some-agent
+  subject:
+    kind: ToolCall
+    tool: delete-database
+    estimatedUSD: "25"
+    summary: "agent requested deleting the production database"
+  expiresAt: "2026-01-01T00:00:00Z"

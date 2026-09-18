@@ -212,9 +212,88 @@ type GuardrailSpec struct {
 	PromptInjection string `json:"promptInjection,omitempty"`
 }
 
+// TelemetrySpec configures per-agent telemetry policy resolution (M16/D17). Unlike
+// GuardrailSpec.PolicyRef (a plain direct lookup, no fallback), an unset policyRef here
+// falls back to the namespace's default TelemetryPolicy (spec.default=true), which in turn
+// falls back to TelemetryReconciler's own hardcoded defaults when no TelemetryPolicy exists
+// at all — see that reconciler's doc for the full three-tier resolution.
+type TelemetrySpec struct {
+	// policyRef names a TelemetryPolicy in this ManagedAgent's namespace to apply.
+	// +optional
+	PolicyRef string `json:"policyRef,omitempty"`
+}
+
+// PlacementClaim restricts eligible clusters to those whose OCM ClusterClaim name has one of
+// values.
+type PlacementClaim struct {
+	// name is the ClusterClaim name, e.g. region.agentidp.io.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
+	// values lists the acceptable claim values.
+	// +kubebuilder:validation:MinItems=1
+	// +required
+	Values []string `json:"values"`
+}
+
+// PlacementSpec places the agent onto managed clusters of an Open Cluster Management fleet
+// (M23) instead of running it on this (hub) cluster.
+type PlacementSpec struct {
+	// clusterSet is the OCM ManagedClusterSet eligible clusters belong to.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	ClusterSet string `json:"clusterSet"`
+
+	// numberOfClusters is how many clusters run the agent.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=1
+	// +optional
+	NumberOfClusters int32 `json:"numberOfClusters,omitempty"`
+
+	// requiredClaims further restrict eligible clusters. The owning Tenant's residency is
+	// enforced on top of these through the jurisdiction.agentidp.io claim; a jurisdiction
+	// claim here that contradicts it is denied at admission.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	RequiredClaims []PlacementClaim `json:"requiredClaims,omitempty"`
+}
+
+// ClusterPlacementStatus is one managed cluster's copy of a placed agent, as fed back through
+// its ManifestWork.
+type ClusterPlacementStatus struct {
+	// cluster is the ManagedCluster name.
+	Cluster string `json:"cluster"`
+	// applied reports whether the cluster's work agent applied the agent's manifests.
+	Applied bool `json:"applied"`
+	// phase is the spoke agent's status.phase.
+	// +optional
+	Phase string `json:"phase,omitempty"`
+	// ready is the spoke agent's Ready condition status.
+	// +optional
+	Ready string `json:"ready,omitempty"`
+	// endpoint is the spoke agent's status.endpoint.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+}
+
+// PlacementStatus is a placed agent's fleet state.
+type PlacementStatus struct {
+	// jurisdiction is the cluster jurisdiction enforced from tenant and provider residency;
+	// empty when unconstrained.
+	// +optional
+	Jurisdiction string `json:"jurisdiction,omitempty"`
+	// clusters lists the clusters the agent is placed on.
+	// +listType=map
+	// +listMapKey=cluster
+	// +optional
+	Clusters []ClusterPlacementStatus `json:"clusters,omitempty"`
+}
+
 // ManagedAgentSpec defines the desired state of ManagedAgent — the platform's single
 // top-level abstraction fanning out to kagent, agent-sandbox, KubeRay/RayService, the
 // guardian sidecar, and NetworkPolicy.
+// +kubebuilder:validation:XValidation:rule="has(self.placement) == has(oldSelf.placement)",message="placement cannot be added to or removed from an existing agent; recreate it"
 type ManagedAgentSpec struct {
 	// replicas is the desired harness replica count. Never written by the operator
 	// itself — only by users or the scale subresource (HPA/KEDA); hibernation is
@@ -223,6 +302,12 @@ type ManagedAgentSpec struct {
 	// +kubebuilder:default=1
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
+
+	// purpose is a short human-readable statement of what this agent is for — projected onto
+	// its AgentCard and served as the A2A card's description (M22).
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Purpose string `json:"purpose,omitempty"`
 
 	// harness declares the agent harness to run.
 	// +required
@@ -244,10 +329,20 @@ type ManagedAgentSpec struct {
 	// +optional
 	Guardrails GuardrailSpec `json:"guardrails,omitempty"`
 
+	// telemetry configures the telemetry policy applied to this agent.
+	// +optional
+	Telemetry TelemetrySpec `json:"telemetry,omitempty"`
+
 	// pipelineBindingRef optionally names a PipelineBinding used to onboard/build the
 	// referenced model artifacts on demand.
 	// +optional
 	PipelineBindingRef string `json:"pipelineBindingRef,omitempty"`
+
+	// placement runs the agent on OCM managed clusters instead of this cluster (M23). The
+	// agent is then only a fleet template here: its object graph is propagated to the chosen
+	// clusters and their status is fed back into status.placement.
+	// +optional
+	Placement *PlacementSpec `json:"placement,omitempty"`
 
 	// tenantRef names the owning Tenant. Inferred from the namespace's Workspace binding
 	// by the defaulting webhook when unset.
@@ -287,6 +382,10 @@ type ManagedAgentStatus struct {
 	// when sandboxing is disabled or no claim has bootstrapped a deadline yet.
 	// +optional
 	SandboxTTLDeadline *metav1.Time `json:"sandboxTTLDeadline,omitempty"`
+
+	// placement reports where a placed agent runs and each cluster's fed-back state (M23).
+	// +optional
+	Placement *PlacementStatus `json:"placement,omitempty"`
 
 	// conditions represent the current state of the ManagedAgent resource. See the
 	// Condition* constants in common_types.go for the full taxonomy this operator emits.

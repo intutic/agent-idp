@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/gateway"
 	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
 )
 
@@ -180,7 +181,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(cond.Reason).To(Equal("SecretMissing"))
 	})
 
-	It("reports CredentialReady=Unknown/SpiffeDeferred for credentialSource=spiffe", func() {
+	It("reports CredentialReady=False/GatewayNotConfigured for credentialSource=spiffe without a gateway", func() {
 		suffix := randSuffix()
 		agentName := "tb-agent-" + suffix
 		bindingName := "tb-binding-" + suffix
@@ -193,6 +194,10 @@ var _ = Describe("ToolBindingReconciler", func() {
 				AgentRef:         agentName,
 				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "Service", Name: "some-service-" + suffix},
 				CredentialSource: "spiffe",
+				Spiffe: &platformv1alpha1.ToolBindingSpiffe{
+					URL:      "https://tool.default.svc.cluster.local:8443/mcp",
+					ServerID: "spiffe://agentidp.dev/ns/default/sa/tool",
+				},
 			},
 		}
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
@@ -207,12 +212,188 @@ var _ = Describe("ToolBindingReconciler", func() {
 
 		got := &platformv1alpha1.ToolBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		// Service kind with no matching Service object -> Bound=False; this test only
-		// cares about the CredentialReady=Unknown/SpiffeDeferred contract.
 		cond := findCondition(got.Status.Conditions, conditionToolBindingCredentialReady)
 		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("GatewayNotConfigured"))
+	})
+
+	It("rejects credentialSource=spiffe without spec.spiffe at admission (CEL)", func() {
+		tb := &platformv1alpha1.ToolBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "tb-no-spiffe-" + randSuffix(), Namespace: "default"},
+			Spec: platformv1alpha1.ToolBindingSpec{
+				AgentRef:         "a",
+				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "Service", Name: "s"},
+				CredentialSource: "spiffe",
+			},
+		}
+		err := k8sClient.Create(ctx, tb)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("spiffe is required when credentialSource is spiffe"))
+	})
+
+	It("switches a secret-brokered RemoteMCPServer tool to SPIFFE gateway routing with zero Secrets", func() {
+		suffix := randSuffix()
+		agentName := "tb-agent-" + suffix
+		toolName := "tb-tool-" + suffix
+		bindingName := "tb-binding-" + suffix
+		const serverID = "spiffe://agentidp.dev/ns/agentidp-system/sa/memory-mcp"
+
+		newTestManagedAgent(agentName)
+		newTestRemoteMCPServer("default", toolName)
+		source := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "tb-cred-source-" + suffix, Namespace: "default"},
+			Data:       map[string][]byte{kagent.RemoteMCPServerCredentialKey: []byte("s3cr3t-token")},
+		}
+		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+
+		tb := &platformv1alpha1.ToolBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
+			Spec: platformv1alpha1.ToolBindingSpec{
+				AgentRef:         agentName,
+				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: toolName},
+				CredentialSource: "secret",
+				SecretRef:        source.Name,
+			},
+		}
+		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
+
+		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
+			GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system"}
+		key := types.NamespacedName{Namespace: "default", Name: bindingName}
+		reconcileOnce := func() {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		reconcileOnce()
+		reconcileOnce()
+		projectedKey := types.NamespacedName{Namespace: "default", Name: "tb-" + bindingName + "-cred"}
+		Expect(k8sClient.Get(ctx, projectedKey, &corev1.Secret{})).To(Succeed())
+
+		// Switch to spiffe.
+		got := &platformv1alpha1.ToolBinding{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		got.Spec.CredentialSource = "spiffe"
+		got.Spec.SecretRef = ""
+		got.Spec.Spiffe = &platformv1alpha1.ToolBindingSpiffe{
+			URL:      "https://memory-mcp.agentidp-system.svc.cluster.local:8443/mcp/default/notes",
+			ServerID: serverID,
+		}
+		Expect(k8sClient.Update(ctx, got)).To(Succeed())
+		reconcileOnce()
+
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		wantEndpoint := "http://agentidp-gateway.agentidp-system.svc.cluster.local/tools/default/" + bindingName
+		Expect(got.Status.Endpoint).To(Equal(wantEndpoint))
+		Expect(got.Status.CredentialSecret).To(BeEmpty())
+		cond := findCondition(got.Status.Conditions, conditionToolBindingCredentialReady)
+		Expect(cond).NotTo(BeNil())
+		// No agentgateway controller in envtest: nothing has accepted the route or attached
+		// the policy yet, so the binding must not claim readiness.
 		Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
-		Expect(cond.Reason).To(Equal("SpiffeDeferred"))
+		Expect(cond.Reason).To(Equal("GatewayPending"))
+
+		// Zero Secrets: the previously projected credential is gone.
+		err := k8sClient.Get(ctx, projectedKey, &corev1.Secret{})
+		Expect(err).To(HaveOccurred())
+
+		// The three gateway objects exist, owned by the binding, with the SPIFFE TLS policy.
+		objName := types.NamespacedName{Namespace: "default", Name: "tb-" + bindingName + "-spiffe"}
+		policy := &unstructured.Unstructured{}
+		policy.SetGroupVersionKind(gateway.AgentgatewayPolicyGVK)
+		Expect(k8sClient.Get(ctx, objName, policy)).To(Succeed())
+		Expect(policy.GetOwnerReferences()).To(HaveLen(1))
+		Expect(policy.GetOwnerReferences()[0].Name).To(Equal(bindingName))
+		certSource, _, _ := unstructured.NestedString(policy.Object, "spec", "backend", "tls", "certificateSource")
+		Expect(certSource).To(Equal("SPIFFE"))
+		sans, _, _ := unstructured.NestedStringSlice(policy.Object, "spec", "backend", "tls", "verifySubjectAltNames")
+		Expect(sans).To(Equal([]string{serverID}))
+		backend := &unstructured.Unstructured{}
+		backend.SetGroupVersionKind(gateway.AgentgatewayBackendGVK)
+		Expect(k8sClient.Get(ctx, objName, backend)).To(Succeed())
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(gateway.HTTPRouteGVK)
+		Expect(k8sClient.Get(ctx, objName, route)).To(Succeed())
+
+		// The RemoteMCPServer now points at the gateway; headersFrom (this binding's old
+		// field) is gone; description (the creator's field) survives.
+		liveTool := &unstructured.Unstructured{}
+		liveTool.SetGroupVersionKind(kagent.RemoteMCPServerGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: toolName}, liveTool)).To(Succeed())
+		liveURL, _, _ := unstructured.NestedString(liveTool.Object, "spec", "url")
+		Expect(liveURL).To(Equal(wantEndpoint))
+		_, found, _ := unstructured.NestedSlice(liveTool.Object, "spec", "headersFrom")
+		Expect(found).To(BeFalse())
+		description, _, _ := unstructured.NestedString(liveTool.Object, "spec", "description")
+		Expect(description).To(Equal("test double"))
+
+		// Simulate agentgateway accepting the route and attaching the policy.
+		accepted := map[string]any{"type": "Accepted", "status": "True", "reason": "Accepted", "message": "",
+			"lastTransitionTime": "2026-09-17T00:00:00Z"}
+		attached := map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "message": "",
+			"lastTransitionTime": "2026-09-17T00:00:00Z"}
+		ancestorRef := map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "agentidp-gateway", "namespace": "agentidp-system"}
+		Expect(unstructured.SetNestedSlice(route.Object, []any{map[string]any{
+			"parentRef":      map[string]any{"name": "agentidp-gateway", "namespace": "agentidp-system"},
+			"controllerName": "agentgateway.dev/agentgateway",
+			"conditions":     []any{accepted},
+		}}, "status", "parents")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, route)).To(Succeed())
+		Expect(unstructured.SetNestedSlice(policy.Object, []any{map[string]any{
+			"ancestorRef":    ancestorRef,
+			"controllerName": "agentgateway.dev/agentgateway",
+			"conditions":     []any{accepted, attached},
+		}}, "status", "ancestors")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, policy)).To(Succeed())
+
+		reconcileOnce()
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		cond = findCondition(got.Status.Conditions, conditionToolBindingCredentialReady)
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		Expect(cond.Reason).To(Equal("SpiffeRouted"))
+		Expect(got.Status.ChildResources).To(HaveLen(4))
+	})
+
+	It("reports CredentialReady=False/ExternalRefMissing when credentialSource=external and spec.externalRef is nil", func() {
+		// This is the ONE credentialSource=external branch envtest can exercise: it never
+		// touches the API server at all, so it doesn't need external-secrets.io's CRDs
+		// registered. Every other external branch (creating the ExternalSecret, waiting for
+		// ESO to materialize its target Secret) genuinely requires those CRDs live — the
+		// same "no vendored CRDs, no envtest surface" boundary M13's own MCPServer-kind path
+		// already established (see newTestRemoteMCPServer's neighboring doc and
+		// test/crds/external/README.md) — so the rest of credentialSource=external is
+		// covered live, by the M17 e2e gate, not here.
+		suffix := randSuffix()
+		agentName := "tb-agent-" + suffix
+		bindingName := "tb-binding-" + suffix
+
+		newTestManagedAgent(agentName)
+
+		tb := &platformv1alpha1.ToolBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
+			Spec: platformv1alpha1.ToolBindingSpec{
+				AgentRef:         agentName,
+				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "Service", Name: "some-service-" + suffix},
+				CredentialSource: "external",
+			},
+		}
+		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
+
+		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		key := types.NamespacedName{Namespace: "default", Name: bindingName}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		got := &platformv1alpha1.ToolBinding{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		cond := findCondition(got.Status.Conditions, conditionToolBindingCredentialReady)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("ExternalRefMissing"))
 	})
 
 	It("reports Bound=False/AgentNotFound when spec.agentRef doesn't resolve", func() {

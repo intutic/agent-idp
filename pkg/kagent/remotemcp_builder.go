@@ -78,6 +78,58 @@ func BuildRemoteMCPServerCredentialPatch(ns, name, credentialSecretName string) 
 	return u, nil
 }
 
+// BuildRemoteMCPServer renders a full, minimal RemoteMCPServer object (spec.description +
+// spec.url only — every other field keeps the CRD's own default, e.g. protocol defaults to
+// STREAMABLE_HTTP) for a caller that's genuinely PROVISIONING the tool resource itself, not
+// brokering credentials for one that already exists the way BuildRemoteMCPServerCredentialPatch's
+// own doc describes. M20's MemoryBindingReconciler is this function's one caller: a
+// MemoryBinding's own memory-mcp tool endpoint is fully deterministic from the binding's own
+// identity (a URL path, not a shared credential — see cmd/memory-mcp's own doc on why this
+// integration needs no headersFrom at all), so there's a real object to build here, unlike
+// ToolBinding's credential-only case.
+func BuildRemoteMCPServer(ns, name, description, url string) (*unstructured.Unstructured, error) {
+	if name == "" {
+		return nil, fmt.Errorf("BuildRemoteMCPServer: name must not be empty")
+	}
+	if url == "" {
+		return nil, fmt.Errorf("BuildRemoteMCPServer: url must not be empty")
+	}
+
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(RemoteMCPServerGVK)
+	u.SetName(name)
+	u.SetNamespace(ns)
+	spec := map[string]any{
+		"description": description,
+		"url":         url,
+	}
+	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
+		return nil, fmt.Errorf("building RemoteMCPServer spec: %w", err)
+	}
+	return u, nil
+}
+
+// BuildRemoteMCPServerURLPatch renders the minimal SSA patch a credentialSource=spiffe
+// ToolBinding (M21) applies against an EXISTING RemoteMCPServer: spec.url only, pointing it at
+// the gateway route that fronts the tool's SPIFFE mTLS upstream. Same "patch one field of an
+// object we don't create" shape as BuildRemoteMCPServerCredentialPatch.
+func BuildRemoteMCPServerURLPatch(ns, name, url string) (*unstructured.Unstructured, error) {
+	if name == "" {
+		return nil, fmt.Errorf("BuildRemoteMCPServerURLPatch: name must not be empty")
+	}
+	if url == "" {
+		return nil, fmt.Errorf("BuildRemoteMCPServerURLPatch: url must not be empty")
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(RemoteMCPServerGVK)
+	u.SetName(name)
+	u.SetNamespace(ns)
+	if err := unstructured.SetNestedField(u.Object, url, "spec", "url"); err != nil {
+		return nil, fmt.Errorf("building RemoteMCPServer url patch: %w", err)
+	}
+	return u, nil
+}
+
 // RemoteMCPServerAccepted reads the Accepted condition off a live kagent RemoteMCPServer
 // object (its printcolumn condition, per the vendored CRD — the same taxonomy shape as
 // ModelConfig's Accepted condition).

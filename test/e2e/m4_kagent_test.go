@@ -42,10 +42,18 @@ import (
 // from-scratch `make test-e2e` lane, which only smoke-tests the bare operator deployment.
 var _ = Describe("M4: kagent adapter (ManagedAgent -> kagent Agent/ModelConfig -> mockllm)", Ordered, func() {
 	const (
-		testNamespace  = "e2e-m4"
-		agentName      = "coding-helper"
-		apiKeySecret   = "anthropic-key"
-		kagentEndpoint = "http://kagent-controller.kagent.svc.cluster.local:8083"
+		testNamespace = "e2e-m4"
+		agentName     = "coding-helper"
+		apiKeySecret  = "anthropic-key"
+		// gatewayEndpoint matches pkg/gateway.Endpoint's shape for the chart's default
+		// gatewayName ("agentidp-gateway") in the operator's own release namespace
+		// ("agentidp-system", matching hack/kind/bootstrap.sh) — M15/D14 made this true
+		// for every ManagedAgent regardless of harness type (GatewayReconciler runs after
+		// facetHarness and unconditionally overwrites ma.Status.Endpoint), so a
+		// Declarative/kagent-routed agent's endpoint is no longer kagent-controller's own
+		// direct A2A address (that URL is still what the gateway's AgentgatewayBackend
+		// resolves to internally — see pkg/gateway's doc — just no longer what callers see).
+		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	)
 
 	BeforeAll(func() {
@@ -122,7 +130,7 @@ spec:
 		endpoint, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
 			"-o", "jsonpath={.status.endpoint}"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(endpoint).To(Equal(fmt.Sprintf("%s/api/a2a/%s/%s", kagentEndpoint, testNamespace, agentName)))
+		Expect(endpoint).To(Equal(fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agentName)))
 
 		By("invoking the agent end-to-end and confirming the reply came from mockllm")
 		script := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+

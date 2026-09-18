@@ -1,0 +1,30 @@
+{{- if and .Values.spiffe.enabled (not .Values.agentgateway.enabled) }}{{ fail "spiffe.enabled requires agentgateway.enabled: the SPIFFE identity lives on the shared gateway" }}{{- end }}
+{{- if and .Values.spiffe.enabled .Values.spiffe.svidTTL }}
+# M21: explicit registrations for the two SPIFFE workloads this chart runs, used ONLY to set a
+# short X.509-SVID TTL (see values.yaml's spiffe.svidTTL). The SPIFFE ID template is identical
+# to SPIRE's default fallback ClusterSPIFFEID, so enabling this changes TTL, never identity —
+# memory-mcp's MTLS_AUTHORIZED_IDS and every spiffe ToolBinding's serverID stay valid.
+{{- $workloads := list (dict "name" "agentidp-gateway" "selector" (dict "app.kubernetes.io/name" .Values.agentgateway.gatewayName)) }}
+{{- if .Values.memory.enabled }}
+{{- $workloads = append $workloads (dict "name" "memory-mcp" "selector" (dict "app" "memory-mcp")) }}
+{{- end }}
+{{- range $workloads }}
+---
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: {{ $.Release.Namespace }}-{{ .name }}
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+spec:
+  className: {{ $.Values.spiffe.className }}
+  spiffeIDTemplate: {{ printf "spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}" | quote }}
+  ttl: {{ $.Values.spiffe.svidTTL }}
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+  podSelector:
+    matchLabels:
+      {{- toYaml .selector | nindent 6 }}
+{{- end }}
+{{- end }}

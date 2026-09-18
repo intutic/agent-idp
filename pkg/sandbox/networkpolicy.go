@@ -47,13 +47,22 @@ const kubeSystemNamespace = "kube-system"
 // until then, sandboxed harnesses simply have no path to the public internet at all, which
 // is the correct fail-closed default, not a gap.
 //
-// Ingress allows same-namespace traffic only — enough for the direct task-invocation
-// pattern this milestone's e2e test exercises (a curl pod in the same namespace), without
-// opening the sandbox to the whole cluster. Production tightening (restrict to a specific
-// invoking ServiceAccount/label) is a follow-up once a real invocation gateway exists.
+// Ingress allows same-namespace traffic (the direct task-invocation pattern earlier e2e
+// tests exercise, a curl pod in the same namespace) plus traffic from systemNamespace —
+// found live in M15 verification: agentgateway deploys its per-Gateway proxy pod in the
+// Gateway object's own namespace (this chart's release namespace, i.e. systemNamespace),
+// and every sandboxed agent is now invoked through that shared proxy rather than
+// in-namespace, so ingress must allow it explicitly or every gateway-routed A2A call to a
+// sandboxed harness times out. kagentNamespace is deliberately NOT an ingress source: no
+// invocation path routes through kagent-controller to reach a sandboxed harness pod.
+// Production tightening (restrict to the gateway proxy's specific ServiceAccount/label) is
+// a follow-up once that identity is stable.
 func BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace string) map[string]any {
 	return map[string]any{
-		"ingress": []any{sameNamespaceIngressRule(agentNamespace)},
+		"ingress": []any{
+			namespaceIngressRule(agentNamespace),
+			namespaceIngressRule(systemNamespace),
+		},
 		"egress": []any{
 			dnsEgressRule(),
 			namespaceEgressRule(kagentNamespace),
@@ -76,11 +85,11 @@ func namespaceEgressRule(namespace string) map[string]any {
 	return map[string]any{"to": []any{namespaceSelectorPeer(namespace)}}
 }
 
-// sameNamespaceIngressRule matches every pod in namespace via an empty podSelector plus an
+// namespaceIngressRule matches every pod in namespace via an empty podSelector plus an
 // explicit namespaceSelector — a bare podSelector alone (no namespaceSelector) would match
 // only the policy's own namespace implicitly, so being explicit here keeps the rule's
-// intent obvious on review.
-func sameNamespaceIngressRule(namespace string) map[string]any {
+// intent obvious on review. The ingress mirror of namespaceEgressRule.
+func namespaceIngressRule(namespace string) map[string]any {
 	peer := namespaceSelectorPeer(namespace)
 	peer["podSelector"] = map[string]any{}
 	return map[string]any{"from": []any{peer}}

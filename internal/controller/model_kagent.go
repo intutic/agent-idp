@@ -28,6 +28,7 @@ import (
 	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
 	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
 	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	"github.com/ishangupta-ds/agent-idp/pkg/providerrouter"
 )
 
 // +kubebuilder:rbac:groups=kagent.dev,resources=modelconfigs,verbs=get;list;watch;create;update;patch;delete
@@ -74,6 +75,23 @@ func (r *KagentModelReconciler) ConditionType() string {
 func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
 	if ma.Spec.Model.Backend != platformv1alpha1.ModelBackendExternalAPI {
 		return subreconcilers.NotImplemented("BackendNotImplemented"), nil
+	}
+
+	// M23: re-check provider policy and data residency at runtime — the webhook checked at
+	// admission, but a Tenant's residency, a ProviderPolicy, or the jurisdiction table can
+	// change afterwards. A violation revokes the agent's LiteLLM key, cutting off model
+	// access, rather than only reporting it.
+	decision, err := providerrouter.CheckAgent(ctx, r.Client, ma, "")
+	if err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("checking model provider policy: %w", err)
+	}
+	if !decision.Allowed {
+		if r.LiteLLM != nil {
+			if err := r.LiteLLM.DeleteKey(ctx, litellm.KeyAlias(ma.Namespace, ma.Name)); err != nil {
+				return subreconcilers.Outcome{}, fmt.Errorf("revoking LiteLLM virtual key after policy denial: %w", err)
+			}
+		}
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ProviderPolicyDenied", Message: decision.Reason}, nil
 	}
 
 	baseURL := r.BaseURLOverride

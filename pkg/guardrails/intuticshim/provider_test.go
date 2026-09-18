@@ -115,6 +115,38 @@ func TestIntutic_MapPolicyThenEvaluate_BlocksWhenConfigured(t *testing.T) {
 	}
 }
 
+func TestIntutic_MapPolicyThenEvaluate_HoldsWhenApproveConfigured(t *testing.T) {
+	// Found live building M18.7: this used to fall through to the default redact/enhance
+	// branch — action=approve must produce a real HOLD, the whole point of the field.
+	p := &Intutic{}
+	gp := platformv1alpha1.GuardrailPolicy{
+		Spec: platformv1alpha1.GuardrailPolicySpec{
+			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: string(DLPActionApprove)},
+		},
+	}
+	cfg, err := p.MapPolicy(gp)
+	if err != nil {
+		t.Fatalf("MapPolicy: %v", err)
+	}
+
+	verdict, err := p.Evaluate(t.Context(), guardrails.DirectionRequest, []byte("AKIAABCDEFGHIJKLMNOP"), cfg)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if verdict.Action != guardrails.ActionHold {
+		t.Errorf("Action = %q, want HOLD", verdict.Action)
+	}
+	if !verdict.Hold() {
+		t.Error("expected Hold() to be true")
+	}
+	if verdict.Allow() {
+		t.Error("HOLD must never Allow()")
+	}
+	if verdict.Rule != "dlp.aws-access-key-id" {
+		t.Errorf("Rule = %q, want dlp.aws-access-key-id", verdict.Rule)
+	}
+}
+
 func TestIntutic_HealthAndProgramEgress(t *testing.T) {
 	p := &Intutic{}
 	if p.Health() != metav1.ConditionTrue {

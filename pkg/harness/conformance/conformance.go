@@ -1,0 +1,331 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package conformance checks a live agent endpoint against the Agent Runtime Contract
+// (docs/spec/agent-runtime-contract.md, M25). Each Check maps to one numbered requirement in
+// that document, so a report line points straight at the rule it tests.
+package conformance
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// Level is a requirement's RFC 2119 strength.
+type Level string
+
+const (
+	Must   Level = "MUST"
+	Should Level = "SHOULD"
+)
+
+// Result is one requirement's outcome against an endpoint.
+type Result struct {
+	ID     string // requirement id in the spec, e.g. "ARC-2"
+	Level  Level
+	Title  string
+	Passed bool
+	Detail string
+}
+
+// Report is every requirement's result for one endpoint.
+type Report struct {
+	Endpoint string
+	Results  []Result
+}
+
+// Conformant reports whether every MUST requirement passed.
+func (r Report) Conformant() bool {
+	for _, res := range r.Results {
+		if res.Level == Must && !res.Passed {
+			return false
+		}
+	}
+	return true
+}
+
+// String renders the report one requirement per line.
+func (r Report) String() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Agent Runtime Contract conformance: %s\n", r.Endpoint)
+	for _, res := range r.Results {
+		mark := "PASS"
+		if !res.Passed {
+			mark = "FAIL"
+		}
+		fmt.Fprintf(&b, "  %s %-6s %-6s %s", mark, res.ID, res.Level, res.Title)
+		if res.Detail != "" {
+			fmt.Fprintf(&b, " — %s", res.Detail)
+		}
+		b.WriteString("\n")
+	}
+	verdict := "CONFORMANT"
+	if !r.Conformant() {
+		verdict = "NOT CONFORMANT"
+	}
+	fmt.Fprintf(&b, "  => %s\n", verdict)
+	return b.String()
+}
+
+// Options tunes a run.
+type Options struct {
+	// ExpectedURL, when set, is the url the agent card must advertise (ARC-3): behind the
+	// gateway, the agent's gateway endpoint.
+	ExpectedURL string
+	// Prompt is the text sent in the message/send probe.
+	Prompt string
+}
+
+// Run checks endpoint (the agent's base URL, ending in "/") against the contract.
+func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Report {
+	if !strings.HasSuffix(endpoint, "/") {
+		endpoint += "/"
+	}
+	if opts.Prompt == "" {
+		opts.Prompt = "agent-runtime-contract conformance probe"
+	}
+	rep := Report{Endpoint: endpoint}
+	add := func(id string, level Level, title string, err error) {
+		res := Result{ID: id, Level: level, Title: title, Passed: err == nil}
+		if err != nil {
+			res.Detail = err.Error()
+		}
+		rep.Results = append(rep.Results, res)
+	}
+
+	card, err := getJSON(ctx, c, endpoint+".well-known/agent-card.json")
+	add("ARC-1", Must, "GET /.well-known/agent-card.json returns a JSON object", err)
+	add("ARC-2", Must, "agent card carries name, description, version, skills", requireFields(card, "name", "description", "version", "skills"))
+	add("ARC-3", Must, "agent card advertises the URL clients should invoke", checkCardURL(card, opts.ExpectedURL))
+	add("ARC-4", Should, "agent card declares protocolVersion and default input/output modes", checkModes(card))
+
+	reply, err := postJSON(ctx, c, endpoint, map[string]any{
+		"jsonrpc": "2.0", "id": "arc-probe-1", "method": "message/send",
+		"params": map[string]any{"message": map[string]any{
+			"role": "user", "messageId": "arc-probe-1",
+			"parts": []any{map[string]any{"kind": "text", "text": opts.Prompt}},
+		}},
+	})
+	add("ARC-5", Must, "POST / message/send returns a JSON-RPC 2.0 result echoing the request id", checkResult(reply, err, "arc-probe-1"))
+	add("ARC-6", Must, "the result is an A2A message or task carrying agent output", checkOutput(reply))
+
+	unknown, err := postJSON(ctx, c, endpoint, map[string]any{"jsonrpc": "2.0", "id": "arc-probe-2", "method": "arc/not-a-method"})
+	add("ARC-7", Should, "an unknown method returns JSON-RPC error -32601", checkErrorCode(unknown, err, -32601))
+
+	malformed, err := postRaw(ctx, c, endpoint, []byte(`{"jsonrpc":"2.0",`))
+	add("ARC-8", Should, "a malformed request returns JSON-RPC error -32700", checkErrorCode(malformed, err, -32700))
+	return rep
+}
+
+func getJSON(ctx context.Context, c *http.Client, url string) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return do(c, req)
+}
+
+func postJSON(ctx context.Context, c *http.Client, url string, body any) (map[string]any, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	return postRaw(ctx, c, url, raw)
+}
+
+func postRaw(ctx context.Context, c *http.Client, url string, raw []byte) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return do(c, req)
+}
+
+// do returns the decoded JSON object body. Non-2xx responses still decode when they carry a
+// JSON body: JSON-RPC errors may legitimately arrive with a 4xx status.
+func do(c *http.Client, req *http.Request) (map[string]any, error) {
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return nil, fmt.Errorf("HTTP %d, body is not a JSON object: %.120q", resp.StatusCode, body)
+	}
+	return obj, nil
+}
+
+func requireFields(obj map[string]any, fields ...string) error {
+	if obj == nil {
+		return fmt.Errorf("no agent card")
+	}
+	var missing []string
+	for _, f := range fields {
+		if _, ok := obj[f]; !ok {
+			missing = append(missing, f)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// cardInterfaces returns the card's advertised (url, protocolVersion) pairs in either A2A
+// shape: v0.3's top-level url/protocolVersion, or v1.0's supportedInterfaces[] entries.
+func cardInterfaces(card map[string]any) [][2]string {
+	var out [][2]string
+	if url, _ := card["url"].(string); url != "" {
+		version, _ := card["protocolVersion"].(string)
+		out = append(out, [2]string{url, version})
+	}
+	interfaces, _ := card["supportedInterfaces"].([]any)
+	for _, i := range interfaces {
+		if m, ok := i.(map[string]any); ok {
+			url, _ := m["url"].(string)
+			version, _ := m["protocolVersion"].(string)
+			if url != "" {
+				out = append(out, [2]string{url, version})
+			}
+		}
+	}
+	return out
+}
+
+func checkCardURL(card map[string]any, expected string) error {
+	if card == nil {
+		return fmt.Errorf("no agent card")
+	}
+	interfaces := cardInterfaces(card)
+	if len(interfaces) == 0 {
+		return fmt.Errorf("card has no url (neither top-level nor in supportedInterfaces)")
+	}
+	if expected == "" {
+		return nil
+	}
+	var seen []string
+	for _, i := range interfaces {
+		if i[0] == expected {
+			return nil
+		}
+		seen = append(seen, i[0])
+	}
+	return fmt.Errorf("card advertises %v, want %q", seen, expected)
+}
+
+func checkModes(card map[string]any) error {
+	if err := requireFields(card, "defaultInputModes", "defaultOutputModes"); err != nil {
+		return err
+	}
+	if v, _ := card["protocolVersion"].(string); v != "" {
+		return nil
+	}
+	for _, i := range cardInterfaces(card) {
+		if i[1] != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("no protocolVersion (neither top-level nor in supportedInterfaces)")
+}
+
+func checkResult(reply map[string]any, err error, id string) error {
+	if err != nil {
+		return err
+	}
+	if reply["jsonrpc"] != "2.0" {
+		return fmt.Errorf("jsonrpc = %v", reply["jsonrpc"])
+	}
+	if reply["id"] != id {
+		return fmt.Errorf("id = %v, want %q", reply["id"], id)
+	}
+	if e, ok := reply["error"]; ok {
+		return fmt.Errorf("error response: %v", e)
+	}
+	if _, ok := reply["result"].(map[string]any); !ok {
+		return fmt.Errorf("no result object")
+	}
+	return nil
+}
+
+// checkOutput accepts either result shape A2A allows for message/send: a Message (kind
+// "message", agent parts) or a Task (kind "task", whose artifacts or history carry agent
+// output). Agent-authored text must be present somewhere.
+func checkOutput(reply map[string]any) error {
+	result, ok := reply["result"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("no result object")
+	}
+	switch result["kind"] {
+	case "message":
+		if result["role"] != "agent" || !hasText(result["parts"]) {
+			return fmt.Errorf("message result has no agent text part")
+		}
+		return nil
+	case "task":
+		if artifacts, ok := result["artifacts"].([]any); ok {
+			for _, a := range artifacts {
+				if am, ok := a.(map[string]any); ok && hasText(am["parts"]) {
+					return nil
+				}
+			}
+		}
+		if history, ok := result["history"].([]any); ok {
+			for _, h := range history {
+				if hm, ok := h.(map[string]any); ok && hm["role"] == "agent" && hasText(hm["parts"]) {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("task result carries no agent text")
+	default:
+		return fmt.Errorf("result kind %v is neither message nor task", result["kind"])
+	}
+}
+
+func hasText(parts any) bool {
+	list, _ := parts.([]any)
+	for _, p := range list {
+		if pm, ok := p.(map[string]any); ok && pm["kind"] == "text" && pm["text"] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func checkErrorCode(reply map[string]any, err error, want int) error {
+	if err != nil {
+		return err
+	}
+	e, ok := reply["error"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("no JSON-RPC error object")
+	}
+	if code, _ := e["code"].(float64); int(code) != want {
+		return fmt.Errorf("error code %v, want %d", e["code"], want)
+	}
+	return nil
+}

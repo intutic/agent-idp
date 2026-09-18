@@ -28,7 +28,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 	"github.com/ishangupta-ds/agent-idp/pkg/metering"
 )
 
@@ -42,18 +41,20 @@ const sessionMeteringRequeueInterval = 60 * time.Second
 // UsageStore is the subset of *metering.Store the session-metering reconciler needs —
 // narrowed to an interface so tests can inject a fake instead of a real Postgres instance.
 type UsageStore interface {
-	SumByAgent(ctx context.Context, agent string) (metering.AgentUsage, error)
+	SumBySession(ctx context.Context, session string) (metering.AgentUsage, error)
 }
 
 // AgentSessionReconciler is the M9 "session-metering" controller: it rolls Postgres
 // usage_events sums up onto AgentSession.status.usage on a heartbeat, per the plan's D4.
 //
-// SCOPE NOTE: nothing in this codebase creates AgentSession objects yet (see pkg/sandbox's
-// builders.go doc — per-session sandbox claims, and by extension per-session AgentSession
-// CRs, are explicitly deferred past M5). This reconciler is real and fully wired, but until
-// something creates AgentSessions it has no objects to reconcile — forward-compatible, not
-// yet load-bearing. MeteringActivityProvider (activity_metering.go), which reads what this
-// reconciler writes, inherits the same honest gap.
+// M15's gateway session broker (pkg/gatewayextproc) is what actually creates AgentSession
+// objects — this reconciler predates that by several milestones and was real and fully
+// wired the whole time, just with nothing to reconcile until M15 landed. M16/D17 switches
+// its rollup from SumByAgent (every session on one agent showing identical, whole-agent
+// totals — a real, now-fixed gap) to SumBySession, keyed on the session object's own Name:
+// the exact string pkg/gatewayextproc.EnsureSession sets as the X-AgentIDP-Session header
+// value, and per pkg/metering/mapper.go's attrKeySessionID doc, the same string that ends
+// up in usage_events.session once guardian/LiteLLM/OTel carry it through.
 type AgentSessionReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -92,8 +93,7 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{RequeueAfter: sessionMeteringRequeueInterval}, nil
 	}
 
-	agentAlias := litellm.KeyAlias(session.Namespace, session.Spec.AgentRef)
-	usage, err := r.UsageStore.SumByAgent(ctx, agentAlias)
+	usage, err := r.UsageStore.SumBySession(ctx, session.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

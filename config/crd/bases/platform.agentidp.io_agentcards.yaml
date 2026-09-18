@@ -1,0 +1,340 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: agentcards.platform.agentidp.io
+spec:
+  group: platform.agentidp.io
+  names:
+    kind: AgentCard
+    listKind: AgentCardList
+    plural: agentcards
+    shortNames:
+    - acard
+    singular: agentcard
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.currentState
+      name: State
+      type: string
+    - jsonPath: .status.riskScore
+      name: Risk
+      type: integer
+    - jsonPath: .status.costToDateUSD
+      name: Cost
+      type: string
+    - jsonPath: .status.lastRefreshed
+      name: Refreshed
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AgentCard is the Schema for the agentcards API — one per ManagedAgent, created and owned by
+          the ManagedAgent reconciler, projected by AgentCardReconciler, and served by the gateway as
+          the agent's A2A discovery document.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of AgentCard
+            properties:
+              agentRef:
+                description: |-
+                  agentRef names the ManagedAgent (in this namespace) this card describes. Immutable, and
+                  must equal metadata.name — together these make "exactly one card per agent" a property
+                  of the API rather than of a controller's good behavior.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: agentRef is immutable
+                  rule: self == oldSelf
+            required:
+            - agentRef
+            type: object
+          status:
+            description: status defines the observed state of AgentCard
+            properties:
+              agentGeneration:
+                description: |-
+                  agentGeneration is the ManagedAgent metadata.generation this projection read — served
+                  as the A2A card's version, so the version moves exactly when the agent's spec does.
+                format: int64
+                type: integer
+              capabilities:
+                description: capabilities lists the agent's tools.
+                items:
+                  description: |-
+                    AgentCardCapability is one tool the agent declares (ManagedAgent.spec.tools), enriched with
+                    its ToolBinding's live state when it has one.
+                  properties:
+                    bound:
+                      description: |-
+                        bound reports whether the tool is usable: true for a tool with no binding, else the
+                        binding's Bound condition.
+                      type: boolean
+                    credentialSource:
+                      description: credentialSource is the binding's credential source
+                        (secret, external, spiffe).
+                      type: string
+                    kind:
+                      description: kind is the tool resource kind (RemoteMCPServer,
+                        MCPServer, Service).
+                      type: string
+                    name:
+                      description: name is the tool's name in the agent's toolset.
+                      type: string
+                    toolBindingRef:
+                      description: toolBindingRef names the ToolBinding brokering
+                        this tool's access, if any.
+                      type: string
+                    toolNames:
+                      description: toolNames restricts which tools the server contributes;
+                        empty means all.
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - bound
+                  - kind
+                  - name
+                  type: object
+                type: array
+              conditions:
+                description: 'conditions: Projected (Refreshed / PartialData / AgentNotFound).'
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              costToDateUSD:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  costToDateUSD is the agent's all-time billed model spend from metering, to the
+                  micro-dollar. Omitted when metering is unreachable.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+              currentState:
+                description: currentState is the ManagedAgent's phase.
+                type: string
+              dependencies:
+                description: dependencies lists upstream agents from AgentWorkflow
+                  step edges.
+                items:
+                  description: AgentCardDependency is an upstream agent whose output
+                    feeds this agent in an AgentWorkflow.
+                  properties:
+                    agentRef:
+                      description: agentRef is the upstream ManagedAgent.
+                      type: string
+                    step:
+                      description: step is this agent's step that depends on agentRef's
+                        step.
+                      type: string
+                    workflow:
+                      description: workflow is the AgentWorkflow containing the edge.
+                      type: string
+                  required:
+                  - agentRef
+                  - step
+                  - workflow
+                  type: object
+                type: array
+              endpoint:
+                description: endpoint is the agent's invocation URL (ManagedAgent.status.endpoint).
+                type: string
+              lastRefreshed:
+                description: lastRefreshed is when this projection was last computed.
+                format: date-time
+                type: string
+              memoryBindings:
+                description: memoryBindings lists the agent's MemoryBindings.
+                items:
+                  description: AgentCardMemory is one MemoryBinding attached to the
+                    agent.
+                  properties:
+                    memoryClass:
+                      description: memoryClass is the binding's MemoryClass.
+                      type: string
+                    name:
+                      description: name is the MemoryBinding's name.
+                      type: string
+                    ready:
+                      description: ready mirrors the binding's Ready condition.
+                      type: boolean
+                    scope:
+                      description: scope is the binding's memory scope.
+                      type: string
+                  required:
+                  - memoryClass
+                  - name
+                  - ready
+                  - scope
+                  type: object
+                type: array
+              owner:
+                description: owner is the agent's tenant/workspace.
+                properties:
+                  tenant:
+                    description: |-
+                      tenant is the owning Tenant (ManagedAgent.spec.tenantRef, else the namespace Workspace's
+                      tenantRef).
+                    type: string
+                  workspace:
+                    description: workspace is the Workspace bound to the agent's namespace,
+                      if any.
+                    type: string
+                type: object
+              permissionsSummary:
+                description: permissionsSummary summarizes the agent's declared permissions.
+                properties:
+                  dlp:
+                    description: 'dlp is the data-loss-prevention coverage: none,
+                      secrets, pii, or secrets+pii.'
+                    type: string
+                  egressAllow:
+                    description: egressAllow lists explicitly permitted egress FQDN
+                      patterns.
+                    items:
+                      type: string
+                    type: array
+                  egressDefault:
+                    description: |-
+                      egressDefault is the tool-call egress default ("deny" or "allow"); "allow" when no
+                      GuardrailPolicy applies.
+                    type: string
+                  modelProviders:
+                    description: modelProviders lists the model providers the agent
+                      may call.
+                    items:
+                      type: string
+                    type: array
+                  promptInjection:
+                    description: promptInjection reports whether prompt-injection
+                      scanning is enabled.
+                    type: boolean
+                  sandboxed:
+                    description: sandboxed reports whether the harness runs in an
+                      agent-sandbox Sandbox.
+                    type: boolean
+                required:
+                - dlp
+                - egressDefault
+                - promptInjection
+                - sandboxed
+                type: object
+              policies:
+                description: policies names the policies governing the agent.
+                properties:
+                  guardrail:
+                    description: guardrail is the resolved GuardrailPolicy.
+                    type: string
+                  provider:
+                    description: provider is the ProviderPolicy reached through the
+                      agent's ModelRoute.
+                    type: string
+                  telemetry:
+                    description: telemetry is the TelemetryPolicy in effect (explicit
+                      ref, else the namespace default).
+                    type: string
+                type: object
+              purpose:
+                description: purpose is ManagedAgent.spec.purpose.
+                type: string
+              riskFactors:
+                description: riskFactors explains riskScore, one entry per contributing
+                  factor.
+                items:
+                  type: string
+                type: array
+              riskScore:
+                description: riskScore is 0 (lowest) to 100 — see pkg/agentcard.RiskScore
+                  for the formula.
+                format: int32
+                maximum: 100
+                minimum: 0
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: an AgentCard must be named after the ManagedAgent it describes
+          rule: self.spec.agentRef == self.metadata.name
+    served: true
+    storage: true
+    subresources:
+      status: {}

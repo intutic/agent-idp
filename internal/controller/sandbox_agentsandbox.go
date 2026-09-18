@@ -29,6 +29,7 @@ import (
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
+	"github.com/ishangupta-ds/agent-idp/pkg/gateway"
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/ishangupta-ds/agent-idp/pkg/harness"
 	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
@@ -86,6 +87,12 @@ type SandboxReconciler struct {
 	// GuardianImage is the guardian sidecar's image reference, passed to
 	// intuticshim.Intutic.RenderSidecar. Empty uses that method's own default.
 	GuardianImage string
+
+	// GatewayName/GatewayNamespace, when both set, are threaded into the auto-created
+	// per-agent SandboxTemplate's harness env as AGENTIDP_A2A_URL — see
+	// KagentHarnessReconciler's field of the same name/purpose for the full doc.
+	GatewayName      string
+	GatewayNamespace string
 }
 
 var _ subreconcilers.SubReconciler = (*SandboxReconciler)(nil)
@@ -175,7 +182,7 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 	}
 
 	template, err := sandbox.BuildSandboxTemplate(
-		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools))
+		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma))
 	if err != nil {
 		return "", fmt.Errorf("building SandboxTemplate: %w", err)
 	}
@@ -268,7 +275,21 @@ func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv
 		UpstreamBaseURL:          strings.TrimSuffix(r.LiteLLMBaseURL, "/v1"),
 		UpstreamAPIKeySecretName: secretName,
 		ConfigMapName:            guardianConfigMapName(ma),
+		Namespace:                ma.Namespace,
+		AgentName:                ma.Name,
+		ApprovalsAPIURL:          approvalsAPIURL(r.systemNamespace()),
 	}, nil
+}
+
+// approvalsAPIURL is ApprovalsAPIServer's own in-cluster address (see that type's doc,
+// internal/controller/approvalsapi.go) — the port is duplicated here rather than imported
+// (both files are already in this same package, so this specific duplication is purely
+// documentation-of-intent, not a real cross-package boundary) matching this codebase's
+// established small-constant-duplication convention for names shared across layers that
+// can't share an import (Go code <-> chart values <-> here <-> the guardian binary, which
+// genuinely CAN'T import this package).
+func approvalsAPIURL(systemNamespace string) string {
+	return fmt.Sprintf("http://agentidp-approvals-api.%s.svc.cluster.local:%d", systemNamespace, ApprovalsAPIPort)
 }
 
 // reconcileTTL sets SandboxClaim.spec.lifecycle.shutdownTime exactly once, the first time
@@ -375,6 +396,15 @@ func (r *SandboxReconciler) systemNamespace() string {
 		return r.SystemNamespace
 	}
 	return defaultSystemNamespace
+}
+
+// a2aURL returns the AGENTIDP_A2A_URL value to inject into ma's harness container — see
+// this type's GatewayName field doc.
+func (r *SandboxReconciler) a2aURL(ma *platformv1alpha1.ManagedAgent) string {
+	if r.GatewayName == "" {
+		return ""
+	}
+	return gateway.Endpoint(r.GatewayName, r.GatewayNamespace, ma.Namespace, ma.Name)
 }
 
 // defaultSystemNamespace is where this operator (and mockllm, in dev) is installed —

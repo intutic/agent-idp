@@ -1,0 +1,129 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package gatewayextproc
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+)
+
+// SessionHeader is the request header this hook injects once a session is resolved —
+// guardian (pkg/guardrails/intuticshim) forwards it into LiteLLM's request metadata,
+// completed into real per-session usage attribution in a future milestone (M16); this
+// milestone's job is only minting the AgentSession object and propagating its identity.
+const SessionHeader = "x-agentidp-session"
+
+// SessionBroker mints (or looks up) the AgentSession governing one (namespace, agentName,
+// contextID) triple — see api/v1alpha1's AgentSession.spec.contextId doc for the identity
+// contract (exactly one AgentSession per first-seen pair). ok reports whether the
+// broker actually knows about the underlying ManagedAgent (mirrors PolicyResolver's
+// fail-open shape) — an error or ok=false both mean "no session header this pass",
+// never "block the request": minting a session is an observability side effect, not a
+// security control, so it fails open unconditionally.
+type SessionBroker interface {
+	EnsureSession(ctx context.Context, namespace, agentName, contextID string) (sessionName string, err error)
+}
+
+// a2aMessageSendEnvelope is the minimal subset of an A2A JSON-RPC "message/send" request
+// this hook reads — see https://a2a-protocol.org (context ID semantics: a client MAY
+// supply params.message.contextId to continue an existing conversation; when absent, an
+// agent MAY generate one and MUST return it in the response — this hook does both).
+type a2aMessageSendEnvelope struct {
+	Method string `json:"method"`
+	Params struct {
+		Message struct {
+			ContextID string `json:"contextId"`
+		} `json:"message"`
+	} `json:"params"`
+}
+
+// extractContextID reads params.message.contextId from an A2A "message/send" JSON-RPC
+// request body. isMessageSend is false for any other method, malformed JSON, or a
+// response body accidentally passed here — callers must not treat that as an error, only
+// as "nothing to do."
+func extractContextID(body []byte) (contextID string, isMessageSend bool) {
+	var req a2aMessageSendEnvelope
+	if err := json.Unmarshal(body, &req); err != nil {
+		return "", false
+	}
+	if req.Method != "message/send" {
+		return "", false
+	}
+	return req.Params.Message.ContextID, true
+}
+
+// injectContextID sets result.contextId in an A2A JSON-RPC response body when the field
+// isn't already present, per the A2A spec's "MUST be included in the response" rule for a
+// server-generated context ID. Best-effort: a response body this can't parse as the
+// expected {"result": {...}} envelope is returned unchanged (nil) rather than erroring —
+// a response shape this hook doesn't recognize is the harness's concern, not something
+// worth blocking or corrupting the response over.
+func injectContextID(body []byte, contextID string) []byte {
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil
+	}
+	result, ok := envelope["result"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	if _, present := result["contextId"]; present {
+		return nil
+	}
+	result["contextId"] = contextID
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// responseContextID reads result.contextId back off an A2A response body, when present —
+// the read-side counterpart to injectContextID's write-side check, used to detect an
+// upstream agent that mints its OWN context ID independently of the request (found live,
+// Aug 2026: kagent's ADK backend always stamps its own contextId into the response,
+// regardless of whether the inbound request supplied one — a genuinely different behavior
+// from images/harness-echo and harness-claudecode, which only ever carry whatever this hook
+// injects). ok is false for anything this can't parse as the expected envelope, or where
+// contextId is absent/empty — both mean "nothing authoritative to read back."
+func responseContextID(body []byte) (contextID string, ok bool) {
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return "", false
+	}
+	result, isMap := envelope["result"].(map[string]any)
+	if !isMap {
+		return "", false
+	}
+	id, isString := result["contextId"].(string)
+	if !isString || id == "" {
+		return "", false
+	}
+	return id, true
+}
+
+// newContextID generates a server-assigned context ID for a request that didn't supply
+// one — same UUIDv4-shaped format images/harness-echo's own newID() already uses for
+// message IDs, for one consistent opaque-identifier convention across this codebase's A2A
+// surface.
+func newContextID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
