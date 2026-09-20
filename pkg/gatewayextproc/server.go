@@ -287,20 +287,24 @@ func (s *Server) resolveHold(ctx context.Context, state *streamState, verdict gu
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusConflict {
-		log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) resolved to blocked — creating ApprovalRequest returned HTTP %d", state.namespace, state.name, verdict.Rule, resp.StatusCode)
+		log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) resolved to blocked — creating ApprovalRequest returned HTTP %d",
+			state.namespace, state.name, verdict.Rule, resp.StatusCode)
 		return false
 	}
 	var ar approvalResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ar); err != nil {
-		log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) resolved to blocked — decoding ApprovalRequest response: %v", state.namespace, state.name, verdict.Rule, err)
+		log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) resolved to blocked — decoding ApprovalRequest response: %v",
+			state.namespace, state.name, verdict.Rule, err)
 		return false
 	}
 
 	if ar.Phase == "Approved" {
-		log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) already approved via %s/%s — continuing", state.namespace, state.name, verdict.Rule, ar.Namespace, ar.Name)
+		log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) already approved via %s/%s — continuing",
+			state.namespace, state.name, verdict.Rule, ar.Namespace, ar.Name)
 		return true
 	}
-	log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) resolved to blocked — ApprovalRequest %s/%s is %s", state.namespace, state.name, verdict.Rule, ar.Namespace, ar.Name, orPending(ar.Phase))
+	log.Printf("gatewayextproc: %s/%s HOLD (rule=%s) resolved to blocked — ApprovalRequest %s/%s is %s",
+		state.namespace, state.name, verdict.Rule, ar.Namespace, ar.Name, orPending(ar.Phase))
 	return false
 }
 

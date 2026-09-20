@@ -89,7 +89,8 @@ func TestBuildSandboxTemplate(t *testing.T) {
 		t.Fatal("expected an error for an empty image")
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil, nil, "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/coding-helper/")
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil, nil,
+		"http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/coding-helper/")
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}

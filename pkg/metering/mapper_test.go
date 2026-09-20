@@ -17,7 +17,7 @@ limitations under the License.
 package metering
 
 import (
-	"sort"
+	"slices"
 	"testing"
 
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
@@ -41,7 +41,7 @@ func meters(events []UsageEvent) []string {
 	for _, e := range events {
 		out = append(out, string(e.Meter))
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 

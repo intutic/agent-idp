@@ -50,7 +50,8 @@ func TestA2AClient_Run_DirectMessageReply(t *testing.T) {
 
 func TestA2AClient_Run_TaskAlreadyTerminal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task","id":"task-1","status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":"final answer"}]}]}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task","id":"task-1","status":{"state":"completed"},` +
+			`"artifacts":[{"parts":[{"kind":"text","text":"final answer"}]}]}}`))
 	}))
 	defer srv.Close()
 
@@ -76,7 +77,8 @@ func TestA2AClient_Run_PollsUntilTerminal(t *testing.T) {
 		case req.Method == "tasks/get" && n < 3:
 			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task","id":"task-1","status":{"state":"working"}}}`))
 		default:
-			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task","id":"task-1","status":{"state":"completed"},"artifacts":[{"parts":[{"kind":"text","text":"done after polling"}]}]}}`))
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task","id":"task-1","status":{"state":"completed"},` +
+				`"artifacts":[{"parts":[{"kind":"text","text":"done after polling"}]}]}}`))
 		}
 	}))
 	defer srv.Close()
@@ -96,7 +98,8 @@ func TestA2AClient_Run_PollsUntilTerminal(t *testing.T) {
 
 func TestA2AClient_Run_FailedTaskStillReturnsWhateverTextExists(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task","id":"task-1","status":{"state":"failed"},"parts":[{"kind":"text","text":"error details"}]}}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task","id":"task-1","status":{"state":"failed"},` +
+			`"parts":[{"kind":"text","text":"error details"}]}}`))
 	}))
 	defer srv.Close()
 
