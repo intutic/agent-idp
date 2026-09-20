@@ -1,8 +1,17 @@
 name: E2E Tests
 
+# Manual only, deliberately. This suite is not a scaffold smoke test: every M4+ gate expects
+# the full dev cluster that hack/kind/bootstrap.sh builds — the operator and its eleven images,
+# cert-manager, agentgateway, kagent, agent-sandbox, LiteLLM, pgvector, MinIO, Argo, Kyverno,
+# Kueue/Volcano and SPIRE. `make test-e2e` creates a BARE kind cluster, so running this on every
+# push reported 23 of 30 specs failing for the one uninteresting reason: nothing was installed.
+#
+# Bootstrapping all of that on a 4-vCPU hosted runner is a different problem (Presidio alone
+# requests a full core, and the suite needs ~65 minutes on far larger hardware), so the
+# milestone gates run on the persistent local kind cluster instead — see CONTRIBUTING.md. This
+# workflow stays dispatchable for when someone wants to try it on a bigger runner.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 permissions: {}
 
@@ -38,7 +47,8 @@ jobs:
       - name: Verify kind installation
         run: kind version
 
+      - name: Bootstrap the dev cluster
+        run: hack/kind/bootstrap.sh
+
       - name: Running Test e2e
-        run: |
-          go mod tidy
-          make test-e2e
+        run: E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp make e2e-fast
