@@ -38,7 +38,7 @@ func testPool() *platformv1alpha1.ModelPool {
 
 func TestBuildDeployment_NeverZeroReplicas(t *testing.T) {
 	pool := testPool() // MinReplicas: 0
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.29.0", "Qwen/Qwen2.5-0.5B-Instruct")
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
 		t.Fatalf("replicas = %v, want 1 (Standalone has no autoscaler; must not deploy zero pods)", dep.Spec.Replicas)
 	}
@@ -46,7 +46,7 @@ func TestBuildDeployment_NeverZeroReplicas(t *testing.T) {
 
 func TestBuildDeployment_Identity(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.29.0", "Qwen/Qwen2.5-0.5B-Instruct")
 	if dep.Kind != "Deployment" || dep.APIVersion != "apps/v1" {
 		t.Fatalf("TypeMeta = %s/%s, want Deployment/apps/v1 (SSA Apply needs this set explicitly)", dep.APIVersion, dep.Kind)
 	}
@@ -67,7 +67,7 @@ func TestBuildDeployment_Identity(t *testing.T) {
 // an absolute, host-independent budget instead.
 func TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.29.0", "Qwen/Qwen2.5-0.5B-Instruct")
 	container := dep.Spec.Template.Spec.Containers[0]
 
 	if container.Resources.Limits.Memory().IsZero() {
@@ -92,7 +92,7 @@ func TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget(t *testing.T) {
 // for a 0.5B model on CPU.
 func TestBuildDeployment_MountsSharedMemory(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.29.0", "Qwen/Qwen2.5-0.5B-Instruct")
 
 	container := dep.Spec.Template.Spec.Containers[0]
 	var mounted bool
@@ -123,7 +123,7 @@ func TestBuildDeployment_MountsSharedMemory(t *testing.T) {
 
 func TestBuildDeployment_ModelArgs(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:latest-arm64", "Qwen/Qwen2.5-0.5B-Instruct")
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.29.0", "Qwen/Qwen2.5-0.5B-Instruct")
 	container := dep.Spec.Template.Spec.Containers[0]
 	args := container.Args
 	found := map[string]bool{}

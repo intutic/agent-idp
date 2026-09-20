@@ -52,9 +52,21 @@ const modelPoolRequeueInterval = 15 * time.Second
 // corresponding ModelPoolReconciler field is empty — the same optional-override-with-
 // sane-default pattern as SandboxReconciler.GuardianImage.
 const (
-	defaultRayVersion          = "2.56.0"
-	defaultRayServeImage       = "rayproject/ray:2.56.0"
-	defaultVLLMStandaloneImage = "vllm/vllm-openai-cpu:latest-arm64"
+	defaultRayVersion    = "2.56.0"
+	defaultRayServeImage = "rayproject/ray:2.56.0"
+	// MUST stay a multi-arch tag. vLLM publishes latest-arm64 / latest-x86_64 alongside the
+	// multi-arch latest and vX.Y.Z, and this default was pinned to the arm64-only tag —
+	// convenient on an Apple Silicon laptop, unpullable on every amd64 cluster, which is
+	// essentially every real one. It went unseen because M8's vLLM spec only ever ran on that
+	// laptop. Check `docker manifest inspect` lists amd64 before changing this.
+	//
+	// v0.29.0's amd64 half was verified live on a GKE e2-standard-4 node (2026-09-20): this
+	// exact Deployment shape reached Ready in 9m11s and returned real generated tokens
+	// ("Hello! How can I help you today?", 10 completion tokens, fingerprint
+	// vllm-0.29.0-f3ed6017). Note the first request is what triggers vLLM's CPU compilation,
+	// so it blocks for minutes AFTER /health already reports 200 — a 180s client timeout was
+	// not enough on 2 vCPUs, which matters for anything that probes this path.
+	defaultVLLMStandaloneImage = "vllm/vllm-openai-cpu:v0.29.0"
 )
 
 // ModelPoolReconciler reconciles a ModelPool object: gates on its referenced
