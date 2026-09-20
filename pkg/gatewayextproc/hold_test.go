@@ -72,7 +72,8 @@ func TestServer_ResolveHold_UnconfiguredBlocksImmediately(t *testing.T) {
 func TestServer_ResolveHold_FreshlyCreatedBlocks(t *testing.T) {
 	approvalsURL := mockApprovalsAPI(t, http.StatusCreated, "")
 	s := &Server{
-		Resolver:        &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held"}}},
+		Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+			Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held"}}},
 		ApprovalsAPIURL: approvalsURL,
 	}
 	resp := processAndGetResponse(t, s, holdStream())
@@ -84,7 +85,8 @@ func TestServer_ResolveHold_FreshlyCreatedBlocks(t *testing.T) {
 func TestServer_ResolveHold_DedupHitStillPendingBlocks(t *testing.T) {
 	approvalsURL := mockApprovalsAPI(t, http.StatusConflict, "Pending")
 	s := &Server{
-		Resolver:        &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held"}}},
+		Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+			Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held"}}},
 		ApprovalsAPIURL: approvalsURL,
 	}
 	resp := processAndGetResponse(t, s, holdStream())
@@ -96,7 +98,8 @@ func TestServer_ResolveHold_DedupHitStillPendingBlocks(t *testing.T) {
 func TestServer_ResolveHold_DedupHitAlreadyApprovedContinues(t *testing.T) {
 	approvalsURL := mockApprovalsAPI(t, http.StatusConflict, "Approved")
 	s := &Server{
-		Resolver:        &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held", Payload: []byte(`{"ok":true}`)}}},
+		Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+			Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held", Payload: []byte(`{"ok":true}`)}}},
 		ApprovalsAPIURL: approvalsURL,
 	}
 	if err := s.Process(holdStream()); err != nil {
@@ -107,7 +110,8 @@ func TestServer_ResolveHold_DedupHitAlreadyApprovedContinues(t *testing.T) {
 func TestServer_ResolveHold_CreateFailureBlocks(t *testing.T) {
 	approvalsURL := mockApprovalsAPI(t, http.StatusInternalServerError, "")
 	s := &Server{
-		Resolver:        &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held"}}},
+		Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+			Action: guardrails.ActionHold, Rule: "dlp.secret", Reason: "held"}}},
 		ApprovalsAPIURL: approvalsURL,
 	}
 	resp := processAndGetResponse(t, s, holdStream())

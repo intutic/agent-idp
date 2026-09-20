@@ -210,7 +210,7 @@ func (s *memoryStore) search(ctx context.Context, namespace, binding, query stri
 	if err != nil {
 		return nil, fmt.Errorf("searching: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var out []searchResult
 	for rows.Next() {

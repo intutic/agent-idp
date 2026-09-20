@@ -79,7 +79,8 @@ const retentionSweepInterval = time.Hour
 func main() {
 	addr := flag.String("addr", ":4318", "address to listen on (4318 matches the OTLP/HTTP convention)")
 	telemetryConfigDir := flag.String("telemetry-config-dir", os.Getenv("TELEMETRY_CONFIG_DIR"),
-		"directory the telemetry-policies ConfigMap is mounted at (one file per agent, JSON-encoded metering.TelemetrySettings) — retention sweeping is disabled when empty")
+		"directory the telemetry-policies ConfigMap is mounted at (one file per agent, JSON-encoded "+
+			"metering.TelemetrySettings) — retention sweeping is disabled when empty")
 	flag.Parse()
 
 	dsn := requireEnv("USAGE_INGEST_POSTGRES_DSN")
@@ -91,7 +92,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("connecting to postgres: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	telemetryCfg := newTelemetryConfig()
 	if *telemetryConfigDir != "" {
@@ -111,7 +112,7 @@ func main() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		srv.Shutdown(shutdownCtx)
+		_ = srv.Shutdown(shutdownCtx)
 	}()
 
 	log.Printf("usage-ingest listening on %s", *addr)
@@ -147,7 +148,7 @@ func handleTraces(store *metering.Store) http.HandlerFunc {
 				http.Error(w, "invalid gzip body", http.StatusBadRequest)
 				return
 			}
-			defer gz.Close()
+			defer func() { _ = gz.Close() }()
 			bodyReader = gz
 		}
 
@@ -175,7 +176,7 @@ func handleTraces(store *metering.Store) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/x-protobuf")
 		w.WriteHeader(http.StatusOK)
 		resp, _ := proto.Marshal(&coltracev1.ExportTraceServiceResponse{})
-		w.Write(resp)
+		_, _ = w.Write(resp)
 	}
 }
 

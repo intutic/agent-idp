@@ -18,6 +18,7 @@ package controller
 
 import (
 	"path"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -50,10 +51,8 @@ func matchesApprovalPolicy(policy *platformv1alpha1.ApprovalPolicy, subject plat
 	}
 
 	for _, want := range m.RiskClasses {
-		for _, got := range subject.RiskClasses {
-			if want == got {
-				return true
-			}
+		if slices.Contains(subject.RiskClasses, want) {
+			return true
 		}
 	}
 
