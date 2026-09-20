@@ -331,5 +331,12 @@ e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Run 
 e2e-full: ## Full nightly/local kind e2e lane: e2e-fast's scenarios plus the "[nightly]"-tagged
 e2e-full: ## ones e2e-fast skips (M8's real StandaloneVLLM token round-trip: a ~1GiB Hugging
 e2e-full: ## Face download + CPU JIT compile, several minutes). Run hack/kind/bootstrap.sh first.
+e2e-full: ## Budget ~2h: the suite has outgrown both of its old limits (see below).
+	# Two independent timeouts, both of which this lane had outgrown without anyone noticing,
+	# because nobody had run the whole suite in one go since M24 landed (found 2026-09-20,
+	# verifying the module rename): `go test -timeout` was 30m, and ginkgo enforces its OWN
+	# suite timeout, defaulting to 1h — so the run died at 60m mid-M24 reporting
+	# "Suite Timeout Elapsed", not a test failure. Measured serially on kind: M8's nightly
+	# vLLM spec ~16m and M24's soak ~13m, with everything else roughly 35m on top.
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
-		-ginkgo.focus="M[0-9]+[a-z]?:" -timeout 30m
+		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.timeout=110m -timeout 120m
