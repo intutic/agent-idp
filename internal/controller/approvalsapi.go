@@ -35,7 +35,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // ApprovalsAPIPort is the plain-HTTP port ApprovalsAPIServer listens on — no TLS, matching

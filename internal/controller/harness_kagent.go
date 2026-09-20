@@ -24,10 +24,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
-	"github.com/ishangupta-ds/agent-idp/pkg/gateway"
-	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
+	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 // +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete

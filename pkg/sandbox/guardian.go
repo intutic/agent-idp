@@ -22,8 +22,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
-	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 // GuardianOptions wires the M6 guardian sidecar directly into an auto-created

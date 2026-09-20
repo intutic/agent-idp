@@ -1,4 +1,4 @@
-module github.com/ishangupta-ds/agent-idp
+module github.com/intutic/agent-idp
 
 go 1.26.0
 

@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // M5's scenario: a Custom harness with sandbox.enabled=true and no named warm pool, driving
@@ -90,7 +90,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-echo:dev
+    image: ghcr.io/intutic/harness-echo:dev
     systemMessage: "e2e-m5 sandboxed agent"
   model:
     backend: ExternalAPI

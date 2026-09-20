@@ -31,9 +31,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
-	"github.com/ishangupta-ds/agent-idp/pkg/metering"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering"
 )
 
 // fakeAnalyticsStore serves a steady baseline of 2 calls/300 tokens a minute, plus whatever

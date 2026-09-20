@@ -26,11 +26,11 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/nemoshim"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/presidio"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
 )
 
 // conformanceProviders lists every real (non-test-double) Provider implementation this

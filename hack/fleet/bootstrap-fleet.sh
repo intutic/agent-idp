@@ -65,7 +65,7 @@ for spoke in "${SPOKES[@]}"; do
   kind export kubeconfig --name "${name}" --kubeconfig "${FLEET_KUBECONFIG}"
 
   log "${name}: operator (spoke profile)"
-  kind load docker-image agentidp/controller:dev --name "${name}"
+  kind load docker-image ghcr.io/intutic/controller:dev --name "${name}"
   spokectl apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
   helm upgrade --install agentidp "${CHART_DIR}" \
     --kubeconfig "${FLEET_KUBECONFIG}" --kube-context "${ctx}" \

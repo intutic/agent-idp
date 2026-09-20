@@ -19,8 +19,8 @@ package controller
 import (
 	"context"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 )
 
 // NetworkReconciler implements the network sub-reconciler for sandboxed ManagedAgents.

@@ -8,7 +8,7 @@ testDoubles:
   enabled: true
   mockllm:
     image:
-      repository: agentidp/mockllm
+      repository: ghcr.io/intutic/mockllm
       tag: dev
 
 sandboxPool:
@@ -16,7 +16,7 @@ sandboxPool:
     installDummy: true
   harnessEcho:
     image:
-      repository: agentidp/harness-echo
+      repository: ghcr.io/intutic/harness-echo
       tag: dev
 
 operator:

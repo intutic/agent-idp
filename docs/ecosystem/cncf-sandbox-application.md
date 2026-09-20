@@ -10,7 +10,7 @@ The form and the Sandbox README require things this repository doesn't have yet:
 - [x] **MAINTAINERS file** ([MAINTAINERS.md](../../MAINTAINERS.md)) — but with one maintainer and the Company column still unset. A single-maintainer project is a standing objection to Sandbox acceptance, so this is filed rather than finished.
 - [x] **CONTRIBUTING guide** ([CONTRIBUTING.md](../../CONTRIBUTING.md)) and **Code of Conduct** (CNCF Community Code of Conduct v1.3, verbatim: [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md)).
 - [x] **SECURITY.md** ([SECURITY.md](../../SECURITY.md)) — reports go through GitHub private vulnerability reporting.
-- [ ] **Public repository under a neutral organization.** The module path is still `github.com/ishangupta-ds/agent-idp`; the rename is deferred with a runbook ready ([docs/migration/module-rename.md](../migration/module-rename.md)).
+- [ ] **Public repository under a neutral organization.** The module path is still `github.com/intutic/agent-idp`; the rename is deferred with a runbook ready ([docs/migration/module-rename.md](../migration/module-rename.md)).
 - [ ] **Website and public roadmap.** The master plan exists, but not in a public form.
 - [ ] **Trademark and account donation** — the form's checkbox commits to donating the name and accounts to CNCF.
 - [ ] **Contribution Agreement signatory** for the contributing entity.

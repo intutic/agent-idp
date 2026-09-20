@@ -33,9 +33,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
+	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
 // Sub-reconciler facet names, keying both SubReconcilers maps and the two order slices

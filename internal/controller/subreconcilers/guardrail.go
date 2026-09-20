@@ -19,7 +19,7 @@ package subreconcilers
 import (
 	"context"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // GuardrailStub is the M2 placeholder for the guardrail sub-reconciler. Guardrails default

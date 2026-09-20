@@ -26,7 +26,7 @@ import (
 	"context"
 	"errors"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // Usage mirrors one MemoryBinding's own observed storage footprint, polled against its

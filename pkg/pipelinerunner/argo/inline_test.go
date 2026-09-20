@@ -24,7 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
 func newInlineWorkflow(generateName string) *unstructured.Unstructured {
