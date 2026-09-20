@@ -38,7 +38,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 )
 
 func main() {

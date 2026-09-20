@@ -18,6 +18,7 @@ package metering
 
 import (
 	"encoding/hex"
+	"maps"
 	"time"
 
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
@@ -68,9 +69,7 @@ func toAttrMap(kvs []*commonv1.KeyValue) attrMap {
 
 func mergeAttrs(resourceAttrs, spanAttrs []*commonv1.KeyValue) attrMap {
 	m := toAttrMap(resourceAttrs)
-	for k, v := range toAttrMap(spanAttrs) {
-		m[k] = v
-	}
+	maps.Copy(m, toAttrMap(spanAttrs))
 	return m
 }
 

@@ -2,7 +2,7 @@
 
 ### Summary
 
-[Agent-IDP](https://github.com/ishangupta-ds/agent-idp) runs every agent — kagent-routed, sandboxed, or BYO — behind agentgateway (v1.5, including its SPIFFE backend TLS). We keep a Kubernetes `AgentCard` resource per agent: ownership, policies, tools, memory, cost to date, and a risk score, refreshed from cluster state. We serve it as the agent's `/.well-known/agent-card.json` through the gateway, so discovery returns the governed view rather than whatever card the agent image ships.
+[Agent-IDP](https://github.com/intutic/agent-idp) runs every agent — kagent-routed, sandboxed, or BYO — behind agentgateway (v1.5, including its SPIFFE backend TLS). We keep a Kubernetes `AgentCard` resource per agent: ownership, policies, tools, memory, cost to date, and a risk score, refreshed from cluster state. We serve it as the agent's `/.well-known/agent-card.json` through the gateway, so discovery returns the governed view rather than whatever card the agent image ships.
 
 We do that today with an ext_proc service that answers the card path with an immediate response. It works, but it's a workaround for something the gateway could do natively. We'd like to propose two things.
 

@@ -33,7 +33,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // Outcome is the result of one SubReconciler pass, folded directly into the matching

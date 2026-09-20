@@ -33,9 +33,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -49,7 +49,7 @@ const (
 	testProviderAnthropic = "anthropic"
 	testModelName         = "claude-sonnet"
 	testDefaultNamespace  = "default"
-	testHarnessEchoImage  = "agentidp/harness-echo:dev"
+	testHarnessEchoImage  = "ghcr.io/intutic/harness-echo:dev"
 )
 
 var (

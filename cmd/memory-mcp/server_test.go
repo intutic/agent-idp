@@ -56,9 +56,12 @@ func (f *fakeMemoryOps) search(_ context.Context, _, _, _ string, _ int) ([]sear
 	return f.searchHit, nil
 }
 
-func callMCP(t *testing.T, store memoryOps, namespace, binding, method string, params any) map[string]any {
+// namespace and binding are fixed: every caller passes the same pair, and path-scoping
+// itself is covered by TestServeMCP_PathScoping rather than by varying them here.
+func callMCP(t *testing.T, store memoryOps, method string, params any) map[string]any {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
+	const namespace, binding = "ns", "b"
 	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/mcp/%s/%s", namespace, binding), strings.NewReader(string(body)))
 	req.SetPathValue("namespace", namespace)
 	req.SetPathValue("binding", binding)
@@ -73,7 +76,7 @@ func callMCP(t *testing.T, store memoryOps, namespace, binding, method string, p
 }
 
 func TestHandleMCP_Initialize(t *testing.T) {
-	resp := callMCP(t, newFakeMemoryOps(), "ns", "b", "initialize", nil)
+	resp := callMCP(t, newFakeMemoryOps(), "initialize", nil)
 	result, ok := resp["result"].(map[string]any)
 	if !ok {
 		t.Fatalf("expected a result, got %v", resp)
@@ -84,7 +87,7 @@ func TestHandleMCP_Initialize(t *testing.T) {
 }
 
 func TestHandleMCP_ToolsList(t *testing.T) {
-	resp := callMCP(t, newFakeMemoryOps(), "ns", "b", "tools/list", nil)
+	resp := callMCP(t, newFakeMemoryOps(), "tools/list", nil)
 	result := resp["result"].(map[string]any)
 	tools := result["tools"].([]any)
 	if len(tools) != 3 {
@@ -103,7 +106,7 @@ func TestHandleMCP_ToolsList(t *testing.T) {
 
 func TestHandleToolsCall_Write(t *testing.T) {
 	store := newFakeMemoryOps()
-	resp := callMCP(t, store, "ns", "b", "tools/call", toolsCallParams{
+	resp := callMCP(t, store, "tools/call", toolsCallParams{
 		Name: toolWrite, Arguments: map[string]any{"id": "note-1", "text": "hello"},
 	})
 	result := resp["result"].(map[string]any)
@@ -116,7 +119,7 @@ func TestHandleToolsCall_Write(t *testing.T) {
 }
 
 func TestHandleToolsCall_Write_MissingArgsIsError(t *testing.T) {
-	resp := callMCP(t, newFakeMemoryOps(), "ns", "b", "tools/call", toolsCallParams{
+	resp := callMCP(t, newFakeMemoryOps(), "tools/call", toolsCallParams{
 		Name: toolWrite, Arguments: map[string]any{"id": "note-1"},
 	})
 	result := resp["result"].(map[string]any)
@@ -128,7 +131,7 @@ func TestHandleToolsCall_Write_MissingArgsIsError(t *testing.T) {
 func TestHandleToolsCall_Write_PropagatesStoreErrorAsIsError(t *testing.T) {
 	store := newFakeMemoryOps()
 	store.writeErr = fmt.Errorf("write blocked by DLP policy %q", "no-secrets")
-	resp := callMCP(t, store, "ns", "b", "tools/call", toolsCallParams{
+	resp := callMCP(t, store, "tools/call", toolsCallParams{
 		Name: toolWrite, Arguments: map[string]any{"id": "note-1", "text": "AKIAIOSFODNN7EXAMPLE"},
 	})
 	result := resp["result"].(map[string]any)
@@ -142,7 +145,7 @@ func TestHandleToolsCall_Write_PropagatesStoreErrorAsIsError(t *testing.T) {
 }
 
 func TestHandleToolsCall_Read_NotFoundIsNotAnError(t *testing.T) {
-	resp := callMCP(t, newFakeMemoryOps(), "ns", "b", "tools/call", toolsCallParams{
+	resp := callMCP(t, newFakeMemoryOps(), "tools/call", toolsCallParams{
 		Name: toolRead, Arguments: map[string]any{"id": "missing"},
 	})
 	result := resp["result"].(map[string]any)
@@ -154,7 +157,7 @@ func TestHandleToolsCall_Read_NotFoundIsNotAnError(t *testing.T) {
 func TestHandleToolsCall_Search_FormatsEachHit(t *testing.T) {
 	store := newFakeMemoryOps()
 	store.searchHit = []searchResult{{ID: "a", Text: "first"}, {ID: "b", Text: "second"}}
-	resp := callMCP(t, store, "ns", "b", "tools/call", toolsCallParams{
+	resp := callMCP(t, store, "tools/call", toolsCallParams{
 		Name: toolSearch, Arguments: map[string]any{"query": "anything"},
 	})
 	result := resp["result"].(map[string]any)
@@ -165,7 +168,7 @@ func TestHandleToolsCall_Search_FormatsEachHit(t *testing.T) {
 }
 
 func TestHandleToolsCall_UnknownTool(t *testing.T) {
-	resp := callMCP(t, newFakeMemoryOps(), "ns", "b", "tools/call", toolsCallParams{Name: "does_not_exist"})
+	resp := callMCP(t, newFakeMemoryOps(), "tools/call", toolsCallParams{Name: "does_not_exist"})
 	if resp["error"] == nil {
 		t.Fatal("expected a JSON-RPC error for an unknown tool")
 	}

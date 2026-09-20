@@ -27,10 +27,10 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/fleet"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
-	"github.com/ishangupta-ds/agent-idp/pkg/providerrouter"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/fleet"
+	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/providerrouter"
 )
 
 // nolint:unused

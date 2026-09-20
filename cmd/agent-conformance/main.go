@@ -28,7 +28,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/harness/conformance"
+	"github.com/intutic/agent-idp/pkg/harness/conformance"
 )
 
 func main() {

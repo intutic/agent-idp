@@ -24,8 +24,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
 // kueueQueueNameLabel is the label Kueue's plain-Pod integration reads to admit a pod
@@ -161,7 +161,7 @@ func findSuspendedNodeID(wf *unstructured.Unstructured, nodeName string) (string
 		return "", fmt.Errorf("reading status.nodes: %w", err)
 	}
 	if !found {
-		return "", fmt.Errorf("Workflow %s has no status.nodes yet", wf.GetName())
+		return "", fmt.Errorf("workflow %s has no status.nodes yet", wf.GetName())
 	}
 
 	for id, raw := range nodes {

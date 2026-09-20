@@ -24,7 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 func testAgent() *platformv1alpha1.ManagedAgent {
@@ -33,7 +33,7 @@ func testAgent() *platformv1alpha1.ManagedAgent {
 		Spec: platformv1alpha1.ManagedAgentSpec{
 			Harness: platformv1alpha1.HarnessSpec{
 				Type:          platformv1alpha1.HarnessTypeCustom,
-				Image:         "agentidp/harness-echo:dev",
+				Image:         "ghcr.io/intutic/harness-echo:dev",
 				SystemMessage: "You are a helpful assistant.",
 			},
 			Model: platformv1alpha1.ModelSpec{Model: "mockllm"},
@@ -89,7 +89,8 @@ func TestBuildSandboxTemplate(t *testing.T) {
 		t.Fatal("expected an error for an empty image")
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil, nil, "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/coding-helper/")
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil, nil,
+		"http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/coding-helper/")
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestBuildSandboxTemplateOmitsRuntimeClassForRunc(t *testing.T) {
 func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 	ma := testAgent()
 	guardian := &GuardianOptions{
-		Container:                corev1.Container{Name: "guardian", Image: "agentidp/guardian:dev"},
+		Container:                corev1.Container{Name: "guardian", Image: "ghcr.io/intutic/guardian:dev"},
 		UpstreamBaseURL:          "http://litellm.agentidp-system.svc.cluster.local:4000/v1",
 		UpstreamAPIKeySecretName: "ma-default-coding-helper",
 		ConfigMapName:            "coding-helper-guardian-config",
@@ -241,7 +242,7 @@ func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 func TestBuildSandboxTemplate_WithGuardian_ApprovalsAPI(t *testing.T) {
 	ma := testAgent()
 	guardian := &GuardianOptions{
-		Container:                corev1.Container{Name: "guardian", Image: "agentidp/guardian:dev"},
+		Container:                corev1.Container{Name: "guardian", Image: "ghcr.io/intutic/guardian:dev"},
 		UpstreamBaseURL:          "http://litellm.agentidp-system.svc.cluster.local:4000/v1",
 		UpstreamAPIKeySecretName: "ma-default-coding-helper",
 		ConfigMapName:            "coding-helper-guardian-config",

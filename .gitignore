@@ -43,3 +43,11 @@ dist/
 # Python bytecode (images/harness-claudecode)
 __pycache__/
 *.pyc
+
+# Build artifacts from `go build ./...` inside an images/* module: those are package main, so
+# the executable lands in the source directory. One (images/mock-mcp/mock-mcp, 8MB) was
+# committed this way before anyone noticed.
+images/*/mock-mcp
+images/*/harness-echo
+images/*/mockllm
+images/*/nemo-shim

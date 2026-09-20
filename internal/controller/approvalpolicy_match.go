@@ -18,11 +18,12 @@ package controller
 
 import (
 	"path"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // matchesApprovalPolicy reports whether a held request matches policy's spec.match — the
@@ -50,10 +51,8 @@ func matchesApprovalPolicy(policy *platformv1alpha1.ApprovalPolicy, subject plat
 	}
 
 	for _, want := range m.RiskClasses {
-		for _, got := range subject.RiskClasses {
-			if want == got {
-				return true
-			}
+		if slices.Contains(subject.RiskClasses, want) {
+			return true
 		}
 	}
 

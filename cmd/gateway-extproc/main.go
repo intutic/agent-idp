@@ -43,13 +43,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/internal/controller"
-	"github.com/ishangupta-ds/agent-idp/pkg/gatewayextproc"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/nemoshim"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/presidio"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/internal/controller"
+	"github.com/intutic/agent-idp/pkg/gatewayextproc"
+	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
 )
 
 func main() {

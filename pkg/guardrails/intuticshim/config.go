@@ -22,7 +22,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // DLPAction mirrors GuardrailDLPSpec.Action's enum (redact;block;approve).

@@ -30,8 +30,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 // fakeStream implements extprocv3.ExternalProcessor_ProcessServer in-memory, for testing
@@ -196,7 +196,8 @@ func TestServer_Process_SetsContentLengthOnEnhance(t *testing.T) {
 }
 
 func TestServer_Process_BlocksOnHijack(t *testing.T) {
-	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHijack, Reason: "secret detected"}}}}
+	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+		Action: guardrails.ActionHijack, Reason: "secret detected"}}}}
 	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
 		headersRequest("/a2a/default/my-agent/"),
 		bodyRequest(`{"jsonrpc":"2.0","secret":"AKIA..."}`),
@@ -217,7 +218,8 @@ func TestServer_Process_BlocksOnHijack(t *testing.T) {
 }
 
 func TestServer_Process_BlocksOnHold(t *testing.T) {
-	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHold, Reason: "held pending approval"}}}}
+	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+		Action: guardrails.ActionHold, Reason: "held pending approval"}}}}
 	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
 		headersRequest("/a2a/default/my-agent/"),
 		bodyRequest(`{}`),

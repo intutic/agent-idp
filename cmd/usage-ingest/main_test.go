@@ -21,7 +21,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/metering"
 )
 
 func TestTelemetryConfig_ReloadAndGet(t *testing.T) {

@@ -28,7 +28,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // conditionApprovalDecided is this controller's one condition, mirroring status.phase in
@@ -132,7 +132,7 @@ func decidePhase(ar *platformv1alpha1.ApprovalRequest, minApprovals int32, now t
 	if int32(len(approveDecisions(ar))) >= minApprovals {
 		return platformv1alpha1.ApprovalPhaseApproved, 0
 	}
-	if until := ar.Spec.ExpiresAt.Time.Sub(now); until > 0 {
+	if until := ar.Spec.ExpiresAt.Sub(now); until > 0 {
 		return platformv1alpha1.ApprovalPhasePending, until
 	}
 	return platformv1alpha1.ApprovalPhaseExpired, 0

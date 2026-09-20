@@ -71,7 +71,7 @@ spec:
       - --output-path=/tmp/output.json
       command:
       - /a2acaller
-      image: agentidp/a2acaller:dev
+      image: ghcr.io/intutic/a2acaller:dev
     inputs:
       parameters:
       - name: agentNamespace

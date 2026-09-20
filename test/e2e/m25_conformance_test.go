@@ -36,8 +36,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/harness/conformance"
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/pkg/harness/conformance"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // M25's gate: the Agent Runtime Contract (docs/spec/agent-runtime-contract.md) holds for all
@@ -54,8 +54,8 @@ var _ = Describe("M25: conformance (Agent Runtime Contract holds for every harne
 	)
 	agents := []struct{ name, harness string }{
 		{"kagent-routed", "  harness:\n    type: Declarative\n    systemMessage: \"Answer briefly.\"\n"},
-		{"reference-go", "  harness:\n    type: Custom\n    image: agentidp/harness-echo:dev\n  sandbox:\n    enabled: true\n"},
-		{"multiturn-python", "  harness:\n    type: Custom\n    image: agentidp/harness-claudecode:dev\n  sandbox:\n    enabled: true\n"},
+		{"reference-go", "  harness:\n    type: Custom\n    image: ghcr.io/intutic/harness-echo:dev\n  sandbox:\n    enabled: true\n"},
+		{"multiturn-python", "  harness:\n    type: Custom\n    image: ghcr.io/intutic/harness-claudecode:dev\n  sandbox:\n    enabled: true\n"},
 	}
 	var (
 		portForward *exec.Cmd
