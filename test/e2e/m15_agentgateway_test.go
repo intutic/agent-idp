@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // curlPodNameM15 is the one persistent curl pod (see BeforeAll) this whole suite drives
@@ -197,7 +197,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-echo:dev
+    image: ghcr.io/intutic/harness-echo:dev
   model:
     backend: ExternalAPI
     provider: openai
@@ -239,7 +239,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-claudecode:dev
+    image: ghcr.io/intutic/harness-claudecode:dev
   model:
     backend: ExternalAPI
     provider: openai

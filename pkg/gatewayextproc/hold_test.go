@@ -24,7 +24,7 @@ import (
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 // mockApprovalsAPI stands in for internal/controller.ApprovalsAPIServer — a minimal

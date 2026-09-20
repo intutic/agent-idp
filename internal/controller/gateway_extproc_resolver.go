@@ -23,9 +23,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/agentcard"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/agentcard"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 // GatewayExtProcResolver implements gatewayextproc.PolicyResolver against live cluster

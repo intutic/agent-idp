@@ -32,7 +32,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // M14's scenario: GuardrailPolicy v2 — the aggregate error-rate circuit breaker, real
@@ -170,7 +170,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-echo:dev
+    image: ghcr.io/intutic/harness-echo:dev
   model:
     backend: ExternalAPI
     provider: openai
@@ -272,7 +272,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-echo:dev
+    image: ghcr.io/intutic/harness-echo:dev
   model:
     backend: ExternalAPI
     provider: openai
@@ -328,7 +328,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-echo:dev
+    image: ghcr.io/intutic/harness-echo:dev
   model:
     backend: ExternalAPI
     provider: openai
@@ -381,7 +381,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-echo:dev
+    image: ghcr.io/intutic/harness-echo:dev
   model:
     backend: ExternalAPI
     provider: openai

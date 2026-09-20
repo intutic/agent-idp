@@ -30,10 +30,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/agentworkflow"
-	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
-	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner/argo"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/agentworkflow"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
 )
 
 // agentWorkflowRequeueInterval is how often an in-flight AgentWorkflow's underlying Argo

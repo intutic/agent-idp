@@ -33,7 +33,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/nemoshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 )
 
 // detectRequest/detectResponse mirror intuticshim's nemoDetectRequest/nemoDetectResponse

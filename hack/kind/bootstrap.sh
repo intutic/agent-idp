@@ -210,18 +210,18 @@ kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl app
 # images import --all-platforms`) then fails with "content digest ... not found" — it tries
 # to import the attestation manifest's own referenced content, which was never actually
 # pulled/built. --provenance=false skips attaching it, keeping the image loadable.
-docker build --provenance=false -t agentidp/controller:dev "${ROOT_DIR}"
-docker build --provenance=false -t agentidp/guardian:dev -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
-docker build --provenance=false -t agentidp/nemo-shim:dev -f "${ROOT_DIR}/Dockerfile.nemo-shim" "${ROOT_DIR}"
-docker build --provenance=false -t agentidp/gateway-extproc:dev -f "${ROOT_DIR}/Dockerfile.gateway-extproc" "${ROOT_DIR}"
-docker build --provenance=false -t agentidp/usage-ingest:dev -f "${ROOT_DIR}/Dockerfile.usage-ingest" "${ROOT_DIR}"
-docker build --provenance=false -t agentidp/mockllm:dev "${ROOT_DIR}/images/mockllm"
-docker build --provenance=false -t agentidp/mock-mcp:dev "${ROOT_DIR}/images/mock-mcp"
-docker build --provenance=false -t agentidp/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
-docker build --provenance=false -t agentidp/harness-claudecode:dev "${ROOT_DIR}/images/harness-claudecode"
-docker build --provenance=false -t agentidp/a2acaller:dev -f "${ROOT_DIR}/Dockerfile.a2acaller" "${ROOT_DIR}"
-docker build --provenance=false -t agentidp/memory-mcp:dev -f "${ROOT_DIR}/Dockerfile.memory-mcp" "${ROOT_DIR}"
-for img in agentidp/controller:dev agentidp/guardian:dev agentidp/nemo-shim:dev agentidp/gateway-extproc:dev agentidp/usage-ingest:dev agentidp/mockllm:dev agentidp/mock-mcp:dev agentidp/harness-echo:dev agentidp/harness-claudecode:dev agentidp/a2acaller:dev agentidp/memory-mcp:dev; do
+docker build --provenance=false -t ghcr.io/intutic/controller:dev "${ROOT_DIR}"
+docker build --provenance=false -t ghcr.io/intutic/guardian:dev -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
+docker build --provenance=false -t ghcr.io/intutic/nemo-shim:dev -f "${ROOT_DIR}/Dockerfile.nemo-shim" "${ROOT_DIR}"
+docker build --provenance=false -t ghcr.io/intutic/gateway-extproc:dev -f "${ROOT_DIR}/Dockerfile.gateway-extproc" "${ROOT_DIR}"
+docker build --provenance=false -t ghcr.io/intutic/usage-ingest:dev -f "${ROOT_DIR}/Dockerfile.usage-ingest" "${ROOT_DIR}"
+docker build --provenance=false -t ghcr.io/intutic/mockllm:dev "${ROOT_DIR}/images/mockllm"
+docker build --provenance=false -t ghcr.io/intutic/mock-mcp:dev "${ROOT_DIR}/images/mock-mcp"
+docker build --provenance=false -t ghcr.io/intutic/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
+docker build --provenance=false -t ghcr.io/intutic/harness-claudecode:dev "${ROOT_DIR}/images/harness-claudecode"
+docker build --provenance=false -t ghcr.io/intutic/a2acaller:dev -f "${ROOT_DIR}/Dockerfile.a2acaller" "${ROOT_DIR}"
+docker build --provenance=false -t ghcr.io/intutic/memory-mcp:dev -f "${ROOT_DIR}/Dockerfile.memory-mcp" "${ROOT_DIR}"
+for img in ghcr.io/intutic/controller:dev ghcr.io/intutic/guardian:dev ghcr.io/intutic/nemo-shim:dev ghcr.io/intutic/gateway-extproc:dev ghcr.io/intutic/usage-ingest:dev ghcr.io/intutic/mockllm:dev ghcr.io/intutic/mock-mcp:dev ghcr.io/intutic/harness-echo:dev ghcr.io/intutic/harness-claudecode:dev ghcr.io/intutic/a2acaller:dev ghcr.io/intutic/memory-mcp:dev; do
   kind load docker-image "${img}" --name "${CLUSTER_NAME}"
 done
 

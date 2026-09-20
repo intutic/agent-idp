@@ -61,7 +61,7 @@ import (
 
 	coltracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/metering"
 )
 
 const maxRequestBodyBytes = 16 << 20 // 16MiB — generous for a batch of spans; caps a misbehaving/malicious sender

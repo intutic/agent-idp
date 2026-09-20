@@ -23,8 +23,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 // ProviderName is this provider's pkg/guardrails registry name, matching
@@ -53,7 +53,7 @@ const (
 // implementing Intutic's own integration contract (see this package's doc comment).
 type Intutic struct {
 	// Image is the guardian container image reference RenderSidecar uses. Defaults to
-	// "agentidp/guardian:dev" when empty (the hack/kind/bootstrap.sh tag).
+	// "ghcr.io/intutic/guardian:dev" when empty (the hack/kind/bootstrap.sh tag).
 	Image string
 }
 
@@ -69,7 +69,7 @@ func (p *Intutic) Name() string { return ProviderName }
 func (p *Intutic) RenderSidecar(_ platformv1alpha1.GuardrailPolicy) corev1.Container {
 	image := p.Image
 	if image == "" {
-		image = "agentidp/guardian:dev"
+		image = "ghcr.io/intutic/guardian:dev"
 	}
 	restartPolicy := corev1.ContainerRestartPolicyAlways
 	return corev1.Container{

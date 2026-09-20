@@ -21,8 +21,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 func TestIntutic_RenderSidecar(t *testing.T) {
@@ -32,7 +32,7 @@ func TestIntutic_RenderSidecar(t *testing.T) {
 	if c.Name != SidecarContainerName {
 		t.Errorf("Name = %q, want %q", c.Name, SidecarContainerName)
 	}
-	if c.Image != "agentidp/guardian:dev" {
+	if c.Image != "ghcr.io/intutic/guardian:dev" {
 		t.Errorf("Image = %q, want the default dev tag", c.Image)
 	}
 	if c.RestartPolicy == nil || *c.RestartPolicy != "Always" {

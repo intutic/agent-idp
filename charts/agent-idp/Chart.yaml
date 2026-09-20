@@ -6,4 +6,4 @@ version: 0.1.0
 appVersion: "0.1.0"
 home: https://agentidp.io
 sources:
-  - https://github.com/ishangupta-ds/agent-idp
+  - https://github.com/intutic/agent-idp

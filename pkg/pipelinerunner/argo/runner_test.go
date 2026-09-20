@@ -25,7 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
 // newFakeClient registers the Workflow(List) GVKs as unstructured kinds — the fake

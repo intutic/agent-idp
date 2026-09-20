@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // update regenerates testdata/*.yaml from the current Compile output instead of comparing
@@ -44,7 +44,7 @@ func int32Ptr(v int32) *int32 { return &v }
 
 func TestCompile_Golden(t *testing.T) {
 	opts := CompileOptions{
-		A2ACallerImage:   "agentidp/a2acaller:dev",
+		A2ACallerImage:   "ghcr.io/intutic/a2acaller:dev",
 		GatewayName:      "agentidp-gateway",
 		GatewayNamespace: "agentidp-system",
 	}

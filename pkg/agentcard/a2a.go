@@ -21,7 +21,7 @@ import (
 	"strconv"
 	"strings"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // A2A protocol constants for the served card (A2A AgentCard, protocol v0.3).

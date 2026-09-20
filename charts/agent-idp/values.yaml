@@ -40,7 +40,7 @@ image:
 
 operator:
   image:
-    repository: agentidp/controller
+    repository: ghcr.io/intutic/controller
     tag: dev
   replicaCount: 1
   resources:
@@ -91,13 +91,13 @@ certManager:
 
 guardian:
   image:
-    repository: agentidp/guardian
+    repository: ghcr.io/intutic/guardian
     tag: dev
 
 agentWorkflow:
   # M19: cmd/a2acaller image, driving one Argo DAG task per AgentWorkflow step.
   image:
-    repository: agentidp/a2acaller
+    repository: ghcr.io/intutic/a2acaller
     tag: dev
 
 guardrails:
@@ -138,7 +138,7 @@ guardrails:
   # presidio above.
   nemo:
     enabled: false
-    image: {repository: agentidp/nemo-shim, tag: dev}
+    image: {repository: ghcr.io/intutic/nemo-shim, tag: dev}
     resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
 
 # spiffe (M21): SPIFFE workload identity via an already-installed SPIRE (hack/kind/bootstrap.sh
@@ -191,7 +191,7 @@ agentgateway:
   # itself; a real install opts in once ready.
   extProc:
     enabled: false
-    image: {repository: agentidp/gateway-extproc, tag: dev}
+    image: {repository: ghcr.io/intutic/gateway-extproc, tag: dev}
     resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 128Mi}}
 
 # externalSecrets (M17): declarative provider-key/tool-credential materialization via a
@@ -293,7 +293,7 @@ metering:
     password: usage-dev-password
   usageIngest:
     image:
-      repository: agentidp/usage-ingest
+      repository: ghcr.io/intutic/usage-ingest
       tag: dev
   otelCollector:
     image: otel/opentelemetry-collector-contrib:0.158.0
@@ -318,7 +318,7 @@ memory:
     password: pgvector-dev-password
   mcp:
     image:
-      repository: agentidp/memory-mcp
+      repository: ghcr.io/intutic/memory-mcp
       tag: dev
 
 minio:
@@ -369,7 +369,7 @@ sandboxPool:
     installDummy: false
   harnessEcho:
     image:
-      repository: agentidp/harness-echo
+      repository: ghcr.io/intutic/harness-echo
       tag: dev
 
 testDoubles:
@@ -382,7 +382,7 @@ testDoubles:
   enabled: false
   mockllm:
     image:
-      repository: agentidp/mockllm
+      repository: ghcr.io/intutic/mockllm
       tag: dev
   # mockMCP: M13's MCP tool test double (images/mock-mcp) — Deployment+Service only, shared
   # across every test namespace (same as mockllm). Deliberately does NOT ship a
@@ -395,7 +395,7 @@ testDoubles:
   # pattern e2e tests already use to reach mockllm from their own namespace.
   mockMCP:
     image:
-      repository: agentidp/mock-mcp
+      repository: ghcr.io/intutic/mock-mcp
       tag: dev
 
 kyverno:

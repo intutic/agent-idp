@@ -1,6 +1,8 @@
 # Module and organization migration runbook
 
-**Status:** deferred. The Go module is still `github.com/ishangupta-ds/agent-idp`. The rename is fully scripted and has been verified in dry run; it's held back until the destination exists, because renaming to an import path nobody can resolve breaks `go get` and every downstream import.
+**Status:** done. The module is `github.com/intutic/agent-idp` and the image prefix is `ghcr.io/intutic`, applied with the script below on 2026-09-20 after the repository moved to the `intutic` organization.
+
+This runbook stays, because one move may not be the last: a donation to a vendor-neutral organization (see [docs/ecosystem/cncf-sandbox-application.md](../ecosystem/cncf-sandbox-application.md)) would mean renaming again. Go import paths are never redirected, so each move breaks every downstream importer — cheap now, while there are none, and progressively expensive later.
 
 ## Prerequisites (owner decisions, in order)
 
@@ -42,4 +44,4 @@
 
 ## Verified
 
-A dry run to `github.com/agentidp/agent-idp` with image prefix `ghcr.io/agentidp` passed every check above (September 2026). It rewrote 171 files for the module path and 24 for the image prefix. API groups (`platform.agentidp.io`) and labels are deliberately untouched: they are Kubernetes API identity, not the Go module, and changing them would be a breaking API migration of its own.
+The real move to `github.com/intutic/agent-idp` with image prefix `ghcr.io/intutic` passed every check above on 2026-09-20, as a dry run and again on apply: 172 files rewritten for the module path, 24 for the image prefix. (An earlier dry run to a `github.com/agentidp/agent-idp` placeholder passed the same checks.) API groups (`platform.agentidp.io`) and labels are deliberately untouched: they are Kubernetes API identity, not the Go module, and changing them would be a breaking API migration of its own.
