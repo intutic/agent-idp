@@ -27,10 +27,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/analytics"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
-	"github.com/ishangupta-ds/agent-idp/pkg/metering"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/analytics"
+	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering"
 )
 
 // EventReasonAnomalyDetected is the Event reason AnalyticsReconciler emits (M24).

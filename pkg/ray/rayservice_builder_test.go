@@ -23,7 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 var testOptions = Options{Image: "ray:test", RayVersion: "2.56.0"}

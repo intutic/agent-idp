@@ -394,7 +394,7 @@ func TestProxy_ErrorRateBreakerTripsFromUpstream5xx(t *testing.T) {
 	cfg.CircuitBreaker.Action = BreakerActionBlock
 	p := NewProxy(upstream.URL, testUpstreamKey, cfg)
 
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		p.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`)))
 	}
 

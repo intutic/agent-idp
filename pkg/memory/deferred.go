@@ -19,7 +19,7 @@ package memory
 import (
 	"context"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // DeferredProvisioner implements Provisioner for a provider whose real integration hasn't
@@ -33,6 +33,7 @@ import (
 // up Ready and serves queries while silently embedding with a local model — the declared
 // endpoint is never injected into the pod and never contacted. A MemoryBinding whose backend
 // can substitute the embedder it was told to use, and report success, cannot be governed.
+// Filed upstream as kaito-project/kaito#2365; revisit this stub if that is fixed.
 type DeferredProvisioner struct{}
 
 var _ Provisioner = DeferredProvisioner{}

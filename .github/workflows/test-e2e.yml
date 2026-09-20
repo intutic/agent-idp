@@ -24,7 +24,10 @@ jobs:
           go-version-file: go.mod
 
       - name: Load version pins
-        run: cat hack/versions.env >> "$GITHUB_ENV"
+        # Only KEY=value lines: $GITHUB_ENV rejects anything else, and versions.env is a
+        # commented, sectioned file, so a plain `cat` fails the job with "Invalid format"
+        # on its very first comment line.
+        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' hack/versions.env >> "$GITHUB_ENV"
 
       - name: Install pinned kind
         run: |

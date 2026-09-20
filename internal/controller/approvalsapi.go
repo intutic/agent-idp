@@ -25,7 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"sort"
+	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,7 +36,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // ApprovalsAPIPort is the plain-HTTP port ApprovalsAPIServer listens on — no TLS, matching
@@ -239,7 +240,7 @@ func (s *ApprovalsAPIServer) resolvePolicy(ctx context.Context, namespace string
 	if err := s.Client.List(ctx, &policies, client.InNamespace(namespace)); err != nil {
 		return nil, 0, fmt.Errorf("listing ApprovalPolicies in namespace %q: %w", namespace, err)
 	}
-	sort.Slice(policies.Items, func(i, j int) bool { return policies.Items[i].Name < policies.Items[j].Name })
+	slices.SortFunc(policies.Items, func(a, b platformv1alpha1.ApprovalPolicy) int { return strings.Compare(a.Name, b.Name) })
 
 	for i := range policies.Items {
 		p := &policies.Items[i]

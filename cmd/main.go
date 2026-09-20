@@ -37,18 +37,18 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/internal/controller"
-	webhookv1alpha1 "github.com/ishangupta-ds/agent-idp/internal/webhook/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/nemoshim"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/presidio"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
-	"github.com/ishangupta-ds/agent-idp/pkg/memory"
-	"github.com/ishangupta-ds/agent-idp/pkg/memory/pgvector"
-	"github.com/ishangupta-ds/agent-idp/pkg/metering"
-	argopipeline "github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner/argo"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/internal/controller"
+	webhookv1alpha1 "github.com/intutic/agent-idp/internal/webhook/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
+	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
+	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/memory"
+	"github.com/intutic/agent-idp/pkg/memory/pgvector"
+	"github.com/intutic/agent-idp/pkg/metering"
+	argopipeline "github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -384,10 +384,15 @@ func main() {
 	// M24: behavioral anomaly detection reads usage_events, so it runs only with metering.
 	if usageStore != nil {
 		if err := (&controller.AnalyticsReconciler{
-			Client:   mgr.GetClient(),
-			Scheme:   mgr.GetScheme(),
-			Store:    usageStore,
-			Recorder: mgr.GetEventRecorderFor("agent-idp-analytics"),
+			Client: mgr.GetClient(),
+			Scheme: mgr.GetScheme(),
+			Store:  usageStore,
+			// GetEventRecorderFor is deprecated in favour of GetEventRecorder, but that returns
+			// client-go's events.EventRecorder — a different interface whose Eventf takes a
+			// regarding/related object pair and an action string. Every Recorder call in these
+			// controllers would have to change with it, so the migration is its own change, not
+			// a lint fix. controller-runtime still implements and tests this path.
+			Recorder: mgr.GetEventRecorderFor("agent-idp-analytics"), //nolint:staticcheck // see above
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "analytics")
 			os.Exit(1)
@@ -422,7 +427,7 @@ func main() {
 	}
 	if err := (&controller.ApprovalRequestReconciler{
 		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("approvalrequest-controller"),
+		Recorder: mgr.GetEventRecorderFor("approvalrequest-controller"), //nolint:staticcheck // see the analytics recorder above
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "approvalrequest")
 		os.Exit(1)
@@ -509,7 +514,7 @@ func main() {
 	}
 
 	if usageStore != nil {
-		defer usageStore.Close()
+		defer func() { _ = usageStore.Close() }()
 	}
 
 	setupLog.Info("Starting manager")

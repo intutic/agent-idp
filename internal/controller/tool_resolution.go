@@ -24,9 +24,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/harness"
-	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/harness"
+	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 // resolvedAgentTool is an intermediate result of resolveAgentTools — carries the fields

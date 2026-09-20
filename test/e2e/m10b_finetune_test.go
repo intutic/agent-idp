@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // M10b's scenario: a ModelBuild that succeeds against the real aidp-finetune-export-publish

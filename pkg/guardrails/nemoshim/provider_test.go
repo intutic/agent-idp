@@ -20,8 +20,8 @@ import (
 	"context"
 	"testing"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 func TestNemoShim_Name(t *testing.T) {

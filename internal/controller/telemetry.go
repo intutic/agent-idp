@@ -26,10 +26,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
-	"github.com/ishangupta-ds/agent-idp/pkg/metering"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
+	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering"
 )
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=telemetrypolicies,verbs=get;list;watch

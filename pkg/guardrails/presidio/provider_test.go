@@ -23,8 +23,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 // fakePresidio stands in for real Presidio analyzer+anonymizer services, replicating just

@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // M8's scenario: ModelPoolReconciler gating on its referenced ModelArtifact, then
@@ -225,7 +225,7 @@ metadata:
   name: consumer
   namespace: %s
 spec:
-  harness: {type: Custom, image: agentidp/harness-echo:dev}
+  harness: {type: Custom, image: ghcr.io/intutic/harness-echo:dev}
   model: {backend: VLLM, modelPoolRef: %s, hardware: {accelerator: none}}
 `, testNamespace, poolName)
 		cmd = exec.Command("kubectl", "apply", "-f", "-")

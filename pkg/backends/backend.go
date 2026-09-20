@@ -23,7 +23,7 @@ package backends
 import (
 	"context"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 )
 
 // Status reports one ModelBackend implementation's reconcile outcome.

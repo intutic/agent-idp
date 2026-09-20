@@ -26,9 +26,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/gateway"
-	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 // newTestManagedAgent creates a minimal valid ManagedAgent (Declarative/ExternalAPI, the
@@ -55,7 +55,7 @@ func newTestManagedAgent(name string) *platformv1alpha1.ManagedAgent {
 // doc: the CRD requires url+description, which ToolBindingSpec doesn't carry), so every
 // test that exercises the RemoteMCPServer path needs one to already exist, matching how a
 // real cluster would have one created by an admin or a future MCP-catalog milestone.
-func newTestRemoteMCPServer(ns, name string) *unstructured.Unstructured {
+func newTestRemoteMCPServer(ns, name string) {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(kagent.RemoteMCPServerGVK)
 	u.SetName(name)
@@ -65,7 +65,6 @@ func newTestRemoteMCPServer(ns, name string) *unstructured.Unstructured {
 		"url":         "http://mock-mcp.agentidp-system.svc.cluster.local:8080/mcp",
 	}, "spec")).To(Succeed())
 	Expect(k8sClient.Create(ctx, u)).To(Succeed())
-	return u
 }
 
 var _ = Describe("ToolBindingReconciler", func() {

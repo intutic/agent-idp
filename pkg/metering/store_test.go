@@ -42,7 +42,7 @@ func testStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
 
@@ -169,7 +169,7 @@ func TestStore_InsertIsIdempotent(t *testing.T) {
 	ts := time.Now()
 
 	e := UsageEvent{IdempotencyKey: "dup-key", Timestamp: ts, Tenant: "t1", Agent: agent, Meter: MeterTokensIn, Value: 100, Source: SourceLiteLLM}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if err := s.Insert(ctx, e); err != nil {
 			t.Fatalf("Insert #%d: %v", i, err)
 		}

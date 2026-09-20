@@ -2,7 +2,7 @@
 
 ### Summary
 
-agent-sandbox gives an agent an isolated, lifecycle-managed execution environment. Your roadmap calls for decoupling the Sandbox API from the runtime running inside it. We'd like to offer a concrete candidate for the agent-facing half of that seam: the [Agent Runtime Contract](https://github.com/ishangupta-ds/agent-idp/blob/main/docs/spec/agent-runtime-contract.md). It's a short spec, extracted from [Agent-IDP](https://github.com/ishangupta-ds/agent-idp), which runs sandboxed agents on agent-sandbox v0.5 (`Sandbox`, `SandboxTemplate`, `SandboxWarmPool`, `SandboxClaim`).
+agent-sandbox gives an agent an isolated, lifecycle-managed execution environment. Your roadmap calls for decoupling the Sandbox API from the runtime running inside it. We'd like to offer a concrete candidate for the agent-facing half of that seam: the [Agent Runtime Contract](https://github.com/intutic/agent-idp/blob/main/docs/spec/agent-runtime-contract.md). It's a short spec, extracted from [Agent-IDP](https://github.com/intutic/agent-idp), which runs sandboxed agents on agent-sandbox v0.5 (`Sandbox`, `SandboxTemplate`, `SandboxWarmPool`, `SandboxClaim`).
 
 ### What the contract covers
 

@@ -34,9 +34,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	pkgkueue "github.com/ishangupta-ds/agent-idp/pkg/kueue"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
+	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
 // fakeLiteLLMTeamServer is a minimal in-memory stand-in for LiteLLM's team management API,
