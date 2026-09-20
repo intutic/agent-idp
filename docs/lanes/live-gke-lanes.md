@@ -5,6 +5,26 @@ down the same session; every cluster was created for the lane and deleted immedi
 Costs landed around $2, well under the $10–15 (M20) and $10–20 (M23) ceilings — the M20 lane
 turned out to need no GPU at all (see below).
 
+## Before running either lane again
+
+Both lanes were shaped by the project's own limits as much as by the work, and a future lane
+will hit the same walls:
+
+- **Global CPU quota.** `CPUS_ALL_REGIONS` was 12 with roughly half already used, which is why
+  the fleet ran on three single-node `e2-standard-2` clusters (6 vCPUs, exactly what was free).
+  Anything larger needs an increase first — `gcloud alpha quotas preferences create` against
+  `compute.googleapis.com`, or the Quotas page in the console. Check what is actually free
+  before sizing a lane, not after a cluster fails to create.
+- **Regional address quota.** The project's busiest region had its `IN_USE_ADDRESSES` quota
+  (4) fully consumed by unrelated workloads, and GKE nodes take an external address by default.
+  Build lanes in a region you are not already using, which is also the safer choice: it keeps a
+  throwaway lane away from anything that matters.
+- **Release channels.** GKE no longer accepts `--release-channel=None` for new customers; pass
+  a real channel (`regular`) or cluster creation fails outright.
+- **Billing.** Both lanes were blocked for a while by a closed billing account. That failure
+  surfaces as a 403 from the GKE API, not as anything about billing, so check
+  `gcloud billing accounts list` first if cluster creation is refused.
+
 ## M23 — the fleet across three real regions
 
 The kind lane runs the hub and both spokes as three kind clusters on one Docker network, so the
@@ -98,5 +118,7 @@ the no-`compute`, local-CPU-embedding shape is the only portable one, so a real 
 manage RAGEngines in that shape only, and would need upstream to either inject the remote
 embedding configuration or reject the remote shape outright.
 
-The upstream gap in finding 3 is worth reporting to kaito-project; that report is not filed —
-see [docs/rfcs/](../rfcs/) for how the other upstream drafts are handled.
+Finding 3 is filed upstream as
+[kaito-project/kaito#2365](https://github.com/kaito-project/kaito/issues/2365), with the
+reproduction above. If it is fixed — or the remote shape is rejected outright instead — the
+no-`compute` provider becomes worth building, and this deferral should be revisited.
