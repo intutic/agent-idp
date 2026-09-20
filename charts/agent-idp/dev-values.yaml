@@ -76,3 +76,14 @@ externalSecrets:
       - key: e2e-m17-openai-key
         value: sk-dummy-mockllm-not-real
         version: v1
+
+# M14: the real Microsoft Presidio analyzer+anonymizer Deployments that guardian delegates
+# PII detection to. The M14 gate's own header has always said it requires this, but nothing
+# in the lane turned it on — it was enabled by hand on the dev cluster while that milestone
+# was built, so the gate kept passing while `hack/kind/bootstrap.sh` + `make e2e-full` from
+# a clean tree could not (found 2026-09-20, rebuilding the cluster to verify the module
+# rename: the agent came up GuardrailReady=False/ProviderNotRegistered). On here, the lane
+# is self-contained. The analyzer asks for a full CPU on purpose — see values.yaml.
+guardrails:
+  presidio:
+    enabled: true
