@@ -17,7 +17,7 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "${ROOT_DIR}/hack/versions.env"
-PROJECT="${PROJECT:-inner-precept-505420-f1}"
+PROJECT="${PROJECT:?set PROJECT to the GCP project holding the lane clusters}"
 IMAGE_REPO="${IMAGE_REPO:-us-central1-docker.pkg.dev/${PROJECT}/aidp-lane/controller}"
 IMAGE_TAG="${IMAGE_TAG:-m23}"
 FLEET_KUBECONFIG="${FLEET_KUBECONFIG:-${TMPDIR:-/tmp}/agentidp-fleet-gke.kubeconfig}"

@@ -1,9 +1,9 @@
 # Live GKE lanes — what real clusters proved that kind could not
 
-Two lanes were run against real Google Kubernetes Engine clusters on 2026-09-20, in project
-`inner-precept-505420-f1`. Both were torn down the same session; every cluster was created for
-the lane and deleted immediately after. Costs landed around $2, well under the $10–15 (M20) and
-$10–20 (M23) ceilings — the M20 lane turned out to need no GPU at all (see below).
+Two lanes were run against real Google Kubernetes Engine clusters on 2026-09-20. Both were torn
+down the same session; every cluster was created for the lane and deleted immediately after.
+Costs landed around $2, well under the $10–15 (M20) and $10–20 (M23) ceilings — the M20 lane
+turned out to need no GPU at all (see below).
 
 ## M23 — the fleet across three real regions
 
@@ -18,8 +18,8 @@ clusters are genuinely in different regions.
 | spoke (EU) | `aidp-m23-eu` | `europe-west1-b` | `agentidp-spoke-eu` |
 | spoke (US) | `aidp-m23-us` | `us-east1-b` | `agentidp-spoke-us` |
 
-Each was a single-node `e2-standard-2` cluster — 6 vCPUs total, which is all the free quota this
-project has (`CPUS_ALL_REGIONS` is 12, and `intutic-staging` plus a GPU VM hold the rest). The
+Each was a single-node `e2-standard-2` cluster — 6 vCPUs total, which was all the free quota the
+project had (a `CPUS_ALL_REGIONS` limit of 12, with unrelated workloads holding the rest). The
 operator image was cross-built for `linux/amd64` and pushed to a throwaway Artifact Registry
 repository; the hub ran a reduced profile (`hack/fleet/gke-hub-values.yaml`: webhooks and
 cert-manager on, everything a *placed* agent never touches off, since a placed ManagedAgent
