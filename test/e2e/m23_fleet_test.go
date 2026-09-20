@@ -57,8 +57,15 @@ var _ = Describe("M23: fleet (3-kind-cluster lane: agent placed only on jurisdic
 	if fleetKubeconfig == "" {
 		fleetKubeconfig = filepath.Join(os.TempDir(), "agentidp-fleet.kubeconfig")
 	}
+	// The ManagedCluster names are the same on either lane; only the kubeconfig context naming
+	// differs (kind's "kind-<cluster>" vs the GKE lane's "gke-<ManagedCluster>"), so the prefix
+	// is all this gate needs to run unchanged against real clusters in real regions.
+	contextPrefix := os.Getenv("FLEET_CONTEXT_PREFIX")
+	if contextPrefix == "" {
+		contextPrefix = "kind-"
+	}
 	spoke := func(cluster string, args ...string) (string, error) {
-		return utils.Run(exec.Command("kubectl", append([]string{"--kubeconfig", fleetKubeconfig, "--context", "kind-" + cluster}, args...)...))
+		return utils.Run(exec.Command("kubectl", append([]string{"--kubeconfig", fleetKubeconfig, "--context", contextPrefix + cluster}, args...)...))
 	}
 	apply := func(manifest string) error {
 		cmd := exec.Command("kubectl", "apply", "-f", "-")

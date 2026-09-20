@@ -27,6 +27,12 @@ import (
 // unstructured only). Every method returns ErrNotImplemented — never a panic, never a
 // silent no-op — so the controller can map it to a real, visible Unknown condition rather
 // than either crashing or reporting false success.
+//
+// kaito-rag stays deferred on evidence, not on effort: a live lane against KAITO v0.12.0
+// (docs/lanes/live-gke-lanes.md) found that a RAGEngine declaring spec.embedding.remote comes
+// up Ready and serves queries while silently embedding with a local model — the declared
+// endpoint is never injected into the pod and never contacted. A MemoryBinding whose backend
+// can substitute the embedder it was told to use, and report success, cannot be governed.
 type DeferredProvisioner struct{}
 
 var _ Provisioner = DeferredProvisioner{}
