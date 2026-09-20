@@ -56,16 +56,86 @@ spec:
               credentialSource:
                 default: secret
                 description: |-
-                  credentialSource selects how the tool credential is obtained. "spiffe" is reserved
-                  for the deferred SPIFFE/SPIRE workload-identity brokering path.
+                  credentialSource selects how the tool credential is obtained. "external" (M17)
+                  brokers via an operator-created ExternalSecret — see externalRef. "spiffe" (M21)
+                  routes the tool through the shared agentgateway, whose backend leg authenticates to
+                  the tool with the gateway's own X.509-SVID over mTLS — no Secret exists on this path;
+                  see spiffe.
                 enum:
                 - secret
                 - spiffe
+                - external
                 type: string
+              externalRef:
+                description: |-
+                  externalRef selects the remote key an External Secrets Operator SecretStore
+                  resolves, for credentialSource=external. Required when credentialSource=external.
+                properties:
+                  key:
+                    description: key is the remote secret's key/path in the SecretStore's
+                      backend.
+                    type: string
+                  property:
+                    description: property optionally selects one field within a structured
+                      (e.g. JSON) remote secret.
+                    type: string
+                  refreshInterval:
+                    description: |-
+                      refreshInterval sets how often ESO re-polls the backend for this key (a Go duration
+                      string, e.g. "1h", "5m"; ESO's own default is 1h when this is left empty). Without a
+                      real refresh interval, rotation at the backend never propagates to the materialized
+                      Secret — a short value here is how the M17 e2e gate proves rotation actually works.
+                    type: string
+                  secretStoreRef:
+                    description: |-
+                      secretStoreRef names the (namespace-scoped) SecretStore this binding's ExternalSecret
+                      resolves against. Defaults to this chart's own SecretStore
+                      (charts/agent-idp/values.yaml's externalSecrets.storeName,
+                      internal/controller.defaultSecretStoreRef — kept in sync by hand) when empty; a
+                      tenant namespace other than this chart's release namespace needing its own store must
+                      provision one of that name itself (SecretStore is namespace-scoped, so this chart's
+                      one copy only ever serves its own namespace — see values.yaml's externalSecrets doc).
+                    type: string
+                  version:
+                    description: |-
+                      version pins a specific version/generation of the remote secret, for backends that
+                      support versioning. Omitted means "latest" on most real backends — but note ESO's own
+                      built-in "fake" provider (used for local/kind/e2e testing, see
+                      charts/agent-idp/dev-values.yaml) requires an EXACT version match whenever its
+                      configured data carries one, so a fake-provider SecretStore's entries and every
+                      externalRef resolving against them must set the identical version string, found live
+                      building the M17 e2e gate.
+                    type: string
+                required:
+                - key
+                type: object
               secretRef:
                 description: secretRef names the Secret holding the tool credential,
                   for credentialSource=secret.
                 type: string
+              spiffe:
+                description: |-
+                  spiffe describes the tool's SPIFFE mTLS upstream, for credentialSource=spiffe.
+                  Required when credentialSource=spiffe.
+                properties:
+                  serverID:
+                    description: |-
+                      serverID is the SPIFFE ID the tool must present — the gateway rejects the connection
+                      when the upstream's SVID does not carry it.
+                    pattern: ^spiffe://[^/]+/.+$
+                    type: string
+                  url:
+                    description: |-
+                      url is the tool's mTLS endpoint, e.g.
+                      https://memory-mcp.agentidp-system.svc.cluster.local:8443/mcp/<ns>/<binding>. Its
+                      host and port become the gateway backend; its path is what the gateway route rewrites
+                      to.
+                    pattern: ^https://[^/:]+(:[0-9]+)?(/.*)?$
+                    type: string
+                required:
+                - serverID
+                - url
+                type: object
               toolRef:
                 description: toolRef identifies the bound tool.
                 properties:
@@ -87,6 +157,10 @@ spec:
             - agentRef
             - toolRef
             type: object
+            x-kubernetes-validations:
+            - message: spiffe is required when credentialSource is spiffe
+              rule: '!has(self.credentialSource) || self.credentialSource != ''spiffe''
+                || has(self.spiffe)'
           status:
             description: status defines the observed state of ToolBinding
             properties:
@@ -183,6 +257,12 @@ spec:
                   credentialSecret names the operator-owned Secret projected from spec.secretRef
                   (credentialSource=secret) — never the user's own Secret directly, so rotation of
                   the source Secret and the projected copy stay decoupled.
+                type: string
+              endpoint:
+                description: |-
+                  endpoint is the gateway-fronted URL a credentialSource=spiffe tool is reachable at
+                  (plain HTTP to the gateway; mTLS with SVIDs from the gateway to the tool). For
+                  toolRef.kind=RemoteMCPServer it is also patched into the RemoteMCPServer's spec.url.
                 type: string
               observedGeneration:
                 description: observedGeneration is the .metadata.generation last fully

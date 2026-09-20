@@ -1,0 +1,155 @@
+{{- if and .Values.agentgateway.enabled .Values.agentgateway.extProc.enabled }}
+# The M15 gateway guardrail ext_proc hook — a separate, least-privilege ServiceAccount/
+# ClusterRole from the operator's own manager-role (charts/agent-idp/templates/operator/
+# rbac.yaml): this process only ever needs read access to ManagedAgent/GuardrailPolicy
+# across all namespaces (a gateway-wide hook serves every tenant), never write access to
+# anything — see internal/controller/gateway_extproc_resolver.go's doc.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentidp-gateway-extproc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-gateway-extproc
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [platform.agentidp.io]
+  resources: [managedagents, guardrailpolicies]
+  verbs: [get, list, watch]
+# M22: agentcards read-only, to serve each agent's A2A discovery document from its card.
+- apiGroups: [platform.agentidp.io]
+  resources: [agentcards]
+  verbs: [get]
+# agentsessions write access is for the M15 session broker (see
+# internal/controller/gateway_extproc_session.go) — a plain get-or-create, never update
+# an existing session's spec (contextId is immutable, see api/v1alpha1's doc).
+- apiGroups: [platform.agentidp.io]
+  resources: [agentsessions]
+  verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentidp-gateway-extproc
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentidp-gateway-extproc
+subjects:
+- kind: ServiceAccount
+  name: agentidp-gateway-extproc
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentidp-gateway-extproc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: agentidp-gateway-extproc}
+  template:
+    metadata:
+      labels: {app: agentidp-gateway-extproc}
+    spec:
+      serviceAccountName: agentidp-gateway-extproc
+      containers:
+      - name: gateway-extproc
+        image: "{{ .Values.agentgateway.extProc.image.repository }}:{{ .Values.agentgateway.extProc.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports: [{containerPort: 50051}]
+        env:
+        # M18/D15: always set — ApprovalsAPIServer is unconditionally part of the operator
+        # Deployment (see internal/controller/approvalsapi.go), unlike Presidio/Nemo below,
+        # which stay conditional on their own values gates.
+        - {name: APPROVALS_API_URL, value: "http://agentidp-approvals-api.{{ .Release.Namespace }}.svc.cluster.local:8090"}
+        {{- if .Values.guardrails.presidio.enabled }}
+        - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
+        - {name: PRESIDIO_ANONYMIZER_URL, value: "http://presidio-anonymizer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
+        {{- end }}
+        {{- if .Values.guardrails.nemo.enabled }}
+        - {name: NEMO_SHIM_ENABLED, value: "true"}
+        {{- end }}
+        resources:
+          {{- toYaml .Values.agentgateway.extProc.resources | nindent 10 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentidp-gateway-extproc
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: agentidp-gateway-extproc}
+  ports: [{port: 50051, targetPort: 50051}]
+---
+{{- if .Values.networkPolicy.enabled }}
+# Found live (kind, Aug 2026): unlike the operator's own controller-manager pod (exempted
+# from baseline.yaml's default-deny entirely via its control-plane=controller-manager
+# label), this pod has no such exemption and needs the K8s API server specifically. A
+# plain v1 NetworkPolicy ipBlock against the "kubernetes" Service's ClusterIP did NOT
+# work here — Cilium (kube-proxy replacement mode) evaluates this traffic post-DNAT
+# against the API server's real backend address (a hostNetwork static pod on kind, and
+# entirely outside the cluster pod network on managed platforms like GKE/EKS), which a
+# ClusterIP-targeted ipBlock never matches. Cilium ships a purpose-built special entity
+# for exactly this (`toEntities: kube-apiserver`) that correctly identifies this traffic
+# regardless of DNAT/hostNetwork platform differences — this is the D8-style "Cilium-
+# specific profile" case that plain v1 NetworkPolicy genuinely cannot express, matching the
+# same escape hatch values.yaml's networkPolicy doc already anticipates.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: agentidp-allow-gateway-extproc-apiserver-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {app: agentidp-gateway-extproc}
+  egress:
+  - toEntities: [kube-apiserver]
+{{- end }}
+---
+# Wires every request through the shared Gateway to this hook — see pkg/gatewayextproc's
+# doc for the guardrail-on-request / contextId-injection-on-response split, and the
+# fail-open reasoning behind failureMode here matching the Go server's own fail-open design
+# at the protocol level too: an unreachable/crashed extproc pod must not take down every
+# kagent-routed agent's traffic. responseBodyMode is Buffered (not None) because the M15.6
+# session broker injects a server-minted contextId into the response body when the request
+# didn't supply one — that mutation needs the full, buffered response_body phase.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: agentidp-gateway-guardrails
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: {{ .Values.agentgateway.gatewayName }}
+  traffic:
+    extProc:
+      backendRef:
+        name: agentidp-gateway-extproc
+        port: 50051
+      failureMode: FailOpen
+      processingOptions:
+        requestBodyMode: Buffered
+        responseHeaderMode: Skip
+        responseBodyMode: Buffered
+        responseTrailerMode: Skip
+{{- end }}

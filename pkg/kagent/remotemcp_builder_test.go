@@ -98,3 +98,18 @@ func TestBuildMCPServerToolEntry_WithToolNames(t *testing.T) {
 		t.Errorf("toolNames = %#v, want [echo search]", mcpServer["toolNames"])
 	}
 }
+
+func TestBuildRemoteMCPServerURLPatch(t *testing.T) {
+	const url = "http://agentidp-gateway.agentidp-system.svc.cluster.local/tools/default/b"
+	u, err := BuildRemoteMCPServerURLPatch("default", "tool", url)
+	if err != nil {
+		t.Fatalf("BuildRemoteMCPServerURLPatch: %v", err)
+	}
+	spec := u.Object["spec"].(map[string]any)
+	if len(spec) != 1 || spec["url"] != url {
+		t.Errorf("spec = %v, want exactly {url: %s}", spec, url)
+	}
+	if _, err := BuildRemoteMCPServerURLPatch("default", "tool", ""); err == nil {
+		t.Error("expected an error for an empty url")
+	}
+}

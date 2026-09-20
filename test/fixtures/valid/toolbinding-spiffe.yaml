@@ -1,0 +1,14 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ToolBinding
+metadata:
+  name: fixture-valid-toolbinding-spiffe
+  namespace: default
+spec:
+  agentRef: some-agent
+  toolRef:
+    kind: RemoteMCPServer
+    name: some-remote-mcp-server
+  credentialSource: spiffe
+  spiffe:
+    url: https://memory-mcp.agentidp-system.svc.cluster.local:8443/mcp/default/notes
+    serverID: spiffe://agentidp.dev/ns/agentidp-system/sa/memory-mcp

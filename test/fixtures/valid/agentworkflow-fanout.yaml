@@ -1,0 +1,19 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: AgentWorkflow
+metadata:
+  name: fixture-valid-agentworkflow-fanout
+  namespace: default
+spec:
+  steps:
+  - name: fetch-a
+    agentRef: fetcher
+    input: fetch source A
+  - name: fetch-b
+    agentRef: fetcher
+    input: fetch source B
+  - name: aggregate
+    agentRef: aggregator
+    dependencies: ["fetch-a", "fetch-b"]
+    input: "combine {{steps.fetch-a.output}} and {{steps.fetch-b.output}}"
+    approvalGate:
+      policyRef: some-approval-policy

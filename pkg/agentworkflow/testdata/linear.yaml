@@ -1,0 +1,74 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: research-and-summarize-
+  labels:
+    platform.agentidp.io/managed: "true"
+    platform.agentidp.io/owner-kind: AgentWorkflow
+    platform.agentidp.io/owner-name: research-and-summarize
+    platform.agentidp.io/owner-namespace: tenant-a
+    platform.agentidp.io/owner-uid: 11111111-1111-1111-1111-111111111111
+spec:
+  entrypoint: main
+  templates:
+  - dag:
+      tasks:
+      - arguments:
+          parameters:
+          - name: agentNamespace
+            value: tenant-a
+          - name: agentRef
+            value: researcher
+          - name: input
+            value: find recent news about widgets
+          - name: taskID
+            value: awf-11111111-1111-1111-1111-111111111111-research
+          - name: timeoutSeconds
+            value: "300"
+        name: research
+        template: run-agent
+      - arguments:
+          parameters:
+          - name: agentNamespace
+            value: tenant-a
+          - name: agentRef
+            value: summarizer
+          - name: input
+            value: 'summarize this: {{tasks.research.outputs.parameters.output}}'
+          - name: taskID
+            value: awf-11111111-1111-1111-1111-111111111111-summarize
+          - name: timeoutSeconds
+            value: "300"
+        dependencies:
+        - research
+        name: summarize
+        template: run-agent
+    name: main
+  - activeDeadlineSeconds: '{{inputs.parameters.timeoutSeconds}}'
+    container:
+      args:
+      - --gateway-name=agentidp-gateway
+      - --gateway-namespace=agentidp-system
+      - --agent-namespace={{inputs.parameters.agentNamespace}}
+      - --agent-ref={{inputs.parameters.agentRef}}
+      - --input={{inputs.parameters.input}}
+      - --context-id={{inputs.parameters.taskID}}
+      - --output-path=/tmp/output.json
+      command:
+      - /a2acaller
+      image: agentidp/a2acaller:dev
+    inputs:
+      parameters:
+      - name: agentNamespace
+      - name: agentRef
+      - name: input
+      - name: taskID
+      - name: timeoutSeconds
+    name: run-agent
+    outputs:
+      parameters:
+      - name: output
+        valueFrom:
+          path: /tmp/output.json
+  - name: approval-gate
+    suspend: {}

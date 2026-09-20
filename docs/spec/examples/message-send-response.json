@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": "example-1",
+  "result": {
+    "kind": "message",
+    "role": "agent",
+    "messageId": "a1b2c3",
+    "parts": [{"kind": "text", "text": "…agent output…"}]
+  }
+}

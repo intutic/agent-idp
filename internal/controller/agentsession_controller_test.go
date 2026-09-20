@@ -26,28 +26,27 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
 	"github.com/ishangupta-ds/agent-idp/pkg/metering"
 )
 
-// fakeUsageStore is a UsageStore test double keyed by agent alias — real Postgres behavior
-// (ON CONFLICT dedup, the authority-table source filtering) is covered by
+// fakeUsageStore is a UsageStore test double keyed by AgentSession name — real Postgres
+// behavior (ON CONFLICT dedup, the authority-table source filtering) is covered by
 // pkg/metering/store_test.go against a real Postgres; this fake only needs to stand in for
-// "the store returned these numbers for this agent" at the reconciler-wiring level.
+// "the store returned these numbers for this session" at the reconciler-wiring level.
 type fakeUsageStore struct {
-	byAgent map[string]metering.AgentUsage
-	err     error
+	bySession map[string]metering.AgentUsage
+	err       error
 }
 
-func (f *fakeUsageStore) SumByAgent(_ context.Context, agent string) (metering.AgentUsage, error) {
+func (f *fakeUsageStore) SumBySession(_ context.Context, session string) (metering.AgentUsage, error) {
 	if f.err != nil {
 		return metering.AgentUsage{}, f.err
 	}
-	return f.byAgent[agent], nil
+	return f.bySession[session], nil
 }
 
 var _ = Describe("AgentSessionReconciler", func() {
-	It("rolls up UsageStore sums onto status.usage, keyed by the KeyAlias convention", func() {
+	It("rolls up UsageStore sums onto status.usage, keyed by the session object's own Name", func() {
 		session := &platformv1alpha1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "sess-rollup", Namespace: testDefaultNamespace},
 			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "my-agent"},
@@ -55,9 +54,8 @@ var _ = Describe("AgentSessionReconciler", func() {
 		Expect(k8sClient.Create(ctx, session)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
 
-		alias := litellm.KeyAlias(testDefaultNamespace, "my-agent")
-		store := &fakeUsageStore{byAgent: map[string]metering.AgentUsage{
-			alias: {TokensIn: 128, TokensOut: 64, USDCost: 0.0042, SandboxSeconds: 30},
+		store := &fakeUsageStore{bySession: map[string]metering.AgentUsage{
+			"sess-rollup": {TokensIn: 128, TokensOut: 64, USDCost: 0.0042, SandboxSeconds: 30},
 		}}
 		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), UsageStore: store}
 
@@ -103,8 +101,8 @@ var _ = Describe("AgentSessionReconciler", func() {
 		session.Status.EndedAt = &now
 		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())
 
-		store := &fakeUsageStore{byAgent: map[string]metering.AgentUsage{
-			litellm.KeyAlias(testDefaultNamespace, "my-agent"): {TokensIn: 999},
+		store := &fakeUsageStore{bySession: map[string]metering.AgentUsage{
+			"sess-ended": {TokensIn: 999},
 		}}
 		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), UsageStore: store}
 		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}})
@@ -114,5 +112,37 @@ var _ = Describe("AgentSessionReconciler", func() {
 		var got platformv1alpha1.AgentSession
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}, &got)).To(Succeed())
 		Expect(got.Status.Usage.TokensIn).To(Equal(int64(0)), "ended session must not be re-rolled-up")
+	})
+
+	It("gives two sessions on the same agent distinct totals, not the whole agent's sum", func() {
+		sessionA := &platformv1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "sess-distinct-a", Namespace: testDefaultNamespace},
+			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "shared-agent"},
+		}
+		sessionB := &platformv1alpha1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "sess-distinct-b", Namespace: testDefaultNamespace},
+			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "shared-agent"},
+		}
+		Expect(k8sClient.Create(ctx, sessionA)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, sessionA) })
+		Expect(k8sClient.Create(ctx, sessionB)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, sessionB) })
+
+		store := &fakeUsageStore{bySession: map[string]metering.AgentUsage{
+			"sess-distinct-a": {TokensIn: 10},
+			"sess-distinct-b": {TokensIn: 20},
+		}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), UsageStore: store}
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: sessionA.Name, Namespace: testDefaultNamespace}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: sessionB.Name, Namespace: testDefaultNamespace}})
+		Expect(err).NotTo(HaveOccurred())
+
+		var gotA, gotB platformv1alpha1.AgentSession
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sessionA.Name, Namespace: testDefaultNamespace}, &gotA)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sessionB.Name, Namespace: testDefaultNamespace}, &gotB)).To(Succeed())
+		Expect(gotA.Status.Usage.TokensIn).To(Equal(int64(10)))
+		Expect(gotB.Status.Usage.TokensIn).To(Equal(int64(20)), "must not equal session A's total or the whole agent's sum")
 	})
 })

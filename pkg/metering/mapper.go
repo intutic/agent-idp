@@ -40,6 +40,17 @@ const (
 	// pkg/litellm.KeyAlias(namespace, name), i.e. our own ManagedAgent identity.
 	attrKeyTeamID   = "metadata.user_api_key_team_id"
 	attrKeyKeyAlias = "metadata.user_api_key_alias"
+	// attrKeySessionID is M16/D17's per-session attribution attribute. NOT the same
+	// flattening mechanism as attrKeyTeamID/attrKeyKeyAlias above: those are LiteLLM's own
+	// standard fields, but a genuinely custom metadata field lands wholesale inside
+	// "metadata.requester_metadata" as a Python dict repr() string ("{'session_id': 'x'}",
+	// not JSON) — unusable without a fragile ad-hoc parser. spend_logs_metadata is the one
+	// LiteLLM-documented custom-metadata field promoted to its own top-level span
+	// attribute AS THE BARE VALUE ASSIGNED TO IT — guardian (see its litellmSessionMetadataKey
+	// doc) assigns the raw session ID string there directly; an object value here would
+	// ALSO come through stringified, so this field carries only the ID, nothing else.
+	// Live-verified against LiteLLM v1.97.0 with a debug span-attribute dump (Aug 2026).
+	attrKeySessionID = "metadata.spend_logs_metadata"
 )
 
 // attrMap is a flattened view of an OTLP KeyValue list, keyed by attribute name. Span
@@ -102,6 +113,7 @@ func MapSpan(resourceAttrs []*commonv1.KeyValue, span *tracev1.Span) []UsageEven
 	ts := time.Unix(0, int64(span.GetEndTimeUnixNano())).UTC()
 	tenant := attrs.str(attrKeyTeamID)
 	agent := attrs.str(attrKeyKeyAlias)
+	session := attrs.str(attrKeySessionID)
 
 	var events []UsageEvent
 	appendMeter := func(meter Meter, value float64) {
@@ -110,6 +122,7 @@ func MapSpan(resourceAttrs []*commonv1.KeyValue, span *tracev1.Span) []UsageEven
 			Timestamp:      ts,
 			Tenant:         tenant,
 			Agent:          agent,
+			Session:        session,
 			Meter:          meter,
 			Value:          value,
 			Source:         SourceLiteLLM,

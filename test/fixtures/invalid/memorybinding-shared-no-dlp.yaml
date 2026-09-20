@@ -1,0 +1,11 @@
+# dlpPolicyRef is required for persistent scopes (episodic, semantic, shared) — the CRD's
+# own XValidation rule.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: MemoryBinding
+metadata:
+  name: fixture-invalid-memorybinding-shared-no-dlp
+  namespace: default
+spec:
+  agentRef: some-agent
+  memoryClassRef: fixture-valid-pgvector
+  scope: shared

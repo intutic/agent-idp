@@ -46,6 +46,17 @@ CREATE TABLE IF NOT EXISTS usage_events (
 	PRIMARY KEY (idempotency_key, ts)
 );
 CREATE INDEX IF NOT EXISTS usage_events_agent_meter_ts_idx ON usage_events (agent, meter, ts);
+CREATE TABLE IF NOT EXISTS agent_anomalies (
+	agent        TEXT NOT NULL,
+	metric       TEXT NOT NULL,
+	bucket_start TIMESTAMPTZ NOT NULL,
+	value        DOUBLE PRECISION NOT NULL,
+	baseline     DOUBLE PRECISION NOT NULL,
+	stddev       DOUBLE PRECISION NOT NULL,
+	zscore       DOUBLE PRECISION NOT NULL,
+	detected_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+	PRIMARY KEY (agent, metric, bucket_start)
+);
 `
 
 // Store persists UsageEvents to Postgres and answers the rollup queries the
@@ -111,7 +122,39 @@ type AgentUsage struct {
 // tokens_in/tokens_out/usd_cost from SourceLiteLLM, sandbox_seconds from SourceOperator.
 // SourceGuardian rows are never summed here — audit-only, per the same authority table.
 func (s *Store) SumByAgent(ctx context.Context, agent string) (AgentUsage, error) {
+	return s.sum(ctx, "agent = $1", []any{agent}, fmt.Sprintf("agent %q", agent))
+}
+
+// SumBySession sums usage_events for one AgentSession (M16/D17 — see pkg/metering/mapper.go's
+// attrKeySessionID doc for how the session column gets populated at all), under the
+// identical source-authority restriction SumByAgent applies. session is empty for any
+// UsageEvent whose originating request never carried a session identifier (e.g. a
+// kagent-routed call made before this milestone's propagation wiring, or a harness that
+// doesn't yet forward pkg/harness.SessionHeader) — callers must not pass an empty string
+// expecting a meaningful rollup; that would sum every unattributed event across every
+// agent, not one session's usage.
+func (s *Store) SumBySession(ctx context.Context, session string) (AgentUsage, error) {
+	return s.sum(ctx, "session = $1", []any{session}, fmt.Sprintf("session %q", session))
+}
+
+// SumByAgentSince sums usage_events for one agent restricted to events at or after since —
+// the windowed counterpart to SumByAgent's all-time total, feeding trailing-window signals
+// (e.g. a future risk-velocity computation: "how much has this agent spent in the last
+// 24h" vs its lifetime total). Same source-authority restriction as SumByAgent.
+func (s *Store) SumByAgentSince(ctx context.Context, agent string, since time.Time) (AgentUsage, error) {
+	return s.sum(ctx, "agent = $1 AND ts >= $8", []any{agent, since}, fmt.Sprintf("agent %q since %s", agent, since.Format(time.RFC3339)))
+}
+
+// sum is SumByAgent/SumBySession/SumByAgentSince's shared query — whereClause names the
+// scoping predicate over usage_events (referencing placeholder $1, and $8 for
+// SumByAgentSince's extra "since" bound); scopeArgs supplies $1 followed by any further
+// placeholders whereClause references; errContext names what was summed, for a readable
+// wrapped error on scan failure.
+func (s *Store) sum(ctx context.Context, whereClause string, scopeArgs []any, errContext string) (AgentUsage, error) {
 	var u AgentUsage
+	args := append(append([]any{}, scopeArgs[0]), string(MeterTokensIn), string(MeterTokensOut), string(MeterUSDCost), string(SourceLiteLLM),
+		string(MeterSandboxSeconds), string(SourceOperator))
+	args = append(args, scopeArgs[1:]...)
 	row := s.db.QueryRowContext(ctx, `
 		SELECT
 			COALESCE(SUM(value) FILTER (WHERE meter = $2 AND source = $5), 0),
@@ -119,14 +162,12 @@ func (s *Store) SumByAgent(ctx context.Context, agent string) (AgentUsage, error
 			COALESCE(SUM(value) FILTER (WHERE meter = $4 AND source = $5), 0),
 			COALESCE(SUM(value) FILTER (WHERE meter = $6 AND source = $7), 0),
 			MAX(ts)
-		FROM usage_events WHERE agent = $1`,
-		agent, string(MeterTokensIn), string(MeterTokensOut), string(MeterUSDCost), string(SourceLiteLLM),
-		string(MeterSandboxSeconds), string(SourceOperator))
+		FROM usage_events WHERE `+whereClause, args...)
 
 	var tokensIn, tokensOut, usdCost, sandboxSeconds float64
 	var lastEventTime sql.NullTime
 	if err := row.Scan(&tokensIn, &tokensOut, &usdCost, &sandboxSeconds, &lastEventTime); err != nil {
-		return AgentUsage{}, fmt.Errorf("sum usage_events for agent %q: %w", agent, err)
+		return AgentUsage{}, fmt.Errorf("sum usage_events for %s: %w", errContext, err)
 	}
 	u.TokensIn = int64(tokensIn)
 	u.TokensOut = int64(tokensOut)
@@ -136,4 +177,89 @@ func (s *Store) SumByAgent(ctx context.Context, agent string) (AgentUsage, error
 		u.LastEventTime = lastEventTime.Time
 	}
 	return u, nil
+}
+
+// DeleteOlderThan deletes agent's usage_events rows with ts < before, returning the number
+// of rows removed — cmd/usage-ingest's M16/D17 retention sweep calls this once per agent
+// per pass, using each agent's own resolved TelemetrySettings.RetentionDays as the cutoff.
+// Unscoped by meter/source deliberately: retention is a storage/compliance control over the
+// whole row, not the billing-authority-table distinction SumByAgent/SumBySession apply when
+// reading — once a row is past its retention window every meter/source on it is gone alike.
+func (s *Store) DeleteOlderThan(ctx context.Context, agent string, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM usage_events WHERE agent = $1 AND ts < $2`, agent, before)
+	if err != nil {
+		return 0, fmt.Errorf("deleting usage_events older than %s for agent %q: %w", before.Format(time.RFC3339), agent, err)
+	}
+	return res.RowsAffected()
+}
+
+// Bucket is one agent's billing-authoritative LiteLLM activity within one time bucket (M24).
+type Bucket struct {
+	Start  time.Time
+	Calls  int64 // LLM calls: one tokens_in row per LiteLLM request
+	Tokens float64
+	USD    float64
+}
+
+// Buckets returns agent's per-width activity for [from, to), one entry per bucket that has
+// rows, oldest first. Buckets are aligned to from, so callers can index missing (idle)
+// buckets as zero. Restricted to SourceLiteLLM, like SumByAgent's token/cost sums.
+func (s *Store) Buckets(ctx context.Context, agent string, from, to time.Time, width time.Duration) ([]Bucket, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT date_bin(make_interval(secs => $4), ts, $2::timestamptz) AS bucket,
+			COUNT(*) FILTER (WHERE meter = $5),
+			COALESCE(SUM(value) FILTER (WHERE meter IN ($5, $6)), 0),
+			COALESCE(SUM(value) FILTER (WHERE meter = $7), 0)
+		FROM usage_events
+		WHERE agent = $1 AND ts >= $2 AND ts < $3 AND source = $8
+		GROUP BY bucket ORDER BY bucket`,
+		agent, from, to, width.Seconds(), string(MeterTokensIn), string(MeterTokensOut), string(MeterUSDCost), string(SourceLiteLLM))
+	if err != nil {
+		return nil, fmt.Errorf("bucketing usage_events for agent %q: %w", agent, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Bucket
+	for rows.Next() {
+		var b Bucket
+		if err := rows.Scan(&b.Start, &b.Calls, &b.Tokens, &b.USD); err != nil {
+			return nil, fmt.Errorf("scanning bucket: %w", err)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// Anomaly is one detected behavioral anomaly (M24): metric's value in the bucket starting at
+// BucketStart deviated from the agent's baseline by Z standard deviations.
+type Anomaly struct {
+	Agent, Metric           string
+	BucketStart             time.Time
+	Value, Baseline, Std, Z float64
+}
+
+// RecordAnomaly stores a, reporting whether it is new. The (agent, metric, bucket) key makes
+// re-detecting the same bucket on a later pass a no-op, so callers can alert exactly once.
+func (s *Store) RecordAnomaly(ctx context.Context, a Anomaly) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO agent_anomalies (agent, metric, bucket_start, value, baseline, stddev, zscore)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (agent, metric, bucket_start) DO NOTHING`,
+		a.Agent, a.Metric, a.BucketStart, a.Value, a.Baseline, a.Std, a.Z)
+	if err != nil {
+		return false, fmt.Errorf("insert agent_anomalies: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// CountAnomaliesSince counts agent's anomalous buckets since since (any metric).
+func (s *Store) CountAnomaliesSince(ctx context.Context, agent string, since time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(DISTINCT bucket_start) FROM agent_anomalies WHERE agent = $1 AND bucket_start >= $2`,
+		agent, since).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting agent_anomalies for agent %q: %w", agent, err)
+	}
+	return n, nil
 }

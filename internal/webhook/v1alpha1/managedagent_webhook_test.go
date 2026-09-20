@@ -199,6 +199,98 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 	})
 
+	Context("validation: data residency (M23)", func() {
+		residentTenant := func(residency string) string {
+			tenant := &platformv1alpha1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("resident-tenant")},
+				Spec:       platformv1alpha1.TenantSpec{Residency: residency},
+			}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			return tenant.Name
+		}
+
+		It("denies an EU-resident tenant's agent calling a US-hosted provider directly", func() {
+			ma := minimalAgent(uniqueName("eu-us-provider"), testNamespace)
+			ma.Spec.TenantRef = residentTenant("eu")
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(`provider "anthropic" is hosted in US, which violates data residency "EU"`))
+		})
+
+		It("allows an EU-resident tenant's agent calling an EU-hosted provider", func() {
+			ma := minimalAgent(uniqueName("eu-eu-provider"), testNamespace)
+			ma.Spec.TenantRef = residentTenant("EU")
+			ma.Spec.Model.Provider = "mistral"
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		})
+
+		It("denies when the ModelRoute's ProviderPolicy residency conflicts with the tenant's", func() {
+			pp := &platformv1alpha1.ProviderPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pp-us-residency"), Namespace: testNamespace},
+				Spec: platformv1alpha1.ProviderPolicySpec{
+					AllowedProviders: []string{testProviderOpenAI}, DataResidency: "US",
+				},
+			}
+			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+			mr := &platformv1alpha1.ModelRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-us"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{testProviderOpenAI}, ProviderPolicyRef: pp.Name},
+			}
+			Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
+
+			ma := minimalAgent(uniqueName("residency-conflict"), testNamespace)
+			ma.Spec.TenantRef = residentTenant("eu")
+			ma.Spec.Model.ModelRouteRef = mr.Name
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(`dataResidency "US" conflicts with tenant residency "eu"`))
+		})
+	})
+
+	Context("validation: fleet placement residency (M23)", func() {
+		placedAgent := func(residency string, claimValues ...string) *platformv1alpha1.ManagedAgent {
+			tenant := &platformv1alpha1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("placed-tenant")},
+				Spec:       platformv1alpha1.TenantSpec{Residency: residency},
+			}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			ma := minimalAgent(uniqueName("placed"), testNamespace)
+			ma.Spec.TenantRef = tenant.Name
+			ma.Spec.Model.Provider = "mistral"
+			ma.Spec.Placement = &platformv1alpha1.PlacementSpec{ClusterSet: "agentidp-fleet"}
+			if len(claimValues) > 0 {
+				ma.Spec.Placement.RequiredClaims = []platformv1alpha1.PlacementClaim{
+					{Name: "jurisdiction.agentidp.io", Values: claimValues},
+				}
+			}
+			return ma
+		}
+
+		It("denies a jurisdiction claim that contradicts the tenant's residency", func() {
+			err := k8sClient.Create(ctx, placedAgent("eu", "EU", "US"))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("placement requires jurisdiction.agentidp.io=US, but residency confines this agent to jurisdiction EU"))
+		})
+
+		It("allows a matching jurisdiction claim, in any case", func() {
+			ma := placedAgent("EU", "eu")
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		})
+
+		It("allows any claim when the tenant has no residency", func() {
+			ma := placedAgent("", "US")
+			ma.Spec.Model.Provider = testProviderOpenAI
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		})
+	})
+
 	Context("validation: dangling tools[].toolBindingRef (M13)", func() {
 		It("denies creation when a tool's toolBindingRef does not resolve", func() {
 			ma := minimalAgent(uniqueName("dangling-toolbinding"), testNamespace)

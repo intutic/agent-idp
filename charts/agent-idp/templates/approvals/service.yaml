@@ -1,0 +1,17 @@
+# Fronts ApprovalsAPIServer (internal/controller/approvalsapi.go) — a plain-HTTP,
+# cluster-internal Service, matching every other in-cluster hop in this chart (LiteLLM,
+# mock-mcp, usage-ingest, ...) rather than a TLS-fronted one; guardian holds no client cert
+# to present anyway (see that Go file's own doc for the D15 rationale).
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentidp-approvals-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+    {{- include "agent-idp.operator.selectorLabels" . | nindent 4 }}
+spec:
+  ports:
+  - {name: approvals-api, port: 8090, protocol: TCP, targetPort: 8090}
+  selector:
+    {{- include "agent-idp.operator.selectorLabels" . | nindent 4 }}

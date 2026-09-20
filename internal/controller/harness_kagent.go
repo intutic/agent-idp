@@ -26,6 +26,7 @@ import (
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
 	"github.com/ishangupta-ds/agent-idp/internal/controller/subreconcilers"
+	"github.com/ishangupta-ds/agent-idp/pkg/gateway"
 	"github.com/ishangupta-ds/agent-idp/pkg/kagent"
 )
 
@@ -48,6 +49,14 @@ type KagentHarnessReconciler struct {
 	// KagentNamespace is where kagent-controller (the A2A gateway every invocation goes
 	// through) is installed. Defaults to kagent.DefaultNamespace when empty.
 	KagentNamespace string
+
+	// GatewayName/GatewayNamespace, when both set, are threaded into BuildBYOAgent as the
+	// harness's AGENTIDP_A2A_URL env var (see harness.BuildEnv's doc) — computed here via
+	// gateway.Endpoint rather than waiting for GatewayReconciler to actually run, since
+	// it's a pure function of already-known values. Empty GatewayName disables this (no
+	// gateway configured for this install), matching GatewayReconciler's own gate.
+	GatewayName      string
+	GatewayNamespace string
 }
 
 var _ subreconcilers.SubReconciler = (*KagentHarnessReconciler)(nil)
@@ -80,7 +89,7 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1a
 	case platformv1alpha1.HarnessTypeDeclarative:
 		desired, err = kagent.BuildDeclarativeAgent(ma, mcpTools(resolvedTools))
 	case platformv1alpha1.HarnessTypeCustom:
-		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride, envTools(resolvedTools))
+		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride, envTools(resolvedTools), r.a2aURL(ma))
 	default:
 		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
 	}
@@ -127,4 +136,13 @@ func (r *KagentHarnessReconciler) namespace() string {
 		return r.KagentNamespace
 	}
 	return kagent.DefaultNamespace
+}
+
+// a2aURL returns the AGENTIDP_A2A_URL value to inject into ma's harness container — see
+// this type's GatewayName field doc.
+func (r *KagentHarnessReconciler) a2aURL(ma *platformv1alpha1.ManagedAgent) string {
+	if r.GatewayName == "" {
+		return ""
+	}
+	return gateway.Endpoint(r.GatewayName, r.GatewayNamespace, ma.Namespace, ma.Name)
 }

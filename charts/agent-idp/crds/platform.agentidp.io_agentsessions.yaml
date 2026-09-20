@@ -52,6 +52,18 @@ spec:
               agentRef:
                 description: agentRef names the owning ManagedAgent.
                 type: string
+              contextId:
+                description: |-
+                  contextId is the A2A protocol's context identifier (params.message.contextId) this
+                  session was minted for — M15's gateway session broker mints exactly one AgentSession
+                  per first-seen (agentRef, contextId) pair (see pkg/gatewayextproc's package doc and
+                  D14), generating a new contextId when the client didn't supply one (per the A2A spec:
+                  an agent MAY generate one and MUST return it in the response). Immutable once set —
+                  this field is this object's whole identity, not a value that changes in place.
+                type: string
+                x-kubernetes-validations:
+                - message: contextId is immutable
+                  rule: self == oldSelf
               sandboxRef:
                 description: sandboxRef optionally names the bound SandboxClaim, once
                   one has been assigned.

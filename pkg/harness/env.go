@@ -70,6 +70,13 @@ func envVarName(toolName, suffix string) string {
 	return "TOOL_" + string(b) + "_" + suffix
 }
 
+// A2AURLEnvVar is the env var a harness image reads to learn its own eventual gateway
+// address (M15, D14) — see contract.go's doc for the full protocol this env var supports.
+// Callers pass "" when no gateway is configured for this install (see BuildEnv's doc);
+// harness-echo falls back to a card with no "url" field in that case, matching its
+// pre-M15 behavior.
+const A2AURLEnvVar = "AGENTIDP_A2A_URL"
+
 // BuildEnv renders the env contract as the []any-of-{name,value|valueFrom} shape every
 // unstructured builder in this codebase uses for a container's env list (matching
 // corev1.EnvVar's JSON shape without importing the typed corev1 package, per the
@@ -78,8 +85,12 @@ func envVarName(toolName, suffix string) string {
 // through kagent's own declarative.tools[] field instead (see
 // pkg/kagent.BuildMCPServerToolEntry) — env-var tool wiring is only for harnesses that run
 // their own process and must speak the tool protocol themselves: sandboxed harnesses of any
-// kind, and BYO kagent agents.
-func BuildEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string, tools []ResolvedTool) []any {
+// kind, and BYO kagent agents. a2aURL (M15) is the gateway-fronted address this specific
+// agent will be reachable at once GatewayReconciler provisions its route — a pure function
+// of (gatewayName, gatewayNamespace, ma.Namespace, ma.Name), so callers can compute and
+// inject it at harness-build time without waiting for that facet to actually run (see
+// gateway.Endpoint). Empty when no gateway is configured.
+func BuildEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string, tools []ResolvedTool, a2aURL string) []any {
 	var env []any
 	add := func(name, value string) {
 		if value == "" {
@@ -101,6 +112,7 @@ func BuildEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string, tools []Re
 	add("AGENTIDP_MODEL_BASE_URL", modelBaseURL)
 	add("AGENTIDP_MODEL_NAME", ma.Spec.Model.Model)
 	add("AGENTIDP_SYSTEM_MESSAGE", ma.Spec.Harness.SystemMessage)
+	add(A2AURLEnvVar, a2aURL)
 	for _, t := range tools {
 		add(envVarName(t.Name, "URL"), t.URL)
 		addSecretRef(envVarName(t.Name, "TOKEN"), t.CredentialSecretName, credentialSecretKey)

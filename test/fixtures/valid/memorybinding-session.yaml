@@ -1,0 +1,9 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: MemoryBinding
+metadata:
+  name: fixture-valid-memorybinding-session
+  namespace: default
+spec:
+  agentRef: some-agent
+  memoryClassRef: fixture-valid-pgvector
+  scope: session

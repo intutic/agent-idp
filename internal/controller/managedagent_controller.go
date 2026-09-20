@@ -21,6 +21,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -46,20 +47,29 @@ const (
 	facetHarness   = "harness"
 	facetSandbox   = "sandbox"
 	facetGuardrail = "guardrail"
+	// facetGateway is the M15 agentgateway traffic-plane facet. It runs after
+	// facetHarness/facetSandbox (needs their resolved ma.Status.Endpoint to know which
+	// per-agent backend to front — see GatewayReconciler's doc) and after facetGuardrail
+	// (ordering-only; no functional dependency between the two).
+	facetGateway   = "gateway"
 	facetNetwork   = "network"
 	facetTelemetry = "telemetry"
 )
 
 // reconcileOrder is the forward fan-out order (LLD §2's pseudocode): model and harness
 // first (the workload itself), then sandbox (needs the harness image), then guardrail and
-// network (the protective layers, which need to know what they're protecting).
-var reconcileOrder = []string{facetModel, facetHarness, facetSandbox, facetGuardrail, facetNetwork, facetTelemetry}
+// network (the protective layers, which need to know what they're protecting). gateway
+// sits after guardrail — see facetGateway's doc for why it needs harness/sandbox to have
+// already run.
+var reconcileOrder = []string{facetModel, facetHarness, facetSandbox, facetGuardrail, facetGateway, facetNetwork, facetTelemetry}
 
 // teardownOrder is deliberately NOT the reverse of reconcileOrder: the protective layers
 // (guardrail, network) are removed LAST during deletion, so the workload is never briefly
-// unprotected mid-teardown. Telemetry has no owned resources to tear down but is included
-// for symmetry/completeness with future implementations.
-var teardownOrder = []string{facetGuardrail, facetNetwork, facetSandbox, facetHarness, facetModel, facetTelemetry}
+// unprotected mid-teardown. gateway owns no resources that need protective-layer-style
+// teardown ordering (see GatewayReconciler.Teardown's doc — ownerRef GC handles it), so it
+// sits with the other non-protective facets. Telemetry has no owned resources to tear down
+// but is included for symmetry/completeness with future implementations.
+var teardownOrder = []string{facetGuardrail, facetNetwork, facetGateway, facetSandbox, facetHarness, facetModel, facetTelemetry}
 
 // ManagedAgentReconciler reconciles a ManagedAgent object
 type ManagedAgentReconciler struct {
@@ -96,6 +106,12 @@ type ManagedAgentReconciler struct {
 	// GuardianImage is threaded into SandboxReconciler for the M6 guardian sidecar it
 	// injects. Empty uses intuticshim.Intutic.RenderSidecar's own default.
 	GuardianImage string
+
+	// GatewayName/GatewayNamespace are threaded into GatewayReconciler (M15). Empty
+	// GatewayName disables that facet entirely (subreconcilers.NotRequested) — the chart
+	// only sets these env vars when agentgateway.enabled.
+	GatewayName      string
+	GatewayNamespace string
 
 	// MaxConcurrentReconciles overrides defaultMaxConcurrentReconciles (0 = use the
 	// default). Found live during M12 load-test prep: the hardcoded value of 4 this field
@@ -145,6 +161,17 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		ma.Status.Phase = platformv1alpha1.PhasePending
 	}
 
+	// M22: the agent's AgentCard is a read-side artifact — failing to apply it is logged and
+	// retried on the next pass, never allowed to affect the agent's own readiness.
+	if err := r.ensureAgentCard(ctx, ma); err != nil {
+		log.Error(err, "applying AgentCard")
+	}
+
+	// M23: a placed agent runs on fleet clusters, never here — see reconcilePlaced.
+	if ma.Spec.Placement != nil {
+		return r.reconcilePlaced(ctx, ma)
+	}
+
 	var errs []error
 	for _, name := range reconcileOrder {
 		sr := r.SubReconcilers[name]
@@ -187,6 +214,20 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 }
 
+// ensureAgentCard server-side-applies ma's AgentCard (named after ma, spec.agentRef only)
+// with ma as its controller owner: the API enforces one card per agent by name, and owner
+// garbage collection removes the card with the agent. Status is AgentCardReconciler's.
+func (r *ManagedAgentReconciler) ensureAgentCard(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {
+	card := &platformv1alpha1.AgentCard{
+		// TypeMeta must be explicit for a typed SSA patch — see ToolBindingReconciler's
+		// projected-Secret apply for the failure mode.
+		TypeMeta:   metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "AgentCard"},
+		ObjectMeta: metav1.ObjectMeta{Name: ma.Name, Namespace: ma.Namespace},
+		Spec:       platformv1alpha1.AgentCardSpec{AgentRef: ma.Name},
+	}
+	return NewApplier(r.Client, r.Scheme).Apply(ctx, card, ma)
+}
+
 // reconcileDelete runs teardownOrder against ma's sub-reconcilers and removes the
 // finalizer once every one reports done (nil error). Idempotent: a sub-reconciler's
 // Teardown must tolerate being called repeatedly across requeues.
@@ -194,13 +235,21 @@ func (r *ManagedAgentReconciler) reconcileDelete(ctx context.Context, ma *platfo
 	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
+	if ma.Spec.Placement != nil {
+		return r.reconcileDeletePlaced(ctx, ma)
+	}
 
 	for _, name := range teardownOrder {
 		sr := r.SubReconcilers[name]
 		if sr == nil {
 			continue
 		}
-		if err := sr.Teardown(ctx, ma); err != nil {
+		// A kind this cluster doesn't serve (an optional upstream such as kagent or
+		// agent-sandbox isn't installed) cannot have instances to clean up, so its facet's
+		// teardown is complete. Without this a ManagedAgent can never be deleted on such a
+		// cluster — found live on an M23 fleet spoke, where a withdrawn agent then wedged its
+		// ManifestWork and, through it, the hub agent's own deletion.
+		if err := sr.Teardown(ctx, ma); err != nil && !meta.IsNoMatchError(err) {
 			return ctrl.Result{}, err
 		}
 	}
@@ -240,11 +289,13 @@ func sandboxTTLDeadline(ma *platformv1alpha1.ManagedAgent) *metav1.Time {
 // reconcileOrder/teardownOrder. Model and harness are the real kagent-backed
 // implementations landed in M4; sandbox and network are the real agent-sandbox-backed
 // implementations landed in M5 (sandbox gained M6's guardian injection and M7's LiteLLM
-// wiring); guardrail is the real M6 status reconciler; telemetry remains the M2 stub until
-// M9 replaces it. SetupWithManager uses this by default; tests may substitute their own map.
+// wiring); guardrail is the real M6 status reconciler; telemetry is the real M16 reconciler
+// (see TelemetryReconciler's doc), replacing the M2 stub. SetupWithManager uses this by
+// default; tests may substitute their own map.
 func defaultSubReconcilers(
 	c client.Client, scheme *runtime.Scheme, baseURLOverride string,
 	liteLLM *litellm.Client, liteLLMBaseURL, guardianImage string,
+	gatewayName, gatewayNamespace string,
 ) map[string]subreconcilers.SubReconciler {
 	applier := NewApplier(c, scheme)
 	return map[string]subreconcilers.SubReconciler{
@@ -254,14 +305,19 @@ func defaultSubReconcilers(
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
+			GatewayName: gatewayName, GatewayNamespace: gatewayNamespace,
 		},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
 			LiteLLM: liteLLM, LiteLLMBaseURL: liteLLMBaseURL, GuardianImage: guardianImage,
+			GatewayName: gatewayName, GatewayNamespace: gatewayNamespace,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c},
+		facetGateway: &GatewayReconciler{
+			Client: c, Applier: applier, GatewayName: gatewayName, GatewayNamespace: gatewayNamespace,
+		},
 		facetNetwork:   NetworkReconciler{},
-		facetTelemetry: subreconcilers.TelemetryStub{},
+		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier},
 	}
 }
 
@@ -269,7 +325,8 @@ func defaultSubReconcilers(
 func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
 		r.SubReconcilers = defaultSubReconcilers(
-			mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride, r.LiteLLM, r.LiteLLMBaseURL, r.GuardianImage)
+			mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride, r.LiteLLM, r.LiteLLMBaseURL, r.GuardianImage,
+			r.GatewayName, r.GatewayNamespace)
 	}
 	maxConcurrent := r.MaxConcurrentReconciles
 	if maxConcurrent == 0 {

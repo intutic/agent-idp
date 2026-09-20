@@ -72,8 +72,19 @@ func ensureLiteLLMVirtualKeySecret(
 	if err := controllerutil.SetControllerReference(ma, secret, scheme); err != nil {
 		return "", fmt.Errorf("setting owner reference on virtual-key secret: %w", err)
 	}
-	if err := c.Create(ctx, secret); err != nil && !apierrors.IsAlreadyExists(err) {
-		return "", fmt.Errorf("creating virtual-key secret: %w", err)
+	err = c.Create(ctx, secret)
+	if apierrors.IsAlreadyExists(err) {
+		// A freshly minted key must replace whatever the Secret holds: the old key was
+		// deleted in LiteLLM (M23's residency revocation is the path that re-mints for an
+		// agent whose Secret survived), so keeping it would leave the agent unable to call.
+		existing := &corev1.Secret{}
+		if err = c.Get(ctx, client.ObjectKeyFromObject(secret), existing); err == nil {
+			existing.Data = map[string][]byte{kagent.APIKeySecretKey: []byte(result.Key)}
+			err = c.Update(ctx, existing)
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("writing virtual-key secret: %w", err)
 	}
 	return alias, nil
 }

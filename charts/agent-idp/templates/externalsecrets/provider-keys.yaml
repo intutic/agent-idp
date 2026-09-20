@@ -1,0 +1,36 @@
+{{- if .Values.externalSecrets.enabled }}
+{{- range .Values.externalSecrets.providerKeys }}
+---
+# Pre-provisions one ManagedAgent.spec.model.apiKeySecret Secret declaratively — see
+# APIKeySecret's own doc comment (api/v1alpha1/managedagent_types.go) for the "materialized
+# by an external secret manager" contract this fulfills. Named/namespaced to match exactly
+# what a ManagedAgent in {{ .namespace | default $.Release.Namespace }} referencing
+# apiKeySecret: {{ .name }} expects to find.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ .name }}
+  namespace: {{ .namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+spec:
+  secretStoreRef:
+    name: {{ .secretStoreRef | default $.Values.externalSecrets.storeName }}
+    kind: SecretStore
+  target:
+    name: {{ .name }}
+  {{- if .refreshInterval }}
+  refreshInterval: {{ .refreshInterval }}
+  {{- end }}
+  data:
+  - secretKey: api-key
+    remoteRef:
+      key: {{ .remoteRef.key }}
+      {{- if .remoteRef.property }}
+      property: {{ .remoteRef.property }}
+      {{- end }}
+      {{- if .remoteRef.version }}
+      version: {{ .remoteRef.version }}
+      {{- end }}
+{{- end }}
+{{- end }}

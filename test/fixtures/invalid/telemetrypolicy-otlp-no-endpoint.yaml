@@ -1,0 +1,10 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: fixture-invalid-telemetrypolicy-otlp-no-endpoint
+  namespace: default
+spec:
+  # export.endpoint is required when export.target is OTLP (see TelemetryExportSpec's CEL
+  # rule) — omitting it here must be rejected.
+  export:
+    target: OTLP

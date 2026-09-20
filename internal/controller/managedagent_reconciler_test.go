@@ -18,12 +18,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -40,6 +43,8 @@ type recordingSubReconciler struct {
 	calls    *[]string
 	outcome  subreconcilers.Outcome
 	err      error
+	// teardownErr is returned by Teardown.
+	teardownErr error
 }
 
 func (r recordingSubReconciler) Name() string          { return r.name }
@@ -52,7 +57,7 @@ func (r recordingSubReconciler) Reconcile(_ context.Context, _ *platformv1alpha1
 
 func (r recordingSubReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
 	*r.calls = append(*r.calls, "teardown:"+r.name)
-	return nil
+	return r.teardownErr
 }
 
 func recordingSubReconcilers(calls *[]string, outcome subreconcilers.Outcome) map[string]subreconcilers.SubReconciler {
@@ -61,6 +66,7 @@ func recordingSubReconcilers(calls *[]string, outcome subreconcilers.Outcome) ma
 		facetHarness:   platformv1alpha1.ConditionHarnessReady,
 		facetSandbox:   platformv1alpha1.ConditionSandboxReady,
 		facetGuardrail: platformv1alpha1.ConditionGuardrailReady,
+		facetGateway:   platformv1alpha1.ConditionGatewayReady,
 		facetNetwork:   platformv1alpha1.ConditionNetworkReady,
 		facetTelemetry: platformv1alpha1.ConditionTelemetryReady,
 	}
@@ -118,7 +124,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(calls).To(Equal([]string{
 			"reconcile:model", "reconcile:harness", "reconcile:sandbox",
-			"reconcile:guardrail", "reconcile:network", "reconcile:telemetry",
+			"reconcile:guardrail", "reconcile:gateway", "reconcile:network", "reconcile:telemetry",
 		}))
 
 		got := &platformv1alpha1.ManagedAgent{}
@@ -149,7 +155,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(calls).To(Equal([]string{
-			"teardown:guardrail", "teardown:network", "teardown:sandbox",
+			"teardown:guardrail", "teardown:network", "teardown:gateway", "teardown:sandbox",
 			"teardown:harness", "teardown:model", "teardown:telemetry",
 		}))
 
@@ -157,6 +163,41 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		err = k8sClient.Get(ctx, key, got)
 		Expect(client.IgnoreNotFound(err)).To(Succeed())
 		Expect(err).To(HaveOccurred(), "object should be gone once the finalizer is removed")
+	})
+
+	It("completes deletion when a facet's upstream kind isn't installed, but not on other teardown errors", func() {
+		ma := newAgent(key.Name)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		subs := recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))
+		harness := subs[facetHarness].(recordingSubReconciler)
+		harness.teardownErr = fmt.Errorf("deleting kagent Agent: %w",
+			&meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "kagent.dev", Kind: "Agent"}, SearchedVersions: []string{"v1alpha2"}})
+		subs[facetHarness] = harness
+		r := &ManagedAgentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), SubReconcilers: subs}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(k8sClient.Delete(ctx, ma)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, &platformv1alpha1.ManagedAgent{})).NotTo(Succeed(), "finalizer must clear")
+
+		By("any other teardown error still blocks deletion")
+		blocked := newAgent("teardown-blocked-" + randSuffix())
+		Expect(k8sClient.Create(ctx, blocked)).To(Succeed())
+		blockedKey := types.NamespacedName{Namespace: blocked.Namespace, Name: blocked.Name}
+		harness.teardownErr = errors.New("apiserver unavailable")
+		subs[facetHarness] = harness
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: blockedKey})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Delete(ctx, blocked)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: blockedKey})
+		Expect(err).To(MatchError(ContainSubstring("apiserver unavailable")))
+		Expect(k8sClient.Get(ctx, blockedKey, &platformv1alpha1.ManagedAgent{})).To(Succeed())
+		harness.teardownErr = nil
+		subs[facetHarness] = harness
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: blockedKey})
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("is idempotent across repeated reconciles with no spurious status churn", func() {

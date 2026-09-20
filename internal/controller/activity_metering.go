@@ -32,13 +32,13 @@ import (
 // that agent's activity signal — unblocking the phase machine's Ready<->Idle<->Hibernated
 // transitions (see phase.go), which before M9 had no real trigger at all.
 //
-// SCOPE NOTE (see AgentSessionReconciler's doc for the full version): nothing in this
-// codebase creates AgentSession objects yet. Until something does, ListByAgentRef always
-// returns zero items, LastActivity is always nil, and computePhase's `idle` check is always
-// false — i.e. this provider currently behaves identically to NoopActivityProvider in
-// effect (an agent never goes Idle), but for a different, honest reason: no observed
-// activity, not "activity observed right now". It activates automatically, with no further
-// wiring, whenever AgentSession creation is added.
+// This provider went from forward-compatible to load-bearing across two milestones: M15's
+// gateway session broker (pkg/gatewayextproc) is the first thing in this codebase that
+// actually creates AgentSession objects; M16/D17's session-attribution wiring (see
+// AgentSessionReconciler's doc) is what makes their status.usage.lastEventTime real instead
+// of always-empty. Both landed live-verified — see pkg/metering/mapper.go's
+// attrKeySessionID doc for the LiteLLM attribution path this provider's signal ultimately
+// depends on.
 type MeteringActivityProvider struct {
 	Client client.Client
 }

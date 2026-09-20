@@ -1,0 +1,13 @@
+# externalRef.key is +required (ToolBindingExternalRef) — omitting it must be rejected.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ToolBinding
+metadata:
+  name: fixture-invalid-toolbinding-external-no-key
+  namespace: default
+spec:
+  agentRef: some-agent
+  toolRef:
+    kind: RemoteMCPServer
+    name: some-remote-mcp-server
+  credentialSource: external
+  externalRef: {}

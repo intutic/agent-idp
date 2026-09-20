@@ -26,6 +26,12 @@ import (
 
 // subConditionTypes are the sub-reconciler condition types the phase machine aggregates
 // over (the six from LLD §2's pseudocode, minus telemetry which never blocks Ready).
+// GatewayReady (M15) is deliberately excluded too, for now: it's an opt-in facet
+// (disabled unless agentgateway.enabled) fronting an already-working direct endpoint —
+// a gateway provisioning hiccup should not regress an otherwise-healthy agent to
+// Provisioning, mirroring telemetry's own "a metering hiccup should not block" rationale.
+// Revisit once the gateway is the ONLY invocation path (D14's end state) rather than an
+// overlay on top of the direct endpoints facetHarness/facetSandbox already resolve.
 var subConditionTypes = []string{
 	platformv1alpha1.ConditionModelReady,
 	platformv1alpha1.ConditionHarnessReady,

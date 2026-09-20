@@ -1,0 +1,58 @@
+{{- if .Values.networkPolicy.enabled }}
+# The ONLY NetworkPolicy in this chart that selects the operator pod itself — every other
+# policy here deliberately EXCLUDES it via a `control-plane NotIn [controller-manager]`
+# matchExpression (see networkpolicy/baseline.yaml's own doc: an earlier, more granular
+# per-service-pair design that let a policy select the operator broke apiserver access to
+# it and crash-looped the whole operator). Selecting it here is unavoidable — restricting
+# ApprovalsAPIServer's port to guardian pods only (D15) is impossible without a policy
+# targeting the operator's own ingress — so THIS ONE policy explicitly re-allows every port
+# something else already depends on (webhook calls from kube-apiserver, health/readiness
+# probes, metrics scraping) alongside the new, actually-restricted approvals-api port,
+# specifically to avoid repeating that documented incident. If a future change needs to
+# touch operator ingress again, extend THIS file — do not add a second policy selecting
+# the operator pod, or the two will silently union in ways that are easy to get wrong (see
+# baseline.yaml's doc for exactly how that bit a prior design).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-operator-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "agent-idp.operator.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+  # ApprovalsAPIServer (internal/controller/approvalsapi.go, port 8090): guardian sidecars,
+  # in ANY namespace (a namespace-scoped selector can't work here the way it does for this
+  # chart's own control-plane services, since guardian sidecars live in arbitrary tenant
+  # namespaces, one per sandboxed ManagedAgent — see pkg/sandbox/builders.go's
+  # BuildSandboxTemplate for where this exact label gets stamped onto the pod), OR the
+  # gateway-extproc hook (M18.7 — a single Deployment, always in THIS release's own
+  # namespace, so a plain same-namespace podSelector suffices for it). An empty
+  # namespaceSelector ({}) matches every namespace; combined with podSelector in the SAME
+  # peer entry (an AND — both must match), this is the standard "match a label across every
+  # namespace" NetworkPolicy idiom; the two `from:` entries below are OR'd.
+  - from:
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          platform.agentidp.io/inject-guardian: "true"
+    - podSelector:
+        matchLabels: {app: agentidp-gateway-extproc}
+    ports:
+    - {protocol: TCP, port: 8090}
+  # Everything else the operator already served before this policy existed (nothing
+  # previously selected it at all — see this file's own top comment) stays reachable from
+  # anywhere, preserving prior behavior exactly rather than tightening ports this milestone
+  # never intended to touch.
+  {{- if .Values.webhooks.enabled }}
+  - ports:
+    - {protocol: TCP, port: 9443}
+  {{- end }}
+  - ports:
+    - {protocol: TCP, port: 8081}
+    - {protocol: TCP, port: 8443}
+{{- end }}

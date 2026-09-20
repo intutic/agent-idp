@@ -91,4 +91,60 @@ webhooks:
     operations: [CREATE, UPDATE]
     resources: [modelroutes]
   sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1alpha1-telemetrypolicy
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vtelemetrypolicy-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [telemetrypolicies]
+  sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1alpha1-approvalrequest
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vapprovalrequest-status-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [UPDATE]
+    resources: [approvalrequests/status]
+  sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1alpha1-agentworkflow
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vagentworkflow-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [agentworkflows]
+  sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1alpha1-memorybinding
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vmemorybinding-v1alpha1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1alpha1]
+    operations: [CREATE, UPDATE]
+    resources: [memorybindings]
+  sideEffects: None
 {{- end }}

@@ -1,0 +1,397 @@
+//go:build e2e
+// +build e2e
+
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package e2e
+
+import (
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/ishangupta-ds/agent-idp/test/utils"
+)
+
+// curlPodNameM16 mirrors curlPodNameM15's doc — one persistent pod, driven via `kubectl
+// exec`, for the same "kubectl run --rm -i races on a near-instant call" reason.
+const curlPodNameM16 = "e2e-m16-curl"
+
+// M16's milestone-closing scenario (D17) covers the two things that are only provable live,
+// against the real gateway/guardian/LiteLLM/usage-ingest chain end to end:
+//
+//  1. A TelemetryPolicy's resolved settings genuinely reach usage-ingest's own mounted
+//     volume, not just the ConfigMap object the controller writes — the live kubelet
+//     ConfigMap-projection hop that no envtest run can exercise (envtest has no kubelet).
+//  2. Two sessions sharing one agent attribute EXACT, INDEPENDENT totals in both
+//     usage_events.session and AgentSession.status.usage — the real fix for the bug M16.2's
+//     own envtest already pins at the fake-store level (see agentsession_controller_test.go),
+//     now proven through the real OTel-span -> LiteLLM-metadata -> usage-ingest -> Postgres
+//     path this milestone actually built.
+//
+// Deliberately NOT covered here, despite the master plan's original "policy-driven sampling
+// ... visible in usage_events" wording: M16.3 made an explicit, documented decision NOT to
+// enforce samplingPercent/decisionLogs on usage_events (see cmd/usage-ingest/main.go's
+// package doc) because usage_events is the billing-authoritative table — dropping rows there
+// on a sampling roll would silently corrupt cost attribution, not just reduce observability
+// volume. What M16.3 actually enforces from TelemetryPolicy is retention (a periodic
+// DeleteOlderThan sweep on an hourly ticker, see pkg/metering/store_test.go's
+// TestStore_DeleteOlderThan for that mechanism's own coverage) — not something provable in a
+// bounded-runtime e2e spec without waiting on that hour, so it stays covered at the store/
+// unit level only. This is the same "honest gap, not silent no-op" call M14 made for
+// GuardrailReady=False/UnsupportedField and M16.2 made for the fail-open dangling-ref
+// ConfigMap entry.
+//
+// Assumes hack/kind/bootstrap.sh already stood up the full dev cluster including
+// agentgateway (per m15_agentgateway_test.go's identical assumption — this suite reuses the
+// same one-gateway-URL invocation path so the AgentSession broker actually mints sessions).
+var _ = Describe("M16: telemetry (policy resolution reaches usage-ingest's live mount; two sessions on one agent attribute exact, independent totals)", Ordered, func() {
+	const (
+		testNamespace   = "e2e-m16"
+		apiKeySecret    = "gateway-key"
+		agentName       = "telemetry-agent"
+		defaultPolicy   = "e2e-m16-ns-default"
+		guardrailPolicy = "e2e-m16-guardrails"
+		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
+		operatorNS      = "agentidp-system"
+		ctxOne          = "e2e-m16-ctx-one"
+		ctxTwo          = "e2e-m16-ctx-two"
+	)
+
+	BeforeAll(func() {
+		By("creating the test namespace")
+		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("creating a dummy provider API key secret (mockllm never validates it)")
+		_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", apiKeySecret,
+			"-n", testNamespace, "--from-literal=api-key=sk-dummy-mockllm-not-real"))
+		Expect(err).NotTo(HaveOccurred())
+
+		// A sandboxed agent's guardian sidecar needs a real GuardrailPolicy to resolve —
+		// the ManagedAgent webhook defaults spec.guardrails.policyRef to the literal name
+		// "default-guardrails" (internal/webhook/v1alpha1/managedagent_webhook.go's
+		// defaultGuardrailPolicyName) when left unset, but does NOT create one; relying on
+		// that default here left GuardrailReady=False/PolicyNotFound and the guardian sidecar
+		// unable to start, found live when this suite's first Custom-harness attempt hung on
+		// its very first gateway call. Explicit ref, same as m15_agentgateway_test.go's own
+		// sandboxed-echo spec.
+		By("creating the GuardrailPolicy the sandboxed agent's guardian sidecar resolves")
+		applyManifestM16(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: GuardrailPolicy
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  dlp:
+    pii: false
+    secrets: false
+    action: redact
+`, guardrailPolicy, testNamespace))
+
+		By("creating the namespace-default TelemetryPolicy this agent resolves to (no explicit policyRef)")
+		applyManifestM16(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  retentionDays: 9
+  default: true
+`, defaultPolicy, testNamespace))
+
+		By("starting the persistent curl pod this suite drives every gateway request through")
+		podManifest := fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  restartPolicy: Never
+  containers:
+  - name: curl
+    image: curlimages/curl:8.10.1
+    command: ["sh", "-c", "sleep 3600"]
+`, curlPodNameM16, testNamespace)
+		// See m15_agentgateway_test.go's identical BeforeAll comment: retried because a
+		// Pod's admission resolves the namespace's "default" ServiceAccount, provisioned
+		// asynchronously right after `kubectl create ns`.
+		Eventually(func(g Gomega) {
+			cmd := exec.Command("kubectl", "apply", "-f", "-")
+			cmd.Stdin = strings.NewReader(podManifest)
+			_, err := utils.Run(cmd)
+			g.Expect(err).NotTo(HaveOccurred())
+		}, 15*time.Second, time.Second).Should(Succeed())
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "wait", "--for=condition=Ready",
+			"pod/"+curlPodNameM16, "--timeout=30s"))
+		Expect(err).NotTo(HaveOccurred())
+
+		// Found live building this test: a Declarative (kagent-routed) harness is the WRONG
+		// shape here. GuardrailReady=Unknown/KagentRoutedGuardrailNotImplemented (see
+		// m15_agentgateway_test.go's own doc) means such an agent has no guardian sidecar at
+		// all — kagent's ADK backend calls LiteLLM directly, with no code of ours in that
+		// call path to read X-AgentIDP-Session and inject spend_logs_metadata (see
+		// pkg/guardrails/intuticshim/proxy.go's injectSessionMetadata). Session attribution
+		// (M16.4/M16.5) was only ever wired through the guardian sidecar that fronts a
+		// sandboxed Custom-harness agent's own outbound model calls, so this suite uses the
+		// SAME sandboxed harness-echo shape m15_agentgateway_test.go's "sandboxed-echo" spec
+		// does — the one harness type this milestone's attribution chain actually covers.
+		// Session attribution for kagent-routed agents remains a real, undocumented-until-now
+		// gap; not in scope for this milestone to close.
+		By("applying the ManagedAgent (no telemetry.policyRef — must resolve to the namespace default above)")
+		applyManifestM16(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ManagedAgent
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  harness:
+    type: Custom
+    image: agentidp/harness-echo:dev
+  model:
+    backend: ExternalAPI
+    provider: openai
+    model: mockllm
+    apiKeySecret: %s
+  sandbox:
+    enabled: true
+  guardrails:
+    policyRef: %s
+`, agentName, testNamespace, apiKeySecret, guardrailPolicy))
+	})
+
+	AfterAll(func() {
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+	})
+
+	AfterEach(func() {
+		if CurrentSpecReport().Failed() {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get",
+				"managedagents,agentsessions,telemetrypolicies", "-o", "yaml"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "ManagedAgent/AgentSession/TelemetryPolicy objects:\n%s\n", out)
+			cm, _ := utils.Run(exec.Command("kubectl", "-n", operatorNS, "get", "configmap", "telemetry-policies", "-o", "yaml"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "telemetry-policies ConfigMap:\n%s\n", cm)
+			logs, _ := utils.Run(exec.Command("kubectl", "-n", operatorNS, "logs", "deployment/usage-ingest", "--tail=100"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "usage-ingest logs:\n%s\n", logs)
+		}
+	})
+
+	It("renders this agent's resolved TelemetryPolicy into the ConfigMap AND into a live kubelet-projected mount of it", func() {
+		agentAlias := fmt.Sprintf("ma-%s-%s", testNamespace, agentName)
+
+		By("confirming the operator's own ConfigMap object carries this agent's resolved (namespace-default) settings")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "get", "configmap", "telemetry-policies",
+				"-o", fmt.Sprintf(`jsonpath={.data.%s}`, agentAlias)))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(ContainSubstring(`"retentionDays":9`), "want the namespace-default policy's retentionDays, out=%q", out)
+		}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+		// usage-ingest's own image is distroless (Dockerfile.usage-ingest FROM
+		// gcr.io/distroless/static, matching Dockerfile.guardian's identical pattern) — no
+		// shell, no cat, `kubectl exec` into it can't run anything at all (found live: this
+		// assertion originally tried exactly that and failed with "cat: executable file not
+		// found"). A scratch pod mounting the SAME ConfigMap the SAME way (this suite's own
+		// project — configMap: telemetry-policies, optional: true, per
+		// charts/agent-idp/templates/metering/usage-ingest.yaml's own volume block) proves
+		// the identical kubelet ConfigMap-projection mechanics without needing tooling inside
+		// usage-ingest's own container — matching the debug-pod-sharing-a-volume-mount
+		// technique already used earlier this milestone to verify ConfigMap volume
+		// bookkeeping entries (see cmd/usage-ingest/main_test.go's ..data/..timestamp skip
+		// logic, confirmed live the same way).
+		By("starting a scratch pod that mounts telemetry-policies exactly like usage-ingest does")
+		mountCheckPod := "e2e-m16-mount-check"
+		podManifest := fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  restartPolicy: Never
+  containers:
+  - name: check
+    image: curlimages/curl:8.10.1
+    command: ["sh", "-c", "sleep 3600"]
+    volumeMounts:
+    - name: telemetry-policies
+      mountPath: /etc/agentidp/telemetry-policies
+  volumes:
+  - name: telemetry-policies
+    configMap:
+      name: telemetry-policies
+      optional: true
+`, mountCheckPod, operatorNS)
+		applyManifestM16(podManifest)
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", operatorNS, "delete", "pod", mountCheckPod, "--ignore-not-found"))
+		})
+		_, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "wait", "--for=condition=Ready",
+			"pod/"+mountCheckPod, "--timeout=30s"))
+		Expect(err).NotTo(HaveOccurred())
+
+		// The dominant delay here is the kubelet's own ConfigMap-volume projection sync
+		// (default ~1 minute cache TTL), not usage-ingest's own 30s in-process reload loop
+		// (cmd/usage-ingest/main.go's telemetryConfigReloadInterval) — this assertion is
+		// genuinely proving the live kubelet hop envtest cannot exercise at all.
+		By("confirming that SAME content actually reaches a live mount of the ConfigMap, not just the object itself")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "exec", mountCheckPod, "--",
+				"cat", "/etc/agentidp/telemetry-policies/"+agentAlias))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(ContainSubstring(`"retentionDays":9`), "the mounted volume hasn't picked up the rendered policy yet, out=%q", out)
+		}, 150*time.Second, 5*time.Second).Should(Succeed())
+	})
+
+	It("attributes two sessions on the same agent to exact, independent totals — not the whole agent's sum", func() {
+		By("waiting for the backing pod and gateway route to be ready")
+		endpoint := waitForGatewayEndpointM16(testNamespace, agentName, gatewayEndpoint)
+
+		By("sending one turn under the first contextId")
+		reply := curlGatewayM16(testNamespace, endpoint, fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m1"}}}`,
+			ctxOne))
+		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-probe"))
+
+		By("sending two turns under a second, distinct contextId on the SAME agent")
+		reply = curlGatewayM16(testNamespace, endpoint, fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m2"}}}`,
+			ctxTwo))
+		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-probe"))
+		reply = curlGatewayM16(testNamespace, endpoint, fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":"3","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m3"}}}`,
+			ctxTwo))
+		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-probe"))
+
+		By("confirming the gateway session broker minted exactly two AgentSessions for this agent, one per contextId")
+		var sessionOne, sessionTwo string
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession",
+				"-l", "platform.agentidp.io/agent="+agentName,
+				"-o", `jsonpath={range .items[*]}{.metadata.name}{" "}{.spec.contextId}{"\n"}{end}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			g.Expect(lines).To(HaveLen(2), "want exactly one AgentSession per contextId, out=%q", out)
+			for _, line := range lines {
+				fields := strings.Fields(line)
+				g.Expect(fields).To(HaveLen(2))
+				switch fields[1] {
+				case ctxOne:
+					sessionOne = fields[0]
+				case ctxTwo:
+					sessionTwo = fields[0]
+				}
+			}
+			g.Expect(sessionOne).NotTo(BeEmpty())
+			g.Expect(sessionTwo).NotTo(BeEmpty())
+			g.Expect(sessionOne).NotTo(Equal(sessionTwo))
+		}, 20*time.Second, 2*time.Second).Should(Succeed())
+
+		agentAlias := fmt.Sprintf("ma-%s-%s", testNamespace, agentName)
+		By("confirming usage_events carries the SESSION-level identity for both sessions, not just the agent-level one")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "exec", "deployment/usage-postgres", "--",
+				"psql", "-U", "usage", "-d", "usage", "-t", "-A", "-c",
+				fmt.Sprintf(`SELECT DISTINCT session FROM usage_events WHERE agent = '%s' AND meter = 'tokens_in' AND source = 'litellm' AND session != '';`, agentAlias)))
+			g.Expect(err).NotTo(HaveOccurred())
+			sessions := strings.Fields(out)
+			g.Expect(sessions).To(ConsistOf(sessionOne, sessionTwo), "usage_events.session values, out=%q", out)
+		}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+		By("confirming AgentSession.status.usage rolls up EXACTLY that session's own sum: two turns strictly more than one")
+		var tokensOne, tokensTwo int
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession", sessionOne,
+				"-o", `jsonpath={.status.usage.tokensIn}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).NotTo(BeEmpty())
+			_, scanErr := fmt.Sscanf(out, "%d", &tokensOne)
+			g.Expect(scanErr).NotTo(HaveOccurred())
+			g.Expect(tokensOne).To(BeNumerically(">", 0))
+		}, 75*time.Second, 3*time.Second).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession", sessionTwo,
+				"-o", `jsonpath={.status.usage.tokensIn}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).NotTo(BeEmpty())
+			_, scanErr := fmt.Sscanf(out, "%d", &tokensTwo)
+			g.Expect(scanErr).NotTo(HaveOccurred())
+			g.Expect(tokensTwo).To(BeNumerically(">", 0))
+		}, 75*time.Second, 3*time.Second).Should(Succeed())
+
+		// The load-bearing assertion: sessionTwo had two turns, sessionOne had one. If
+		// SumBySession were still (pre-M16.2) actually summing the whole agent, both
+		// values would be identical (the agent's combined total) instead of sessionTwo's
+		// own genuinely larger, independent sum.
+		Expect(tokensTwo).To(BeNumerically(">", tokensOne),
+			"session with two turns must show strictly more usage than the session with one — "+
+				"equal values would mean status.usage is still reading the whole agent's sum, not this session's own")
+	})
+})
+
+func applyManifestM16(manifest string) {
+	cmd := exec.Command("kubectl", "apply", "-f", "-")
+	cmd.Stdin = strings.NewReader(manifest)
+	_, err := utils.Run(cmd)
+	Expect(err).NotTo(HaveOccurred())
+}
+
+// waitForGatewayEndpointM16 mirrors waitForGatewayEndpointM15 exactly (see that function's
+// doc for why HarnessReady+SandboxReady, not GatewayReady alone) — duplicated rather than
+// shared because this suite intentionally only exercises the one Declarative/kagent-routed
+// harness shape M15 already proves generalizes across all three.
+func waitForGatewayEndpointM16(namespace, agentName, gatewayEndpoint string) string {
+	By("waiting for the backing pod (HarnessReady+SandboxReady) and GatewayReady on " + agentName)
+	jsonPath := `jsonpath={.status.conditions[?(@.type=="HarnessReady")].status}` +
+		`{"\n"}{.status.conditions[?(@.type=="SandboxReady")].status}` +
+		`{"\n"}{.status.conditions[?(@.type=="GatewayReady")].status}`
+	Eventually(func(g Gomega) {
+		out, err := utils.Run(exec.Command("kubectl", "-n", namespace, "get", "managedagent", agentName,
+			"-o", jsonPath))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out).To(Equal("True\nTrue\nTrue"), "want HarnessReady/SandboxReady/GatewayReady all True")
+	}, 120*time.Second, 2*time.Second).Should(Succeed())
+
+	endpoint, err := utils.Run(exec.Command("kubectl", "-n", namespace, "get", "managedagent", agentName,
+		"-o", "jsonpath={.status.endpoint}"))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(endpoint).To(Equal(fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, namespace, agentName)))
+	return endpoint
+}
+
+// curlGatewayM16 mirrors curlGatewayM15 exactly — see that function's doc for the retry
+// rationale (xDS convergence lag + guarding against a transient non-JSON response).
+func curlGatewayM16(namespace, url, body string) string {
+	script := fmt.Sprintf(`curl -sS -m 10 -X POST %s -H "Content-Type: application/json" -d '%s'`, url, body)
+	var out string
+	Eventually(func(g Gomega) {
+		result, err := utils.Run(exec.Command("kubectl", "-n", namespace, "exec", curlPodNameM16, "--", "sh", "-c", script))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(ContainSubstring("{"), "no JSON payload in curl's output, out=%q", result)
+		out = result
+	}, 30*time.Second, 2*time.Second).Should(Succeed())
+	return out
+}

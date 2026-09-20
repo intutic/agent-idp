@@ -79,6 +79,89 @@ func TestStore_InsertAndSumByAgent(t *testing.T) {
 	}
 }
 
+func TestStore_SumBySession(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	agent := fmt.Sprintf("test-agent-%d", time.Now().UnixNano())
+	sessionA := fmt.Sprintf("%s-session-a", agent)
+	sessionB := fmt.Sprintf("%s-session-b", agent)
+
+	events := []UsageEvent{
+		{IdempotencyKey: "sa1", Timestamp: time.Now(), Agent: agent, Session: sessionA, Meter: MeterTokensIn, Value: 100, Source: SourceLiteLLM},
+		{IdempotencyKey: "sa2", Timestamp: time.Now(), Agent: agent, Session: sessionA, Meter: MeterUSDCost, Value: 0.10, Source: SourceLiteLLM},
+		{IdempotencyKey: "sb1", Timestamp: time.Now(), Agent: agent, Session: sessionB, Meter: MeterTokensIn, Value: 5, Source: SourceLiteLLM},
+	}
+	for _, e := range events {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("Insert(%s): %v", e.IdempotencyKey, err)
+		}
+	}
+
+	got, err := s.SumBySession(ctx, sessionA)
+	if err != nil {
+		t.Fatalf("SumBySession: %v", err)
+	}
+	got.LastEventTime = time.Time{}
+	want := AgentUsage{TokensIn: 100, USDCost: 0.10}
+	if got != want {
+		t.Fatalf("SumBySession(%s) = %+v, want %+v — must not include session B's usage", sessionA, got, want)
+	}
+}
+
+func TestStore_SumByAgentSince(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	agent := fmt.Sprintf("test-agent-%d", time.Now().UnixNano())
+	cutoff := time.Now()
+
+	old := UsageEvent{IdempotencyKey: "old1", Timestamp: cutoff.Add(-time.Hour), Agent: agent, Meter: MeterTokensIn, Value: 999, Source: SourceLiteLLM}
+	recent := UsageEvent{IdempotencyKey: "recent1", Timestamp: cutoff.Add(time.Minute), Agent: agent, Meter: MeterTokensIn, Value: 42, Source: SourceLiteLLM}
+	for _, e := range []UsageEvent{old, recent} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("Insert(%s): %v", e.IdempotencyKey, err)
+		}
+	}
+
+	got, err := s.SumByAgentSince(ctx, agent, cutoff)
+	if err != nil {
+		t.Fatalf("SumByAgentSince: %v", err)
+	}
+	if got.TokensIn != 42 {
+		t.Errorf("TokensIn = %d, want 42 (the pre-cutoff event must be excluded)", got.TokensIn)
+	}
+}
+
+func TestStore_DeleteOlderThan(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	agent := fmt.Sprintf("test-agent-%d", time.Now().UnixNano())
+	cutoff := time.Now()
+
+	old := UsageEvent{IdempotencyKey: "del-old", Timestamp: cutoff.Add(-time.Hour), Agent: agent, Meter: MeterTokensIn, Value: 1, Source: SourceLiteLLM}
+	recent := UsageEvent{IdempotencyKey: "del-recent", Timestamp: cutoff.Add(time.Minute), Agent: agent, Meter: MeterTokensIn, Value: 1, Source: SourceLiteLLM}
+	for _, e := range []UsageEvent{old, recent} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("Insert(%s): %v", e.IdempotencyKey, err)
+		}
+	}
+
+	deleted, err := s.DeleteOlderThan(ctx, agent, cutoff)
+	if err != nil {
+		t.Fatalf("DeleteOlderThan: %v", err)
+	}
+	if deleted != 1 {
+		t.Errorf("deleted = %d, want 1 (only the pre-cutoff row)", deleted)
+	}
+
+	got, err := s.SumByAgent(ctx, agent)
+	if err != nil {
+		t.Fatalf("SumByAgent: %v", err)
+	}
+	if got.TokensIn != 1 {
+		t.Errorf("TokensIn after sweep = %d, want 1 (the recent row must survive)", got.TokensIn)
+	}
+}
+
 func TestStore_InsertIsIdempotent(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
@@ -98,5 +181,71 @@ func TestStore_InsertIsIdempotent(t *testing.T) {
 	}
 	if got.TokensIn != 100 {
 		t.Fatalf("TokensIn = %d after 3 redundant inserts of the same idempotency key, want 100 (no double count)", got.TokensIn)
+	}
+}
+
+func TestStore_Buckets(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	agent := fmt.Sprintf("test-agent-%d", time.Now().UnixNano())
+	from := time.Date(2026, 9, 18, 10, 0, 0, 0, time.UTC)
+	at := func(minute, second int) time.Time {
+		return from.Add(time.Duration(minute)*time.Minute + time.Duration(second)*time.Second)
+	}
+
+	events := []UsageEvent{
+		// minute 0: two calls
+		{IdempotencyKey: "a", Timestamp: at(0, 5), Agent: agent, Meter: MeterTokensIn, Value: 100, Source: SourceLiteLLM},
+		{IdempotencyKey: "b", Timestamp: at(0, 5), Agent: agent, Meter: MeterTokensOut, Value: 20, Source: SourceLiteLLM},
+		{IdempotencyKey: "c", Timestamp: at(0, 40), Agent: agent, Meter: MeterTokensIn, Value: 50, Source: SourceLiteLLM},
+		{IdempotencyKey: "d", Timestamp: at(0, 40), Agent: agent, Meter: MeterUSDCost, Value: 0.25, Source: SourceLiteLLM},
+		// minute 2: one call, plus a guardian row that must not count
+		{IdempotencyKey: "e", Timestamp: at(2, 59), Agent: agent, Meter: MeterTokensIn, Value: 10, Source: SourceLiteLLM},
+		{IdempotencyKey: "f", Timestamp: at(2, 1), Agent: agent, Meter: MeterTokensIn, Value: 999, Source: SourceGuardian},
+		// minute 3 is outside [from, from+3m)
+		{IdempotencyKey: "g", Timestamp: at(3, 0), Agent: agent, Meter: MeterTokensIn, Value: 7, Source: SourceLiteLLM},
+	}
+	for _, e := range events {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("Insert(%s): %v", e.IdempotencyKey, err)
+		}
+	}
+
+	got, err := s.Buckets(ctx, agent, from, at(3, 0), time.Minute)
+	if err != nil {
+		t.Fatalf("Buckets: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Buckets = %+v, want minutes 0 and 2 only", got)
+	}
+	if !got[0].Start.Equal(from) || got[0].Calls != 2 || got[0].Tokens != 170 || got[0].USD != 0.25 {
+		t.Errorf("minute 0 = %+v", got[0])
+	}
+	if !got[1].Start.Equal(at(2, 0)) || got[1].Calls != 1 || got[1].Tokens != 10 {
+		t.Errorf("minute 2 = %+v", got[1])
+	}
+}
+
+func TestStore_RecordAnomalyIsIdempotent(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	agent := fmt.Sprintf("test-agent-%d", time.Now().UnixNano())
+	bucket := time.Date(2026, 9, 18, 10, 5, 0, 0, time.UTC)
+	a := Anomaly{Agent: agent, Metric: "calls", BucketStart: bucket, Value: 30, Baseline: 2, Std: 2, Z: 14}
+
+	for i, want := range []bool{true, false} {
+		isNew, err := s.RecordAnomaly(ctx, a)
+		if err != nil || isNew != want {
+			t.Fatalf("RecordAnomaly #%d = %v, %v; want %v", i+1, isNew, err, want)
+		}
+	}
+	a.Metric = "tokens" // same bucket, another metric: one anomalous bucket, counted once
+	if _, err := s.RecordAnomaly(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	for since, want := range map[time.Time]int{bucket.Add(-time.Hour): 1, bucket.Add(time.Minute): 0} {
+		if n, err := s.CountAnomaliesSince(ctx, agent, since); err != nil || n != want {
+			t.Errorf("CountAnomaliesSince(%s) = %d, %v; want %d", since, n, err, want)
+		}
 	}
 }

@@ -1,0 +1,12 @@
+{
+  "protocolVersion": "0.3.0",
+  "name": "planner",
+  "description": "Plans release work for the platform team",
+  "url": "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/team-a/planner/",
+  "preferredTransport": "JSONRPC",
+  "version": "3",
+  "capabilities": {"streaming": false, "pushNotifications": false},
+  "defaultInputModes": ["text/plain"],
+  "defaultOutputModes": ["text/plain"],
+  "skills": []
+}

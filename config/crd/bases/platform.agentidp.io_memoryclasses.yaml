@@ -1,0 +1,119 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: memoryclasses.platform.agentidp.io
+spec:
+  group: platform.agentidp.io
+  names:
+    kind: MemoryClass
+    listKind: MemoryClassList
+    plural: memoryclasses
+    singular: memoryclass
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.provider
+      name: Provider
+      type: string
+    - jsonPath: .spec.reclaimPolicy
+      name: ReclaimPolicy
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: MemoryClass is the Schema for the memoryclasses API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of MemoryClass
+            properties:
+              parameters:
+                additionalProperties:
+                  type: string
+                description: |-
+                  parameters carries provider-specific provisioning knobs (e.g. pgvector's own
+                  embedding dimension) too provider-specific to model as typed fields.
+                type: object
+              provider:
+                description: |-
+                  provider selects which memory backend this class provisions collections against.
+                  pgvector is this milestone's reference implementation (pkg/memory/pgvector); milvus
+                  and kaito-rag are registered as ProviderDeferred stubs (see pkg/memory's own doc).
+                enum:
+                - pgvector
+                - milvus
+                - kaito-rag
+                type: string
+              provisioner:
+                description: |-
+                  provisioner locates the administrative endpoint this class's bindings provision
+                  against.
+                properties:
+                  adminSecretRef:
+                    description: adminSecretRef names the Secret this class's provisioner
+                      authenticates with.
+                    properties:
+                      name:
+                        description: name is the Secret's own name.
+                        type: string
+                      namespace:
+                        description: namespace is the Secret's own namespace.
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  endpoint:
+                    description: |-
+                      endpoint is the provider's administrative connection endpoint (e.g. a Postgres
+                      "host:port" for pgvector).
+                    type: string
+                required:
+                - adminSecretRef
+                - endpoint
+                type: object
+              reclaimPolicy:
+                default: Retain
+                description: |-
+                  reclaimPolicy governs what happens to a binding's own schema/collection data when the
+                  MemoryBinding using this class is deleted: Retain leaves the data (the default — data
+                  loss must be opt-in), Delete drops the schema/role (or collection) in the finalizer.
+                enum:
+                - Retain
+                - Delete
+                type: string
+              residency:
+                description: |-
+                  residency records this class's own data-residency location — checked against a
+                  binding's Workspace/Tenant residency at admission (this milestone) and re-checked by
+                  the controller; enforced at PLACEMENT by M23, not here.
+                type: string
+            required:
+            - provider
+            - provisioner
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

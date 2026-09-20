@@ -55,7 +55,7 @@ func resolveAgentTools(ctx context.Context, c client.Client, ma *platformv1alpha
 	var resolved []resolvedAgentTool
 
 	for _, t := range ma.Spec.Tools {
-		var credentialSecret string
+		var credentialSecret, bindingEndpoint string
 		if t.ToolBindingRef != "" {
 			tb := &platformv1alpha1.ToolBinding{}
 			if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: t.ToolBindingRef}, tb); err != nil {
@@ -68,6 +68,7 @@ func resolveAgentTools(ctx context.Context, c client.Client, ma *platformv1alpha
 				continue
 			}
 			credentialSecret = tb.Status.CredentialSecret
+			bindingEndpoint = tb.Status.Endpoint
 		}
 
 		rt := resolvedAgentTool{
@@ -79,6 +80,11 @@ func resolveAgentTools(ctx context.Context, c client.Client, ma *platformv1alpha
 		switch t.Kind {
 		case toolRefKindService:
 			rt.URL = t.URL
+			if bindingEndpoint != "" {
+				// credentialSource=spiffe (M21): the tool is only reachable through its
+				// gateway route; the direct URL would need an SVID this agent doesn't hold.
+				rt.URL = bindingEndpoint
+			}
 		case toolRefKindRemoteMCPServer, toolRefKindMCPServer:
 			gvk := kagent.RemoteMCPServerGVK
 			if t.Kind == toolRefKindMCPServer {

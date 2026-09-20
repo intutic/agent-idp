@@ -1,0 +1,9 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: fixture-valid-telemetrypolicy-analytics
+  namespace: default
+spec:
+  analytics:
+    enabled: true
+    sensitivity: high

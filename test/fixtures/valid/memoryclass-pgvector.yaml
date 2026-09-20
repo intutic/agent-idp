@@ -1,0 +1,11 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: MemoryClass
+metadata:
+  name: fixture-valid-pgvector
+spec:
+  provider: pgvector
+  provisioner:
+    endpoint: pgvector-postgres.agentidp-system.svc.cluster.local:5432
+    adminSecretRef:
+      name: pgvector-admin
+      namespace: agentidp-system
