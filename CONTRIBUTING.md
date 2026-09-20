@@ -1,0 +1,85 @@
+# Contributing to Agent-IDP
+
+Thanks for considering it. This project is early: the API is `v1alpha1`, there are no releases,
+and a single maintainer reviews everything ([MAINTAINERS.md](MAINTAINERS.md)). Expect review to be
+slow and opinionated rather than fast.
+
+Participation is governed by the [CNCF Code of Conduct](CODE_OF_CONDUCT.md). Security problems go
+through [SECURITY.md](SECURITY.md), never a public issue.
+
+## Before you write code
+
+Open an issue first for anything beyond a bug fix or a doc correction. The most useful thing to
+establish up front is whether the change fits the project's central constraint:
+
+> **Every capability wraps an existing upstream; Agent-IDP does not reimplement engines.**
+
+Sandboxing is agent-sandbox, traffic is agentgateway, identity is SPIRE, workflows are Argo,
+placement is Open Cluster Management, secrets are External Secrets, model routing is LiteLLM.
+A change that grows a new engine inside this repository will be asked to justify itself hard.
+A change that composes another upstream honestly is the kind this project wants.
+
+## Development setup
+
+You need Go (see `go.mod`), Docker, `kind`, `kubectl` and `helm`. Tool binaries download into
+`bin/` on demand; pinned versions live in [hack/versions.env](hack/versions.env).
+
+```bash
+hack/kind/bootstrap.sh
+```
+
+That stands up the full dev cluster — CRDs, operator, cert-manager, agentgateway, kagent,
+agent-sandbox, LiteLLM, pgvector, the metering pipeline and the test doubles. It is the cluster
+every end-to-end gate expects.
+
+**Always pin your kubeconfig.** The gates run `kubectl` against whatever context is current, so
+an ambient context pointing at a real cluster is a genuine hazard:
+
+```bash
+export KUBECONFIG=/tmp/kind-agentidp-kubeconfig.yaml
+kubectl config current-context   # must print kind-agentidp
+```
+
+## The loop
+
+```bash
+make manifests generate helm-sync   # after any API type change
+make fmt vet lint
+make test                           # unit + envtest
+make kind-reload                    # rebuild the operator into the dev cluster
+```
+
+Then run the end-to-end gate for whatever you touched:
+
+```bash
+E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp \
+  go test -tags=e2e ./test/e2e/ -ginkgo.focus="M20:"
+```
+
+Run `M19` on its own; in combined runs it has hit a namespace-termination race.
+
+Before opening a PR, these must pass: `make verify-generate`, `make check-rbac-sync`,
+`make check-chart-gates`. They exist because each one caught a real, silent drift — generated
+manifests out of date, chart RBAC diverging from `config/rbac/role.yaml`, and a values gate that
+stopped rendering what it claimed to.
+
+## What a change is expected to carry
+
+- **A live gate, not only unit tests.** Anything that reconciles, admits, routes or meters needs
+  an end-to-end test that exercises it on the kind cluster. Envtest proves the controller agrees
+  with itself; the kind lane proves it works.
+- **Honest failure.** A path that cannot be implemented returns a real error and surfaces an
+  Unknown condition — never a silent no-op, never a fabricated success. See
+  `pkg/memory/deferred.go` for the pattern and the reasoning.
+- **Comments that explain why.** The surrounding code documents the non-obvious decision, the
+  upstream quirk, or the bug that motivated a line. Match that density; skip the narration of
+  what the code plainly does.
+- **The Apache-2.0 header** on every new Go file, matching the existing ones.
+
+## Commits and pull requests
+
+Commit subjects name the milestone or surface they belong to, e.g.
+`M23: fleet placement — withdraw on residency change`. Explain in the body what the change does
+and what you verified, including which gates you ran and their results. If you found something
+that contradicts the project's documentation, say so in the PR rather than quietly working around
+it — that write-up is more valuable than the fix.
