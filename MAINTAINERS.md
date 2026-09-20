@@ -2,7 +2,7 @@
 
 | Name | GitHub ID | Company |
 | --- | --- | --- |
-| Ishan Gupta | [@ishangupta-ds](https://github.com/ishangupta-ds) | _to be set by the maintainer_ |
+| Ishan Gupta | [@ishangupta-ds](https://github.com/ishangupta-ds) | Intutic AI |
 
 Agent-IDP currently has a single maintainer. That is a real limitation, not an omission: it means
 there is no second approver for changes, and no continuity if that maintainer steps away. Growing
