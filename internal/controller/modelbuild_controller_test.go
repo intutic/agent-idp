@@ -28,8 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
 var _ = Describe("ModelBuildReconciler", func() {

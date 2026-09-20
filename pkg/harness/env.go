@@ -21,7 +21,7 @@ limitations under the License.
 // one place so the contract can't drift between adapters.
 package harness
 
-import platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+import platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 
 // ResolvedTool is a ManagedAgent.spec.tools[] entry after resolution against live cluster
 // state — Bound/CredentialReady already checked, URL already read back from the target

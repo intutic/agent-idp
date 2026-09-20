@@ -30,7 +30,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // M9's scenario: a real chat request through a ManagedAgent's LiteLLM virtual key produces

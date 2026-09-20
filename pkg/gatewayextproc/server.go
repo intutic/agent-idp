@@ -54,7 +54,7 @@ import (
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
-	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 // PolicyResolver resolves the guardrails Provider/Config governing namespace/name's

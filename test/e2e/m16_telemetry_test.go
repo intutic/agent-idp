@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/ishangupta-ds/agent-idp/test/utils"
+	"github.com/intutic/agent-idp/test/utils"
 )
 
 // curlPodNameM16 mirrors curlPodNameM15's doc — one persistent pod, driven via `kubectl
@@ -169,7 +169,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: agentidp/harness-echo:dev
+    image: ghcr.io/intutic/harness-echo:dev
   model:
     backend: ExternalAPI
     provider: openai

@@ -31,8 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
-	"github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner/argo"
+	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
 )
 
 // AgentWorkflowReconciler's own envtest suite drives the REAL *argo.Runner against a real
@@ -98,7 +98,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 			Client:           k8sClient,
 			Scheme:           k8sClient.Scheme(),
 			Runner:           &argo.Runner{Client: k8sClient},
-			A2ACallerImage:   "agentidp/a2acaller:test",
+			A2ACallerImage:   "ghcr.io/intutic/a2acaller:test",
 			GatewayName:      "agentidp-gateway",
 			GatewayNamespace: "agentidp-system",
 		}
