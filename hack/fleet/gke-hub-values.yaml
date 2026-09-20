@@ -1,0 +1,15 @@
+# M23 GKE hub profile: the operator with its webhooks (the denial assertion is an admission
+# check) and the fleet hub path. Everything a placed agent never needs on the hub is off —
+# a placed ManagedAgent short-circuits into reconcilePlaced and reconciles no facet locally.
+litellm: {enabled: false}
+metering: {enabled: false}
+memory: {enabled: false}
+minio: {enabled: false}
+workflowTemplates: {enabled: false}
+sandboxPool: {enabled: false}
+testDoubles: {enabled: false}
+networkPolicy: {enabled: false}
+operator:
+  leaderElection: false
+fleet:
+  spoke: false
