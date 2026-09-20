@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"k8s.io/utils/ptr"
 )
 
 // DLPAction mirrors GuardrailDLPSpec.Action's enum (redact;block;approve).
@@ -162,7 +163,9 @@ func UnmarshalConfig(data []byte) (Config, error) {
 // function's contract is translation, not policy enforcement).
 func MapPolicy(gp platformv1alpha1.GuardrailPolicy) (Config, error) {
 	var c Config
-	c.DLP.Secrets = gp.Spec.DLP.Secrets
+	// nil means true for these three: they default to true in the CRD and are pointers so an
+	// explicit false survives a typed-client write (see GuardrailDLPSpec.Secrets).
+	c.DLP.Secrets = ptr.Deref(gp.Spec.DLP.Secrets, true)
 	c.DLP.PII = gp.Spec.DLP.PII
 	c.DLP.Action = DLPAction(orDefault(gp.Spec.DLP.Action, string(DLPActionRedact)))
 
@@ -182,10 +185,10 @@ func MapPolicy(gp platformv1alpha1.GuardrailPolicy) (Config, error) {
 
 	c.PromptInjection.Enabled = gp.Spec.PromptInjection.Enabled
 
-	c.Audit.OTel = gp.Spec.Audit.OTel
+	c.Audit.OTel = ptr.Deref(gp.Spec.Audit.OTel, true)
 
 	c.Intercept.Mode = orDefault(gp.Spec.Intercept.Mode, "sidecar")
-	c.Intercept.MTLS = gp.Spec.Intercept.MTLS
+	c.Intercept.MTLS = ptr.Deref(gp.Spec.Intercept.MTLS, true)
 
 	c.Mode = orDefault(gp.Spec.Mode, "inline")
 

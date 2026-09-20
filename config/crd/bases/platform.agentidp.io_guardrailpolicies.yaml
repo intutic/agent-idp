@@ -51,8 +51,10 @@ spec:
                 properties:
                   otel:
                     default: true
-                    description: otel enables OpenTelemetry span emission per guardrail
-                      verdict.
+                    description: |-
+                      otel enables OpenTelemetry span emission per guardrail verdict. A pointer for the same
+                      reason as dlp.secrets: an omitempty bool defaulting to true cannot be set to false by a
+                      typed client. nil means true.
                     type: boolean
                 type: object
               circuitBreaker:
@@ -111,8 +113,13 @@ spec:
                     type: boolean
                   secrets:
                     default: true
-                    description: secrets enables secret-pattern scanning (API keys,
-                      private keys, tokens, ...).
+                    description: |-
+                      secrets enables secret-pattern scanning (API keys, private keys, tokens, ...).
+                      A pointer so an explicit false survives typed-client round trips: with a plain bool,
+                      omitempty drops the field on write and structural defaulting sets it back to true, so
+                      scanning could not be turned off through a typed client and any read-modify-write of a
+                      policy that had secrets: false silently re-enabled it (found live in envtest, M22).
+                      nil means true.
                     type: boolean
                 type: object
               egress:
@@ -144,8 +151,10 @@ spec:
                     type: string
                   mtls:
                     default: true
-                    description: mtls enables mutual TLS between the harness and the
-                      guardrail sidecar.
+                    description: |-
+                      mtls enables mutual TLS between the harness and the guardrail sidecar. A pointer for
+                      the same reason as dlp.secrets: an omitempty bool defaulting to true cannot be set to
+                      false by a typed client. nil means true.
                     type: boolean
                 type: object
               loopBurn:

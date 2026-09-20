@@ -31,6 +31,7 @@ import (
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"k8s.io/utils/ptr"
 )
 
 func init() {
@@ -72,7 +73,7 @@ func TestApplyDLP_RedactsOnMatch(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "redact", Namespace: "ns"},
 		Spec: platformv1alpha1.GuardrailPolicySpec{
 			Provider: intuticshim.ProviderName,
-			DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: "redact"},
+			DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "redact"},
 		},
 	}
 	s := newFakeK8sClient(t, gp)
@@ -91,7 +92,7 @@ func TestApplyDLP_BlocksOnMatchWhenConfiguredToBlock(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "block", Namespace: "ns"},
 		Spec: platformv1alpha1.GuardrailPolicySpec{
 			Provider: intuticshim.ProviderName,
-			DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: "block"},
+			DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "block"},
 		},
 	}
 	s := newFakeK8sClient(t, gp)

@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"k8s.io/utils/ptr"
 )
 
 var _ = Describe("GatewayExtProcResolver", func() {
@@ -64,7 +65,7 @@ var _ = Describe("GatewayExtProcResolver", func() {
 		policyName := "extproc-unregistered-" + randSuffix()
 		gp := &platformv1alpha1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true}},
+			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
@@ -83,7 +84,7 @@ var _ = Describe("GatewayExtProcResolver", func() {
 		policyName := "extproc-resolved-" + randSuffix()
 		gp := &platformv1alpha1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "intutic", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: "block"}},
+			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "intutic", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "block"}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })

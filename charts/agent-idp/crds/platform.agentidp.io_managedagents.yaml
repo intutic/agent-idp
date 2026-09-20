@@ -271,6 +271,8 @@ spec:
                     description: |-
                       scaleToZero allows the serving replica(s) backing this agent to scale to zero when
                       idle. Self-hosted backends only; ExternalAPI requests are always available.
+                      A pointer so an explicit false survives typed-client round trips — see
+                      GuardrailDLPSpec.Secrets for what a plain omitempty bool does here. nil means true.
                     type: boolean
                 required:
                 - backend

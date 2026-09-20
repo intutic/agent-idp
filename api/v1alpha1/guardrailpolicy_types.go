@@ -33,18 +33,25 @@ type GuardrailInterceptSpec struct {
 	// +optional
 	Mode string `json:"mode,omitempty"`
 
-	// mtls enables mutual TLS between the harness and the guardrail sidecar.
+	// mtls enables mutual TLS between the harness and the guardrail sidecar. A pointer for
+	// the same reason as dlp.secrets: an omitempty bool defaulting to true cannot be set to
+	// false by a typed client. nil means true.
 	// +kubebuilder:default=true
 	// +optional
-	MTLS bool `json:"mtls,omitempty"`
+	MTLS *bool `json:"mtls,omitempty"`
 }
 
 // GuardrailDLPSpec configures secret/PII data-loss-prevention scanning.
 type GuardrailDLPSpec struct {
 	// secrets enables secret-pattern scanning (API keys, private keys, tokens, ...).
+	// A pointer so an explicit false survives typed-client round trips: with a plain bool,
+	// omitempty drops the field on write and structural defaulting sets it back to true, so
+	// scanning could not be turned off through a typed client and any read-modify-write of a
+	// policy that had secrets: false silently re-enabled it (found live in envtest, M22).
+	// nil means true.
 	// +kubebuilder:default=true
 	// +optional
-	Secrets bool `json:"secrets,omitempty"`
+	Secrets *bool `json:"secrets,omitempty"`
 
 	// pii enables PII detection/masking (requires the presidio provider).
 	// +kubebuilder:default=false
@@ -138,10 +145,12 @@ type GuardrailPromptInjectionSpec struct {
 
 // GuardrailAuditSpec configures audit-trail emission for guardrail verdicts.
 type GuardrailAuditSpec struct {
-	// otel enables OpenTelemetry span emission per guardrail verdict.
+	// otel enables OpenTelemetry span emission per guardrail verdict. A pointer for the same
+	// reason as dlp.secrets: an omitempty bool defaulting to true cannot be set to false by a
+	// typed client. nil means true.
 	// +kubebuilder:default=true
 	// +optional
-	OTel bool `json:"otel,omitempty"`
+	OTel *bool `json:"otel,omitempty"`
 }
 
 // GuardrailPolicySpec defines the desired state of GuardrailPolicy — a reusable guardrail

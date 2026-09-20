@@ -151,8 +151,9 @@ spec:
                 type: string
               scaleToZero:
                 default: true
-                description: scaleToZero allows worker replicas to scale to zero when
-                  idle.
+                description: |-
+                  scaleToZero allows worker replicas to scale to zero when idle. A pointer so an explicit
+                  false survives typed-client round trips — see GuardrailDLPSpec.Secrets. nil means true.
                 type: boolean
               serving:
                 description: |-

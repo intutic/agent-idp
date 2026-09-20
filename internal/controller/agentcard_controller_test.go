@@ -35,6 +35,7 @@ import (
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"k8s.io/utils/ptr"
 )
 
 // fakeAgentCardUsage answers per-agent sums from fixed values, recording the alias queried.
@@ -145,7 +146,7 @@ var _ = Describe("AgentCard", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "strict", Namespace: ns},
 			Spec: platformv1alpha1.GuardrailPolicySpec{
 				Provider: "intutic",
-				DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: true},
+				DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
 				Egress:   platformv1alpha1.GuardrailEgressSpec{Allow: []string{"api.github.com"}, DefaultPolicy: "deny"},
 			},
 		}

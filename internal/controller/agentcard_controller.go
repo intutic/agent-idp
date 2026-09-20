@@ -37,6 +37,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
+	"k8s.io/utils/ptr"
 )
 
 // AgentCard condition taxonomy (M22), local to this controller like ToolBinding's.
@@ -384,10 +385,11 @@ func permissions(ma *platformv1alpha1.ManagedAgent, gp *platformv1alpha1.Guardra
 		}
 	}
 	if ma.Spec.Guardrails.DLP != guardrailDisabledValue {
+		secrets := ptr.Deref(gp.Spec.DLP.Secrets, true) // nil means true
 		switch {
-		case gp.Spec.DLP.Secrets && gp.Spec.DLP.PII:
+		case secrets && gp.Spec.DLP.PII:
 			p.DLP = dlpCoverageSecretsPII
-		case gp.Spec.DLP.Secrets:
+		case secrets:
 			p.DLP = dlpCoverageSecrets
 		case gp.Spec.DLP.PII:
 			p.DLP = dlpCoveragePII

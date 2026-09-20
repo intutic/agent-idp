@@ -23,6 +23,7 @@ import (
 
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
+	"k8s.io/utils/ptr"
 )
 
 func TestIntutic_RenderSidecar(t *testing.T) {
@@ -53,7 +54,12 @@ func TestIntutic_RenderSidecar_CustomImage(t *testing.T) {
 
 func TestIntutic_MapPolicyThenEvaluate_Bypass(t *testing.T) {
 	p := &Intutic{}
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{}) // DLP.Secrets defaults to false
+	// Secrets must be turned off explicitly. A zero-value policy used to mean "off" only
+	// because the field was a plain bool; it defaults to TRUE in the CRD, so nil now reads as
+	// true and an empty policy scans — which is what a real cluster has always done.
+	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
+		Spec: platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(false)}},
+	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
 	}
@@ -71,7 +77,7 @@ func TestIntutic_MapPolicyThenEvaluate_RedactsWhenEnabled(t *testing.T) {
 	p := &Intutic{}
 	gp := platformv1alpha1.GuardrailPolicy{
 		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: string(DLPActionRedact)},
+			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionRedact)},
 		},
 	}
 	cfg, err := p.MapPolicy(gp)
@@ -95,7 +101,7 @@ func TestIntutic_MapPolicyThenEvaluate_BlocksWhenConfigured(t *testing.T) {
 	p := &Intutic{}
 	gp := platformv1alpha1.GuardrailPolicy{
 		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: string(DLPActionBlock)},
+			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionBlock)},
 		},
 	}
 	cfg, err := p.MapPolicy(gp)
@@ -121,7 +127,7 @@ func TestIntutic_MapPolicyThenEvaluate_HoldsWhenApproveConfigured(t *testing.T) 
 	p := &Intutic{}
 	gp := platformv1alpha1.GuardrailPolicy{
 		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: string(DLPActionApprove)},
+			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionApprove)},
 		},
 	}
 	cfg, err := p.MapPolicy(gp)

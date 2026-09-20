@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"k8s.io/utils/ptr"
 )
 
 const testGuardrailPolicyName = "default-guardrails"
@@ -103,7 +104,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		policyName := "unregistered-provider-" + randSuffix()
 		gp := &platformv1alpha1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true}},
+			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
@@ -124,7 +125,7 @@ var _ = Describe("GuardrailReconciler", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
 			Spec: platformv1alpha1.GuardrailPolicySpec{
 				Provider: "intutic",
-				DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: true, PII: true},
+				DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), PII: true},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
@@ -147,7 +148,7 @@ var _ = Describe("GuardrailReconciler", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
 			Spec: platformv1alpha1.GuardrailPolicySpec{
 				Provider:        "intutic",
-				DLP:             platformv1alpha1.GuardrailDLPSpec{Secrets: true},
+				DLP:             platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
 				PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true},
 			},
 		}
@@ -170,7 +171,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		gp := &platformv1alpha1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
 			Spec: platformv1alpha1.GuardrailPolicySpec{
-				DLP:    platformv1alpha1.GuardrailDLPSpec{Secrets: true},
+				DLP:    platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
 				Egress: platformv1alpha1.GuardrailEgressSpec{Allow: []string{"api.example.com"}},
 			},
 		}
@@ -192,7 +193,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		policyName := "default-guardrails-" + randSuffix()
 		gp := &platformv1alpha1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true}},
+			Spec:       platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
