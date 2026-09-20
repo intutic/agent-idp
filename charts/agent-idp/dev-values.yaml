@@ -21,7 +21,8 @@ sandboxPool:
 
 operator:
   env:
-    vllmStandaloneImage: vllm/vllm-openai-cpu:latest-arm64
+    # Multi-arch on purpose — see defaultVLLMStandaloneImage in modelpool_controller.go.
+    vllmStandaloneImage: vllm/vllm-openai-cpu:v0.29.0
     kueueEnabled: true
 
 networkPolicy:
