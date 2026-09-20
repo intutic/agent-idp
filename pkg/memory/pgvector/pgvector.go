@@ -92,7 +92,7 @@ func (p *Provisioner) Provision(ctx context.Context, class *platformv1alpha1.Mem
 	if err != nil {
 		return memory.ProvisionResult{}, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	schema := schemaName(mb)
 	role := roleName(mb)
@@ -146,7 +146,7 @@ func (p *Provisioner) Usage(ctx context.Context, class *platformv1alpha1.MemoryC
 	if err != nil {
 		return memory.Usage{}, err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	schema := schemaName(mb)
 	var exists bool
@@ -178,7 +178,7 @@ func (p *Provisioner) Deprovision(ctx context.Context, class *platformv1alpha1.M
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	schema := schemaName(mb)
 	role := roleName(mb)
@@ -209,7 +209,7 @@ func (p *Provisioner) adminConn(ctx context.Context, class *platformv1alpha1.Mem
 		return nil, fmt.Errorf("opening admin connection: %w", err)
 	}
 	if err := db.PingContext(ctx); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("pinging admin connection: %w", err)
 	}
 	return db, nil

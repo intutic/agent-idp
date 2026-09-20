@@ -161,7 +161,7 @@ func findSuspendedNodeID(wf *unstructured.Unstructured, nodeName string) (string
 		return "", fmt.Errorf("reading status.nodes: %w", err)
 	}
 	if !found {
-		return "", fmt.Errorf("Workflow %s has no status.nodes yet", wf.GetName())
+		return "", fmt.Errorf("workflow %s has no status.nodes yet", wf.GetName())
 	}
 
 	for id, raw := range nodes {

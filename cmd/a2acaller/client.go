@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -190,13 +191,13 @@ func extractTaskText(result *a2aResult) string {
 }
 
 func joinText(parts []a2aPart) string {
-	var out string
+	var out strings.Builder
 	for _, p := range parts {
 		if p.Kind == "text" || p.Kind == "" {
-			out += p.Text
+			out.WriteString(p.Text)
 		}
 	}
-	return out
+	return out.String()
 }
 
 // call issues one JSON-RPC 2.0 request against c.baseURL and returns its parsed result.

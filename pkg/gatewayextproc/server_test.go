@@ -196,7 +196,8 @@ func TestServer_Process_SetsContentLengthOnEnhance(t *testing.T) {
 }
 
 func TestServer_Process_BlocksOnHijack(t *testing.T) {
-	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHijack, Reason: "secret detected"}}}}
+	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+		Action: guardrails.ActionHijack, Reason: "secret detected"}}}}
 	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
 		headersRequest("/a2a/default/my-agent/"),
 		bodyRequest(`{"jsonrpc":"2.0","secret":"AKIA..."}`),
@@ -217,7 +218,8 @@ func TestServer_Process_BlocksOnHijack(t *testing.T) {
 }
 
 func TestServer_Process_BlocksOnHold(t *testing.T) {
-	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{Action: guardrails.ActionHold, Reason: "held pending approval"}}}}
+	s := &Server{Resolver: &fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+		Action: guardrails.ActionHold, Reason: "held pending approval"}}}}
 	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
 		headersRequest("/a2a/default/my-agent/"),
 		bodyRequest(`{}`),

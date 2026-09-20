@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // memoryOps is the subset of *memoryStore this file depends on — narrowed to an interface
@@ -130,8 +131,9 @@ func handleMCP(store memoryOps) http.HandlerFunc {
 func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
-			"name":        toolWrite,
-			"description": "Stores a piece of text in this agent's own memory under the given id, overwriting any existing value for that id. Subject to this binding's own DLP policy, if configured.",
+			"name": toolWrite,
+			"description": "Stores a piece of text in this agent's own memory under the given id, overwriting any " +
+				"existing value for that id. Subject to this binding's own DLP policy, if configured.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -227,11 +229,11 @@ func handleToolsCall(w http.ResponseWriter, ctx context.Context, store memoryOps
 			toolResult(w, req.ID, "no matching memories found", false)
 			return
 		}
-		text := ""
+		var text strings.Builder
 		for _, r := range results {
-			text += fmt.Sprintf("%s: %s\n", r.ID, r.Text)
+			fmt.Fprintf(&text, "%s: %s\n", r.ID, r.Text)
 		}
-		toolResult(w, req.ID, text, false)
+		toolResult(w, req.ID, text.String(), false)
 
 	default:
 		writeRPCError(w, req.ID, -32602, fmt.Sprintf("unknown tool %q", params.Name))

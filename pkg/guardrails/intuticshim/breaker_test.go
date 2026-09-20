@@ -26,10 +26,10 @@ func TestErrorRateBreaker_TripsAtThreshold(t *testing.T) {
 	b := NewErrorRateBreaker(50, 60, 300, BreakerActionBlock)
 
 	// 5 errors out of 10 calls = 50% — exactly at threshold, must trip.
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		b.RecordResult(true, now)
 	}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		b.RecordResult(false, now)
 	}
 
@@ -42,10 +42,10 @@ func TestErrorRateBreaker_BelowThresholdStaysOpen(t *testing.T) {
 	now := time.Now()
 	b := NewErrorRateBreaker(50, 60, 300, BreakerActionBlock)
 
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		b.RecordResult(true, now)
 	}
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		b.RecordResult(false, now)
 	}
 
@@ -72,7 +72,7 @@ func TestErrorRateBreaker_MinSamplesFloorExactlyAtBoundary(t *testing.T) {
 	b := NewErrorRateBreaker(50, 60, 300, BreakerActionBlock)
 
 	// 9 samples, all errors: still below the floor of 10, must not trip.
-	for i := 0; i < 9; i++ {
+	for range 9 {
 		b.RecordResult(true, now)
 	}
 	if allow, _ := b.Allow(now); !allow {
@@ -90,7 +90,7 @@ func TestErrorRateBreaker_CooldownThenReAllow(t *testing.T) {
 	now := time.Now()
 	b := NewErrorRateBreaker(50, 60, 10, BreakerActionBlock)
 
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		b.RecordResult(true, now)
 	}
 	if allow, _ := b.Allow(now); allow {
@@ -114,7 +114,7 @@ func TestErrorRateBreaker_KillLatchesPermanently(t *testing.T) {
 	now := time.Now()
 	b := NewErrorRateBreaker(50, 60, 300, BreakerActionKill)
 
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		b.RecordResult(true, now)
 	}
 	if !b.Killed() {
@@ -135,14 +135,14 @@ func TestErrorRateBreaker_WindowRollover(t *testing.T) {
 	// 9 errors in the first window: below the min-samples floor's trip check only because
 	// it's under 10 total, not because the rate is low — confirm the window then rolls
 	// over and these calls don't carry into the next window's tally.
-	for i := 0; i < 9; i++ {
+	for range 9 {
 		b.RecordResult(true, now)
 	}
 
 	// Roll the window over (>= windowSeconds later) and record 10 clean calls — if the
 	// prior window's 9 errors leaked through, this would trip; it must not.
 	next := now.Add(61 * time.Second)
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		b.RecordResult(false, next)
 	}
 
@@ -155,7 +155,7 @@ func TestErrorRateBreaker_ZeroThresholdDisables(t *testing.T) {
 	now := time.Now()
 	b := NewErrorRateBreaker(0, 60, 300, BreakerActionBlock)
 
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		b.RecordResult(true, now)
 	}
 	if allow, reason := b.Allow(now); !allow {
