@@ -6,10 +6,16 @@ name: E2E Tests
 # Kueue/Volcano and SPIRE. `make test-e2e` creates a BARE kind cluster, so running this on every
 # push reported 23 of 30 specs failing for the one uninteresting reason: nothing was installed.
 #
-# Bootstrapping all of that on a 4-vCPU hosted runner is a different problem (Presidio alone
-# requests a full core, and the suite needs ~65 minutes on far larger hardware), so the
-# milestone gates run on the persistent local kind cluster instead — see CONTRIBUTING.md. This
-# workflow stays dispatchable for when someone wants to try it on a bigger runner.
+# Bootstrapping all of that on a 4-vCPU hosted runner does not currently work, and this is the
+# measured result rather than an assumption: dispatched against main on 2026-09-20, the
+# bootstrap got through 11 of its 15 steps in about 8 minutes and then failed waiting for
+# Kueue's controller-manager to become Available. The log does not say why it never came up
+# and the cluster is gone by then, so the next person to try this should keep the cluster
+# alive (or add a `kubectl describe` on failure) before assuming it is resource exhaustion.
+#
+# So the milestone gates run on the persistent local kind cluster instead — see CONTRIBUTING.md
+# — and this workflow stays dispatchable for anyone who wants to push the runner question
+# further, ideally on a larger runner.
 on:
   workflow_dispatch:
 
