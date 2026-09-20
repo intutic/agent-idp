@@ -1,0 +1,12 @@
+# credentialSource=spiffe requires spec.spiffe (CEL on ToolBindingSpec) — omitting it must be rejected.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ToolBinding
+metadata:
+  name: fixture-invalid-toolbinding-spiffe-no-spec
+  namespace: default
+spec:
+  agentRef: some-agent
+  toolRef:
+    kind: RemoteMCPServer
+    name: some-remote-mcp-server
+  credentialSource: spiffe

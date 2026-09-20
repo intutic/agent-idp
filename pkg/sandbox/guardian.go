@@ -53,6 +53,18 @@ type GuardianOptions struct {
 	// ConfigMapName names the ConfigMap providing guardian.yaml, mounted at
 	// intuticshim.ConfigVolumeName.
 	ConfigMapName string
+
+	// Namespace and AgentName identify this ManagedAgent to the M18/D15 durable-approval
+	// path — guardian POSTs them verbatim as /v1/approvals' namespace/agentRef fields (see
+	// pkg/guardrails/intuticshim.Proxy's ApprovalsAPIURL doc). Both required for that path;
+	// leaving either empty (alongside ApprovalsAPIURL) disables it, falling back to the
+	// pre-M18 interim hold-timeout behavior guardian has always had.
+	Namespace string
+	AgentName string
+	// ApprovalsAPIURL is the operator's ApprovalsAPIServer base URL (e.g.
+	// "http://agentidp-approvals-api.agentidp-system.svc.cluster.local:8090") — empty
+	// disables the durable-approval path entirely.
+	ApprovalsAPIURL string
 }
 
 // applyGuardian mutates podSpec (a map[string]any, the same shape BuildSandboxTemplate
@@ -68,6 +80,18 @@ func applyGuardian(podSpec map[string]any, opts *GuardianOptions) error {
 			},
 		}},
 	)
+	// Optional: the M18/D15 durable-approval path. Omitted entirely (not just set empty)
+	// when ApprovalsAPIURL is unset, so cmd/guardian's own os.Getenv-based (not
+	// requireEnv-based) reads see a genuinely absent var, not an empty-string one — both
+	// read the same way in Go, but omitting keeps kubectl describe's env list honest about
+	// what's actually configured.
+	if opts.ApprovalsAPIURL != "" {
+		container.Env = append(container.Env,
+			corev1.EnvVar{Name: "GUARDIAN_APPROVALS_API_URL", Value: opts.ApprovalsAPIURL},
+			corev1.EnvVar{Name: "GUARDIAN_NAMESPACE", Value: opts.Namespace},
+			corev1.EnvVar{Name: "GUARDIAN_AGENT_NAME", Value: opts.AgentName},
+		)
+	}
 
 	containerMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&container)
 	if err != nil {

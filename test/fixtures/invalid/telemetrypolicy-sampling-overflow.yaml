@@ -1,0 +1,8 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: fixture-invalid-telemetrypolicy-sampling-overflow
+  namespace: default
+spec:
+  # samplingPercent is 0-100 (see TelemetryPolicySpec) — 150 must be rejected.
+  samplingPercent: 150

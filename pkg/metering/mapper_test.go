@@ -86,6 +86,43 @@ func TestMapSpan_FullLLMRequestSpan(t *testing.T) {
 	}
 }
 
+func TestMapSpan_ExtractsSessionAttribute(t *testing.T) {
+	span := &tracev1.Span{
+		TraceId: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		SpanId:  []byte{1, 2, 3, 4, 5, 6, 7, 8},
+		Attributes: []*commonv1.KeyValue{
+			intKV(attrKeyInputTokens, 10),
+			strKV(attrKeySessionID, "my-agent-session-abc123"),
+		},
+	}
+
+	events := MapSpan(nil, span)
+
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want 1", len(events))
+	}
+	if events[0].Session != "my-agent-session-abc123" {
+		t.Errorf("Session = %q, want %q", events[0].Session, "my-agent-session-abc123")
+	}
+}
+
+func TestMapSpan_SessionEmptyWhenAttributeAbsent(t *testing.T) {
+	span := &tracev1.Span{
+		TraceId:    []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		SpanId:     []byte{1, 2, 3, 4, 5, 6, 7, 8},
+		Attributes: []*commonv1.KeyValue{intKV(attrKeyInputTokens, 10)},
+	}
+
+	events := MapSpan(nil, span)
+
+	if len(events) != 1 {
+		t.Fatalf("got %d events, want 1", len(events))
+	}
+	if events[0].Session != "" {
+		t.Errorf("Session = %q, want empty when no session-carrying request minted one", events[0].Session)
+	}
+}
+
 func TestMapSpan_IdempotencyKeyDistinctPerMeter(t *testing.T) {
 	span := &tracev1.Span{
 		TraceId: []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10},

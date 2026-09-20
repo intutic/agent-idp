@@ -1,0 +1,10 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ApprovalPolicy
+metadata:
+  name: fixture-valid-approvalpolicy-usd-threshold
+  namespace: default
+spec:
+  match:
+    usdThreshold: "10"
+  minApprovals: 2
+  ttlSeconds: 1800

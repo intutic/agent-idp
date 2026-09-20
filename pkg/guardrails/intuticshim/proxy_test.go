@@ -77,6 +77,74 @@ func TestProxy_ForwardsAndSwapsCredential(t *testing.T) {
 	}
 }
 
+func TestProxy_InjectsSessionMetadataWhenHeaderPresent(t *testing.T) {
+	var upstreamBody string
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		upstreamBody = string(body)
+		_, _ = w.Write([]byte(chatResponse(10)))
+	})
+
+	p := NewProxy(upstream.URL, testUpstreamKey, Config{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mockllm"}`))
+	req.Header.Set(sessionHeader, "sess-abc123")
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(upstreamBody, `"spend_logs_metadata":"sess-abc123"`) {
+		t.Errorf("upstream body = %q, want metadata.spend_logs_metadata injected", upstreamBody)
+	}
+}
+
+func TestProxy_NoMetadataMutationWhenSessionHeaderAbsent(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != `{"model":"mockllm"}` {
+			t.Errorf("upstream saw body %q, want it unmodified with no session header set", body)
+		}
+		_, _ = w.Write([]byte(chatResponse(10)))
+	})
+
+	p := NewProxy(upstream.URL, testUpstreamKey, Config{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mockllm"}`))
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestInjectSessionMetadata(t *testing.T) {
+	// encoding/json.Marshal on a map[string]any deterministically sorts keys
+	// alphabetically, so a plain string comparison against the expected output is safe.
+	tests := []struct {
+		name      string
+		payload   string
+		sessionID string
+		want      string
+	}{
+		{"no session id, unchanged", `{"model":"m"}`, "", `{"model":"m"}`},
+		{"adds metadata object", `{"model":"m"}`, "sess-1", `{"metadata":{"spend_logs_metadata":"sess-1"},"model":"m"}`},
+		{"merges into existing metadata, preserving other keys", `{"model":"m","metadata":{"user":"u"}}`, "sess-1",
+			`{"metadata":{"spend_logs_metadata":"sess-1","user":"u"},"model":"m"}`},
+		{"unparsable payload returned unchanged", `not json`, "sess-1", `not json`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := injectSessionMetadata([]byte(tt.payload), tt.sessionID)
+			if string(got) != tt.want {
+				t.Errorf("injectSessionMetadata(%q, %q) = %s, want %s", tt.payload, tt.sessionID, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestProxy_KillSwitchRefusesEverything(t *testing.T) {
 	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("upstream should never be called when the kill switch is on")

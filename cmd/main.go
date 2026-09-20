@@ -45,6 +45,8 @@ import (
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/presidio"
 	"github.com/ishangupta-ds/agent-idp/pkg/litellm"
+	"github.com/ishangupta-ds/agent-idp/pkg/memory"
+	"github.com/ishangupta-ds/agent-idp/pkg/memory/pgvector"
 	"github.com/ishangupta-ds/agent-idp/pkg/metering"
 	argopipeline "github.com/ishangupta-ds/agent-idp/pkg/pipelinerunner/argo"
 	// +kubebuilder:scaffold:imports
@@ -214,6 +216,10 @@ func main() {
 		setupLog.Error(err, "Failed to register the sandbox GC sweeper")
 		os.Exit(1)
 	}
+	if err := mgr.Add(&controller.ApprovalsAPIServer{Client: mgr.GetClient()}); err != nil {
+		setupLog.Error(err, "Failed to register the approvals API server")
+		os.Exit(1)
+	}
 
 	// Register the first-party guardian shim as the "intutic" GuardrailProvider. Must run
 	// from here, not a package init() (see guardrails.Register's doc) — this is what lets
@@ -247,6 +253,19 @@ func main() {
 			return &nemoshim.NemoShim{}
 		})
 	}
+
+	// M20: pgvector is this milestone's reference memory.Provisioner, registered
+	// unconditionally (like intutic above — it only talks to the Kubernetes API and
+	// whatever Postgres endpoint a MemoryClass itself names, no operator-level config
+	// gate). milvus/kaito-rag register the same ProviderDeferred stub (every method
+	// returns memory.ErrNotImplemented, mapped by MemoryBindingReconciler to
+	// Provisioned=Unknown/ProviderDeferred) so a MemoryClass naming either provider is a
+	// recognized-but-deferred capability, not a silent registry miss.
+	memory.Register(platformv1alpha1.MemoryProviderPgvector, func() memory.Provisioner {
+		return &pgvector.Provisioner{Client: mgr.GetClient()}
+	})
+	memory.Register(platformv1alpha1.MemoryProviderMilvus, func() memory.Provisioner { return memory.DeferredProvisioner{} })
+	memory.Register(platformv1alpha1.MemoryProviderKaitoRAG, func() memory.Provisioner { return memory.DeferredProvisioner{} })
 
 	// LITELLM_BASE_URL/LITELLM_MASTER_KEY are unset unless the M7 provider router is
 	// deployed (hack/kind/bootstrap.sh sets both in dev/e2e). Nil client = every
@@ -284,6 +303,8 @@ func main() {
 		LiteLLM:                  liteLLMClient,
 		LiteLLMBaseURL:           liteLLMBaseURL,
 		GuardianImage:            os.Getenv("GUARDIAN_IMAGE"),
+		GatewayName:              os.Getenv("AGENTGATEWAY_NAME"),
+		GatewayNamespace:         os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},
 		MaxConcurrentReconciles:  managedAgentMaxConcurrentReconciles,
 	}).SetupWithManager(mgr); err != nil {
@@ -346,6 +367,34 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentsession")
 		os.Exit(1)
 	}
+	// M22: same nil-interface care as usageStoreIface above — a nil *metering.Store stored in
+	// the interface would be non-nil and panic on first use instead of degrading to PartialData.
+	var agentCardUsage controller.AgentCardUsageStore
+	if usageStore != nil {
+		agentCardUsage = usageStore
+	}
+	if err := (&controller.AgentCardReconciler{
+		Client:     mgr.GetClient(),
+		Scheme:     mgr.GetScheme(),
+		UsageStore: agentCardUsage,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "agentcard")
+		os.Exit(1)
+	}
+	// M24: behavioral anomaly detection reads usage_events, so it runs only with metering.
+	if usageStore != nil {
+		if err := (&controller.AnalyticsReconciler{
+			Client:   mgr.GetClient(),
+			Scheme:   mgr.GetScheme(),
+			Store:    usageStore,
+			Recorder: mgr.GetEventRecorderFor("agent-idp-analytics"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create controller", "controller", "analytics")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("usage-postgres not configured: behavioral analytics (M24) disabled")
+	}
 	pipelinesNamespace := os.Getenv("PIPELINES_NAMESPACE")
 	if pipelinesNamespace == "" {
 		pipelinesNamespace = argopipeline.DefaultNamespace
@@ -363,10 +412,40 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.ToolBindingReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:           mgr.GetClient(),
+		Scheme:           mgr.GetScheme(),
+		GatewayName:      os.Getenv("AGENTGATEWAY_NAME"),
+		GatewayNamespace: os.Getenv("AGENTGATEWAY_NAMESPACE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "toolbinding")
+		os.Exit(1)
+	}
+	if err := (&controller.ApprovalRequestReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("approvalrequest-controller"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "approvalrequest")
+		os.Exit(1)
+	}
+	if err := (&controller.MemoryBindingReconciler{
+		Client:                    mgr.GetClient(),
+		Scheme:                    mgr.GetScheme(),
+		MemoryMCPServiceName:      os.Getenv("MEMORY_MCP_SERVICE_NAME"),
+		MemoryMCPServiceNamespace: os.Getenv("MEMORY_MCP_NAMESPACE"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "memorybinding")
+		os.Exit(1)
+	}
+	if err := (&controller.AgentWorkflowReconciler{
+		Client:           mgr.GetClient(),
+		Scheme:           mgr.GetScheme(),
+		Runner:           pipelineRunner,
+		UsageStore:       usageStoreIface,
+		A2ACallerImage:   os.Getenv("A2ACALLER_IMAGE"),
+		GatewayName:      os.Getenv("AGENTGATEWAY_NAME"),
+		GatewayNamespace: os.Getenv("AGENTGATEWAY_NAMESPACE"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "agentworkflow")
 		os.Exit(1)
 	}
 	// nolint:goconst
@@ -387,6 +466,34 @@ func main() {
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		if err := webhookv1alpha1.SetupModelPoolWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelPool")
+			os.Exit(1)
+		}
+	}
+	// nolint:goconst
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		if err := webhookv1alpha1.SetupTelemetryPolicyWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "TelemetryPolicy")
+			os.Exit(1)
+		}
+	}
+	// nolint:goconst
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		if err := webhookv1alpha1.SetupApprovalRequestStatusWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "ApprovalRequest")
+			os.Exit(1)
+		}
+	}
+	// nolint:goconst
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		if err := webhookv1alpha1.SetupAgentWorkflowWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "AgentWorkflow")
+			os.Exit(1)
+		}
+	}
+	// nolint:goconst
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		if err := webhookv1alpha1.SetupMemoryBindingWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "MemoryBinding")
 			os.Exit(1)
 		}
 	}

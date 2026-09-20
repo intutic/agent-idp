@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/pkg/fleet"
 	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
 	"github.com/ishangupta-ds/agent-idp/pkg/providerrouter"
 )
@@ -205,8 +207,17 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		}
 	}
 
-	if ma.Spec.Model.ModelRouteRef != "" {
-		if err := v.validateModelRouteRef(ctx, ma.GetNamespace(), ma.Spec.Model.ModelRouteRef); err != nil {
+	// Provider policy and data residency (M23): the same providerrouter.CheckAgent the model
+	// facet re-runs at reconcile time, so admission and runtime cannot disagree.
+	decision, err := providerrouter.CheckAgent(ctx, v.Client, ma, "")
+	if err != nil {
+		return nil, denyf("checking model provider policy: %v", err)
+	}
+	if !decision.Allowed {
+		return nil, denyf("%s", decision.Reason)
+	}
+	if ma.Spec.Placement != nil {
+		if err := v.validatePlacement(ctx, ma); err != nil {
 			return nil, err
 		}
 	}
@@ -262,21 +273,28 @@ func requiresIsolation(tenant *platformv1alpha1.Tenant) bool {
 	return tenant.Spec.IsolationMode != "" && tenant.Spec.IsolationMode != "namespace"
 }
 
-// validateModelRouteRef resolves modelRouteRef and its ProviderPolicy, then re-runs the
-// SAME Evaluate function the M7 runtime router calls — this is the "enforced at admission
-// AND runtime, never forked" requirement from the design doc.
-func (v *ManagedAgentCustomValidator) validateModelRouteRef(ctx context.Context, namespace, modelRouteRef string) error {
-	mr := &platformv1alpha1.ModelRoute{}
-	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: modelRouteRef}, mr); err != nil {
-		return denyf("resolving modelRouteRef %q: %v", modelRouteRef, err)
+// validatePlacement denies a fleet placement (M23) that residency makes unsatisfiable: a
+// tenant/provider residency conflict, or a jurisdiction claim the user wrote that allows a
+// jurisdiction the residency forbids. The hub reconcile enforces the residency jurisdiction
+// regardless; this catches the contradiction where the user can see it.
+func (v *ManagedAgentCustomValidator) validatePlacement(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {
+	jurisdiction, err := providerrouter.AgentPlacementJurisdiction(ctx, v.Client, ma)
+	if err != nil {
+		return denyf("resolving placement jurisdiction: %v", err)
 	}
-	pp := &platformv1alpha1.ProviderPolicy{}
-	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
-		return denyf("resolving providerPolicyRef %q (from ModelRoute %q): %v", mr.Spec.ProviderPolicyRef, modelRouteRef, err)
+	if jurisdiction == "" {
+		return nil
 	}
-	decision := providerrouter.Evaluate(mr.Spec.Preference, pp.Spec, nil)
-	if !decision.Allowed {
-		return denyf("ProviderPolicy %q denies ModelRoute %q: %s", pp.GetName(), modelRouteRef, decision.Reason)
+	for _, claim := range ma.Spec.Placement.RequiredClaims {
+		if claim.Name != fleet.JurisdictionClaim {
+			continue
+		}
+		for _, value := range claim.Values {
+			if !strings.EqualFold(value, jurisdiction) {
+				return denyf("placement requires %s=%s, but residency confines this agent to jurisdiction %s",
+					fleet.JurisdictionClaim, value, jurisdiction)
+			}
+		}
 	}
 	return nil
 }

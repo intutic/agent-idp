@@ -27,11 +27,23 @@ limitations under the License.
 // Wire format: application/x-protobuf only (the Collector's default and the only encoding
 // this binary supports) — application/json OTLP requests are rejected with 415, since
 // supporting both would require an extra JSON-to-proto shim this milestone doesn't need.
+//
+// M16/D17 retention: this binary also mounts the telemetry-policies ConfigMap (rendered by
+// internal/controller.TelemetryReconciler — a directory of one file per agent, K8s's
+// standard ConfigMap volume projection) and periodically sweeps usage_events, deleting each
+// agent's rows past its own resolved RetentionDays. Deliberately K8s-API-free: this binary
+// reads its config from a mounted file tree, never talks to the API server directly, matching
+// its own long-standing "no direct K8s API dependency" design.
+//
+// SamplingPercent/DecisionLogs are read from the same config but NOT YET enforced here — see
+// telemetryConfig's doc for why applying sampling to usage_events specifically would be a
+// real billing-accuracy regression, not a scope gap to casually close.
 package main
 
 import (
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -39,6 +51,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,8 +66,20 @@ import (
 
 const maxRequestBodyBytes = 16 << 20 // 16MiB — generous for a batch of spans; caps a misbehaving/malicious sender
 
+// telemetryConfigReloadInterval matches TelemetryReconciler's own reconcile-heartbeat scale
+// (30s) — no point reloading faster than the source ConfigMap can realistically change, and
+// kubelet's own sync period for a mounted ConfigMap volume is on a similar order anyway.
+const telemetryConfigReloadInterval = 30 * time.Second
+
+// retentionSweepInterval is deliberately coarse: retention is a day-granularity control
+// (RetentionDays), not a real-time one — sweeping once an hour is more than enough
+// responsiveness without hammering Postgres with per-agent DELETEs continuously.
+const retentionSweepInterval = time.Hour
+
 func main() {
 	addr := flag.String("addr", ":4318", "address to listen on (4318 matches the OTLP/HTTP convention)")
+	telemetryConfigDir := flag.String("telemetry-config-dir", os.Getenv("TELEMETRY_CONFIG_DIR"),
+		"directory the telemetry-policies ConfigMap is mounted at (one file per agent, JSON-encoded metering.TelemetrySettings) — retention sweeping is disabled when empty")
 	flag.Parse()
 
 	dsn := requireEnv("USAGE_INGEST_POSTGRES_DSN")
@@ -65,6 +92,15 @@ func main() {
 		log.Fatalf("connecting to postgres: %v", err)
 	}
 	defer store.Close()
+
+	telemetryCfg := newTelemetryConfig()
+	if *telemetryConfigDir != "" {
+		telemetryCfg.reload(*telemetryConfigDir)
+		go telemetryCfg.watch(ctx, *telemetryConfigDir, telemetryConfigReloadInterval)
+		go sweepRetention(ctx, store, telemetryCfg, retentionSweepInterval)
+	} else {
+		log.Print("usage-ingest: -telemetry-config-dir unset, retention sweeping disabled")
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/traces", handleTraces(store))
@@ -168,4 +204,137 @@ func requireEnv(name string) string {
 		log.Fatalf("required env var %s is not set", name)
 	}
 	return v
+}
+
+// telemetryConfig holds the latest snapshot of per-agent metering.TelemetrySettings, read
+// from a mounted telemetry-policies ConfigMap volume and periodically reloaded — see this
+// file's own package doc for why a mounted directory, not a direct K8s API watch.
+//
+// SamplingPercent/DecisionLogs are carried through get() but have no consumer anywhere in
+// this binary yet — a deliberate, honest scope boundary, not an oversight: usage_events IS
+// this operator's one billing-authoritative table (SumByAgent/SumBySession read it for real
+// cost/quota attribution), so silently dropping rows here per samplingPercent would corrupt
+// billing, not just trim observability volume. Applying sampling safely needs a genuinely
+// separate, non-billing detail/trace table this milestone does not build — matching
+// GuardrailReconciler's own "UnsupportedField, not a silent no-op" convention for the
+// identical shape of gap. decisionLogs has the same story: no decision-log capture
+// mechanism exists anywhere in this codebase yet for this binary to gate.
+type telemetryConfig struct {
+	mu       sync.RWMutex
+	settings map[string]metering.TelemetrySettings
+}
+
+func newTelemetryConfig() *telemetryConfig {
+	return &telemetryConfig{settings: map[string]metering.TelemetrySettings{}}
+}
+
+// get returns agent's resolved settings, falling back to metering.BuiltInTelemetrySettings
+// when the ConfigMap has no entry for it yet (e.g. a brand-new agent whose first
+// TelemetryReconciler pass hasn't landed, or the whole ConfigMap hasn't synced at startup) —
+// never a zero-valued TelemetrySettings, for the identical reason
+// TelemetryReconciler.resolve's own PolicyNotFound fallback isn't a zero value (see that
+// function's doc): 0% sampling/0-day retention would be actively harmful, not neutral.
+func (c *telemetryConfig) get(agent string) metering.TelemetrySettings {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if s, ok := c.settings[agent]; ok {
+		return s
+	}
+	return metering.BuiltInTelemetrySettings
+}
+
+// agents returns every agent this config currently has an entry for — sweepRetention's
+// iteration source, so it only ever sweeps agents the ConfigMap actually knows about.
+func (c *telemetryConfig) agents() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]string, 0, len(c.settings))
+	for agent := range c.settings {
+		out = append(out, agent)
+	}
+	return out
+}
+
+// reload re-reads every file in dir into a fresh settings map and atomically swaps it in —
+// a partial/failed read of one file logs and skips that agent rather than aborting the
+// whole reload, so one malformed entry can't stall every other agent's config from ever
+// refreshing again.
+func (c *telemetryConfig) reload(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		log.Printf("usage-ingest: reading telemetry config dir %s: %v", dir, err)
+		return
+	}
+
+	next := make(map[string]metering.TelemetrySettings, len(entries))
+	for _, entry := range entries {
+		// A ConfigMap volume mount projects Kubernetes' own atomic-update bookkeeping
+		// (a "..data" symlink and "..<timestamp>" directories) alongside the real keys —
+		// found live (Aug 2026): treating those as agent entries logged a stream of
+		// spurious "invalid JSON" warnings for paths that were never meant to be read
+		// directly. Every real key this ConfigMap ever renders (see
+		// internal/controller.TelemetryReconciler.render) is a KeyAlias value
+		// ("ma-<namespace>-<name>"), never dot-prefixed, so skipping dotfiles is safe.
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			log.Printf("usage-ingest: reading telemetry config entry %s: %v", entry.Name(), err)
+			continue
+		}
+		var settings metering.TelemetrySettings
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			log.Printf("usage-ingest: parsing telemetry config entry %s: %v", entry.Name(), err)
+			continue
+		}
+		next[entry.Name()] = settings
+	}
+
+	c.mu.Lock()
+	c.settings = next
+	c.mu.Unlock()
+}
+
+// watch calls reload every interval until ctx is done — the hot-reload half of "usage-ingest
+// hot-reloads telemetry-policies" (see this file's package doc).
+func (c *telemetryConfig) watch(ctx context.Context, dir string, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.reload(dir)
+		}
+	}
+}
+
+// sweepRetention runs the M16/D17 retention sweep every interval until ctx is done: for
+// every agent telemetryCfg currently knows about, delete usage_events rows older than
+// RetentionDays. An agent telemetryCfg has never seen (not yet in the ConfigMap) is simply
+// not swept this pass — safer than guessing a retention window for an unknown agent.
+func sweepRetention(ctx context.Context, store *metering.Store, cfg *telemetryConfig, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, agent := range cfg.agents() {
+				settings := cfg.get(agent)
+				cutoff := time.Now().AddDate(0, 0, -int(settings.RetentionDays))
+				deleted, err := store.DeleteOlderThan(ctx, agent, cutoff)
+				if err != nil {
+					log.Printf("usage-ingest: retention sweep failed for agent %s: %v", agent, err)
+					continue
+				}
+				if deleted > 0 {
+					log.Printf("usage-ingest: retention sweep deleted %d row(s) for agent %s older than %d day(s)", deleted, agent, settings.RetentionDays)
+				}
+			}
+		}
+	}
 }

@@ -1,0 +1,11 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: TelemetryPolicy
+metadata:
+  name: fixture-valid-telemetrypolicy-otlp
+  namespace: default
+spec:
+  samplingPercent: 50
+  retentionDays: 14
+  export:
+    target: OTLP
+    endpoint: http://otel-collector.observability.svc.cluster.local:4318

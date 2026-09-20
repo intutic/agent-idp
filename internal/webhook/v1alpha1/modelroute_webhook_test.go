@@ -63,6 +63,29 @@ var _ = Describe("ModelRoute Webhook", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
 		})
 
+		It("denies a preference entry hosted outside the policy's dataResidency (M23)", func() {
+			pp := &platformv1alpha1.ProviderPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pp-eu-residency"), Namespace: testNamespace},
+				Spec: platformv1alpha1.ProviderPolicySpec{
+					AllowedProviders: []string{"mistral", testProviderOpenAI}, DataResidency: "EU",
+				},
+			}
+			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+
+			mr := &platformv1alpha1.ModelRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-eu-residency"), Namespace: testNamespace},
+				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{"mistral", testProviderOpenAI}, ProviderPolicyRef: pp.Name},
+			}
+			err := k8sClient.Create(ctx, mr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dataResidency denies this route"))
+
+			mr.Spec.Preference = []string{"mistral"}
+			Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
+		})
+
 		It("is fail-closed when providerPolicyRef does not resolve", func() {
 			mr := &platformv1alpha1.ModelRoute{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-no-policy"), Namespace: testNamespace},

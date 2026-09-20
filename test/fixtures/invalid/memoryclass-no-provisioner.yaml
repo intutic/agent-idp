@@ -1,0 +1,7 @@
+# provisioner is required.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: MemoryClass
+metadata:
+  name: fixture-invalid-memoryclass-no-provisioner
+spec:
+  provider: pgvector

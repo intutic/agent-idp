@@ -85,11 +85,11 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	ma := testAgent()
 	const modelBaseURL = "http://mockllm:8000/v1"
 
-	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, "default", "kagent", "agentidp-system", nil, nil); err == nil {
+	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, "default", "kagent", "agentidp-system", nil, nil, ""); err == nil {
 		t.Fatal("expected an error for an empty image")
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil, nil)
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, "default", "kagent", "agentidp-system", nil, nil, "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/coding-helper/")
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -108,6 +108,19 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	env, _ := container["env"].([]any)
 	if len(env) == 0 {
 		t.Error("expected the harness env contract to be baked into the container")
+	}
+	var sawA2AURL bool
+	for _, e := range env {
+		entry, _ := e.(map[string]any)
+		if entry["name"] == "AGENTIDP_A2A_URL" {
+			sawA2AURL = true
+			if entry["value"] != "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/coding-helper/" {
+				t.Errorf("AGENTIDP_A2A_URL = %v", entry["value"])
+			}
+		}
+	}
+	if !sawA2AURL {
+		t.Error("missing AGENTIDP_A2A_URL entry when a2aURL is set")
 	}
 
 	automount, _, _ := unstructured.NestedBool(u.Object, "spec", "podTemplate", "spec", "automountServiceAccountToken")
@@ -130,7 +143,7 @@ func TestBuildSandboxTemplateOmitsRuntimeClassForRunc(t *testing.T) {
 	ma := testAgent()
 	ma.Spec.Sandbox.Runtime = "runc"
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", "default", "kagent", "agentidp-system", nil, nil)
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", "default", "kagent", "agentidp-system", nil, nil, "")
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -149,7 +162,7 @@ func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 	}
 
 	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1",
-		"default", "kagent", "agentidp-system", guardian, nil)
+		"default", "kagent", "agentidp-system", guardian, nil, "")
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -202,6 +215,82 @@ func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 		if entry["name"] == "AGENTIDP_MODEL_BASE_URL" && entry["value"] != "http://localhost:4000/v1" {
 			t.Errorf("harness AGENTIDP_MODEL_BASE_URL = %v, want the guardian-local URL", entry["value"])
 		}
+	}
+
+	// M18/D15: the approvals NetworkPolicy selects on this exact pod-level label (across
+	// ALL namespaces, since guardian sidecars live in arbitrary tenant namespaces) — see
+	// this block's own doc comment in builders.go.
+	podLabels, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "labels")
+	if podLabels[platformv1alpha1.LabelInjectGuardian] != "true" {
+		t.Errorf("podTemplate.metadata.labels[%q] = %q, want %q",
+			platformv1alpha1.LabelInjectGuardian, podLabels[platformv1alpha1.LabelInjectGuardian], "true")
+	}
+
+	// This test's own GuardianOptions leaves ApprovalsAPIURL unset — confirms the M18 env
+	// vars are genuinely OPTIONAL, not just empty-valued.
+	for _, name := range []string{"GUARDIAN_APPROVALS_API_URL", "GUARDIAN_NAMESPACE", "GUARDIAN_AGENT_NAME"} {
+		for _, e := range env {
+			entry, _ := e.(map[string]any)
+			if entry["name"] == name {
+				t.Errorf("unexpected env var %s present when ApprovalsAPIURL is unset", name)
+			}
+		}
+	}
+}
+
+func TestBuildSandboxTemplate_WithGuardian_ApprovalsAPI(t *testing.T) {
+	ma := testAgent()
+	guardian := &GuardianOptions{
+		Container:                corev1.Container{Name: "guardian", Image: "agentidp/guardian:dev"},
+		UpstreamBaseURL:          "http://litellm.agentidp-system.svc.cluster.local:4000/v1",
+		UpstreamAPIKeySecretName: "ma-default-coding-helper",
+		ConfigMapName:            "coding-helper-guardian-config",
+		Namespace:                "default",
+		AgentName:                ma.Name,
+		ApprovalsAPIURL:          "http://agentidp-approvals-api.agentidp-system.svc.cluster.local:8090",
+	}
+
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1",
+		"default", "kagent", "agentidp-system", guardian, nil, "")
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	guardianContainer, _ := containers[1].(map[string]any)
+	env, _ := guardianContainer["env"].([]any)
+
+	want := map[string]string{
+		"GUARDIAN_APPROVALS_API_URL": guardian.ApprovalsAPIURL,
+		"GUARDIAN_NAMESPACE":         guardian.Namespace,
+		"GUARDIAN_AGENT_NAME":        guardian.AgentName,
+	}
+	got := map[string]string{}
+	for _, e := range env {
+		entry, _ := e.(map[string]any)
+		if name, ok := entry["name"].(string); ok {
+			if value, ok := entry["value"].(string); ok {
+				got[name] = value
+			}
+		}
+	}
+	for name, wantValue := range want {
+		if got[name] != wantValue {
+			t.Errorf("env %s = %q, want %q", name, got[name], wantValue)
+		}
+	}
+}
+
+func TestBuildSandboxTemplate_WithoutGuardian_NoPodLabel(t *testing.T) {
+	ma := testAgent()
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://litellm.agentidp-system.svc.cluster.local:4000/v1",
+		"default", "kagent", "agentidp-system", nil, nil, "")
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+	_, found, _ := unstructured.NestedMap(u.Object, "spec", "podTemplate", "metadata")
+	if found {
+		t.Error("expected no podTemplate.metadata at all when guardian is nil")
 	}
 }
 

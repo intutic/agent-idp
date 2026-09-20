@@ -28,13 +28,16 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	"github.com/ishangupta-ds/agent-idp/test/utils"
 )
 
 // M9's scenario: a real chat request through a ManagedAgent's LiteLLM virtual key produces
 // an OTel span that flows Collector -> usage-ingest -> usage-postgres as UsageEvents keyed
-// to that agent's KeyAlias, and a real AgentSession's status.usage rolls those events up via
-// the session-metering heartbeat. Verified live against a real kind cluster (LiteLLM
+// to that agent's KeyAlias, and the operator rolls those events up per agent (originally onto
+// an AgentSession; since M16 per-session rollups need a session-tagged call, so this gate ends
+// on the AgentCard's cost to date instead — see the note at the rollup step). Verified live against a real kind cluster (LiteLLM
 // v1.97.0, otelcol-contrib 0.158.0, Aug 2026) while building this pipeline — including two
 // real bugs this exact scenario caught: the OTel Collector's otlphttp exporter
 // gzip-compresses by default (usage-ingest had to learn to decompress, not just accept raw
@@ -47,12 +50,11 @@ import (
 // usage-ingest + usage-postgres, kagent, mockllm, our operator with LITELLM_BASE_URL/
 // USAGE_POSTGRES_DSN set) — see m4_kagent_test.go's doc for why this suite skips the shared
 // BeforeSuite's manager rebuild/reload.
-var _ = Describe("M9: metering (OTel span -> UsageEvent -> Postgres -> AgentSession.status.usage)", Ordered, func() {
+var _ = Describe("M9: metering (OTel span -> UsageEvent -> Postgres -> operator rollup)", Ordered, func() {
 	const (
 		testNamespace  = "e2e-m9"
 		tenantName     = "e2e-m9-tenant"
 		agentName      = "metered-agent"
-		sessionName    = "e2e-m9-session"
 		kagentEndpoint = "http://kagent-controller.kagent.svc.cluster.local:8083"
 	)
 
@@ -69,14 +71,14 @@ var _ = Describe("M9: metering (OTel span -> UsageEvent -> Postgres -> AgentSess
 
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
-			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagents,agentsessions", "-o", "yaml"))
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagents,agentcards", "-o", "yaml"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "ManagedAgent/AgentSession objects:\n%s\n", out)
 			logs, _ := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "logs", "deployment/usage-ingest", "--tail=100"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "usage-ingest logs:\n%s\n", logs)
 		}
 	})
 
-	It("meters a real request end-to-end and rolls it up onto AgentSession.status.usage", func() {
+	It("meters a real request end-to-end and rolls it up per agent", func() {
 		By("creating the Tenant")
 		tenantManifest := fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1alpha1
@@ -154,31 +156,20 @@ spec:
 			g.Expect(strings.TrimSpace(out)).NotTo(BeEmpty(), "no tokens_in row yet for agent %s", agentAlias)
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 
-		By("creating an AgentSession for this agent")
-		sessionManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
-kind: AgentSession
-metadata:
-  name: %s
-  namespace: %s
-spec:
-  agentRef: %s
-`, sessionName, testNamespace, agentName)
-		cmd = exec.Command("kubectl", "apply", "-f", "-")
-		cmd.Stdin = strings.NewReader(sessionManifest)
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred())
-
-		By("waiting for the session-metering heartbeat to roll the usage up onto status.usage")
+		// Since M16 an AgentSession rolls up only the usage_events tagged with its own session
+		// id, and only sandboxed agents' calls carry one (guardian injects it — see
+		// m16_telemetry_test.go's note on kagent-routed attribution). This kagent-routed agent's
+		// calls are attributed to the agent, not a session, so the operator-side rollup this
+		// gate ends on is the per-agent one: the AgentCard's cost to date (M22).
+		By("waiting for the operator's per-agent rollup to reflect the metered request")
 		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession", sessionName,
-				"-o", `jsonpath={.status.usage.tokensIn}`))
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentcard", agentName,
+				"-o", `jsonpath={.status.costToDateUSD}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).NotTo(BeEmpty())
-			var tokensIn int
-			_, scanErr := fmt.Sscanf(out, "%d", &tokensIn)
-			g.Expect(scanErr).NotTo(HaveOccurred())
-			g.Expect(tokensIn).To(BeNumerically(">", 0))
-		}, 75*time.Second, 3*time.Second).Should(Succeed())
+			cost, parseErr := resource.ParseQuantity(out)
+			g.Expect(parseErr).NotTo(HaveOccurred())
+			g.Expect(cost.Sign()).To(Equal(1), "cost to date %s", out)
+		}, 150*time.Second, 5*time.Second).Should(Succeed())
 	})
 })

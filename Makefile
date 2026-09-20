@@ -261,7 +261,7 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate check-rbac-sync ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate check-rbac-sync check-chart-gates ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd || { \
 		echo "Generated files are out of date. Run 'make manifests generate' and commit the diff."; \
 		exit 1; \
@@ -271,7 +271,29 @@ verify-generate: manifests generate check-rbac-sync ## CI drift guard: fail if g
 check-rbac-sync: manifests ## M13: fail if charts/agent-idp/templates/operator/rbac.yaml drifted from config/rbac/role.yaml (previously silent — see hack/check-rbac-sync.py).
 	python3 hack/check-rbac-sync.py
 
+.PHONY: check-chart-gates
+check-chart-gates: ## M17: fail if charts/agent-idp's externalSecrets.enabled values gate stops rendering store+N when on / nothing when off (see hack/check-chart-gates.py). Requires helm on PATH.
+	python3 hack/check-chart-gates.py
+
 DEV_KIND_CLUSTER ?= agentidp
+
+.PHONY: ai-conformance
+ai-conformance: ## M25: run the e2e gates cited by docs/conformance/k8s-ai-conformance-self-assessment.md against the dev kind cluster.
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=$(DEV_KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -timeout 90m -ginkgo.v \
+		-ginkgo.focus="M5:|M9:|M11:|M12e:|M15:|M16:|M24:|M25:"
+
+.PHONY: agent-conformance
+agent-conformance: ## M25: check one agent against the Agent Runtime Contract, e.g. make agent-conformance URL=http://.../a2a/ns/name/
+	go run ./cmd/agent-conformance --url "$(URL)"
+
+.PHONY: fleet-up
+fleet-up: ## M23: add the OCM fleet lane (hub = the dev kind cluster, plus EU/US kind spokes). Run hack/kind/bootstrap.sh first.
+	hack/fleet/bootstrap-fleet.sh
+
+.PHONY: fleet-down
+fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager is left in place).
+	-$(KIND) delete cluster --name agentidp-spoke-eu
+	-$(KIND) delete cluster --name agentidp-spoke-us
 
 .PHONY: kind-up
 kind-up: kustomize ## Stand up the M0-M3 sanity-check kind cluster + cert-manager + our CRDs/operator.

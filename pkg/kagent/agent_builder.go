@@ -70,22 +70,20 @@ func BuildDeclarativeAgent(ma *platformv1alpha1.ManagedAgent, mcpTools []map[str
 
 // BuildBYOAgent renders a kagent Agent (type: BYO) for harness.type == "Custom" (or a
 // harness catalog type mapped to a first-party image running the BYO A2A contract — see
-// images/harness-echo), as a minimal unstructured object.
-//
-// The image MUST serve the agent over the A2A protocol on port 8080: GET
-// /.well-known/agent-card.json (also used as kagent's own readiness probe) and POST / with
-// a JSON-RPC 2.0 "message/send" request, returning a `{"kind":"message", "parts":[...],
-// "role":"agent"}` result — verified empirically against a live kagent v0.9.12 install
-// (kind, Aug 2026); this exact contract is what images/harness-echo implements.
+// images/harness-echo), as a minimal unstructured object. The image's wire contract (A2A
+// on port 8080, agent-card + JSON-RPC "message/send") is documented once, canonically, in
+// pkg/harness/contract.go — shared with the sandboxed path since M15 unified both onto the
+// same protocol; this doc used to duplicate it before that unification.
 //
 // Unlike Declarative agents, kagent's BYO Agent has no modelConfig field at all — the
 // image brings its own model client. modelBaseURL is therefore passed straight through as
 // the AGENTIDP_MODEL_BASE_URL env var; the harness sub-reconciler resolves it the same way
 // the model sub-reconciler resolves a Declarative agent's ModelConfig base URL (both call
 // the identical resolution logic independently — see the operator-level BaseURLOverride
-// this milestone uses for kind/CI e2e; M7's router replaces it in production).
+// this milestone uses for kind/CI e2e; M7's router replaces it in production). a2aURL (M15)
+// becomes the harness's AGENTIDP_A2A_URL env var — see harness.BuildEnv's doc.
 func BuildBYOAgent(
-	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string, tools []harness.ResolvedTool,
+	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string, tools []harness.ResolvedTool, a2aURL string,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildBYOAgent: image must not be empty")
@@ -97,7 +95,7 @@ func BuildBYOAgent(
 	if replicas := ma.Spec.Replicas; replicas != nil {
 		deployment["replicas"] = int64(*replicas)
 	}
-	if env := harness.BuildEnv(ma, modelBaseURL, tools); len(env) > 0 {
+	if env := harness.BuildEnv(ma, modelBaseURL, tools, a2aURL); len(env) > 0 {
 		deployment["env"] = env
 	}
 

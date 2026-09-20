@@ -1,0 +1,9 @@
+# An AgentCard must be named after the ManagedAgent it describes (root CEL rule) — this is
+# what makes "exactly one card per agent" a property of the API.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: AgentCard
+metadata:
+  name: fixture-invalid-agentcard-name-mismatch
+  namespace: default
+spec:
+  agentRef: some-other-agent

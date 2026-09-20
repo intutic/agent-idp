@@ -1,0 +1,10 @@
+# scope must be one of session;episodic;semantic;shared — enum rule on MemoryBindingSpec.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: MemoryBinding
+metadata:
+  name: fixture-invalid-memorybinding-bad-scope
+  namespace: default
+spec:
+  agentRef: some-agent
+  memoryClassRef: fixture-valid-pgvector
+  scope: permanent

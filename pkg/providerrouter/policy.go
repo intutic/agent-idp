@@ -49,8 +49,9 @@ var providersByJurisdiction = map[string][]string{
 	},
 }
 
-// DefaultJurisdictions is the compiled-in provider -> jurisdiction table (M7 promotes this
-// to a ConfigMap-backed, hot-reloadable table; these defaults remain the fallback).
+// DefaultJurisdictions is the compiled-in provider -> jurisdiction table. LoadJurisdictions
+// (residency.go) reads the operator's ConfigMap overlay on every check, so an edited entry
+// takes effect on the next admission or reconcile; these defaults remain the fallback.
 var DefaultJurisdictions = buildJurisdictions(providersByJurisdiction)
 
 func buildJurisdictions(byJurisdiction map[string][]string) map[string]string {
@@ -94,10 +95,7 @@ func Evaluate(preference []string, pp platformv1alpha1.ProviderPolicySpec, juris
 				Reason:         fmt.Sprintf("provider %q is not in this policy's allowedProviders", p),
 			}
 		}
-		jur, ok := jurisdictions[p]
-		if !ok {
-			jur = DefaultJurisdictions[p]
-		}
+		jur := lookupJurisdiction(p, jurisdictions)
 		if jur != "" && slices.Contains(pp.DeniedJurisdictions, jur) {
 			return Decision{
 				Allowed:        false,

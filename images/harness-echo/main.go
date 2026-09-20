@@ -4,12 +4,16 @@
 // the AGENTIDP_* env contract, and the A2A protocol surface kagent's controller expects from
 // a bring-your-own agent image.
 //
-// A2A protocol surface (verified empirically against a live kagent v0.9.12 install, kind,
-// Aug 2026 — kagent has no published BYO-agent protocol doc, so this is the ground truth):
+// A2A protocol surface — see the canonical contract doc, pkg/harness/contract.go, for the
+// full ground truth (verified empirically against a live kagent v0.9.12 install) and the
+// M15/D14 unification history:
 //
-//   - GET /.well-known/agent-card.json — a static AgentCard document. Also used by kagent
-//     as this pod's Kubernetes readiness probe, so it must always return 200 once the
-//     process is up (it does not depend on the model endpoint being reachable).
+//   - GET /.well-known/agent-card.json — an AgentCard document. Also used by kagent as this
+//     pod's Kubernetes readiness probe, so it must always return 200 once the process is up
+//     (it does not depend on the model endpoint being reachable). When AGENTIDP_A2A_URL is
+//     set (harness.A2AURLEnvVar — M15's gateway wiring), the card's "url" field is that
+//     value, required for agentgateway's native A2A backend to rewrite it correctly; when
+//     unset, "url" is omitted (matches this harness's pre-M15 static-card behavior).
 //   - POST / — a JSON-RPC 2.0 request, method "message/send", params.message.parts[] with
 //     kind "text" entries to concatenate as the prompt. Responds with
 //     {"jsonrpc":"2.0","id":<echoed>,"result":{"kind":"message","messageId":<uuid>,
@@ -18,6 +22,12 @@
 // On each message/send call, harness-echo makes exactly one OpenAI-compatible chat-
 // completion request to AGENTIDP_MODEL_BASE_URL and returns the model's reply as the A2A
 // result — proving the full agent -> model round trip, nothing more.
+//
+// M16/D17: forwards the inbound request's sessionHeader (if set — see
+// pkg/harness/contract.go's SessionHeader doc for why this exists and its full contract)
+// onto the outbound model call unchanged, so guardian can attribute usage to the right
+// AgentSession. Hardcoded rather than importing pkg/harness for the same self-contained-
+// module reason the env var names above are hardcoded.
 package main
 
 import (
@@ -33,22 +43,47 @@ import (
 	"time"
 )
 
-// Env contract (see the implementation plan's harness env contract).
+// Env contract (see the implementation plan's harness env contract). a2aURL mirrors
+// pkg/harness.A2AURLEnvVar's name — hardcoded rather than imported since this image is a
+// self-contained Go module with no dependency on the main module (same convention
+// cmd/nemo-shim's detectRequest/detectResponse types already document for a shared wire
+// shape maintained independently on each side).
 var (
 	modelBaseURL  = os.Getenv("AGENTIDP_MODEL_BASE_URL")
 	modelName     = os.Getenv("AGENTIDP_MODEL_NAME")
 	systemMessage = os.Getenv("AGENTIDP_SYSTEM_MESSAGE")
+	a2aURL        = os.Getenv("AGENTIDP_A2A_URL")
 )
 
-const agentCardJSON = `{
-  "name": "harness-echo",
-  "description": "Agent-IDP reference BYO harness: relays one chat-completion call per message.",
-  "version": "0.1.0",
-  "capabilities": {},
-  "defaultInputModes": ["text"],
-  "defaultOutputModes": ["text"],
-  "skills": []
-}`
+// sessionHeader mirrors pkg/harness.SessionHeader's value — see that constant's doc for the
+// full M16/D17 propagation contract this harness implements below.
+const sessionHeader = "x-agentidp-session"
+
+// agentCard is the AgentCard type this harness serves — a subset of the real A2A AgentCard
+// schema, just the fields this harness's own doc comment promises. URL is only populated
+// when a2aURL is set (see this file's doc and pkg/harness/contract.go).
+type agentCard struct {
+	Name               string   `json:"name"`
+	Description        string   `json:"description"`
+	Version            string   `json:"version"`
+	Capabilities       struct{} `json:"capabilities"`
+	DefaultInputModes  []string `json:"defaultInputModes"`
+	DefaultOutputModes []string `json:"defaultOutputModes"`
+	Skills             []any    `json:"skills"`
+	URL                string   `json:"url,omitempty"`
+}
+
+func buildAgentCard() agentCard {
+	return agentCard{
+		Name:               "harness-echo",
+		Description:        "Agent-IDP reference BYO harness: relays one chat-completion call per message.",
+		Version:            "0.1.0",
+		DefaultInputModes:  []string{"text"},
+		DefaultOutputModes: []string{"text"},
+		Skills:             []any{},
+		URL:                a2aURL,
+	}
+}
 
 type jsonrpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -109,7 +144,7 @@ type chatCompletionResponse struct {
 
 func handleAgentCard(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(agentCardJSON))
+	_ = json.NewEncoder(w).Encode(buildAgentCard())
 }
 
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -141,7 +176,7 @@ func handleA2A(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	reply, err := callModel(r.Context(), prompt)
+	reply, err := callModel(r.Context(), prompt, r.Header.Get(sessionHeader))
 	if err != nil {
 		writeJSONRPCError(w, req.ID, -32000, fmt.Sprintf("model call failed: %v", err))
 		return
@@ -155,7 +190,7 @@ func handleA2A(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func callModel(ctx context.Context, prompt string) (string, error) {
+func callModel(ctx context.Context, prompt, sessionID string) (string, error) {
 	if modelBaseURL == "" {
 		return "", fmt.Errorf("AGENTIDP_MODEL_BASE_URL is not set")
 	}
@@ -177,6 +212,9 @@ func callModel(ctx context.Context, prompt string) (string, error) {
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if sessionID != "" {
+		req.Header.Set(sessionHeader, sessionID)
+	}
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)

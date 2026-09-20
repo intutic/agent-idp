@@ -38,7 +38,7 @@ CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
 log() { echo "==> $*"; }
 
-log "1/12: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
+log "1/15: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
 if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
   kind create cluster --name "${CLUSTER_NAME}" \
     --config "${ROOT_DIR}/hack/kind/kind-dev.yaml" \
@@ -46,8 +46,22 @@ if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
 else
   log "cluster already exists, skipping create"
 fi
+# GOTCHA (found live, Sep 2026): `kind create cluster` sets the new cluster's context as
+# kubectl's own current-context as a SIDE EFFECT of creation — but every step below this one
+# uses plain `kubectl`/`helm` against whatever the AMBIENT default context is, with no
+# explicit --context/--kubeconfig of its own. On a rerun that hits the "already exists"
+# branch above, that side effect never fires, so this script silently inherits whatever
+# context something ELSE on the machine last left current — including a real, unrelated
+# cluster (this was caught live: a stray GKE context left over from other work made every
+# `helm upgrade --install` below target a live GKE cluster instead of kind; Helm's own
+# ownership-conflict check refused to actually write anything there, but it should never
+# have been possible to point this script at a real cluster by accident in the first place).
+# `kind export kubeconfig` is idempotent and safe to run unconditionally — merges/repoints
+# this exact cluster's context into the default kubeconfig and sets it current, every run,
+# regardless of which branch above fired.
+kind export kubeconfig --name "${CLUSTER_NAME}"
 
-log "2/12: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
+log "2/15: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
 helm repo update cilium >/dev/null
 helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
@@ -58,11 +72,11 @@ helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
   --wait --timeout 5m
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
 
-log "3/12: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
+log "3/15: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kubectl -n cert-manager wait --for=condition=Available --timeout=120s deployment --all
 
-log "4/12: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
+log "4/15: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
 helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
   -n "${KAGENT_NAMESPACE}" --create-namespace --version "${KAGENT_VERSION}"
 helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
@@ -80,18 +94,48 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --set cilium-debug-agent.enabled=false \
   --wait --timeout 5m
 
-log "5/12: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
+log "5/15: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
 kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
 kubectl -n agent-sandbox-system wait --for=condition=Available --timeout=120s deployment --all
 
-log "6/12: Volcano ${VOLCANO_VERSION} (gang scheduler for RayService worker groups, M12e — installed BEFORE KubeRay so its CRDs/webhook exist before KubeRay's volcano batch-scheduler plugin starts)"
+log "6/15: SPIRE ${SPIRE_CHART_VERSION} (M21 — server+agent DaemonSet+CSI driver+controller-manager, via spiffe/helm-charts-hardened's own spire-crds+spire chart pair; installed BEFORE agentgateway so agentgateway's own SPIFFE identity source (step 7) has a real csi.spiffe.io driver + Workload API socket to mount)"
+helm repo add spiffe https://spiffe.github.io/helm-charts-hardened/ >/dev/null 2>&1 || true
+helm repo update spiffe >/dev/null
+helm upgrade --install spire-crds spiffe/spire-crds --version "${SPIRE_CRDS_CHART_VERSION}" \
+  -n spire-server --create-namespace
+helm upgrade --install spire spiffe/spire --version "${SPIRE_CHART_VERSION}" \
+  -n spire-server \
+  --set global.spire.trustDomain=agentidp.dev \
+  --set global.spire.clusterName="${CLUSTER_NAME}" \
+  --wait --timeout 5m
+kubectl -n spire-server wait --for=condition=Ready pods -l app.kubernetes.io/name=agent --timeout=120s
+
+log "7/15: Gateway API ${GATEWAY_API_VERSION} CRDs + agentgateway ${AGENTGATEWAY_VERSION} (M15 traffic plane — fronts both kagent's per-agent Services and sandboxed agents' headless Services; installed after both exist as API groups so HTTPRoutes/AgentgatewayBackends this operator creates always have a real target group to validate against, even though neither hard-depends on live objects existing yet)"
+# Gateway API's own CRDs (Gateway/HTTPRoute/GatewayClass/...) are a separate k8s-sigs
+# project agentgateway does NOT bundle — install the standard channel first.
+kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml"
+# CRD chart before control plane — verified live (kind, Aug 2026): installing the
+# "agentgateway" control-plane chart before agentgateway-crds' CRDs exist crash-loops the
+# controller (it watches AgentgatewayBackend/AgentgatewayModel/AgentgatewayParameters/
+# AgentgatewayPolicy on startup).
+helm upgrade --install agentgateway-crds "oci://cr.agentgateway.dev/charts/agentgateway-crds" \
+  -n agentgateway-system --create-namespace --version "${AGENTGATEWAY_VERSION}" \
+  --wait --timeout 3m
+helm upgrade --install agentgateway "oci://cr.agentgateway.dev/charts/agentgateway" \
+  -n agentgateway-system --version "${AGENTGATEWAY_VERSION}" \
+  --wait --timeout 3m
+# gatewayClassName/controllerName are left at their built-in defaults ("agentgateway" /
+# "agentgateway.dev/agentgateway") — the controller self-registers the GatewayClass on
+# startup (verified live: no separate GatewayClass manifest needed or shipped by the chart).
+
+log "8/15: Volcano ${VOLCANO_VERSION} (gang scheduler for RayService worker groups, M12e — installed BEFORE KubeRay so its CRDs/webhook exist before KubeRay's volcano batch-scheduler plugin starts)"
 helm repo add volcano-sh https://volcano-sh.github.io/helm-charts >/dev/null 2>&1 || true
 helm repo update volcano-sh >/dev/null
 helm upgrade --install volcano volcano-sh/volcano --version "${VOLCANO_VERSION}" \
   -n volcano-system --create-namespace \
   --wait --timeout 5m
 
-log "7/12: KubeRay operator ${KUBERAY_OPERATOR_VERSION} (serving, M8 — RayService CRD + controller; M12e: batchScheduler.name=volcano so RayService worker groups gang-schedule through Volcano's auto-created PodGroup)"
+log "9/15: KubeRay operator ${KUBERAY_OPERATOR_VERSION} (serving, M8 — RayService CRD + controller; M12e: batchScheduler.name=volcano so RayService worker groups gang-schedule through Volcano's auto-created PodGroup)"
 helm repo add kuberay https://ray-project.github.io/kuberay-helm/ >/dev/null 2>&1 || true
 helm repo update kuberay >/dev/null
 helm upgrade --install kuberay-operator kuberay/kuberay-operator \
@@ -99,7 +143,7 @@ helm upgrade --install kuberay-operator kuberay/kuberay-operator \
   --set batchScheduler.name=volcano \
   --wait --timeout 5m
 
-log "8/12: Argo Workflows ${ARGO_WORKFLOWS_VERSION} (pipelines core, M10a — quick-start-minimal, cluster-wide controller so it can watch agentidp-pipelines from its own 'argo' namespace)"
+log "10/15: Argo Workflows ${ARGO_WORKFLOWS_VERSION} (pipelines core, M10a — quick-start-minimal, cluster-wide controller so it can watch agentidp-pipelines from its own 'argo' namespace)"
 kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f -
 # --server-side, not plain apply: Argo's Workflow/WorkflowTemplate/ClusterWorkflowTemplate
 # CRDs are large enough (~2MB+ of embedded OpenAPI schema each) that a client-side apply's
@@ -114,14 +158,14 @@ kubectl apply --server-side --force-conflicts -n argo -f \
   "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml"
 kubectl -n argo wait --for=condition=Available --timeout=180s deployment --all
 
-log "9/12: Kyverno ${KYVERNO_VERSION} (policy engine — M11's baseline ClusterPolicies need its CRDs live before our chart applies them)"
+log "11/15: Kyverno ${KYVERNO_VERSION} (policy engine — M11's baseline ClusterPolicies need its CRDs live before our chart applies them)"
 helm repo add kyverno https://kyverno.github.io/kyverno/ >/dev/null 2>&1 || true
 helm repo update kyverno >/dev/null
 helm upgrade --install kyverno kyverno/kyverno --version "${KYVERNO_VERSION}" \
   -n kyverno --create-namespace \
   --wait --timeout 5m
 
-log "10/12: Kueue ${KUEUE_VERSION} (per-tenant GPU/CPU quota over Argo fine-tune Workflow pods, M12e — see charts/agent-idp/README.md for why this stays off the RayService serving path)"
+log "12/15: Kueue ${KUEUE_VERSION} (per-tenant GPU/CPU quota over Argo fine-tune Workflow pods, M12e — see charts/agent-idp/README.md for why this stays off the RayService serving path)"
 # --server-side, not plain apply: same large-CRD annotation-limit reason as the Argo step
 # below (Kueue's CRDs embed similarly large OpenAPI schemas).
 kubectl apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml"
@@ -151,20 +195,37 @@ done
 # during the live GKE Kueue-quota validation and correct this comment/add the patch back
 # (properly, diffed against a real install) if the default doesn't hold as documented.
 
-log "11/12: build + load our own images (controller, guardian, nemo-shim, usage-ingest, mockllm, mock-mcp, harness-echo)"
+log "13/15: External Secrets Operator ${EXTERNAL_SECRETS_VERSION} (external-secrets.io/v1 CRDs — our own chart's SecretStore/ExternalSecret templates and ToolBindingReconciler's credentialSource=external path both need these live before they apply, same reasoning as Kyverno's placement above)"
+helm repo add external-secrets https://charts.external-secrets.io >/dev/null 2>&1 || true
+helm repo update external-secrets >/dev/null
+helm upgrade --install external-secrets external-secrets/external-secrets \
+  --version "${EXTERNAL_SECRETS_VERSION}" -n external-secrets --create-namespace \
+  --wait --timeout 5m
+
+log "14/15: build + load our own images (controller, guardian, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, harness-echo, harness-claudecode, a2acaller, memory-mcp)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
-docker build -t agentidp/controller:dev "${ROOT_DIR}"
-docker build -t agentidp/guardian:dev -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
-docker build -t agentidp/nemo-shim:dev -f "${ROOT_DIR}/Dockerfile.nemo-shim" "${ROOT_DIR}"
-docker build -t agentidp/usage-ingest:dev -f "${ROOT_DIR}/Dockerfile.usage-ingest" "${ROOT_DIR}"
-docker build -t agentidp/mockllm:dev "${ROOT_DIR}/images/mockllm"
-docker build -t agentidp/mock-mcp:dev "${ROOT_DIR}/images/mock-mcp"
-docker build -t agentidp/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
-for img in agentidp/controller:dev agentidp/guardian:dev agentidp/nemo-shim:dev agentidp/usage-ingest:dev agentidp/mockllm:dev agentidp/mock-mcp:dev agentidp/harness-echo:dev; do
+# GOTCHA (found live, kind, Aug 2026): a buildx-backed `docker build` attaches a
+# provenance/SBOM attestation manifest to the image by default, turning even a
+# single-platform build into a manifest LIST. `kind load docker-image` (docker save + `ctr
+# images import --all-platforms`) then fails with "content digest ... not found" — it tries
+# to import the attestation manifest's own referenced content, which was never actually
+# pulled/built. --provenance=false skips attaching it, keeping the image loadable.
+docker build --provenance=false -t agentidp/controller:dev "${ROOT_DIR}"
+docker build --provenance=false -t agentidp/guardian:dev -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
+docker build --provenance=false -t agentidp/nemo-shim:dev -f "${ROOT_DIR}/Dockerfile.nemo-shim" "${ROOT_DIR}"
+docker build --provenance=false -t agentidp/gateway-extproc:dev -f "${ROOT_DIR}/Dockerfile.gateway-extproc" "${ROOT_DIR}"
+docker build --provenance=false -t agentidp/usage-ingest:dev -f "${ROOT_DIR}/Dockerfile.usage-ingest" "${ROOT_DIR}"
+docker build --provenance=false -t agentidp/mockllm:dev "${ROOT_DIR}/images/mockllm"
+docker build --provenance=false -t agentidp/mock-mcp:dev "${ROOT_DIR}/images/mock-mcp"
+docker build --provenance=false -t agentidp/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
+docker build --provenance=false -t agentidp/harness-claudecode:dev "${ROOT_DIR}/images/harness-claudecode"
+docker build --provenance=false -t agentidp/a2acaller:dev -f "${ROOT_DIR}/Dockerfile.a2acaller" "${ROOT_DIR}"
+docker build --provenance=false -t agentidp/memory-mcp:dev -f "${ROOT_DIR}/Dockerfile.memory-mcp" "${ROOT_DIR}"
+for img in agentidp/controller:dev agentidp/guardian:dev agentidp/nemo-shim:dev agentidp/gateway-extproc:dev agentidp/usage-ingest:dev agentidp/mockllm:dev agentidp/mock-mcp:dev agentidp/harness-echo:dev agentidp/harness-claudecode:dev agentidp/a2acaller:dev agentidp/memory-mcp:dev; do
   kind load docker-image "${img}" --name "${CLUSTER_NAME}"
 done
 
-log "12/12: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering, MinIO, workflow templates, sandbox pool, test doubles)"
+log "15/15: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering, memory/pgvector, MinIO, workflow templates, sandbox pool, test doubles)"
 # CRDs applied explicitly first: Helm's crds/ directory installs once on a release's first
 # `helm install` and is deliberately never touched again by `helm upgrade` (a real Helm
 # limitation, not a bug) — this keeps every rerun picking up CRD schema changes made this
@@ -180,7 +241,7 @@ helm upgrade --install agentidp "${CHART_DIR}" \
 # running (a real gotcha hit while building M5's sandbox adapter). Force a restart on every
 # Deployment built from one of our own floating-tag images so a rerun always ends up running
 # what was just built.
-for dep in agentidp-controller-manager usage-ingest mockllm mock-mcp; do
+for dep in agentidp-controller-manager agentidp-gateway-extproc usage-ingest mockllm mock-mcp memory-mcp; do
   kubectl -n "${AGENTIDP_NAMESPACE}" rollout restart "deployment/${dep}"
   kubectl -n "${AGENTIDP_NAMESPACE}" rollout status "deployment/${dep}" --timeout=120s
 done

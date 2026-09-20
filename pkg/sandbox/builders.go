@@ -93,7 +93,7 @@ func BuildClaim(ma *platformv1alpha1.ManagedAgent, warmPoolName string) (*unstru
 // "http://localhost:<port>/v1" when guardian is set, not the real upstream).
 func BuildSandboxTemplate(
 	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
-	guardian *GuardianOptions, tools []harness.ResolvedTool,
+	guardian *GuardianOptions, tools []harness.ResolvedTool, a2aURL string,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildSandboxTemplate: image must not be empty")
@@ -107,7 +107,7 @@ func BuildSandboxTemplate(
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
 	}
-	if env := harness.BuildEnv(ma, modelBaseURL, tools); len(env) > 0 {
+	if env := harness.BuildEnv(ma, modelBaseURL, tools, a2aURL); len(env) > 0 {
 		container["env"] = env
 	}
 
@@ -127,10 +127,25 @@ func BuildSandboxTemplate(
 		}
 	}
 
+	podTemplate := map[string]any{"spec": podSpec}
+	if guardian != nil {
+		// Stamps the SAME label the ManagedAgent defaulting webhook already sets on the
+		// ManagedAgent object itself (internal/webhook/v1alpha1/managedagent_webhook.go) —
+		// previously write-only there (no pod-mutating webhook has ever actually read it;
+		// guardian injection happens directly above via applyGuardian, not a webhook). Now
+		// doubles as the real, live pod-level identity the M18/D15 approvals NetworkPolicy
+		// (charts/agent-idp/templates/approvals/networkpolicy.yaml) selects on: guardian
+		// sidecars live in arbitrary tenant namespaces, so restricting that ingress rule to
+		// a namespace (this package's own namespaceIngressRule helper) can't work the way it
+		// does for this chart's own control-plane services — a label matched across ALL
+		// namespaces is the only selector that generalizes.
+		podTemplate["metadata"] = map[string]any{
+			"labels": map[string]any{platformv1alpha1.LabelInjectGuardian: "true"},
+		}
+	}
+
 	spec := map[string]any{
-		"podTemplate": map[string]any{
-			"spec": podSpec,
-		},
+		"podTemplate":   podTemplate,
 		"service":       true,
 		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace),
 	}

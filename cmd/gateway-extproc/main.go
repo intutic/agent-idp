@@ -1,0 +1,138 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Command gateway-extproc is the M15 agentgateway ext_proc hook — a separate binary/pod
+// from the main operator (cmd/main.go), since it runs in agentgateway's own request path,
+// not controller-runtime's manager loop. See pkg/gatewayextproc's package doc for the full
+// design and why it fails open rather than closed.
+//
+// Provider registration below deliberately mirrors cmd/main.go's own logic — this is a
+// SEPARATE OS process, so pkg/guardrails' registry (a package-level map) starts empty here
+// regardless of what the operator registered; skipping this step would silently no-op
+// every guardrail check as "provider not registered" for every agent.
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+
+	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+	"github.com/ishangupta-ds/agent-idp/internal/controller"
+	"github.com/ishangupta-ds/agent-idp/pkg/gatewayextproc"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/nemoshim"
+	"github.com/ishangupta-ds/agent-idp/pkg/guardrails/presidio"
+)
+
+func main() {
+	addr := flag.String("addr", ":50051", "address to listen on")
+	flag.Parse()
+
+	// Without this, controller-runtime's default warning handler (invoked on every
+	// apiserver Warning response header, e.g. deprecation notices) dumps a full goroutine
+	// stack trace to stderr on its first use instead of logging normally — found live
+	// (Aug 2026) the first time this binary's client.Create hit a Warning header. Mirrors
+	// cmd/main.go's own ctrl.SetLogger call, minus the flag-based Options this binary has
+	// no other reason to expose.
+	ctrl.SetLogger(zap.New())
+
+	if err := platformv1alpha1.AddToScheme(scheme.Scheme); err != nil {
+		log.Fatalf("gateway-extproc: adding scheme: %v", err)
+	}
+
+	cfg, err := ctrl.GetConfig()
+	if err != nil {
+		log.Fatalf("gateway-extproc: loading kubeconfig: %v", err)
+	}
+	// No cache/manager: this binary only ever does two point Gets per request (ManagedAgent,
+	// GuardrailPolicy), not a watch/reconcile loop — a plain client keeps it a simple,
+	// stateless process, matching pkg/gatewayextproc's own "no per-stream shared state"
+	// design. A future milestone can add an informer-backed cache if direct-Get latency
+	// or API server load becomes a real, measured problem.
+	k8sClient, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	if err != nil {
+		log.Fatalf("gateway-extproc: building client: %v", err)
+	}
+
+	registerProviders()
+
+	lis, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatalf("gateway-extproc: listening on %s: %v", *addr, err)
+	}
+
+	grpcServer := grpc.NewServer()
+	extprocv3.RegisterExternalProcessorServer(grpcServer, &gatewayextproc.Server{
+		Resolver: &controller.GatewayExtProcResolver{Client: k8sClient},
+		Sessions: &controller.GatewayExtProcSessionBroker{Client: k8sClient},
+		// M22: serve /a2a/<ns>/<name>/.well-known/agent-card.json from the agent's AgentCard.
+		Cards: &controller.GatewayExtProcCardSource{Client: k8sClient},
+		// M18/D15: optional — unset preserves this hook's pre-M18 HOLD behavior exactly
+		// (see gatewayextproc.Server.ApprovalsAPIURL's own doc).
+		ApprovalsAPIURL: os.Getenv("APPROVALS_API_URL"),
+	})
+	healthServer := health.NewServer()
+	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+	healthpb.RegisterHealthServer(grpcServer, healthServer)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	go func() {
+		<-ctx.Done()
+		log.Print("gateway-extproc: shutting down")
+		grpcServer.GracefulStop()
+	}()
+
+	log.Printf("gateway-extproc listening on %s", *addr)
+	if err := grpcServer.Serve(lis); err != nil {
+		log.Fatalf("gateway-extproc: Serve: %v", err)
+	}
+}
+
+// registerProviders mirrors cmd/main.go's registration exactly — see that file's own
+// comments for why presidio/nemo are conditionally registered (only when their backing
+// service is actually configured) while intutic always is.
+func registerProviders() {
+	guardrails.Register(intuticshim.ProviderName, func() guardrails.Provider {
+		return &intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}
+	})
+	if analyzerURL, anonymizerURL := os.Getenv("PRESIDIO_ANALYZER_URL"), os.Getenv("PRESIDIO_ANONYMIZER_URL"); analyzerURL != "" && anonymizerURL != "" {
+		guardrails.Register(presidio.ProviderName, func() guardrails.Provider {
+			return &presidio.Presidio{AnalyzerURL: analyzerURL, AnonymizerURL: anonymizerURL}
+		})
+	}
+	if os.Getenv("NEMO_SHIM_ENABLED") == "true" {
+		guardrails.Register(nemoshim.ProviderName, func() guardrails.Provider {
+			return &nemoshim.NemoShim{}
+		})
+	}
+}

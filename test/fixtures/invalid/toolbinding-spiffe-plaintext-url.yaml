@@ -1,0 +1,15 @@
+# spiffe.url must be https (ToolBindingSpiffe.URL pattern) — the upstream leg is mTLS by definition.
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ToolBinding
+metadata:
+  name: fixture-invalid-toolbinding-spiffe-plaintext-url
+  namespace: default
+spec:
+  agentRef: some-agent
+  toolRef:
+    kind: RemoteMCPServer
+    name: some-remote-mcp-server
+  credentialSource: spiffe
+  spiffe:
+    url: http://memory-mcp.agentidp-system.svc.cluster.local:8080/mcp/default/notes
+    serverID: spiffe://agentidp.dev/ns/agentidp-system/sa/memory-mcp

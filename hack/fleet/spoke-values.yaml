@@ -1,0 +1,30 @@
+# M23 fleet spoke profile for charts/agent-idp — the operator and CRDs only, so a kind spoke
+# can receive a placed ManagedAgent through OCM and reconcile it locally, feeding status back
+# to the hub. Everything that needs another upstream (cert-manager for webhooks, LiteLLM,
+# kagent, agent-sandbox, Argo, pgvector, MinIO) is off: a spoke in this profile reports honest
+# per-facet conditions for whatever it cannot run, which is exactly what the hub's status
+# feedback should show. A production spoke installs the full chart like any single cluster.
+webhooks:
+  enabled: false
+certManager:
+  enabled: false
+litellm:
+  enabled: false
+metering:
+  enabled: false
+memory:
+  enabled: false
+minio:
+  enabled: false
+workflowTemplates:
+  enabled: false
+sandboxPool:
+  enabled: false
+testDoubles:
+  enabled: false
+networkPolicy:
+  enabled: false
+operator:
+  leaderElection: false
+fleet:
+  spoke: true

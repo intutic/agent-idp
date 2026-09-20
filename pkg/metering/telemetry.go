@@ -1,0 +1,50 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package metering
+
+// TelemetrySettings is one ManagedAgent's resolved telemetry configuration — the wire type
+// shared between internal/controller.TelemetryReconciler (which renders one JSON-encoded
+// value per agent, keyed by KeyAlias, into the telemetry-policies ConfigMap) and
+// cmd/usage-ingest (which reads it back off that ConfigMap's mounted volume). Kept in this
+// low-dependency package rather than duplicated or defined in internal/controller, since
+// pkg/metering is already a dependency of both sides (internal/controller via
+// AgentSessionReconciler's UsageStore; cmd/usage-ingest directly) without pulling
+// internal/controller's much heavier controller-runtime/K8s API dependency tree into the
+// usage-ingest binary, which is deliberately K8s-API-free (see cmd/usage-ingest's own doc).
+type TelemetrySettings struct {
+	SamplingPercent int32  `json:"samplingPercent"`
+	RetentionDays   int32  `json:"retentionDays"`
+	DecisionLogs    bool   `json:"decisionLogs"`
+	ExportTarget    string `json:"exportTarget"`
+	ExportEndpoint  string `json:"exportEndpoint,omitempty"`
+	// AnalyticsEnabled/AnalyticsSensitivity are M24's anomaly-detection settings.
+	AnalyticsEnabled     bool   `json:"analyticsEnabled"`
+	AnalyticsSensitivity string `json:"analyticsSensitivity"`
+}
+
+// BuiltInTelemetrySettings is the operator's own hardcoded fallback — the third and last
+// tier of TelemetryReconciler's policyRef resolution (namespace default, then this),
+// applied when a ManagedAgent resolves no TelemetryPolicy at all, and the value
+// cmd/usage-ingest itself falls back to for any agent missing from telemetry-policies
+// entirely (e.g. before the ConfigMap has synced, or a very new agent). Matches
+// TelemetryPolicySpec's own struct-level kubebuilder defaults (100/30/UsageIngest) so a
+// real TelemetryPolicy with every field left at its CRD default behaves identically to no
+// policy at all.
+var BuiltInTelemetrySettings = TelemetrySettings{
+	SamplingPercent: 100, RetentionDays: 30, ExportTarget: "UsageIngest",
+	AnalyticsEnabled: true, AnalyticsSensitivity: "medium",
+}

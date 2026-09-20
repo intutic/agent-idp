@@ -1,0 +1,58 @@
+{{- if and .Values.networkPolicy.enabled .Values.memory.enabled }}
+# pgvector-postgres's real consumers (a MemoryBinding's own least-privilege role,
+# authenticated via its projected credential Secret — see pkg/memory/pgvector's own doc)
+# live in ARBITRARY tenant namespaces, one per bound agent — not this chart's own
+# namespace, and not any one fixed namespace the way litellm.yaml/minio.yaml's own
+# cross-namespace pinholes name explicitly. Widened the same way
+# templates/networkpolicy/testdoubles.yaml's own mockllm rule was widened after an
+# identical, live-found gap (M19, kind, Aug 2026: a sandboxed agent's own outbound call was
+# silently SYN-dropped, not fast-rejected, because only one fixed namespace was ever
+# allowed in) — the platform.agentidp.io/inject-guardian label (stamped pod-side by
+# pkg/sandbox/builders.go whenever a guardian sidecar is injected) is the one selector that
+# generalizes across every tenant namespace a memory consumer might run in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-pgvector-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: pgvector-postgres}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          platform.agentidp.io/inject-guardian: "true"
+    ports:
+    - {protocol: TCP, port: 5432}
+---
+# memory-mcp's own real consumer is kagent's own tool-calling runtime (namespace "kagent")
+# — a MemoryBinding's memory-mcp tool reaches agents via kagent's RemoteMCPServer/
+# Agent.spec.tools mechanism (see pkg/kagent.BuildRemoteMCPServer's own doc), the exact
+# same "kagent namespace calls our shared MCP service" shape
+# templates/networkpolicy/testdoubles.yaml's own mock-mcp rule already established for
+# M13 — mirrored here verbatim rather than widened the way mockllm's rule was: that
+# widening was specifically for a sandboxed agent's own DIRECT outbound model call
+# (M19), an unrelated traffic pattern from this one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-memory-mcp-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: memory-mcp}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: kagent}
+    ports:
+    - {protocol: TCP, port: 8080}
+{{- end }}

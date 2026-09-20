@@ -1,0 +1,14 @@
+apiVersion: platform.agentidp.io/v1alpha1
+kind: ToolBinding
+metadata:
+  name: fixture-valid-toolbinding-external
+  namespace: default
+spec:
+  agentRef: some-agent
+  toolRef:
+    kind: RemoteMCPServer
+    name: some-remote-mcp-server
+  credentialSource: external
+  externalRef:
+    key: prod/some-tool/api-key
+    property: value

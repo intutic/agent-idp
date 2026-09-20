@@ -65,6 +65,12 @@ func main() {
 // these on the injected container — see the pod-mutating webhook):
 //   - GUARDIAN_UPSTREAM_BASE_URL: where to forward requests (e.g. LiteLLM's endpoint)
 //   - GUARDIAN_UPSTREAM_API_KEY: the real credential to swap into every forwarded request
+//
+// Optional (M18/D15 durable-approval path — see pkg/guardrails/intuticshim.Proxy's
+// ApprovalsAPIURL doc; all three unset preserves this binary's original pre-M18 behavior
+// exactly):
+//   - GUARDIAN_APPROVALS_API_URL: the operator's ApprovalsAPIServer base URL
+//   - GUARDIAN_NAMESPACE, GUARDIAN_AGENT_NAME: this ManagedAgent's own identity
 func runSidecar(addr, configPath string) {
 	upstreamBaseURL := requireEnv("GUARDIAN_UPSTREAM_BASE_URL")
 	upstreamAPIKey := requireEnv("GUARDIAN_UPSTREAM_API_KEY")
@@ -75,6 +81,12 @@ func runSidecar(addr, configPath string) {
 	}
 
 	proxy := intuticshim.NewProxy(upstreamBaseURL, upstreamAPIKey, cfg)
+	proxy.ApprovalsAPIURL = os.Getenv("GUARDIAN_APPROVALS_API_URL")
+	proxy.Namespace = os.Getenv("GUARDIAN_NAMESPACE")
+	proxy.AgentName = os.Getenv("GUARDIAN_AGENT_NAME")
+	if proxy.ApprovalsAPIURL != "" {
+		log.Printf("guardian: durable-approval path enabled via %s", proxy.ApprovalsAPIURL)
+	}
 	watchConfig(configPath, proxy)
 
 	mux := http.NewServeMux()

@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": "example-1",
+  "method": "message/send",
+  "params": {
+    "message": {
+      "role": "user",
+      "messageId": "example-1",
+      "parts": [{"kind": "text", "text": "agent runtime contract example"}]
+    }
+  }
+}

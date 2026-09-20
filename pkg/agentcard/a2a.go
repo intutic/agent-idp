@@ -1,0 +1,167 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package agentcard
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	platformv1alpha1 "github.com/ishangupta-ds/agent-idp/api/v1alpha1"
+)
+
+// A2A protocol constants for the served card (A2A AgentCard, protocol v0.3).
+const (
+	A2AProtocolVersion = "0.3.0"
+	// ExtensionURI identifies the Agent-IDP twin extension carried in
+	// capabilities.extensions[] — the governance fields A2A itself has no slot for.
+	ExtensionURI = "https://agentidp.io/a2a/extensions/agent-card/v1"
+)
+
+// A2ACard is the A2A AgentCard document, restricted to the fields Agent-IDP populates. It is
+// the v0.3 shape the platform's harnesses and kagent speak, plus v1.0's supportedInterfaces
+// (A2A v1.0 moved url/protocolVersion/preferredTransport there), so clients of either
+// generation find the invocation URL.
+type A2ACard struct {
+	ProtocolVersion     string          `json:"protocolVersion"`
+	Name                string          `json:"name"`
+	Description         string          `json:"description"`
+	URL                 string          `json:"url"`
+	PreferredTransport  string          `json:"preferredTransport"`
+	SupportedInterfaces []A2AInterface  `json:"supportedInterfaces,omitempty"`
+	Version             string          `json:"version"`
+	Capabilities        A2ACapabilities `json:"capabilities"`
+	DefaultInputModes   []string        `json:"defaultInputModes"`
+	DefaultOutputModes  []string        `json:"defaultOutputModes"`
+	Skills              []A2ASkill      `json:"skills"`
+}
+
+// A2AInterface is one A2A v1.0 supportedInterfaces[] entry.
+type A2AInterface struct {
+	URL             string `json:"url"`
+	ProtocolBinding string `json:"protocolBinding"`
+	ProtocolVersion string `json:"protocolVersion"`
+}
+
+// A2ACapabilities is the card's capabilities object.
+type A2ACapabilities struct {
+	Streaming         bool           `json:"streaming"`
+	PushNotifications bool           `json:"pushNotifications"`
+	Extensions        []A2AExtension `json:"extensions,omitempty"`
+}
+
+// A2AExtension is one capabilities.extensions[] entry.
+type A2AExtension struct {
+	URI         string     `json:"uri"`
+	Description string     `json:"description"`
+	Required    bool       `json:"required"`
+	Params      TwinParams `json:"params"`
+}
+
+// A2ASkill is one card skill — one per usable tool.
+type A2ASkill struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+}
+
+// TwinParams is the Agent-IDP extension payload: the AgentCard status fields that have no
+// native A2A equivalent.
+type TwinParams struct {
+	Namespace          string                                 `json:"namespace"`
+	Owner              platformv1alpha1.AgentCardOwner        `json:"owner"`
+	CurrentState       platformv1alpha1.Phase                 `json:"currentState,omitempty"`
+	RiskScore          int32                                  `json:"riskScore"`
+	RiskFactors        []string                               `json:"riskFactors,omitempty"`
+	CostToDateUSD      string                                 `json:"costToDateUSD,omitempty"`
+	Policies           platformv1alpha1.AgentCardPolicies     `json:"policies"`
+	PermissionsSummary platformv1alpha1.AgentCardPermissions  `json:"permissionsSummary"`
+	MemoryBindings     []platformv1alpha1.AgentCardMemory     `json:"memoryBindings,omitempty"`
+	Dependencies       []platformv1alpha1.AgentCardDependency `json:"dependencies,omitempty"`
+	LastRefreshed      string                                 `json:"lastRefreshed,omitempty"`
+}
+
+// ToA2A renders a projected AgentCard as the A2A discovery document. The card's URL is its
+// projected endpoint (the gateway URL once agentgateway is enabled), and only tools that are
+// bound appear as skills: advertising a tool the agent cannot currently reach would be false.
+func ToA2A(card *platformv1alpha1.AgentCard) A2ACard {
+	st := card.Status
+	description := st.Purpose
+	if description == "" {
+		description = fmt.Sprintf("Agent-IDP managed agent %s/%s", card.Namespace, card.Spec.AgentRef)
+	}
+
+	skills := []A2ASkill{}
+	for _, c := range st.Capabilities {
+		if !c.Bound {
+			continue
+		}
+		tags := []string{strings.ToLower(c.Kind)}
+		if c.CredentialSource != "" {
+			tags = append(tags, "credential:"+c.CredentialSource)
+		}
+		desc := fmt.Sprintf("%s tool %q", c.Kind, c.Name)
+		if len(c.ToolNames) > 0 {
+			desc += " exposing " + strings.Join(c.ToolNames, ", ")
+		}
+		skills = append(skills, A2ASkill{ID: c.Name, Name: c.Name, Description: desc, Tags: tags})
+	}
+
+	params := TwinParams{
+		Namespace:          card.Namespace,
+		Owner:              st.Owner,
+		CurrentState:       st.CurrentState,
+		RiskScore:          st.RiskScore,
+		RiskFactors:        st.RiskFactors,
+		Policies:           st.Policies,
+		PermissionsSummary: st.PermissionsSummary,
+		MemoryBindings:     st.MemoryBindings,
+		Dependencies:       st.Dependencies,
+	}
+	if st.CostToDateUSD != nil {
+		params.CostToDateUSD = st.CostToDateUSD.AsDec().String()
+	}
+	if st.LastRefreshed != nil {
+		params.LastRefreshed = st.LastRefreshed.UTC().Format("2006-01-02T15:04:05Z")
+	}
+
+	var interfaces []A2AInterface
+	if st.Endpoint != "" {
+		interfaces = []A2AInterface{{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: A2AProtocolVersion}}
+	}
+
+	return A2ACard{
+		SupportedInterfaces: interfaces,
+		ProtocolVersion:     A2AProtocolVersion,
+		Name:                card.Spec.AgentRef,
+		Description:         description,
+		URL:                 st.Endpoint,
+		PreferredTransport:  "JSONRPC",
+		Version:             strconv.FormatInt(st.AgentGeneration, 10),
+		Capabilities: A2ACapabilities{
+			Extensions: []A2AExtension{{
+				URI:         ExtensionURI,
+				Description: "Agent-IDP governance twin: ownership, policies, permissions, cost, and risk",
+				Params:      params,
+			}},
+		},
+		DefaultInputModes:  []string{"text/plain"},
+		DefaultOutputModes: []string{"text/plain"},
+		Skills:             skills,
+	}
+}

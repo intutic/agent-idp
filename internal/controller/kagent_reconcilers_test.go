@@ -77,6 +77,7 @@ func setUnstructuredCondition(u *unstructured.Unstructured, condType string) {
 // without a live proxy. Returns the generated keys keyed by alias, for assertions.
 func fakeLiteLLMKeyServer() (*httptest.Server, *map[string]string) {
 	keys := map[string]string{}
+	generated := 0
 	mux := http.NewServeMux()
 	mux.HandleFunc("/key/generate", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -90,7 +91,8 @@ func fakeLiteLLMKeyServer() (*httptest.Server, *map[string]string) {
 			})
 			return
 		}
-		key := "sk-fake-" + req.KeyAlias
+		generated++
+		key := fmt.Sprintf("sk-fake-%s-%d", req.KeyAlias, generated)
 		keys[req.KeyAlias] = key
 		_ = json.NewEncoder(w).Encode(map[string]any{"key": key})
 	})
@@ -98,7 +100,14 @@ func fakeLiteLLMKeyServer() (*httptest.Server, *map[string]string) {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("/key/delete", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"deleted_keys": []string{}})
+		var req struct {
+			KeyAliases []string `json:"key_aliases"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		for _, alias := range req.KeyAliases {
+			delete(keys, alias)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"deleted_keys": req.KeyAliases})
 	})
 	srv := httptest.NewServer(mux)
 	return srv, &keys
@@ -158,7 +167,10 @@ var _ = Describe("KagentModelReconciler", func() {
 		defer srv.Close()
 
 		ma := newKagentTestAgent("model-litellm-" + randSuffix())
-		ma.Spec.TenantRef = "acme"
+		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "acme-" + randSuffix()}}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+		ma.Spec.TenantRef = tenant.Name
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -192,6 +204,52 @@ var _ = Describe("KagentModelReconciler", func() {
 
 		By("tearing down deletes the LiteLLM key")
 		Expect(r.Teardown(ctx, ma)).To(Succeed())
+	})
+
+	It("revokes the agent's LiteLLM key when its tenant's residency forbids the provider, and re-mints it once allowed", func() {
+		srv, keys := fakeLiteLLMKeyServer()
+		defer srv.Close()
+
+		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "residency-" + randSuffix()}}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+		ma := newKagentTestAgent("model-residency-" + randSuffix())
+		ma.Spec.TenantRef = tenant.Name
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &KagentModelReconciler{
+			Client: k8sClient, Applier: applier,
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
+		}
+		alias := litellm.KeyAlias(ma.Namespace, ma.Name)
+		setResidency := func(residency string) {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tenant), tenant)).To(Succeed())
+			tenant.Spec.Residency = residency
+			Expect(k8sClient.Update(ctx, tenant)).To(Succeed())
+		}
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*keys).To(HaveKey(alias))
+
+		By("the tenant becomes EU-resident: anthropic is US-hosted, so the key is revoked")
+		setResidency("eu")
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal("ProviderPolicyDenied"))
+		Expect(outcome.Message).To(ContainSubstring(`provider "anthropic" is hosted in US`))
+		Expect(*keys).NotTo(HaveKey(alias))
+
+		By("the residency is lifted: a new key is minted and written over the revoked one")
+		setResidency("US")
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*keys).To(HaveKey(alias))
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: alias}, secret)).To(Succeed())
+		Expect(string(secret.Data[kagent.APIKeySecretKey])).To(Equal((*keys)[alias]))
 	})
 })
 
