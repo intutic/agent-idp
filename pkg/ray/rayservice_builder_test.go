@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"k8s.io/utils/ptr"
 )
 
 var testOptions = Options{Image: "ray:test", RayVersion: "2.56.0"}
@@ -40,7 +41,7 @@ func testPool(name string) *platformv1alpha1.ModelPool {
 			Autoscaling: platformv1alpha1.ModelPoolAutoscaling{
 				MinReplicas: 1, MaxReplicas: 3, TargetQueueDepth: 4,
 			},
-			ScaleToZero: true,
+			ScaleToZero: ptr.To(true),
 		},
 	}
 }

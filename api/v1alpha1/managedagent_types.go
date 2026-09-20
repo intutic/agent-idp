@@ -103,9 +103,11 @@ type ModelSpec struct {
 
 	// scaleToZero allows the serving replica(s) backing this agent to scale to zero when
 	// idle. Self-hosted backends only; ExternalAPI requests are always available.
+	// A pointer so an explicit false survives typed-client round trips — see
+	// GuardrailDLPSpec.Secrets for what a plain omitempty bool does here. nil means true.
 	// +kubebuilder:default=true
 	// +optional
-	ScaleToZero bool `json:"scaleToZero,omitempty"`
+	ScaleToZero *bool `json:"scaleToZero,omitempty"`
 
 	// apiKeySecret names a Secret (in this namespace) holding a provider API key,
 	// materialized by an external secret manager. Never mounted into the sandbox trust

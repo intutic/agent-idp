@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	"k8s.io/utils/ptr"
 )
 
 func TestConfig_MarshalUnmarshalRoundTrip(t *testing.T) {
@@ -78,8 +79,8 @@ func TestMapPolicy_TranslatesEveryField(t *testing.T) {
 	gp := platformv1alpha1.GuardrailPolicy{
 		Spec: platformv1alpha1.GuardrailPolicySpec{
 			Mode:      "async",
-			Intercept: platformv1alpha1.GuardrailInterceptSpec{Mode: "sidecar", MTLS: true},
-			DLP:       platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: string(DLPActionBlock)},
+			Intercept: platformv1alpha1.GuardrailInterceptSpec{Mode: "sidecar", MTLS: ptr.To(true)},
+			DLP:       platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionBlock)},
 			Egress: platformv1alpha1.GuardrailEgressSpec{
 				Allow: []string{"api.example.com", "*.internal"}, DefaultPolicy: "allow",
 			},
@@ -90,7 +91,7 @@ func TestMapPolicy_TranslatesEveryField(t *testing.T) {
 				ErrorRatePercent: 25, WindowSeconds: 90, CooldownSeconds: 120, Action: string(BreakerActionKill),
 			},
 			PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true},
-			Audit:           platformv1alpha1.GuardrailAuditSpec{OTel: true},
+			Audit:           platformv1alpha1.GuardrailAuditSpec{OTel: ptr.To(true)},
 			ProviderConfig:  map[string]string{"apiKey": "ref"},
 		},
 	}

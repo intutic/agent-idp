@@ -31,6 +31,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"k8s.io/utils/ptr"
 )
 
 const testWarmPoolName = "pool-standard"
@@ -182,7 +183,7 @@ var _ = Describe("SandboxReconciler", func() {
 		gp := &platformv1alpha1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: testGuardrailPolicyName, Namespace: testDefaultNamespace},
 			Spec: platformv1alpha1.GuardrailPolicySpec{
-				DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, Action: "redact"},
+				DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "redact"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())

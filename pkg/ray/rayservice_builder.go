@@ -23,6 +23,7 @@ import (
 
 	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
 	"github.com/intutic/agent-idp/pkg/ray/serveconfig"
+	"k8s.io/utils/ptr"
 )
 
 // gpuResourceName is the standard NVIDIA device-plugin resource key GPU requests/limits
@@ -118,7 +119,7 @@ func BuildRayService(
 		"serveConfigV2": serveConfigV2,
 		"rayClusterConfig": map[string]any{
 			"rayVersion":              opts.RayVersion,
-			"enableInTreeAutoscaling": pool.Spec.ScaleToZero,
+			"enableInTreeAutoscaling": ptr.Deref(pool.Spec.ScaleToZero, true), // nil means true
 			"headGroupSpec":           headGroupSpec(opts.Image, loraEnv),
 			"workerGroupSpecs":        []any{workerGroupSpec(pool, opts.Image, loraEnv)},
 		},

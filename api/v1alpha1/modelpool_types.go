@@ -97,10 +97,11 @@ type ModelPoolSpec struct {
 	// +optional
 	Autoscaling ModelPoolAutoscaling `json:"autoscaling,omitempty"`
 
-	// scaleToZero allows worker replicas to scale to zero when idle.
+	// scaleToZero allows worker replicas to scale to zero when idle. A pointer so an explicit
+	// false survives typed-client round trips — see GuardrailDLPSpec.Secrets. nil means true.
 	// +kubebuilder:default=true
 	// +optional
-	ScaleToZero bool `json:"scaleToZero,omitempty"`
+	ScaleToZero *bool `json:"scaleToZero,omitempty"`
 
 	// serving selects the serving implementation (RayService in production; Standalone
 	// for CPU-testable local/kind development).

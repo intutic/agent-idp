@@ -31,6 +31,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
+	"k8s.io/utils/ptr"
 )
 
 // conformanceProviders lists every real (non-test-double) Provider implementation this
@@ -64,7 +65,7 @@ func TestConformance_MapPolicyNeverErrorsOnEmptyPolicy(t *testing.T) {
 func TestConformance_MapPolicyRaw(t *testing.T) {
 	gp := platformv1alpha1.GuardrailPolicy{
 		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: true, PII: true, Action: "redact"},
+			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), PII: true, Action: "redact"},
 		},
 	}
 	for name, p := range conformanceProviders() {
@@ -81,7 +82,7 @@ func TestConformance_MapPolicyRaw(t *testing.T) {
 func TestConformance_EvaluateNeverPanics(t *testing.T) {
 	gp := platformv1alpha1.GuardrailPolicy{
 		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP:             platformv1alpha1.GuardrailDLPSpec{Secrets: true},
+			DLP:             platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
 			PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true},
 		},
 	}
