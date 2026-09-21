@@ -6,18 +6,34 @@ name: E2E Tests
 # Kueue/Volcano and SPIRE. `make test-e2e` creates a BARE kind cluster, so running this on every
 # push reported 23 of 30 specs failing for the one uninteresting reason: nothing was installed.
 #
-# Bootstrapping all of that on a 4-vCPU hosted runner does not currently work, and this is the
-# measured result rather than an assumption: dispatched against main on 2026-09-20, the
-# bootstrap got through 11 of its 15 steps in about 8 minutes and then failed waiting for
-# Kueue's controller-manager to become Available. The log does not say why it never came up
-# and the cluster is gone by then, so the next person to try this should keep the cluster
-# alive (or add a `kubectl describe` on failure) before assuming it is resource exhaustion.
+# Bootstrapping all of that DOES NOT FIT on a standard 4-vCPU hosted runner. That is now
+# measured, not suspected. Two dispatches against main:
 #
-# So the milestone gates run on the persistent local kind cluster instead — see CONTRIBUTING.md
-# — and this workflow stays dispatchable for anyone who wants to push the runner question
-# further, ideally on a larger runner.
+#   2026-09-20  reached step 11 of 15, failed waiting for Kueue at the old 120s timeout.
+#   2026-09-21  same failure with READY_TIMEOUT=600s, so it was never about waiting. The
+#               diagnostic step below gave the real answer:
+#                 FailedScheduling: 0/2 nodes are available:
+#                   1 Insufficient cpu, 1 node(s) had untolerated taint(s)
+#                 worker node: cpu 1660m (83%) requested of 2000m allocatable
+#
+# The runner has 4 vCPU; kind splits it into a tainted control-plane and one 2-vCPU worker.
+# By step 12 the upstreams already installed — Cilium, cert-manager, kagent + its Postgres,
+# agent-sandbox, SPIRE (server, agent, CSI driver), agentgateway, Volcano, KubeRay, Argo,
+# Kyverno — have reserved 83% of that worker's CPU REQUESTS, and Kueue's controller cannot
+# be placed. Note this is before our own chart installs at step 15, and before a single test
+# pod runs; raising timeouts cannot help, because nothing is slow.
+#
+# So the milestone gates run on the persistent local kind cluster — see CONTRIBUTING.md.
+# Making this work in CI needs more CPU, not more patience: dispatch it with a larger runner
+# via the `runner` input below (a GitHub larger runner, or a self-hosted label). Roughly
+# 8 vCPU is the first size worth trying.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label. ubuntu-latest (4 vCPU) is known NOT to fit the bootstrap — see the note above."
+        required: false
+        default: ubuntu-latest
 
 permissions: {}
 
@@ -26,7 +42,7 @@ jobs:
     permissions:
       contents: read
     name: Run on Ubuntu
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
