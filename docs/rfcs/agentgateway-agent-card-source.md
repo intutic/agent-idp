@@ -2,7 +2,7 @@
 
 ### Summary
 
-[Agent-IDP](https://github.com/intutic/agent-idp) runs every agent — kagent-routed, sandboxed, or BYO — behind agentgateway (v1.5, including its SPIFFE backend TLS). We keep a Kubernetes `AgentCard` resource per agent: ownership, policies, tools, memory, cost to date, and a risk score, refreshed from cluster state. We serve it as the agent's `/.well-known/agent-card.json` through the gateway, so discovery returns the governed view rather than whatever card the agent image ships.
+We run a Kubernetes control plane that puts every agent — kagent-routed, sandboxed, or BYO — behind agentgateway (v1.5, including its SPIFFE backend TLS). We keep a Kubernetes `AgentCard` resource per agent: ownership, policies, tools, memory, cost to date, and a risk score, refreshed from cluster state. We serve it as the agent's `/.well-known/agent-card.json` through the gateway, so discovery returns the governed view rather than whatever card the agent image ships.
 
 We do that today with an ext_proc service that answers the card path with an immediate response. It works, but it's a workaround for something the gateway could do natively. We'd like to propose two things.
 
@@ -20,4 +20,4 @@ A2A cards have `capabilities.extensions[]`. We publish governance data there und
 
 ### Evidence
 
-Our e2e suite serves the card through agentgateway for three harness types, and checks it with the Agent Runtime Contract's conformance tool (`cmd/agent-conformance`). The served card carries both the A2A v0.3 shape (`url`, `protocolVersion`) and the v1.0 shape (`supportedInterfaces[]`).
+Our e2e suite serves the card through agentgateway for three harness types on kind, and checks it with an executable conformance tool. The served card carries both the A2A v0.3 shape (`url`, `protocolVersion`) and the v1.0 shape (`supportedInterfaces[]`). The ext_proc workaround and the extension schema are both small; happy to paste either here.
