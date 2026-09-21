@@ -59,11 +59,15 @@ E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp \
 Run `M19` on its own; in combined runs it has hit a namespace-termination race.
 
 **The milestone gates do not run in CI.** GitHub Actions runs build, tests and lint; the E2E
-workflow is manual (`workflow_dispatch`) because every M4+ gate needs the full dev cluster
-above, and bootstrapping that on a hosted runner is its own problem — Presidio alone requests a
-full core, and a whole-suite run takes about 65 minutes on much larger hardware. So the live
-verification for a change is the one you run locally, and a PR should say which gates were run
-and what they reported.
+workflow is manual (`workflow_dispatch`) because the dev cluster does not fit on a standard
+4-vCPU runner. Measured, twice: the bootstrap reaches step 12 of 15 and Kueue's controller
+cannot be scheduled, because the upstreams installed before it have already reserved 83% of
+the single 2-vCPU worker's CPU requests — before our own chart installs, and before any test
+runs. More CPU would fix it; more patience would not. The workflow takes a `runner` input for
+anyone who wants to try a larger one.
+
+So the live verification for a change is the one you run locally, and a PR should say which
+gates were run and what they reported.
 
 Before opening a PR, these must pass: `make verify-generate`, `make check-rbac-sync`,
 `make check-chart-gates`. They exist because each one caught a real, silent drift — generated
