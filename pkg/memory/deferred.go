@@ -33,7 +33,10 @@ import (
 // up Ready and serves queries while silently embedding with a local model — the declared
 // endpoint is never injected into the pod and never contacted. A MemoryBinding whose backend
 // can substitute the embedder it was told to use, and report success, cannot be governed.
-// Filed upstream as kaito-project/kaito#2365; revisit this stub if that is fixed.
+// Filed upstream as kaito-project/kaito#2365, which drew a fix PR (#2366) whose author
+// found the deeper cause: the controller emits env names the RAG service never reads
+// (EMBEDDING_TYPE vs EMBEDDING_SOURCE_TYPE, MODEL_ID vs LOCAL_EMBEDDING_MODEL_ID), so the
+// declared embedder is ignored on the LOCAL path too. Revisit when both are fixed.
 type DeferredProvisioner struct{}
 
 var _ Provisioner = DeferredProvisioner{}

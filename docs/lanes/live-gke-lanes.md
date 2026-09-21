@@ -120,5 +120,21 @@ embedding configuration or reject the remote shape outright.
 
 Finding 3 is filed upstream as
 [kaito-project/kaito#2365](https://github.com/kaito-project/kaito/issues/2365), with the
-reproduction above. If it is fixed — or the remote shape is rejected outright instead — the
-no-`compute` provider becomes worth building, and this deferral should be revisited.
+reproduction above, and a contributor opened
+[#2366](https://github.com/kaito-project/kaito/pull/2366) against it the next day.
+
+That PR found a deeper cause than this lane did, and it is worth recording accurately: the
+controller and the RAG service disagree on env-var *names*. `presets/ragengine/config.py`
+reads `EMBEDDING_SOURCE_TYPE`, `LOCAL_EMBEDDING_MODEL_ID` and `REMOTE_EMBEDDING_URL`, while
+the controller emitted `EMBEDDING_TYPE` and `MODEL_ID` — so the service never saw the
+setting at all and fell through to its own default, `BAAI/bge-small-en-v1.5`, which is
+exactly the model observed above. Verified against v0.12.0's `config.py`.
+
+So the substitution is not limited to the remote path: **`spec.embedding.local.modelID` is
+silently ignored too**, and a RAGEngine asking for a specific local embedding model quietly
+gets bge-small. The PR fixes the remote injection and the `EMBEDDING_SOURCE_TYPE` rename;
+its author explicitly flags the local `modelID` mismatch and the inert
+`local.modelAccessSecret` as still open.
+
+That makes the deferral more, not less, justified: the declared embedder is ignored on both
+paths. Revisit when the local path is fixed as well, not merely when #2366 merges.
