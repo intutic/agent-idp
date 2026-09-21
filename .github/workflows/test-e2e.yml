@@ -23,15 +23,24 @@ name: E2E Tests
 # be placed. Note this is before our own chart installs at step 15, and before a single test
 # pod runs; raising timeouts cannot help, because nothing is slow.
 #
-# So the milestone gates run on the persistent local kind cluster — see CONTRIBUTING.md.
-# Making this work in CI needs more CPU, not more patience: dispatch it with a larger runner
-# via the `runner` input below (a GitHub larger runner, or a self-hosted label). Roughly
-# 8 vCPU is the first size worth trying.
+# Two ways to buy back CPU, and only one of them is free:
+#
+#   1. Stop wasting half the runner. kind taints the control-plane NoSchedule whenever the
+#      cluster has a worker, so the default two-node layout gives workloads only one 2-vCPU
+#      node while the other sits idle under a taint. KIND_CONFIG below selects a single-node
+#      cluster (hack/kind/kind-ci.yaml), which leaves that node schedulable and puts the
+#      whole machine behind the install. Costs nothing; tried first.
+#   2. A larger runner. GitHub-hosted larger runners need a Team or Enterprise plan, which
+#      this organization does not have, so the `runner` input below is for a self-hosted
+#      label (or after a plan change). ~8 vCPU is the first size worth trying.
+#
+# The milestone gates run on the persistent local kind cluster regardless — see
+# CONTRIBUTING.md. CI covering them is a convenience, not the source of truth.
 on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Runner label. ubuntu-latest (4 vCPU) is known NOT to fit the bootstrap — see the note above."
+        description: "Runner label. GitHub larger runners need a Team/Enterprise plan; use a self-hosted label here otherwise."
         required: false
         default: ubuntu-latest
 
@@ -73,7 +82,7 @@ jobs:
         # Cold runner, eleven upstreams, every image pulled fresh: the per-step readiness
         # waits that are generous locally are not generous here (see READY_TIMEOUT's comment
         # in the script — a 2026-09-20 dispatch died on Kueue at exactly the old 120s).
-        run: READY_TIMEOUT=600s hack/kind/bootstrap.sh
+        run: KIND_CONFIG=hack/kind/kind-ci.yaml READY_TIMEOUT=600s hack/kind/bootstrap.sh
 
       - name: Diagnose a failed bootstrap
         # The runner's cluster is destroyed with the job, so a failure that prints only

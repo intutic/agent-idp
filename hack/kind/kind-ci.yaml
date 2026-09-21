@@ -1,0 +1,18 @@
+# Single-node variant of kind-dev.yaml, for a CPU-constrained runner.
+#
+# kind-dev.yaml uses control-plane + worker, which is the right shape on a developer machine:
+# it keeps system components off the node running workloads. On a 4-vCPU GitHub runner it is
+# actively harmful. kind taints the control-plane `NoSchedule` whenever the cluster has a
+# worker, so a two-node split hands HALF the machine to a node nothing can schedule onto, and
+# the bootstrap dies at step 12 with Kueue unschedulable (measured 2026-09-21: control-plane
+# 750m used of 2000m, worker 1660m of 2000m, nothing left to place a controller into).
+#
+# With no worker, kind leaves the single control-plane node schedulable, so the same workload
+# draws on the whole machine — roughly 2410m of 4000m used, with headroom for the rest of the
+# install. Same Kubernetes, same disabled CNI, same everything else; only the topology differs.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+nodes:
+- role: control-plane
