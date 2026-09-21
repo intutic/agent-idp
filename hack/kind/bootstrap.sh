@@ -28,6 +28,16 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# How long to wait for each upstream's Deployments to report Available. This is only ever an
+# upper bound — a wait returns the moment the condition holds — so the default is the largest
+# any single step needed locally (Argo's 180s), not the smallest that usually works.
+#
+# It is NOT enough on a cold CI runner: dispatched on a 4-vCPU GitHub runner (2026-09-20) the
+# bootstrap reached step 12 of 15 and failed on Kueue at exactly this timeout, eleven installs
+# deep with every image pulled cold. Raise it there instead of guessing per step:
+#   READY_TIMEOUT=600s hack/kind/bootstrap.sh
+READY_TIMEOUT="${READY_TIMEOUT:-180s}"
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/hack/versions.env"
 
@@ -74,7 +84,7 @@ kubectl wait --for=condition=Ready nodes --all --timeout=120s
 
 log "3/15: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
-kubectl -n cert-manager wait --for=condition=Available --timeout=120s deployment --all
+kubectl -n cert-manager wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 log "4/15: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
 helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
@@ -96,7 +106,7 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
 
 log "5/15: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
 kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
-kubectl -n agent-sandbox-system wait --for=condition=Available --timeout=120s deployment --all
+kubectl -n agent-sandbox-system wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 log "6/15: SPIRE ${SPIRE_CHART_VERSION} (M21 — server+agent DaemonSet+CSI driver+controller-manager, via spiffe/helm-charts-hardened's own spire-crds+spire chart pair; installed BEFORE agentgateway so agentgateway's own SPIFFE identity source (step 7) has a real csi.spiffe.io driver + Workload API socket to mount)"
 helm repo add spiffe https://spiffe.github.io/helm-charts-hardened/ >/dev/null 2>&1 || true
@@ -156,7 +166,7 @@ kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f -
 # (broken — see the GOTCHA below) default, and a plain re-apply here would otherwise 409.
 kubectl apply --server-side --force-conflicts -n argo -f \
   "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml"
-kubectl -n argo wait --for=condition=Available --timeout=180s deployment --all
+kubectl -n argo wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 log "11/15: Kyverno ${KYVERNO_VERSION} (policy engine — M11's baseline ClusterPolicies need its CRDs live before our chart applies them)"
 helm repo add kyverno https://kyverno.github.io/kyverno/ >/dev/null 2>&1 || true
@@ -169,7 +179,7 @@ log "12/15: Kueue ${KUEUE_VERSION} (per-tenant GPU/CPU quota over Argo fine-tune
 # --server-side, not plain apply: same large-CRD annotation-limit reason as the Argo step
 # below (Kueue's CRDs embed similarly large OpenAPI schemas).
 kubectl apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml"
-kubectl -n kueue-system wait --for=condition=Available --timeout=120s deployment --all
+kubectl -n kueue-system wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 # GOTCHA (verified live, Aug 2026): kueue-webhook-service has no Endpoints for a few seconds
 # right after the Deployment goes Available — any ClusterQueue/LocalQueue/ResourceFlavor
 # apply in that window is rejected by the admission webhook with a connection-refused error.
