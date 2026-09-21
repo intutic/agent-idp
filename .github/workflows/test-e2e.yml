@@ -54,7 +54,31 @@ jobs:
         run: kind version
 
       - name: Bootstrap the dev cluster
-        run: hack/kind/bootstrap.sh
+        # Cold runner, eleven upstreams, every image pulled fresh: the per-step readiness
+        # waits that are generous locally are not generous here (see READY_TIMEOUT's comment
+        # in the script — a 2026-09-20 dispatch died on Kueue at exactly the old 120s).
+        run: READY_TIMEOUT=600s hack/kind/bootstrap.sh
+
+      - name: Diagnose a failed bootstrap
+        # The runner's cluster is destroyed with the job, so a failure that prints only
+        # "timed out waiting for the condition" is unfalsifiable afterwards — that is exactly
+        # what the first dispatch left behind. Capture why a pod is not Ready while the
+        # cluster still exists: pending pods, their events, and the node's own pressure.
+        if: failure()
+        run: |
+          set +e
+          echo "=== pods, all namespaces ==="
+          kubectl get pods -A -o wide
+          echo "=== anything not Running/Completed ==="
+          kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeeded -o wide
+          echo "=== recent events (warnings last) ==="
+          kubectl get events -A --sort-by=.lastTimestamp | tail -40
+          echo "=== node capacity vs requests ==="
+          kubectl describe node | sed -n '/Allocated resources/,/^Events/p'
+          echo "=== describe every pod that is not Ready ==="
+          kubectl get pods -A -o json \
+            | jq -r '.items[] | select([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length == 0) | "\(.metadata.namespace) \(.metadata.name)"' \
+            | while read -r ns name; do echo "--- $ns/$name"; kubectl -n "$ns" describe pod "$name" | tail -25; done
 
       - name: Running Test e2e
         run: E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp make e2e-fast
