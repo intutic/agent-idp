@@ -48,10 +48,13 @@ CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
 log() { echo "==> $*"; }
 
+# KIND_CONFIG overrides the node topology. The default two-node layout keeps system
+# components off the workload node, which is right locally and wrong on a small CI runner —
+# see hack/kind/kind-ci.yaml for the measurement and what to use there.
 log "1/15: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
 if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
   kind create cluster --name "${CLUSTER_NAME}" \
-    --config "${ROOT_DIR}/hack/kind/kind-dev.yaml" \
+    --config "${KIND_CONFIG:-${ROOT_DIR}/hack/kind/kind-dev.yaml}" \
     --image "${KIND_NODE_IMAGE}"
 else
   log "cluster already exists, skipping create"
