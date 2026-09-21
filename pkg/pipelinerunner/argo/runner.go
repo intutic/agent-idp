@@ -233,6 +233,16 @@ func (r *Runner) Status(ctx context.Context, ref pipelinerunner.RunRef) (pipelin
 // Argo's side, and patching one that no longer exists is treated as already-cancelled.
 func (r *Runner) Cancel(ctx context.Context, ref pipelinerunner.RunRef) error {
 	patch := buildShutdownPatch(ref.Name, ref.Namespace)
+	// SAFE ONLY BECAUSE Submit uses Create, not SSA. This is a PARTIAL apply (spec.shutdown
+	// and nothing else) under the shared platformv1alpha1.FieldManager: server-side apply
+	// removes fields the applying manager previously owned but has now omitted, so if that
+	// manager also owned the rest of this Workflow, cancelling one would strip its whole
+	// spec. It does not own them today — Submit/SubmitInline create the Workflow, so those
+	// fields belong to the create's manager, and an apply can only remove what it owns.
+	// Converting Submit to an SSA apply under this same manager would turn Cancel into a
+	// spec-wiping call; give it its own manager first. ToolBindingReconciler hit exactly
+	// this and carved out toolBindingFieldManager — see its doc for the live failure.
+	//
 	// client.Apply is deprecated in favor of a typed ApplyConfiguration API that
 	// unstructured.Unstructured doesn't implement — see internal/controller/ssa.go's
 	// Applier.Apply for the identical, more-detailed rationale this mirrors.
