@@ -29,6 +29,10 @@ it closes — that is the whole tracking mechanism; there is no other list.
 | [agentgateway#3587](https://github.com/agentgateway/agentgateway/issues/3587) | agentgateway/agentgateway | A card source for A2A backends (we use an ext_proc workaround today) and a shared A2A governance extension. Filed 2026-09-21, awaiting response. |
 | [#2365](https://github.com/kaito-project/kaito/issues/2365) | kaito-project/kaito | RAGEngine silently ignores `spec.embedding.remote`. Drew [#2366](https://github.com/kaito-project/kaito/pull/2366) the next day, which found a deeper cause (controller/service env-name mismatch, affecting the local path too). Open. |
 
+Follow-up material — the checker, the harnesses, what to send when — is prepared in
+[followups/](followups/), because every one of these issues ends by offering it and the
+window between "yes please" and a maintainer moving on is short.
+
 All three drafts are now filed. The kagent one went first deliberately, to learn from a
 reply before committing the others — but the wait was dropped on reflection: these are three
 unrelated communities (kagent, a Kubernetes SIG, and an AAIF project), so a lesson from one
