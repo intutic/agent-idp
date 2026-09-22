@@ -62,7 +62,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		It("defaults guardrails.policyRef and stamps the injection label", func() {
 			ma := minimalAgent(uniqueName("defaults"), testNamespace)
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 
 			got := &platformv1alpha1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
@@ -76,7 +76,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: "OpenHands"}
 			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 
 			got := &platformv1alpha1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
@@ -88,7 +88,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma.Spec.Harness = platformv1alpha1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
 			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 
 			got := &platformv1alpha1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
@@ -103,7 +103,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			tenantName := uniqueName("tenant")
 			tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}}
 			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			DeferCleanup(func() { deleteAndWait(tenant) })
 
 			ws := &platformv1alpha1.Workspace{
 				ObjectMeta: metav1.ObjectMeta{Name: "ws", Namespace: ns},
@@ -136,7 +136,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				Spec:       platformv1alpha1.TenantSpec{IsolationMode: "cluster"},
 			}
 			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			DeferCleanup(func() { deleteAndWait(tenant) })
 
 			ma := minimalAgent(uniqueName("runc-denied"), testNamespace)
 			ma.Spec.TenantRef = tenantName
@@ -155,7 +155,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				Spec:       platformv1alpha1.TenantSpec{IsolationMode: "namespace"},
 			}
 			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			DeferCleanup(func() { deleteAndWait(tenant) })
 
 			ma := minimalAgent(uniqueName("runc-allowed"), testNamespace)
 			ma.Spec.TenantRef = tenantName
@@ -163,7 +163,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true, Runtime: sandboxRuntimeRunc}
 
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 	})
 
@@ -179,14 +179,14 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				Spec:       platformv1alpha1.ProviderPolicySpec{AllowedProviders: []string{testProviderAnthropic, testProviderOpenAI}},
 			}
 			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+			DeferCleanup(func() { deleteAndWait(pp) })
 
 			mr := &platformv1alpha1.ModelRoute{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-route-check"), Namespace: testNamespace},
 				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{testProviderAnthropic}, ProviderPolicyRef: pp.Name},
 			}
 			Expect(k8sClient.Create(ctx, mr)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
+			DeferCleanup(func() { deleteAndWait(mr) })
 
 			pp.Spec.AllowedProviders = []string{testProviderOpenAI} // anthropic no longer allowed
 			Expect(k8sClient.Update(ctx, pp)).To(Succeed())
@@ -206,7 +206,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				Spec:       platformv1alpha1.TenantSpec{Residency: residency},
 			}
 			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			DeferCleanup(func() { deleteAndWait(tenant) })
 			return tenant.Name
 		}
 
@@ -223,7 +223,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma.Spec.TenantRef = residentTenant("EU")
 			ma.Spec.Model.Provider = "mistral"
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
 		It("denies when the ModelRoute's ProviderPolicy residency conflicts with the tenant's", func() {
@@ -234,13 +234,13 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+			DeferCleanup(func() { deleteAndWait(pp) })
 			mr := &platformv1alpha1.ModelRoute{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-us"), Namespace: testNamespace},
 				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{testProviderOpenAI}, ProviderPolicyRef: pp.Name},
 			}
 			Expect(k8sClient.Create(ctx, mr)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
+			DeferCleanup(func() { deleteAndWait(mr) })
 
 			ma := minimalAgent(uniqueName("residency-conflict"), testNamespace)
 			ma.Spec.TenantRef = residentTenant("eu")
@@ -258,7 +258,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				Spec:       platformv1alpha1.TenantSpec{Residency: residency},
 			}
 			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			DeferCleanup(func() { deleteAndWait(tenant) })
 			ma := minimalAgent(uniqueName("placed"), testNamespace)
 			ma.Spec.TenantRef = tenant.Name
 			ma.Spec.Model.Provider = "mistral"
@@ -280,14 +280,14 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		It("allows a matching jurisdiction claim, in any case", func() {
 			ma := placedAgent("EU", "eu")
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
 		It("allows any claim when the tenant has no residency", func() {
 			ma := placedAgent("", "US")
 			ma.Spec.Model.Provider = testProviderOpenAI
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 	})
 
@@ -311,14 +311,14 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, tb)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
+			DeferCleanup(func() { deleteAndWait(tb) })
 
 			ma := minimalAgent(uniqueName("resolved-toolbinding"), testNamespace)
 			ma.Spec.Tools = []platformv1alpha1.ToolSpec{
 				{Name: "some-tool", Kind: "RemoteMCPServer", ToolBindingRef: tb.Name},
 			}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
 		It("allows creation when no tool has a toolBindingRef", func() {
@@ -327,7 +327,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				{Name: "public-tool", Kind: "Service", URL: "http://public-tool.default.svc:9090"},
 			}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
 		It("never blocks finalizer removal on a deleting object, even if its toolBindingRef target is gone", func() {
