@@ -34,7 +34,7 @@ var memorybindinglog = logf.Log.WithName("memorybinding-resource")
 // manager.
 func SetupMemoryBindingWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.MemoryBinding{}).
-		WithValidator(&MemoryBindingCustomValidator{Client: mgr.GetClient()}).
+		WithValidator(&MemoryBindingCustomValidator{Client: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -49,7 +49,14 @@ func SetupMemoryBindingWebhookWithManager(mgr ctrl.Manager) error {
 // this binding already exists — a Tenant/Workspace/MemoryClass residency edit this webhook
 // never sees.
 type MemoryBindingCustomValidator struct {
-	Client client.Client
+	// Client is an UNCACHED reader (manager.GetAPIReader), deliberately. Admission decides
+	// whether a reference resolves, and the manager's cached client can lag the API server by
+	// enough to answer "not found" for an object that was created moments earlier — so
+	// `kubectl apply -f policy.yaml && kubectl apply -f route.yaml` could be rejected for a
+	// policy that plainly exists. Caught by CI on a loaded runner (2026-09-22); invisible
+	// locally, where the cache syncs faster than the next request arrives. Validators only Get
+	// and List, so the extra API round trip per admission is the whole cost.
+	Client client.Reader
 }
 
 func (v *MemoryBindingCustomValidator) ValidateCreate(ctx context.Context, obj *platformv1beta1.MemoryBinding) (admission.Warnings, error) {

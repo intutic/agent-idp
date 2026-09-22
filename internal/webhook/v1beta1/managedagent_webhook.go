@@ -62,8 +62,8 @@ const sandboxRuntimeRunc = "runc"
 // SetupManagedAgentWebhookWithManager registers the webhook for ManagedAgent in the manager.
 func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.ManagedAgent{}).
-		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetClient()}).
-		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetClient()}).
+		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader()}).
+		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -76,7 +76,14 @@ func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as it is used only for temporary operations and does not need to be deeply copied.
 type ManagedAgentCustomDefaulter struct {
-	Client client.Client
+	// Client is an UNCACHED reader (manager.GetAPIReader), deliberately. Admission decides
+	// whether a reference resolves, and the manager's cached client can lag the API server by
+	// enough to answer "not found" for an object that was created moments earlier — so
+	// `kubectl apply -f policy.yaml && kubectl apply -f route.yaml` could be rejected for a
+	// policy that plainly exists. Caught by CI on a loaded runner (2026-09-22); invisible
+	// locally, where the cache syncs faster than the next request arrives. Validators only Get
+	// and List, so the extra API round trip per admission is the whole cost.
+	Client client.Reader
 }
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind ManagedAgent.
@@ -155,7 +162,14 @@ func (d *ManagedAgentCustomDefaulter) inferTenantFromWorkspace(ctx context.Conte
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ManagedAgentCustomValidator struct {
-	Client client.Client
+	// Client is an UNCACHED reader (manager.GetAPIReader), deliberately. Admission decides
+	// whether a reference resolves, and the manager's cached client can lag the API server by
+	// enough to answer "not found" for an object that was created moments earlier — so
+	// `kubectl apply -f policy.yaml && kubectl apply -f route.yaml` could be rejected for a
+	// policy that plainly exists. Caught by CI on a loaded runner (2026-09-22); invisible
+	// locally, where the cache syncs faster than the next request arrives. Validators only Get
+	// and List, so the extra API round trip per admission is the whole cost.
+	Client client.Reader
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ManagedAgent.
