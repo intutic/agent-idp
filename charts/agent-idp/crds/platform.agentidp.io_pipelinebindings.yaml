@@ -18,7 +18,7 @@ spec:
     - jsonPath: .spec.trigger
       name: Trigger
       type: string
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: PipelineBinding is the Schema for the pipelinebindings API

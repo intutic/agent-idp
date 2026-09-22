@@ -33,7 +33,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Outcome is the result of one SubReconciler pass, folded directly into the matching
@@ -75,15 +75,15 @@ type SubReconciler interface {
 	Name() string
 
 	// ConditionType is the status condition type this sub-reconciler reports — one of
-	// the Condition* constants in api/v1alpha1/common_types.go.
+	// the Condition* constants in api/v1beta1/common_types.go.
 	ConditionType() string
 
 	// Reconcile drives this facet toward the desired state described by ma. A non-nil
 	// error means an attempted reconciliation failed (folds into ConditionFalse/
 	// ReconcileError); Outcome communicates every other terminal state.
-	Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (Outcome, error)
+	Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (Outcome, error)
 
 	// Teardown removes any resources this sub-reconciler owns for ma. Idempotent: called
 	// repeatedly during ManagedAgent deletion until it returns nil.
-	Teardown(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error
+	Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error
 }

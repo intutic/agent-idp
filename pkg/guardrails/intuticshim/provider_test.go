@@ -21,14 +21,14 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"k8s.io/utils/ptr"
 )
 
 func TestIntutic_RenderSidecar(t *testing.T) {
 	p := &Intutic{}
-	c := p.RenderSidecar(platformv1alpha1.GuardrailPolicy{})
+	c := p.RenderSidecar(platformv1beta1.GuardrailPolicy{})
 
 	if c.Name != SidecarContainerName {
 		t.Errorf("Name = %q, want %q", c.Name, SidecarContainerName)
@@ -46,7 +46,7 @@ func TestIntutic_RenderSidecar(t *testing.T) {
 
 func TestIntutic_RenderSidecar_CustomImage(t *testing.T) {
 	p := &Intutic{Image: "registry.example.com/guardian:v1.2.3"}
-	c := p.RenderSidecar(platformv1alpha1.GuardrailPolicy{})
+	c := p.RenderSidecar(platformv1beta1.GuardrailPolicy{})
 	if c.Image != "registry.example.com/guardian:v1.2.3" {
 		t.Errorf("Image = %q, want the custom image", c.Image)
 	}
@@ -57,8 +57,8 @@ func TestIntutic_MapPolicyThenEvaluate_Bypass(t *testing.T) {
 	// Secrets must be turned off explicitly. A zero-value policy used to mean "off" only
 	// because the field was a plain bool; it defaults to TRUE in the CRD, so nil now reads as
 	// true and an empty policy scans — which is what a real cluster has always done.
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(false)}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(false)}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -75,9 +75,9 @@ func TestIntutic_MapPolicyThenEvaluate_Bypass(t *testing.T) {
 
 func TestIntutic_MapPolicyThenEvaluate_RedactsWhenEnabled(t *testing.T) {
 	p := &Intutic{}
-	gp := platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionRedact)},
+	gp := platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{
+			DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionRedact)},
 		},
 	}
 	cfg, err := p.MapPolicy(gp)
@@ -99,9 +99,9 @@ func TestIntutic_MapPolicyThenEvaluate_RedactsWhenEnabled(t *testing.T) {
 
 func TestIntutic_MapPolicyThenEvaluate_BlocksWhenConfigured(t *testing.T) {
 	p := &Intutic{}
-	gp := platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionBlock)},
+	gp := platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{
+			DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionBlock)},
 		},
 	}
 	cfg, err := p.MapPolicy(gp)
@@ -125,9 +125,9 @@ func TestIntutic_MapPolicyThenEvaluate_HoldsWhenApproveConfigured(t *testing.T) 
 	// Found live building M18.7: this used to fall through to the default redact/enhance
 	// branch — action=approve must produce a real HOLD, the whole point of the field.
 	p := &Intutic{}
-	gp := platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionApprove)},
+	gp := platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{
+			DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionApprove)},
 		},
 	}
 	cfg, err := p.MapPolicy(gp)
@@ -158,7 +158,7 @@ func TestIntutic_HealthAndProgramEgress(t *testing.T) {
 	if p.Health() != metav1.ConditionTrue {
 		t.Errorf("Health() = %v, want True", p.Health())
 	}
-	if err := p.ProgramEgress(t.Context(), &platformv1alpha1.ManagedAgent{}); err != nil {
+	if err := p.ProgramEgress(t.Context(), &platformv1beta1.ManagedAgent{}); err != nil {
 		t.Errorf("ProgramEgress: %v", err)
 	}
 }

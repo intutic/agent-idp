@@ -28,11 +28,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // conditionApprovalDecided is this controller's one condition, mirroring status.phase in
-// the shared Conditions taxonomy (see api/v1alpha1/common_types.go's convention of every
+// the shared Conditions taxonomy (see api/v1beta1/common_types.go's convention of every
 // controller surfacing state both ways) — True once phase is terminal
 // (Approved/Denied/Expired), False while still Pending.
 const conditionApprovalDecided = "Decided"
@@ -45,7 +45,7 @@ const approvalRequestDefaultMinApprovals = 1
 
 // ApprovalRequestReconciler computes an ApprovalRequest's status.phase from its
 // status.decisions against the resolved ApprovalPolicy's minApprovals — the ONLY writer of
-// phase (see internal/webhook/v1alpha1's status-subresource validator, which structurally
+// phase (see internal/webhook/v1beta1's status-subresource validator, which structurally
 // denies any status update from an approver that also touches phase). A single Deny decides
 // the request immediately (Denied) — this milestone does not implement quorum-style "N
 // denies required," matching how most human-approval systems treat one denial as
@@ -64,7 +64,7 @@ type ApprovalRequestReconciler struct {
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 func (r *ApprovalRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	ar := &platformv1alpha1.ApprovalRequest{}
+	ar := &platformv1beta1.ApprovalRequest{}
 	if err := r.Get(ctx, req.NamespacedName, ar); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -110,8 +110,8 @@ func (r *ApprovalRequestReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 // approvalRequestDefaultMinApprovals when the policy no longer exists or the field is
 // unset (matching TelemetryReconciler's own "a dangling ref must fail open to a SAFE
 // value, never a zero-valued struct" precedent — see that type's PolicyNotFound doc).
-func (r *ApprovalRequestReconciler) resolveMinApprovals(ctx context.Context, ar *platformv1alpha1.ApprovalRequest) int32 {
-	policy := &platformv1alpha1.ApprovalPolicy{}
+func (r *ApprovalRequestReconciler) resolveMinApprovals(ctx context.Context, ar *platformv1beta1.ApprovalRequest) int32 {
+	policy := &platformv1beta1.ApprovalPolicy{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ar.Namespace, Name: ar.Spec.PolicyRef}, policy); err != nil {
 		return approvalRequestDefaultMinApprovals
 	}
@@ -125,29 +125,29 @@ func (r *ApprovalRequestReconciler) resolveMinApprovals(ctx context.Context, ar 
 // minApprovals, and "now", what phase should this request be in, and — if still
 // Pending — how long until it must be re-evaluated (exactly when it expires, never sooner).
 // Extracted from Reconcile so the exact same logic is unit-testable without envtest.
-func decidePhase(ar *platformv1alpha1.ApprovalRequest, minApprovals int32, now time.Time) (phase string, requeueAfter time.Duration) {
+func decidePhase(ar *platformv1beta1.ApprovalRequest, minApprovals int32, now time.Time) (phase string, requeueAfter time.Duration) {
 	if len(denyDecisions(ar)) > 0 {
-		return platformv1alpha1.ApprovalPhaseDenied, 0
+		return platformv1beta1.ApprovalPhaseDenied, 0
 	}
 	if int32(len(approveDecisions(ar))) >= minApprovals {
-		return platformv1alpha1.ApprovalPhaseApproved, 0
+		return platformv1beta1.ApprovalPhaseApproved, 0
 	}
 	if until := ar.Spec.ExpiresAt.Sub(now); until > 0 {
-		return platformv1alpha1.ApprovalPhasePending, until
+		return platformv1beta1.ApprovalPhasePending, until
 	}
-	return platformv1alpha1.ApprovalPhaseExpired, 0
+	return platformv1beta1.ApprovalPhaseExpired, 0
 }
 
-func approveDecisions(ar *platformv1alpha1.ApprovalRequest) []platformv1alpha1.ApprovalDecision {
+func approveDecisions(ar *platformv1beta1.ApprovalRequest) []platformv1beta1.ApprovalDecision {
 	return decisionsWithVerdict(ar, "Approve")
 }
 
-func denyDecisions(ar *platformv1alpha1.ApprovalRequest) []platformv1alpha1.ApprovalDecision {
+func denyDecisions(ar *platformv1beta1.ApprovalRequest) []platformv1beta1.ApprovalDecision {
 	return decisionsWithVerdict(ar, "Deny")
 }
 
-func decisionsWithVerdict(ar *platformv1alpha1.ApprovalRequest, verdict string) []platformv1alpha1.ApprovalDecision {
-	var out []platformv1alpha1.ApprovalDecision
+func decisionsWithVerdict(ar *platformv1beta1.ApprovalRequest, verdict string) []platformv1beta1.ApprovalDecision {
+	var out []platformv1beta1.ApprovalDecision
 	for _, d := range ar.Status.Decisions {
 		if d.Verdict == verdict {
 			out = append(out, d)
@@ -157,18 +157,18 @@ func decisionsWithVerdict(ar *platformv1alpha1.ApprovalRequest, verdict string) 
 }
 
 func isTerminalPhase(phase string) bool {
-	return phase == platformv1alpha1.ApprovalPhaseApproved ||
-		phase == platformv1alpha1.ApprovalPhaseDenied ||
-		phase == platformv1alpha1.ApprovalPhaseExpired
+	return phase == platformv1beta1.ApprovalPhaseApproved ||
+		phase == platformv1beta1.ApprovalPhaseDenied ||
+		phase == platformv1beta1.ApprovalPhaseExpired
 }
 
 func phaseConditionReason(phase string, approvals int, minApprovals int32) (reason, message string) {
 	switch phase {
-	case platformv1alpha1.ApprovalPhaseApproved:
+	case platformv1beta1.ApprovalPhaseApproved:
 		return "MinApprovalsMet", fmt.Sprintf("received %d/%d required approvals", approvals, minApprovals)
-	case platformv1alpha1.ApprovalPhaseDenied:
+	case platformv1beta1.ApprovalPhaseDenied:
 		return "Denied", "a decision denied this request"
-	case platformv1alpha1.ApprovalPhaseExpired:
+	case platformv1beta1.ApprovalPhaseExpired:
 		return "TTLExceeded", fmt.Sprintf("expired with %d/%d required approvals", approvals, minApprovals)
 	default:
 		return "AwaitingApprovals", fmt.Sprintf("%d/%d required approvals so far", approvals, minApprovals)
@@ -182,7 +182,7 @@ func phaseConditionReason(phase string, approvals int, minApprovals int32) (reas
 // status.conditions, this is the "Audit = conditions + K8s Events" pairing the plan calls
 // for (a guardian/gateway-side OTel span per verdict is that audit trail's other half — see
 // M18.6/M18.7).
-func (r *ApprovalRequestReconciler) recordPhaseEvent(ar *platformv1alpha1.ApprovalRequest, wasEmpty bool, newPhase string) {
+func (r *ApprovalRequestReconciler) recordPhaseEvent(ar *platformv1beta1.ApprovalRequest, wasEmpty bool, newPhase string) {
 	if r.Recorder == nil {
 		return
 	}
@@ -190,11 +190,11 @@ func (r *ApprovalRequestReconciler) recordPhaseEvent(ar *platformv1alpha1.Approv
 		r.Recorder.Eventf(ar, corev1.EventTypeNormal, "ApprovalRequested", "awaiting approval for %s %s", ar.Spec.Subject.Kind, ar.Spec.Subject.Tool)
 	}
 	switch newPhase {
-	case platformv1alpha1.ApprovalPhaseApproved:
+	case platformv1beta1.ApprovalPhaseApproved:
 		r.Recorder.Event(ar, corev1.EventTypeNormal, "Granted", "approved")
-	case platformv1alpha1.ApprovalPhaseDenied:
+	case platformv1beta1.ApprovalPhaseDenied:
 		r.Recorder.Event(ar, corev1.EventTypeWarning, "Denied", "denied")
-	case platformv1alpha1.ApprovalPhaseExpired:
+	case platformv1beta1.ApprovalPhaseExpired:
 		r.Recorder.Event(ar, corev1.EventTypeWarning, "Expired", "expired before receiving the required approvals")
 	}
 }
@@ -202,7 +202,7 @@ func (r *ApprovalRequestReconciler) recordPhaseEvent(ar *platformv1alpha1.Approv
 // SetupWithManager sets up the controller with the Manager.
 func (r *ApprovalRequestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ApprovalRequest{}).
+		For(&platformv1beta1.ApprovalRequest{}).
 		Named("approvalrequest").
 		Complete(r)
 }

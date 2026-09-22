@@ -21,7 +21,7 @@ limitations under the License.
 // one place so the contract can't drift between adapters.
 package harness
 
-import platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+import platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 
 // ResolvedTool is a ManagedAgent.spec.tools[] entry after resolution against live cluster
 // state — Bound/CredentialReady already checked, URL already read back from the target
@@ -90,7 +90,7 @@ const A2AURLEnvVar = "AGENTIDP_A2A_URL"
 // of (gatewayName, gatewayNamespace, ma.Namespace, ma.Name), so callers can compute and
 // inject it at harness-build time without waiting for that facet to actually run (see
 // gateway.Endpoint). Empty when no gateway is configured.
-func BuildEnv(ma *platformv1alpha1.ManagedAgent, modelBaseURL string, tools []ResolvedTool, a2aURL string) []any {
+func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL string, tools []ResolvedTool, a2aURL string) []any {
 	var env []any
 	add := func(name, value string) {
 		if value == "" {

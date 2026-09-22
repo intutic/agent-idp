@@ -29,7 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
@@ -79,7 +79,7 @@ type ModelArtifactReconciler struct {
 
 // Reconcile drives ma toward Verified/LicenseApproved via the configured pipeline Runner.
 func (r *ModelArtifactReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	ma := &platformv1alpha1.ModelArtifact{}
+	ma := &platformv1beta1.ModelArtifact{}
 	if err := r.Get(ctx, req.NamespacedName, ma); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -88,8 +88,8 @@ func (r *ModelArtifactReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.reconcileDelete(ctx, ma)
 	}
 
-	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(ma, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(ma, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(ma, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, ma); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -119,27 +119,27 @@ func (r *ModelArtifactReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	switch phase {
 	case pipelinerunner.PhasePending, pipelinerunner.PhaseRunning:
-		ma.Status.Phase = platformv1alpha1.PhaseProvisioning
+		ma.Status.Phase = platformv1beta1.PhaseProvisioning
 		if err := r.Status().Update(ctx, ma); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
 	case pipelinerunner.PhaseFailed:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionVerified,
 			metav1.ConditionFalse, "OnboardingFailed", message)
-		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		ma.Status.Phase = platformv1beta1.PhaseFailed
 		return ctrl.Result{}, r.Status().Update(ctx, ma)
 	default: // PhaseSucceeded
 		return r.reconcileVerification(ctx, ma, ref)
 	}
 }
 
-func (r *ModelArtifactReconciler) owner(ma *platformv1alpha1.ModelArtifact) pipelinerunner.OwnerRef {
+func (r *ModelArtifactReconciler) owner(ma *platformv1beta1.ModelArtifact) pipelinerunner.OwnerRef {
 	return pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: ma.Namespace, Name: ma.Name}
 }
 
 func (r *ModelArtifactReconciler) submit(
-	ctx context.Context, ma *platformv1alpha1.ModelArtifact, owner pipelinerunner.OwnerRef,
+	ctx context.Context, ma *platformv1beta1.ModelArtifact, owner pipelinerunner.OwnerRef,
 ) (ctrl.Result, error) {
 	params := map[string]string{
 		"source-type":  ma.Spec.Source.Type,
@@ -159,13 +159,13 @@ func (r *ModelArtifactReconciler) submit(
 	// chart-level fallback queue's shared quota; it just isn't attributed to any one
 	// tenant's own ClusterQueue the way a labeled ModelBuild run is.
 	if _, err := r.Runner.Submit(ctx, onboardingTemplateName, params, owner, pipelinerunner.SubmitOptions{}); err != nil {
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionVerified,
 			metav1.ConditionFalse, "SubmitFailed", err.Error())
-		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		ma.Status.Phase = platformv1beta1.PhaseFailed
 		_ = r.Status().Update(ctx, ma)
 		return ctrl.Result{}, err
 	}
-	ma.Status.Phase = platformv1alpha1.PhaseProvisioning
+	ma.Status.Phase = platformv1beta1.PhaseProvisioning
 	if err := r.Status().Update(ctx, ma); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -176,7 +176,7 @@ func (r *ModelArtifactReconciler) submit(
 // checksum against spec.provenance.sha256 (recorded trust-on-first-use when unset), then
 // the detected license against spec.provenance.licenseGate.
 func (r *ModelArtifactReconciler) reconcileVerification(
-	ctx context.Context, ma *platformv1alpha1.ModelArtifact, ref pipelinerunner.RunRef,
+	ctx context.Context, ma *platformv1beta1.ModelArtifact, ref pipelinerunner.RunRef,
 ) (ctrl.Result, error) {
 	outputs, err := r.Runner.Outputs(ctx, ref)
 	if err != nil {
@@ -190,16 +190,16 @@ func (r *ModelArtifactReconciler) reconcileVerification(
 	expected := ma.Spec.Provenance.SHA256
 	switch expected {
 	case "":
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionVerified,
 			metav1.ConditionTrue, "TrustOnFirstUse", "no expected checksum was configured; recorded the observed checksum")
 	case observedSHA256:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionVerified,
 			metav1.ConditionTrue, "ChecksumMatched", "")
 	default:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionVerified,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionVerified,
 			metav1.ConditionFalse, "ChecksumMismatch",
 			fmt.Sprintf("expected sha256 %q, observed %q", expected, observedSHA256))
-		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		ma.Status.Phase = platformv1beta1.PhaseFailed
 		return ctrl.Result{}, r.Status().Update(ctx, ma)
 	}
 
@@ -207,28 +207,28 @@ func (r *ModelArtifactReconciler) reconcileVerification(
 	allowed := len(gate.Allow) == 0 || slices.Contains(gate.Allow, license)
 	switch {
 	case allowed:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionLicenseApproved,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionLicenseApproved,
 			metav1.ConditionTrue, "LicenseAllowed", "")
 	case gate.OnViolation == "warn":
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionLicenseApproved,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionLicenseApproved,
 			metav1.ConditionTrue, "LicenseWarnedNotBlocked",
 			fmt.Sprintf("detected license %q is not in the allow-list %v; onViolation=warn permits it anyway", license, gate.Allow))
 	default:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionLicenseApproved,
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionLicenseApproved,
 			metav1.ConditionFalse, "LicenseBlocked",
 			fmt.Sprintf("detected license %q is not in the allow-list %v", license, gate.Allow))
-		ma.Status.Phase = platformv1alpha1.PhaseFailed
+		ma.Status.Phase = platformv1beta1.PhaseFailed
 		return ctrl.Result{}, r.Status().Update(ctx, ma)
 	}
 
-	ma.Status.Phase = platformv1alpha1.PhaseReady
+	ma.Status.Phase = platformv1beta1.PhaseReady
 	return ctrl.Result{}, r.Status().Update(ctx, ma)
 }
 
 func (r *ModelArtifactReconciler) reconcileDelete(
-	ctx context.Context, ma *platformv1alpha1.ModelArtifact,
+	ctx context.Context, ma *platformv1beta1.ModelArtifact,
 ) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
+	if !controllerutil.ContainsFinalizer(ma, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 
@@ -240,7 +240,7 @@ func (r *ModelArtifactReconciler) reconcileDelete(
 		}
 	}
 
-	controllerutil.RemoveFinalizer(ma, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(ma, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, ma); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -253,7 +253,7 @@ func (r *ModelArtifactReconciler) reconcileDelete(
 // SetupWithManager sets up the controller with the Manager.
 func (r *ModelArtifactReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ModelArtifact{}).
+		For(&platformv1beta1.ModelArtifact{}).
 		Named("modelartifact").
 		Complete(r)
 }

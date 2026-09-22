@@ -18,7 +18,7 @@ spec:
     - jsonPath: .spec.providerPolicyRef
       name: ProviderPolicy
       type: string
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: ModelRoute is the Schema for the modelroutes API

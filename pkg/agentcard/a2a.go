@@ -21,7 +21,7 @@ import (
 	"strconv"
 	"strings"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // A2A protocol constants for the served card (A2A AgentCard, protocol v0.3).
@@ -83,23 +83,23 @@ type A2ASkill struct {
 // TwinParams is the Agent-IDP extension payload: the AgentCard status fields that have no
 // native A2A equivalent.
 type TwinParams struct {
-	Namespace          string                                 `json:"namespace"`
-	Owner              platformv1alpha1.AgentCardOwner        `json:"owner"`
-	CurrentState       platformv1alpha1.Phase                 `json:"currentState,omitempty"`
-	RiskScore          int32                                  `json:"riskScore"`
-	RiskFactors        []string                               `json:"riskFactors,omitempty"`
-	CostToDateUSD      string                                 `json:"costToDateUSD,omitempty"`
-	Policies           platformv1alpha1.AgentCardPolicies     `json:"policies"`
-	PermissionsSummary platformv1alpha1.AgentCardPermissions  `json:"permissionsSummary"`
-	MemoryBindings     []platformv1alpha1.AgentCardMemory     `json:"memoryBindings,omitempty"`
-	Dependencies       []platformv1alpha1.AgentCardDependency `json:"dependencies,omitempty"`
-	LastRefreshed      string                                 `json:"lastRefreshed,omitempty"`
+	Namespace          string                                `json:"namespace"`
+	Owner              platformv1beta1.AgentCardOwner        `json:"owner"`
+	CurrentState       platformv1beta1.Phase                 `json:"currentState,omitempty"`
+	RiskScore          int32                                 `json:"riskScore"`
+	RiskFactors        []string                              `json:"riskFactors,omitempty"`
+	CostToDateUSD      string                                `json:"costToDateUSD,omitempty"`
+	Policies           platformv1beta1.AgentCardPolicies     `json:"policies"`
+	PermissionsSummary platformv1beta1.AgentCardPermissions  `json:"permissionsSummary"`
+	MemoryBindings     []platformv1beta1.AgentCardMemory     `json:"memoryBindings,omitempty"`
+	Dependencies       []platformv1beta1.AgentCardDependency `json:"dependencies,omitempty"`
+	LastRefreshed      string                                `json:"lastRefreshed,omitempty"`
 }
 
 // ToA2A renders a projected AgentCard as the A2A discovery document. The card's URL is its
 // projected endpoint (the gateway URL once agentgateway is enabled), and only tools that are
 // bound appear as skills: advertising a tool the agent cannot currently reach would be false.
-func ToA2A(card *platformv1alpha1.AgentCard) A2ACard {
+func ToA2A(card *platformv1beta1.AgentCard) A2ACard {
 	st := card.Status
 	description := st.Purpose
 	if description == "" {

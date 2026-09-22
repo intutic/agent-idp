@@ -28,20 +28,20 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
 var _ = Describe("ModelBuildReconciler", func() {
 	ctx := context.Background()
 
-	newBuild := func(name string) *platformv1alpha1.ModelBuild {
-		return &platformv1alpha1.ModelBuild{
+	newBuild := func(name string) *platformv1beta1.ModelBuild {
+		return &platformv1beta1.ModelBuild{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ModelBuildSpec{
+			Spec: platformv1beta1.ModelBuildSpec{
 				Method:      "unsloth-qlora",
-				Base:        platformv1alpha1.ModelBuildBase{ArtifactRef: "qwen-0.5b"},
-				Exports:     []platformv1alpha1.ModelBuildExport{{Format: "lora", Target: "vllm-dynamic-lora"}},
+				Base:        platformv1beta1.ModelBuildBase{ArtifactRef: "qwen-0.5b"},
+				Exports:     []platformv1beta1.ModelBuildExport{{Format: "lora", Target: "vllm-dynamic-lora"}},
 				PipelineRef: "aidp-finetune-export-publish",
 			},
 		}
@@ -78,7 +78,7 @@ var _ = Describe("ModelBuildReconciler", func() {
 
 		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
 		Expect(mb.Status.WorkflowRef).To(ContainSubstring(mb.Spec.PipelineRef))
-		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseProvisioning))
+		Expect(mb.Status.Phase).To(Equal(platformv1beta1.PhaseProvisioning))
 
 		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
 		runner.setResult(owner, map[string]string{}, "")
@@ -86,8 +86,8 @@ var _ = Describe("ModelBuildReconciler", func() {
 		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
-		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
-		cond := apimeta.FindStatusCondition(mb.Status.Conditions, platformv1alpha1.ConditionTrainingComplete)
+		Expect(mb.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
+		cond := apimeta.FindStatusCondition(mb.Status.Conditions, platformv1beta1.ConditionTrainingComplete)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		Expect(cond.Reason).To(Equal("BuildSucceeded"))
@@ -96,7 +96,7 @@ var _ = Describe("ModelBuildReconciler", func() {
 	It("publishes one ModelArtifact per spec.exports entry on success, owned by the ModelBuild", func() {
 		name := "publish-" + randSuffix()
 		mb := newBuild(name)
-		mb.Spec.Exports = []platformv1alpha1.ModelBuildExport{
+		mb.Spec.Exports = []platformv1beta1.ModelBuildExport{
 			{Format: "lora", Target: "vllm-dynamic-lora"},
 			{Format: "gguf", Target: "ollama", Quant: "Q4_K_M"},
 		}
@@ -118,10 +118,10 @@ var _ = Describe("ModelBuildReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
-		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		Expect(mb.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
 		Expect(mb.Status.ExportedArtifactRefs).To(Equal([]string{name + "-export-0", name + "-export-1"}))
 
-		var lora platformv1alpha1.ModelArtifact
+		var lora platformv1beta1.ModelArtifact
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-export-0"}, &lora)).To(Succeed())
 		Expect(lora.Spec.Format).To(Equal("lora"))
 		Expect(lora.Spec.Quantization).To(Equal("none"))
@@ -130,7 +130,7 @@ var _ = Describe("ModelBuildReconciler", func() {
 		Expect(lora.OwnerReferences).To(HaveLen(1))
 		Expect(lora.OwnerReferences[0].Name).To(Equal(name))
 
-		var gguf platformv1alpha1.ModelArtifact
+		var gguf platformv1beta1.ModelArtifact
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-export-1"}, &gguf)).To(Succeed())
 		Expect(gguf.Spec.Format).To(Equal("gguf"))
 		Expect(gguf.Spec.Quantization).To(Equal("gguf"))
@@ -163,8 +163,8 @@ var _ = Describe("ModelBuildReconciler", func() {
 		_, err := r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
-		Expect(mb.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
-		cond := apimeta.FindStatusCondition(mb.Status.Conditions, platformv1alpha1.ConditionTrainingComplete)
+		Expect(mb.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
+		cond := apimeta.FindStatusCondition(mb.Status.Conditions, platformv1beta1.ConditionTrainingComplete)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("BuildFailed"))
 		Expect(cond.Message).To(Equal("training step exited 1"))
@@ -235,9 +235,9 @@ var _ = Describe("ModelBuildReconciler", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}) })
 
-			ws := &platformv1alpha1.Workspace{
+			ws := &platformv1beta1.Workspace{
 				ObjectMeta: metav1.ObjectMeta{Name: ns, Namespace: ns},
-				Spec:       platformv1alpha1.WorkspaceSpec{TenantRef: "acme"},
+				Spec:       platformv1beta1.WorkspaceSpec{TenantRef: "acme"},
 			}
 			Expect(k8sClient.Create(ctx, ws)).To(Succeed())
 

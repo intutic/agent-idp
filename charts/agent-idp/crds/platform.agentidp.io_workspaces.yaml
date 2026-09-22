@@ -18,7 +18,7 @@ spec:
     - jsonPath: .spec.tenantRef
       name: Tenant
       type: string
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: Workspace is the Schema for the workspaces API

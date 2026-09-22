@@ -19,7 +19,7 @@ package memory
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // DeferredProvisioner implements Provisioner for a provider whose real integration hasn't
@@ -41,14 +41,14 @@ type DeferredProvisioner struct{}
 
 var _ Provisioner = DeferredProvisioner{}
 
-func (DeferredProvisioner) Provision(context.Context, *platformv1alpha1.MemoryClass, *platformv1alpha1.MemoryBinding) (ProvisionResult, error) {
+func (DeferredProvisioner) Provision(context.Context, *platformv1beta1.MemoryClass, *platformv1beta1.MemoryBinding) (ProvisionResult, error) {
 	return ProvisionResult{}, ErrNotImplemented
 }
 
-func (DeferredProvisioner) Usage(context.Context, *platformv1alpha1.MemoryClass, *platformv1alpha1.MemoryBinding) (Usage, error) {
+func (DeferredProvisioner) Usage(context.Context, *platformv1beta1.MemoryClass, *platformv1beta1.MemoryBinding) (Usage, error) {
 	return Usage{}, ErrNotImplemented
 }
 
-func (DeferredProvisioner) Deprovision(context.Context, *platformv1alpha1.MemoryClass, *platformv1alpha1.MemoryBinding) error {
+func (DeferredProvisioner) Deprovision(context.Context, *platformv1beta1.MemoryClass, *platformv1beta1.MemoryBinding) error {
 	return ErrNotImplemented
 }

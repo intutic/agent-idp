@@ -27,7 +27,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
@@ -88,13 +88,13 @@ func (s *SandboxGCSweeper) sweep(ctx context.Context) {
 
 	var pools unstructured.UnstructuredList
 	pools.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK.GroupVersion().WithKind(sandbox.SandboxWarmPoolGVK.Kind + "List"))
-	if err := s.Client.List(ctx, &pools, client.MatchingLabels{platformv1alpha1.LabelManaged: "true"}); err != nil {
+	if err := s.Client.List(ctx, &pools, client.MatchingLabels{platformv1beta1.LabelManaged: "true"}); err != nil {
 		log.Error(err, "listing SandboxWarmPools")
 		return
 	}
 
 	for _, pool := range pools.Items {
-		agentName := pool.GetLabels()[platformv1alpha1.LabelAgent]
+		agentName := pool.GetLabels()[platformv1beta1.LabelAgent]
 		if agentName == "" {
 			continue // not one of ours (or predates the label), leave it alone
 		}
@@ -117,15 +117,15 @@ func (s *SandboxGCSweeper) sweep(ctx context.Context) {
 // (namespace/name) for sandbox.TemplateName/WarmPoolName to derive the same deterministic
 // names SandboxReconciler used to create these objects, without duplicating that naming
 // convention here or re-fetching an object that may already be gone.
-func namedAgent(namespace, name string) *platformv1alpha1.ManagedAgent {
-	return &platformv1alpha1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+func namedAgent(namespace, name string) *platformv1beta1.ManagedAgent {
+	return &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 }
 
 // isStaleAutoPool reports whether the auto-created pool for (namespace, agentName) should
 // be removed: its ManagedAgent is gone, no longer wants sandboxing, or now names an
 // explicit shared warm pool instead of relying on the auto-created one.
 func (s *SandboxGCSweeper) isStaleAutoPool(ctx context.Context, namespace, agentName string) (bool, error) {
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 	err := s.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: agentName}, ma)
 	if apierrors.IsNotFound(err) {
 		return true, nil

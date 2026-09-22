@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -41,7 +41,7 @@ import (
 // (litellm.KeyAlias(ma.Namespace, ma.Name)), and letting them diverge would risk the two
 // paths fighting over the same LiteLLM key under different assumptions.
 func ensureLiteLLMVirtualKeySecret(
-	ctx context.Context, c client.Client, scheme *runtime.Scheme, liteLLM *litellm.Client, ma *platformv1alpha1.ManagedAgent,
+	ctx context.Context, c client.Client, scheme *runtime.Scheme, liteLLM *litellm.Client, ma *platformv1beta1.ManagedAgent,
 ) (string, error) {
 	alias := litellm.KeyAlias(ma.Namespace, ma.Name)
 

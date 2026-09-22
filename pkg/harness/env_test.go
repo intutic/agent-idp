@@ -19,7 +19,7 @@ package harness
 import (
 	"testing"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 func TestEnvVarName(t *testing.T) {
@@ -42,9 +42,9 @@ func TestEnvVarName(t *testing.T) {
 }
 
 func TestBuildEnv_Tools(t *testing.T) {
-	ma := &platformv1alpha1.ManagedAgent{
-		Spec: platformv1alpha1.ManagedAgentSpec{
-			Model: platformv1alpha1.ModelSpec{Model: "test-model"},
+	ma := &platformv1beta1.ManagedAgent{
+		Spec: platformv1beta1.ManagedAgentSpec{
+			Model: platformv1beta1.ModelSpec{Model: "test-model"},
 		},
 	}
 	tools := []ResolvedTool{
@@ -97,7 +97,7 @@ func TestBuildEnv_Tools(t *testing.T) {
 }
 
 func TestBuildEnv_A2AURL(t *testing.T) {
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 
 	find := func(env []any, name string) map[string]any {
 		for _, e := range env {

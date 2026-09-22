@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/kagent"
 )
@@ -76,11 +76,11 @@ const defaultSecretStoreRef = "agentidp-secret-store"
 
 // toolBindingFieldManager is the SSA field manager for the one-field patches this reconciler
 // applies to RemoteMCPServers it does NOT create (headersFrom for secret/external, url for
-// spiffe). Deliberately distinct from platformv1alpha1.FieldManager, which Applier uses for
+// spiffe). Deliberately distinct from platformv1beta1.FieldManager, which Applier uses for
 // every other operator apply: under a shared manager, a headersFrom-only apply against a
 // RemoteMCPServer that MemoryBindingReconciler created with that same manager would tell the
 // API server this manager no longer wants description/url, and remove them.
-const toolBindingFieldManager = platformv1alpha1.FieldManager + "-toolbinding"
+const toolBindingFieldManager = platformv1beta1.FieldManager + "-toolbinding"
 
 // ToolBindingReconciler reconciles a ToolBinding: resolves spec.agentRef (the binding's
 // ManagedAgent must exist), brokers the tool's credential per spec.credentialSource, and —
@@ -114,7 +114,7 @@ type ToolBindingReconciler struct {
 // Reconcile converges a ToolBinding's credential brokering (and, for RemoteMCPServer
 // targets, the adopted headersFrom patch) to spec.
 func (r *ToolBindingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	tb := &platformv1alpha1.ToolBinding{}
+	tb := &platformv1beta1.ToolBinding{}
 	if err := r.Get(ctx, req.NamespacedName, tb); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -123,8 +123,8 @@ func (r *ToolBindingReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return r.reconcileDelete(ctx, tb)
 	}
 
-	if !controllerutil.ContainsFinalizer(tb, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(tb, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(tb, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(tb, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, tb); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -157,8 +157,8 @@ func (r *ToolBindingReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // (the binding may simply be waiting for its dependencies to land): the condition alone
 // carries the signal, and the reconcile loop's periodic resync will pick it up once the
 // dependency appears.
-func (r *ToolBindingReconciler) reconcileBound(ctx context.Context, tb *platformv1alpha1.ToolBinding) error {
-	ma := &platformv1alpha1.ManagedAgent{}
+func (r *ToolBindingReconciler) reconcileBound(ctx context.Context, tb *platformv1beta1.ToolBinding) error {
+	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: tb.Namespace, Name: tb.Spec.AgentRef}, ma); err != nil {
 		if apierrors.IsNotFound(err) {
 			setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingBound,
@@ -208,7 +208,7 @@ func (r *ToolBindingReconciler) reconcileBound(ctx context.Context, tb *platform
 // reported via conditionToolBindingCredentialReady, not returned — a credential-projection
 // failure should not block Bound from reporting accurately, and re-tries naturally on the
 // next periodic resync.
-func (r *ToolBindingReconciler) reconcileCredential(ctx context.Context, tb *platformv1alpha1.ToolBinding) {
+func (r *ToolBindingReconciler) reconcileCredential(ctx context.Context, tb *platformv1beta1.ToolBinding) {
 	switch tb.Spec.CredentialSource {
 	case "spiffe":
 		r.reconcileSpiffeCredential(ctx, tb)
@@ -284,7 +284,7 @@ func (r *ToolBindingReconciler) reconcileCredential(ctx context.Context, tb *pla
 // agent; the kagent->gateway leg stays plaintext because kagent's RemoteMCPServer has no
 // client-certificate support and agentgateway's SPIFFE frontend mode would require one from
 // every caller. Per-agent scoping remains the gateway route + binding-scoped path.
-func (r *ToolBindingReconciler) reconcileSpiffeCredential(ctx context.Context, tb *platformv1alpha1.ToolBinding) {
+func (r *ToolBindingReconciler) reconcileSpiffeCredential(ctx context.Context, tb *platformv1beta1.ToolBinding) {
 	fail := func(reason, msg string) {
 		setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingCredentialReady, metav1.ConditionFalse, reason, msg)
 	}
@@ -339,7 +339,7 @@ func (r *ToolBindingReconciler) reconcileSpiffeCredential(ctx context.Context, t
 	endpoint := gateway.ToolEndpoint(r.GatewayName, r.GatewayNamespace, tb.Namespace, tb.Name)
 	tb.Status.Endpoint = endpoint
 	tb.Status.CredentialSecret = ""
-	tb.Status.ChildResources = []platformv1alpha1.ChildResourceStatus{
+	tb.Status.ChildResources = []platformv1beta1.ChildResourceStatus{
 		{Kind: backend.GetKind(), Name: backend.GetName()},
 		{Kind: policy.GetKind(), Name: policy.GetName()},
 		{Kind: route.GetKind(), Name: route.GetName()},
@@ -355,7 +355,7 @@ func (r *ToolBindingReconciler) reconcileSpiffeCredential(ctx context.Context, t
 			return
 		}
 		tb.Status.ChildResources = append(tb.Status.ChildResources,
-			platformv1alpha1.ChildResourceStatus{Kind: toolRefKindRemoteMCPServer, Name: tb.Spec.ToolRef.Name, Ready: true})
+			platformv1beta1.ChildResourceStatus{Kind: toolRefKindRemoteMCPServer, Name: tb.Spec.ToolRef.Name, Ready: true})
 	}
 
 	// Ready only once the gateway has both accepted the route AND attached the SPIFFE TLS
@@ -409,7 +409,7 @@ func (r *ToolBindingReconciler) patchRemoteMCPServer(ctx context.Context, patch 
 // credentialSecretName(tb) directly (no separate copy step the way the "secret" path
 // needs): ESO already owns rotation of its own target Secret, so there is no user-owned
 // source Secret to decouple the projected copy from.
-func (r *ToolBindingReconciler) reconcileExternalCredential(ctx context.Context, tb *platformv1alpha1.ToolBinding) {
+func (r *ToolBindingReconciler) reconcileExternalCredential(ctx context.Context, tb *platformv1beta1.ToolBinding) {
 	if tb.Spec.ExternalRef == nil || tb.Spec.ExternalRef.Key == "" {
 		setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingCredentialReady,
 			metav1.ConditionFalse, "ExternalRefMissing", "credentialSource=external requires spec.externalRef.key")
@@ -484,10 +484,10 @@ func (r *ToolBindingReconciler) reconcileExternalCredential(ctx context.Context,
 // status and, for toolRef.kind=RemoteMCPServer, patch the adopted RemoteMCPServer's
 // spec.headersFrom to point at it. readyReason distinguishes how credName came to exist
 // (SecretProjected vs ExternalSecretMaterialized) in the final Ready condition.
-func (r *ToolBindingReconciler) finishCredential(ctx context.Context, tb *platformv1alpha1.ToolBinding, credName, readyReason string) {
+func (r *ToolBindingReconciler) finishCredential(ctx context.Context, tb *platformv1beta1.ToolBinding, credName, readyReason string) {
 	tb.Status.CredentialSecret = credName
 	tb.Status.Endpoint = ""
-	tb.Status.ChildResources = []platformv1alpha1.ChildResourceStatus{
+	tb.Status.ChildResources = []platformv1beta1.ChildResourceStatus{
 		{Kind: "Secret", Name: credName, Ready: true},
 	}
 
@@ -508,14 +508,14 @@ func (r *ToolBindingReconciler) finishCredential(ctx context.Context, tb *platfo
 			return
 		}
 		tb.Status.ChildResources = append(tb.Status.ChildResources,
-			platformv1alpha1.ChildResourceStatus{Kind: toolRefKindRemoteMCPServer, Name: tb.Spec.ToolRef.Name, Ready: true})
+			platformv1beta1.ChildResourceStatus{Kind: toolRefKindRemoteMCPServer, Name: tb.Spec.ToolRef.Name, Ready: true})
 	}
 
 	setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingCredentialReady, metav1.ConditionTrue, readyReason, "")
 }
 
-func (r *ToolBindingReconciler) reconcileDelete(ctx context.Context, tb *platformv1alpha1.ToolBinding) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(tb, platformv1alpha1.Finalizer) {
+func (r *ToolBindingReconciler) reconcileDelete(ctx context.Context, tb *platformv1beta1.ToolBinding) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(tb, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 
@@ -526,7 +526,7 @@ func (r *ToolBindingReconciler) reconcileDelete(ctx context.Context, tb *platfor
 	// pointing at a Secret that's about to be GC'd fails safely (the MCP call errors on next
 	// use, which is the correct fail-closed behavior — better than racing a field-scoped
 	// SSA removal against the owner Secret's GC).
-	controllerutil.RemoveFinalizer(tb, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(tb, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, tb); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -537,14 +537,14 @@ func (r *ToolBindingReconciler) reconcileDelete(ctx context.Context, tb *platfor
 }
 
 // credentialSecretName is the deterministic name of the projected credential Secret for tb.
-func credentialSecretName(tb *platformv1alpha1.ToolBinding) string {
+func credentialSecretName(tb *platformv1beta1.ToolBinding) string {
 	return credentialSecretPrefix + tb.Name + credentialSecretSuffix
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ToolBindingReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ToolBinding{}).
+		For(&platformv1beta1.ToolBinding{}).
 		Named("toolbinding").
 		Complete(r)
 }

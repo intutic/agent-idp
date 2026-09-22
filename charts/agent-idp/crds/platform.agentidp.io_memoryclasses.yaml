@@ -21,7 +21,7 @@ spec:
     - jsonPath: .spec.reclaimPolicy
       name: ReclaimPolicy
       type: string
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: MemoryClass is the Schema for the memoryclasses API

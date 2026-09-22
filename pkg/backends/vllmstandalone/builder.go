@@ -43,7 +43,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // ServingPort is the port vLLM's OpenAI-compatible server listens on.
@@ -83,16 +83,16 @@ const (
 )
 
 // DeploymentName/ServiceName are deterministic, derived from the owning ModelPool.
-func DeploymentName(pool *platformv1alpha1.ModelPool) string { return pool.Name + "-standalone" }
-func ServiceName(pool *platformv1alpha1.ModelPool) string    { return pool.Name + "-standalone" }
+func DeploymentName(pool *platformv1beta1.ModelPool) string { return pool.Name + "-standalone" }
+func ServiceName(pool *platformv1beta1.ModelPool) string    { return pool.Name + "-standalone" }
 
 // Endpoint returns the in-cluster, OpenAI-compatible base URL this pool resolves to once
 // its Deployment is ready.
-func Endpoint(pool *platformv1alpha1.ModelPool) string {
+func Endpoint(pool *platformv1beta1.ModelPool) string {
 	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/v1", ServiceName(pool), pool.Namespace, ServingPort)
 }
 
-func selectorLabels(pool *platformv1alpha1.ModelPool) map[string]string {
+func selectorLabels(pool *platformv1beta1.ModelPool) map[string]string {
 	return map[string]string{appLabelKey: DeploymentName(pool)}
 }
 
@@ -103,7 +103,7 @@ func selectorLabels(pool *platformv1alpha1.ModelPool) map[string]string {
 // not a real download, so the caller resolves this from the ModelArtifact's own
 // spec.source.ref instead — see ModelPoolReconciler's doc for exactly where this switches
 // once a real onboarding pipeline lands).
-func BuildDeployment(pool *platformv1alpha1.ModelPool, image, modelRef string) *appsv1.Deployment {
+func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *appsv1.Deployment {
 	replicas := pool.Spec.Autoscaling.MinReplicas
 	// Standalone has no autoscaler of its own; never deploy zero replicas.
 	replicas = max(replicas, 1)
@@ -178,7 +178,7 @@ func BuildDeployment(pool *platformv1alpha1.ModelPool, image, modelRef string) *
 }
 
 // BuildService renders the ClusterIP Service fronting the vLLM Deployment.
-func BuildService(pool *platformv1alpha1.ModelPool) *corev1.Service {
+func BuildService(pool *platformv1beta1.ModelPool) *corev1.Service {
 	return &corev1.Service{
 		TypeMeta:   metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
 		ObjectMeta: metav1.ObjectMeta{Name: ServiceName(pool), Namespace: pool.Namespace},

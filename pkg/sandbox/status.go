@@ -23,7 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // ClaimReady reads the Ready condition off a live SandboxClaim.
@@ -69,7 +69,7 @@ func SandboxServiceFQDN(u *unstructured.Unstructured) (string, bool) {
 // spec.lifecycle.shutdownTime/shutdownPolicy, applied under a distinct field manager (see
 // this package's BuildClaim doc) so bootstrapping or refreshing the deadline never
 // conflicts with the main claim Apply's ownership of warmPoolRef/additionalPodMetadata.
-func BuildTTLPatch(ma *platformv1alpha1.ManagedAgent, shutdownTime time.Time) (*unstructured.Unstructured, error) {
+func BuildTTLPatch(ma *platformv1beta1.ManagedAgent, shutdownTime time.Time) (*unstructured.Unstructured, error) {
 	spec := map[string]any{
 		"lifecycle": map[string]any{
 			"shutdownTime":   shutdownTime.UTC().Format(time.RFC3339),

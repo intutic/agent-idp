@@ -1,6 +1,6 @@
 # toolRef.kind must be one of RemoteMCPServer;MCPServer;Service — CEL/enum rule on
 # ToolBindingToolRef.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: fixture-invalid-toolbinding-bad-kind

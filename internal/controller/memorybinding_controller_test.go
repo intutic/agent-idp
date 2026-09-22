@@ -31,7 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/memory"
 )
@@ -59,7 +59,7 @@ func newFakeMemoryProvisioner() *fakeMemoryProvisioner {
 	}
 }
 
-func (f *fakeMemoryProvisioner) Provision(_ context.Context, _ *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) (memory.ProvisionResult, error) {
+func (f *fakeMemoryProvisioner) Provision(_ context.Context, _ *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) (memory.ProvisionResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.provisionN[mb.Name]++
@@ -72,13 +72,13 @@ func (f *fakeMemoryProvisioner) Provision(_ context.Context, _ *platformv1alpha1
 	}, nil
 }
 
-func (f *fakeMemoryProvisioner) Usage(_ context.Context, _ *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) (memory.Usage, error) {
+func (f *fakeMemoryProvisioner) Usage(_ context.Context, _ *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) (memory.Usage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.usage[mb.Name], nil
 }
 
-func (f *fakeMemoryProvisioner) Deprovision(_ context.Context, _ *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) error {
+func (f *fakeMemoryProvisioner) Deprovision(_ context.Context, _ *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deprovisioned[mb.Name] = true
@@ -106,7 +106,7 @@ func (f *fakeMemoryProvisioner) setUsage(name string, u memory.Usage) {
 var testFakeMemoryProvisioner = newFakeMemoryProvisioner()
 
 func init() {
-	memory.Register(platformv1alpha1.MemoryProviderPgvector, func() memory.Provisioner { return testFakeMemoryProvisioner })
+	memory.Register(platformv1beta1.MemoryProviderPgvector, func() memory.Provisioner { return testFakeMemoryProvisioner })
 }
 
 var _ = Describe("MemoryBindingReconciler", func() {
@@ -117,14 +117,14 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		reconciler.Scheme = k8sClient.Scheme()
 	})
 
-	newClass := func(name string) *platformv1alpha1.MemoryClass {
-		class := &platformv1alpha1.MemoryClass{
+	newClass := func(name string) *platformv1beta1.MemoryClass {
+		class := &platformv1beta1.MemoryClass{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: platformv1alpha1.MemoryClassSpec{
-				Provider: platformv1alpha1.MemoryProviderPgvector,
-				Provisioner: platformv1alpha1.MemoryClassProvisioner{
+			Spec: platformv1beta1.MemoryClassSpec{
+				Provider: platformv1beta1.MemoryProviderPgvector,
+				Provisioner: platformv1beta1.MemoryClassProvisioner{
 					Endpoint:       "pgvector.example.com:5432",
-					AdminSecretRef: platformv1alpha1.MemoryClassAdminSecretRef{Name: "admin", Namespace: testDefaultNamespace},
+					AdminSecretRef: platformv1beta1.MemoryClassAdminSecretRef{Name: "admin", Namespace: testDefaultNamespace},
 				},
 			},
 		}
@@ -132,27 +132,27 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		return class
 	}
 
-	newBinding := func(name, classRef string) *platformv1alpha1.MemoryBinding {
-		mb := &platformv1alpha1.MemoryBinding{
+	newBinding := func(name, classRef string) *platformv1beta1.MemoryBinding {
+		mb := &platformv1beta1.MemoryBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.MemoryBindingSpec{
+			Spec: platformv1beta1.MemoryBindingSpec{
 				AgentRef:       "some-agent",
 				MemoryClassRef: classRef,
-				Scope:          platformv1alpha1.MemoryScopeSession,
+				Scope:          platformv1beta1.MemoryScopeSession,
 			},
 		}
 		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
 		return mb
 	}
 
-	reconcileTwice := func(namespace, name string) *platformv1alpha1.MemoryBinding {
+	reconcileTwice := func(namespace, name string) *platformv1beta1.MemoryBinding {
 		key := types.NamespacedName{Namespace: namespace, Name: name}
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.MemoryBinding{}
+		got := &platformv1beta1.MemoryBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		return got
 	}
@@ -169,7 +169,7 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		Expect(got.Status.CredentialSecret).To(Equal(mb.Name + "-memory"))
 		Expect(conditionStatus(got.Status.Conditions, conditionMemoryBindingProvisioned)).To(Equal(metav1.ConditionTrue))
 		Expect(conditionStatus(got.Status.Conditions, conditionMemoryBindingCredentialReady)).To(Equal(metav1.ConditionTrue))
-		Expect(conditionStatus(got.Status.Conditions, platformv1alpha1.ConditionReady)).To(Equal(metav1.ConditionTrue))
+		Expect(conditionStatus(got.Status.Conditions, platformv1beta1.ConditionReady)).To(Equal(metav1.ConditionTrue))
 
 		secret := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: got.Status.CredentialSecret}, secret)).To(Succeed())
@@ -221,11 +221,11 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "a missing class must still be retried, not abandoned")
 
-		got := &platformv1alpha1.MemoryBinding{}
+		got := &platformv1beta1.MemoryBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		Expect(conditionStatus(got.Status.Conditions, conditionMemoryBindingProvisioned)).To(Equal(metav1.ConditionFalse))
 		Expect(conditionReason(got.Status.Conditions, conditionMemoryBindingProvisioned)).To(Equal("ClassNotFound"))
-		Expect(conditionStatus(got.Status.Conditions, platformv1alpha1.ConditionReady)).To(Equal(metav1.ConditionFalse))
+		Expect(conditionStatus(got.Status.Conditions, platformv1beta1.ConditionReady)).To(Equal(metav1.ConditionFalse))
 	})
 
 	It("flips QuotaHealthy to False when usage exceeds the binding's own quota, but Ready stays True (Degraded-style)", func() {
@@ -234,11 +234,11 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
 
 		maxVectors := int64(100)
-		mb := &platformv1alpha1.MemoryBinding{
+		mb := &platformv1beta1.MemoryBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "mb-quota-" + suffix, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.MemoryBindingSpec{
-				AgentRef: "some-agent", MemoryClassRef: class.Name, Scope: platformv1alpha1.MemoryScopeSession,
-				Quota: &platformv1alpha1.MemoryQuota{MaxVectors: &maxVectors},
+			Spec: platformv1beta1.MemoryBindingSpec{
+				AgentRef: "some-agent", MemoryClassRef: class.Name, Scope: platformv1beta1.MemoryScopeSession,
+				Quota: &platformv1beta1.MemoryQuota{MaxVectors: &maxVectors},
 			},
 		}
 		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
@@ -249,21 +249,21 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		got := reconcileTwice(testDefaultNamespace, mb.Name)
 		Expect(got.Status.Usage.Vectors).To(Equal(int64(500)))
 		Expect(conditionStatus(got.Status.Conditions, conditionMemoryBindingQuotaHealthy)).To(Equal(metav1.ConditionFalse))
-		Expect(conditionStatus(got.Status.Conditions, platformv1alpha1.ConditionReady)).To(Equal(metav1.ConditionTrue),
+		Expect(conditionStatus(got.Status.Conditions, platformv1beta1.ConditionReady)).To(Equal(metav1.ConditionTrue),
 			"QuotaHealthy=False must never block the aggregate Ready — this binding is still fully usable for reads")
 	})
 
 	It("deprovisions its schema on delete only when the class's reclaimPolicy is Delete", func() {
 		suffix := randSuffix()
-		deletePolicy := platformv1alpha1.MemoryReclaimPolicyDelete
-		class := &platformv1alpha1.MemoryClass{
+		deletePolicy := platformv1beta1.MemoryReclaimPolicyDelete
+		class := &platformv1beta1.MemoryClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "mc-delete-" + suffix},
-			Spec: platformv1alpha1.MemoryClassSpec{
-				Provider:      platformv1alpha1.MemoryProviderPgvector,
+			Spec: platformv1beta1.MemoryClassSpec{
+				Provider:      platformv1beta1.MemoryProviderPgvector,
 				ReclaimPolicy: deletePolicy,
-				Provisioner: platformv1alpha1.MemoryClassProvisioner{
+				Provisioner: platformv1beta1.MemoryClassProvisioner{
 					Endpoint:       "pgvector.example.com:5432",
-					AdminSecretRef: platformv1alpha1.MemoryClassAdminSecretRef{Name: "admin", Namespace: testDefaultNamespace},
+					AdminSecretRef: platformv1beta1.MemoryClassAdminSecretRef{Name: "admin", Namespace: testDefaultNamespace},
 				},
 			},
 		}
@@ -279,7 +279,7 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(testFakeMemoryProvisioner.wasDeprovisioned(mb.Name)).To(BeTrue())
-		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1alpha1.MemoryBinding{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1beta1.MemoryBinding{}))).To(BeTrue())
 	})
 
 	It("does NOT deprovision on delete when the class's reclaimPolicy is Retain (the default)", func() {

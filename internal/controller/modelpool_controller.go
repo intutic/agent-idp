@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/ray"
 )
@@ -123,7 +123,7 @@ func (r *ModelPoolReconciler) vllmStandaloneImage() string {
 
 // Reconcile drives pool toward Serving via the mode-selected backend.
 func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	pool := &platformv1alpha1.ModelPool{}
+	pool := &platformv1beta1.ModelPool{}
 	if err := r.Get(ctx, req.NamespacedName, pool); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -132,8 +132,8 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.reconcileDelete(ctx, pool)
 	}
 
-	if !controllerutil.ContainsFinalizer(pool, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(pool, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(pool, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(pool, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, pool); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -168,35 +168,35 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // artifact's spec.source.ref, not its status.uri, until M10a's onboarding stub is
 // replaced) and whether the pool may proceed to build its serving backend.
 func (r *ModelPoolReconciler) checkArtifact(
-	ctx context.Context, pool *platformv1alpha1.ModelPool,
+	ctx context.Context, pool *platformv1beta1.ModelPool,
 ) (modelSource string, ready bool, err error) {
-	artifact := &platformv1alpha1.ModelArtifact{}
+	artifact := &platformv1beta1.ModelArtifact{}
 	getErr := r.Get(ctx, client.ObjectKey{Namespace: pool.Namespace, Name: pool.Spec.ArtifactRef}, artifact)
 	switch {
 	case apierrors.IsNotFound(getErr):
-		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionArtifactReady,
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 			metav1.ConditionFalse, "ArtifactNotFound", "ModelArtifact "+pool.Spec.ArtifactRef+" not found")
 		return "", false, nil
 	case getErr != nil:
 		return "", false, getErr
 	}
 
-	verified := conditionTrue(artifact.Status.Conditions, platformv1alpha1.ConditionVerified)
-	licenseApproved := conditionTrue(artifact.Status.Conditions, platformv1alpha1.ConditionLicenseApproved)
+	verified := conditionTrue(artifact.Status.Conditions, platformv1beta1.ConditionVerified)
+	licenseApproved := conditionTrue(artifact.Status.Conditions, platformv1beta1.ConditionLicenseApproved)
 	if !verified || !licenseApproved {
-		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionArtifactReady,
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 			metav1.ConditionFalse, "ArtifactNotVerified",
 			fmt.Sprintf("ModelArtifact %s: verified=%v licenseApproved=%v", pool.Spec.ArtifactRef, verified, licenseApproved))
 		return "", false, nil
 	}
 
-	setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionArtifactReady,
+	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 		metav1.ConditionTrue, "ArtifactVerified", "")
 	return artifact.Spec.Source.Ref, true, nil
 }
 
 func (r *ModelPoolReconciler) reconcileStandalone(
-	ctx context.Context, pool *platformv1alpha1.ModelPool, modelSource string,
+	ctx context.Context, pool *platformv1beta1.ModelPool, modelSource string,
 ) (ctrl.Result, error) {
 	dep := vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), modelSource)
 	if err := r.Applier.Apply(ctx, dep, pool); err != nil {
@@ -220,7 +220,7 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	if !found || live.Status.ReadyReplicas == 0 {
 		pool.Status.Replicas = 0
 		pool.Status.HeadReady = false
-		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionFalse, "DeploymentNotReady", "")
 		if err := r.Status().Update(ctx, pool); err != nil {
 			return ctrl.Result{}, err
@@ -235,13 +235,13 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 
 	pool.Status.Replicas = live.Status.ReadyReplicas
 	pool.Status.HeadReady = true // Standalone has no separate head; the single Deployment IS the pool.
-	setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 		metav1.ConditionTrue, "DeploymentReady", "")
 	return ctrl.Result{}, r.Status().Update(ctx, pool)
 }
 
 func (r *ModelPoolReconciler) reconcileRayService(
-	ctx context.Context, pool *platformv1alpha1.ModelPool, modelSource string,
+	ctx context.Context, pool *platformv1beta1.ModelPool, modelSource string,
 ) (ctrl.Result, error) {
 	loraPrefix := ""
 	if len(pool.Spec.Adapters) > 0 {
@@ -274,15 +274,15 @@ func (r *ModelPoolReconciler) reconcileRayService(
 	switch {
 	case ready == metav1.ConditionTrue:
 		pool.Status.HeadReady = true
-		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionTrue, "RayServiceRunning", "")
 		return ctrl.Result{}, r.Status().Update(ctx, pool)
 	case !found || ready == "":
-		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionUnknown, "RayServiceStatusUnknown", "KubeRay has not reported a Ready condition yet")
 	default:
 		pool.Status.HeadReady = false
-		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionFalse, "RayServiceNotRunning", readyMessage)
 	}
 
@@ -331,9 +331,9 @@ func rayServiceReadyCondition(conditions []any) (metav1.ConditionStatus, string)
 }
 
 func (r *ModelPoolReconciler) reconcileDelete(
-	ctx context.Context, pool *platformv1alpha1.ModelPool,
+	ctx context.Context, pool *platformv1beta1.ModelPool,
 ) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(pool, platformv1alpha1.Finalizer) {
+	if !controllerutil.ContainsFinalizer(pool, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 
@@ -342,7 +342,7 @@ func (r *ModelPoolReconciler) reconcileDelete(
 		return ctrl.Result{}, err
 	}
 	if inUse {
-		setCondition(&pool.Status.Conditions, pool.Generation, platformv1alpha1.ConditionServing,
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionFalse, "PoolInUse", "one or more ManagedAgents still reference this pool via spec.model.modelPoolRef")
 		if err := r.Status().Update(ctx, pool); err != nil {
 			return ctrl.Result{}, err
@@ -350,7 +350,7 @@ func (r *ModelPoolReconciler) reconcileDelete(
 		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
 	}
 
-	controllerutil.RemoveFinalizer(pool, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(pool, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, pool); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -363,8 +363,8 @@ func (r *ModelPoolReconciler) reconcileDelete(
 // referencedByManagedAgent reports whether any ManagedAgent in pool's namespace still
 // pins spec.model.modelPoolRef to it — deletion is blocked while true (PoolInUse) so a
 // pool is never yanked out from under an agent actively serving off it.
-func (r *ModelPoolReconciler) referencedByManagedAgent(ctx context.Context, pool *platformv1alpha1.ModelPool) (bool, error) {
-	list := &platformv1alpha1.ManagedAgentList{}
+func (r *ModelPoolReconciler) referencedByManagedAgent(ctx context.Context, pool *platformv1beta1.ModelPool) (bool, error) {
+	list := &platformv1beta1.ManagedAgentList{}
 	if err := r.List(ctx, list, client.InNamespace(pool.Namespace)); err != nil {
 		return false, fmt.Errorf("listing ManagedAgents: %w", err)
 	}
@@ -379,7 +379,7 @@ func (r *ModelPoolReconciler) referencedByManagedAgent(ctx context.Context, pool
 // SetupWithManager sets up the controller with the Manager.
 func (r *ModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ModelPool{}).
+		For(&platformv1beta1.ModelPool{}).
 		Named("modelpool").
 		Complete(r)
 }

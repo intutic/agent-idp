@@ -23,7 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 var _ = Describe("GatewayExtProcSessionBroker", func() {
@@ -41,7 +41,7 @@ var _ = Describe("GatewayExtProcSessionBroker", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(name).NotTo(BeEmpty())
 
-		session := &platformv1alpha1.AgentSession{}
+		session := &platformv1beta1.AgentSession{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: name}, session)).To(Succeed())
 		Expect(session.Spec.AgentRef).To(Equal(ma.Name))
 		Expect(session.Spec.ContextID).To(Equal("conv-abc"))
@@ -63,7 +63,7 @@ var _ = Describe("GatewayExtProcSessionBroker", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(second).To(Equal(first))
 
-		list := &platformv1alpha1.AgentSessionList{}
+		list := &platformv1beta1.AgentSessionList{}
 		Expect(k8sClient.List(ctx, list, client.InNamespace(ma.Namespace))).To(Succeed())
 		count := 0
 		for _, s := range list.Items {

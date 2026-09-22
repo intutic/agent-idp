@@ -22,11 +22,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // ModelConfigName is the deterministic name of the kagent ModelConfig generated for ma.
-func ModelConfigName(ma *platformv1alpha1.ManagedAgent) string {
+func ModelConfigName(ma *platformv1beta1.ManagedAgent) string {
 	return ma.Name + "-model"
 }
 
@@ -57,7 +57,7 @@ const APIKeySecretKey = "api-key"
 // account for this: LiteLLM's provider-prefixed model naming convention (e.g.
 // "openai/<name>") sidesteps the ambiguity that a bare vendor-flavored name creates.
 func BuildModelConfig(
-	ma *platformv1alpha1.ManagedAgent, baseURL, apiKeySecretOverride string,
+	ma *platformv1beta1.ManagedAgent, baseURL, apiKeySecretOverride string,
 ) (*unstructured.Unstructured, error) {
 	provider, err := resolveProvider(ma.Spec.Model.Provider, baseURL)
 	if err != nil {

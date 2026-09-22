@@ -98,7 +98,7 @@ spec:
     image: curlimages/curl:8.11.1
     command: ["sleep", "3600"]
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %[3]s

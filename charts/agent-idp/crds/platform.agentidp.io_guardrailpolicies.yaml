@@ -21,7 +21,7 @@ spec:
     - jsonPath: .spec.mode
       name: Mode
       type: string
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: GuardrailPolicy is the Schema for the guardrailpolicies API

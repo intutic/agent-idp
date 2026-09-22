@@ -81,7 +81,7 @@ var _ = Describe("M9: metering (OTel span -> UsageEvent -> Postgres -> operator 
 	It("meters a real request end-to-end and rolls it up per agent", func() {
 		By("creating the Tenant")
 		tenantManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Tenant
 metadata:
   name: %s
@@ -103,7 +103,7 @@ spec:
 
 		By("applying the ManagedAgent")
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

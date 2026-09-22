@@ -27,7 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/fleet"
 )
@@ -69,7 +69,7 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		}
 		Expect(unstructured.SetNestedField(w.Object, map[string]any{
 			"manifests": []any{map[string]any{
-				"resourceMeta": map[string]any{"ordinal": int64(2), "group": "platform.agentidp.io", "version": "v1alpha1",
+				"resourceMeta": map[string]any{"ordinal": int64(2), "group": "platform.agentidp.io", "version": "v1beta1",
 					"kind": "ManagedAgent", "resource": "managedagents", "namespace": agentNS, "name": agentName},
 				"conditions": []any{map[string]any{"type": "Applied", "status": "True", "reason": "AppliedManifestComplete",
 					"message": "", "lastTransitionTime": "2026-09-17T00:00:00Z"}},
@@ -82,25 +82,25 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 	It("places an EU tenant's agent only through an EU-constrained Placement, propagates its graph, feeds status back, re-places, and tears down", func() {
 		agentNS := createNamespace("fleet-agents")
 		spokeEU, spokeUS := createNamespace("spoke-eu"), createNamespace("spoke-us")
-		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "fleet-tenant-" + randSuffix()},
-			Spec: platformv1alpha1.TenantSpec{Residency: "eu"}}
+		tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "fleet-tenant-" + randSuffix()},
+			Spec: platformv1beta1.TenantSpec{Residency: "eu"}}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.GuardrailPolicy{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "fleet-guardrails", Namespace: agentNS},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "intutic"},
+			Spec:       platformv1beta1.GuardrailPolicySpec{Provider: "intutic"},
 		})).To(Succeed())
 
-		ma := &platformv1alpha1.ManagedAgent{
+		ma := &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: "placed", Namespace: agentNS},
-			Spec: platformv1alpha1.ManagedAgentSpec{
+			Spec: platformv1beta1.ManagedAgentSpec{
 				TenantRef:  tenant.Name,
-				Harness:    platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
-				Model:      platformv1alpha1.ModelSpec{Backend: platformv1alpha1.ModelBackendExternalAPI, Provider: "mistral", Model: "m"},
-				Guardrails: platformv1alpha1.GuardrailSpec{PolicyRef: "fleet-guardrails"},
-				Placement: &platformv1alpha1.PlacementSpec{
+				Harness:    platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+				Model:      platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "mistral", Model: "m"},
+				Guardrails: platformv1beta1.GuardrailSpec{PolicyRef: "fleet-guardrails"},
+				Placement: &platformv1beta1.PlacementSpec{
 					ClusterSet:     "agentidp-fleet",
-					RequiredClaims: []platformv1alpha1.PlacementClaim{{Name: "region.agentidp.io", Values: []string{"eu-west"}}},
+					RequiredClaims: []platformv1beta1.PlacementClaim{{Name: "region.agentidp.io", Values: []string{"eu-west"}}},
 				},
 			},
 		}
@@ -110,10 +110,10 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		r := &ManagedAgentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
 			SubReconcilers: recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))}
 		key := types.NamespacedName{Namespace: agentNS, Name: ma.Name}
-		reconcileAgent := func() *platformv1alpha1.ManagedAgent {
+		reconcileAgent := func() *platformv1beta1.ManagedAgent {
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			got := &platformv1alpha1.ManagedAgent{}
+			got := &platformv1beta1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 			return got
 		}
@@ -122,7 +122,7 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		By("no decision yet: the ClusterSet is bound, the Placement demands the residency jurisdiction, nothing runs locally")
 		got := reconcileAgent()
 		Expect(calls).To(BeEmpty(), "a placed agent must never run on the hub")
-		Expect(findCondition(got.Status.Conditions, platformv1alpha1.ConditionPlaced).Reason).To(Equal("NoMatchingClusters"))
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionPlaced).Reason).To(Equal("NoMatchingClusters"))
 		Expect(got.Status.Placement.Jurisdiction).To(Equal("EU"))
 
 		binding := &unstructured.Unstructured{}
@@ -142,12 +142,12 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		By("OCM decides the EU spoke: a ManifestWork carries the agent graph there, without spec.placement")
 		decide(agentNS, fleet.PlacementName(ma.Name), spokeEU)
 		got = reconcileAgent()
-		Expect(findCondition(got.Status.Conditions, platformv1alpha1.ConditionPlaced).Reason).To(Equal("Applying"))
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionPlaced).Reason).To(Equal("Applying"))
 		workName := fleet.WorkName(agentNS, ma.Name)
 		work := &unstructured.Unstructured{}
 		work.SetGroupVersionKind(fleet.ManifestWorkGVK)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: spokeEU, Name: workName}, work)).To(Succeed())
-		Expect(work.GetLabels()).To(HaveKeyWithValue(platformv1alpha1.LabelOwnerUID, string(got.UID)))
+		Expect(work.GetLabels()).To(HaveKeyWithValue(platformv1beta1.LabelOwnerUID, string(got.UID)))
 		items, _, _ := unstructured.NestedSlice(work.Object, "spec", "workload", "manifests")
 		kinds := map[string]map[string]any{}
 		for _, item := range items {
@@ -164,11 +164,11 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		By("the spoke feeds back Ready: the hub agent is Ready")
 		feedBack(spokeEU, workName, agentNS, ma.Name, "Ready", "True")
 		got = reconcileAgent()
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
-		Expect(got.Status.Placement.Clusters).To(Equal([]platformv1alpha1.ClusterPlacementStatus{
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
+		Expect(got.Status.Placement.Clusters).To(Equal([]platformv1beta1.ClusterPlacementStatus{
 			{Cluster: spokeEU, Applied: true, Phase: "Ready", Ready: "True"},
 		}))
-		Expect(conditionTrue(got.Status.Conditions, platformv1alpha1.ConditionReady)).To(BeTrue())
+		Expect(conditionTrue(got.Status.Conditions, platformv1beta1.ConditionReady)).To(BeTrue())
 
 		By("the decision moves to another cluster: the old work is withdrawn and a new one created")
 		decide(agentNS, fleet.PlacementName(ma.Name), spokeUS)
@@ -178,7 +178,7 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		oldWork := &unstructured.Unstructured{}
 		oldWork.SetGroupVersionKind(fleet.ManifestWorkGVK)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: spokeEU, Name: workName}, oldWork)).NotTo(Succeed())
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseProvisioning))
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseProvisioning))
 
 		By("deleting the agent removes every ManifestWork before releasing the finalizer")
 		Expect(k8sClient.Delete(ctx, got)).To(Succeed())
@@ -186,21 +186,21 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		Expect(err).NotTo(HaveOccurred())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key}) // works gone: finalizer released
 		Expect(err).NotTo(HaveOccurred())
-		Expect(k8sClient.Get(ctx, key, &platformv1alpha1.ManagedAgent{})).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, key, &platformv1beta1.ManagedAgent{})).NotTo(Succeed())
 		Expect(calls).To(BeEmpty(), "teardown of a placed agent must not run local sub-reconciler teardown either")
 	})
 
 	It("rejects adding placement to an existing agent", func() {
 		agentNS := createNamespace("fleet-transition")
-		ma := &platformv1alpha1.ManagedAgent{
+		ma := &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: "local", Namespace: agentNS},
-			Spec: platformv1alpha1.ManagedAgentSpec{
-				Harness: platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
-				Model:   platformv1alpha1.ModelSpec{Backend: platformv1alpha1.ModelBackendExternalAPI, Provider: "openai", Model: "m"},
+			Spec: platformv1beta1.ManagedAgentSpec{
+				Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+				Model:   platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "m"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-		ma.Spec.Placement = &platformv1alpha1.PlacementSpec{ClusterSet: "agentidp-fleet"}
+		ma.Spec.Placement = &platformv1beta1.PlacementSpec{ClusterSet: "agentidp-fleet"}
 		err := k8sClient.Update(ctx, ma)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("placement cannot be added to or removed"))

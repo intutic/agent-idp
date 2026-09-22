@@ -22,7 +22,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"k8s.io/utils/ptr"
 )
 
@@ -37,7 +37,7 @@ const (
 
 // Config is guardian's own native configuration format (rendered from a GuardrailPolicy by
 // MapPolicy, marshaled to guardian.yaml, and mounted into the sidecar). Deliberately a
-// separate type from platformv1alpha1.GuardrailPolicySpec — this is the provider-native
+// separate type from platformv1beta1.GuardrailPolicySpec — this is the provider-native
 // shape the Provider interface's MapPolicy contract calls for, not a re-export of the CRD
 // type, so guardian's on-disk format can evolve independently of the CRD schema.
 type Config struct {
@@ -161,7 +161,7 @@ func UnmarshalConfig(data []byte) (Config, error) {
 // nothing in this function's return path drops a field it doesn't recognize; a genuinely
 // unsupported combination is the caller's job to detect via UnsupportedField, since this
 // function's contract is translation, not policy enforcement).
-func MapPolicy(gp platformv1alpha1.GuardrailPolicy) (Config, error) {
+func MapPolicy(gp platformv1beta1.GuardrailPolicy) (Config, error) {
 	var c Config
 	// nil means true for these three: they default to true in the CRD and are pointers so an
 	// explicit false survives a typed-client write (see GuardrailDLPSpec.Secrets).

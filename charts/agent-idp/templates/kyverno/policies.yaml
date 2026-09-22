@@ -69,7 +69,7 @@ spec:
     match:
       any:
       - resources:
-          kinds: [platform.agentidp.io/v1alpha1/Workspace]
+          kinds: [platform.agentidp.io/v1beta1/Workspace]
     generate:
       apiVersion: networking.k8s.io/v1
       kind: NetworkPolicy
@@ -129,7 +129,7 @@ spec:
     context:
     - name: workspaceCount
       apiCall:
-        urlPath: "/apis/platform.agentidp.io/v1alpha1/namespaces/{{`{{request.namespace}}`}}/workspaces"
+        urlPath: "/apis/platform.agentidp.io/v1beta1/namespaces/{{`{{request.namespace}}`}}/workspaces"
         jmesPath: "items[] | length(@)"
         default: 0
     preconditions:
@@ -164,7 +164,7 @@ spec:
     context:
     - name: workspaceCount
       apiCall:
-        urlPath: "/apis/platform.agentidp.io/v1alpha1/namespaces/{{`{{request.namespace}}`}}/workspaces"
+        urlPath: "/apis/platform.agentidp.io/v1beta1/namespaces/{{`{{request.namespace}}`}}/workspaces"
         jmesPath: "items[] | length(@)"
         default: 0
     preconditions:

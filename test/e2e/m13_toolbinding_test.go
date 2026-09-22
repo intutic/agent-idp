@@ -125,7 +125,7 @@ spec:
 
 		By("applying the ToolBinding (its agentRef doesn't need to resolve yet — only ManagedAgent's toolBindingRef is admission-checked, not the reverse)")
 		tb := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: %s
@@ -145,7 +145,7 @@ spec:
 
 		By("applying the ManagedAgent referencing the tool via toolBindingRef")
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -232,7 +232,7 @@ spec:
 
 	It("denies a ManagedAgent with a dangling toolBindingRef", func() {
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: dangling-toolbinding-agent

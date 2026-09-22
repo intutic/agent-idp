@@ -37,9 +37,9 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller"
-	webhookv1alpha1 "github.com/intutic/agent-idp/internal/webhook/v1alpha1"
+	webhookv1beta1 "github.com/intutic/agent-idp/internal/webhook/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
@@ -60,7 +60,7 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
-	utilruntime.Must(platformv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(platformv1beta1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -261,11 +261,11 @@ func main() {
 	// returns memory.ErrNotImplemented, mapped by MemoryBindingReconciler to
 	// Provisioned=Unknown/ProviderDeferred) so a MemoryClass naming either provider is a
 	// recognized-but-deferred capability, not a silent registry miss.
-	memory.Register(platformv1alpha1.MemoryProviderPgvector, func() memory.Provisioner {
+	memory.Register(platformv1beta1.MemoryProviderPgvector, func() memory.Provisioner {
 		return &pgvector.Provisioner{Client: mgr.GetClient()}
 	})
-	memory.Register(platformv1alpha1.MemoryProviderMilvus, func() memory.Provisioner { return memory.DeferredProvisioner{} })
-	memory.Register(platformv1alpha1.MemoryProviderKaitoRAG, func() memory.Provisioner { return memory.DeferredProvisioner{} })
+	memory.Register(platformv1beta1.MemoryProviderMilvus, func() memory.Provisioner { return memory.DeferredProvisioner{} })
+	memory.Register(platformv1beta1.MemoryProviderKaitoRAG, func() memory.Provisioner { return memory.DeferredProvisioner{} })
 
 	// LITELLM_BASE_URL/LITELLM_MASTER_KEY are unset unless the M7 provider router is
 	// deployed (hack/kind/bootstrap.sh sets both in dev/e2e). Nil client = every
@@ -455,49 +455,49 @@ func main() {
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupManagedAgentWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupManagedAgentWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ManagedAgent")
 			os.Exit(1)
 		}
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupModelRouteWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupModelRouteWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelRoute")
 			os.Exit(1)
 		}
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupModelPoolWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupModelPoolWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelPool")
 			os.Exit(1)
 		}
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupTelemetryPolicyWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupTelemetryPolicyWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "TelemetryPolicy")
 			os.Exit(1)
 		}
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupApprovalRequestStatusWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupApprovalRequestStatusWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ApprovalRequest")
 			os.Exit(1)
 		}
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupAgentWorkflowWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupAgentWorkflowWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "AgentWorkflow")
 			os.Exit(1)
 		}
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupMemoryBindingWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupMemoryBindingWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "MemoryBinding")
 			os.Exit(1)
 		}

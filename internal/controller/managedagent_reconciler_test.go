@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 )
 
@@ -50,25 +50,25 @@ type recordingSubReconciler struct {
 func (r recordingSubReconciler) Name() string          { return r.name }
 func (r recordingSubReconciler) ConditionType() string { return r.condType }
 
-func (r recordingSubReconciler) Reconcile(_ context.Context, _ *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+func (r recordingSubReconciler) Reconcile(_ context.Context, _ *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	*r.calls = append(*r.calls, "reconcile:"+r.name)
 	return r.outcome, r.err
 }
 
-func (r recordingSubReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (r recordingSubReconciler) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	*r.calls = append(*r.calls, "teardown:"+r.name)
 	return r.teardownErr
 }
 
 func recordingSubReconcilers(calls *[]string, outcome subreconcilers.Outcome) map[string]subreconcilers.SubReconciler {
 	condTypes := map[string]string{
-		facetModel:     platformv1alpha1.ConditionModelReady,
-		facetHarness:   platformv1alpha1.ConditionHarnessReady,
-		facetSandbox:   platformv1alpha1.ConditionSandboxReady,
-		facetGuardrail: platformv1alpha1.ConditionGuardrailReady,
-		facetGateway:   platformv1alpha1.ConditionGatewayReady,
-		facetNetwork:   platformv1alpha1.ConditionNetworkReady,
-		facetTelemetry: platformv1alpha1.ConditionTelemetryReady,
+		facetModel:     platformv1beta1.ConditionModelReady,
+		facetHarness:   platformv1beta1.ConditionHarnessReady,
+		facetSandbox:   platformv1beta1.ConditionSandboxReady,
+		facetGuardrail: platformv1beta1.ConditionGuardrailReady,
+		facetGateway:   platformv1beta1.ConditionGatewayReady,
+		facetNetwork:   platformv1beta1.ConditionNetworkReady,
+		facetTelemetry: platformv1beta1.ConditionTelemetryReady,
 	}
 	out := map[string]subreconcilers.SubReconciler{}
 	for name, condType := range condTypes {
@@ -88,13 +88,13 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		key = types.NamespacedName{Name: "reconciler-fanout-" + randSuffix(), Namespace: testDefaultNamespace}
 	})
 
-	newAgent := func(name string) *platformv1alpha1.ManagedAgent {
-		return &platformv1alpha1.ManagedAgent{
+	newAgent := func(name string) *platformv1beta1.ManagedAgent {
+		return &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-			Spec: platformv1alpha1.ManagedAgentSpec{
-				Harness: platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
-				Model: platformv1alpha1.ModelSpec{
-					Backend:  platformv1alpha1.ModelBackendExternalAPI,
+			Spec: platformv1beta1.ManagedAgentSpec{
+				Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+				Model: platformv1beta1.ModelSpec{
+					Backend:  platformv1beta1.ModelBackendExternalAPI,
 					Provider: testProviderAnthropic,
 					Model:    testModelName,
 				},
@@ -127,10 +127,10 @@ var _ = Describe("ManagedAgentReconciler", func() {
 			"reconcile:guardrail", "reconcile:gateway", "reconcile:network", "reconcile:telemetry",
 		}))
 
-		got := &platformv1alpha1.ManagedAgent{}
+		got := &platformv1beta1.ManagedAgent{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(conditionTrue(got.Status.Conditions, platformv1alpha1.ConditionReady)).To(BeTrue())
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		Expect(conditionTrue(got.Status.Conditions, platformv1beta1.ConditionReady)).To(BeTrue())
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
 		Expect(got.Status.ObservedGeneration).To(Equal(got.Generation))
 	})
 
@@ -159,7 +159,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 			"teardown:harness", "teardown:model", "teardown:telemetry",
 		}))
 
-		got := &platformv1alpha1.ManagedAgent{}
+		got := &platformv1beta1.ManagedAgent{}
 		err = k8sClient.Get(ctx, key, got)
 		Expect(client.IgnoreNotFound(err)).To(Succeed())
 		Expect(err).To(HaveOccurred(), "object should be gone once the finalizer is removed")
@@ -180,7 +180,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		Expect(k8sClient.Delete(ctx, ma)).To(Succeed())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(k8sClient.Get(ctx, key, &platformv1alpha1.ManagedAgent{})).NotTo(Succeed(), "finalizer must clear")
+		Expect(k8sClient.Get(ctx, key, &platformv1beta1.ManagedAgent{})).NotTo(Succeed(), "finalizer must clear")
 
 		By("any other teardown error still blocks deletion")
 		blocked := newAgent("teardown-blocked-" + randSuffix())
@@ -193,7 +193,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		Expect(k8sClient.Delete(ctx, blocked)).To(Succeed())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: blockedKey})
 		Expect(err).To(MatchError(ContainSubstring("apiserver unavailable")))
-		Expect(k8sClient.Get(ctx, blockedKey, &platformv1alpha1.ManagedAgent{})).To(Succeed())
+		Expect(k8sClient.Get(ctx, blockedKey, &platformv1beta1.ManagedAgent{})).To(Succeed())
 		harness.teardownErr = nil
 		subs[facetHarness] = harness
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: blockedKey})
@@ -215,14 +215,14 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		first := &platformv1alpha1.ManagedAgent{}
+		first := &platformv1beta1.ManagedAgent{}
 		Expect(k8sClient.Get(ctx, key, first)).To(Succeed())
 		firstConditions := first.Status.Conditions
 
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		second := &platformv1alpha1.ManagedAgent{}
+		second := &platformv1beta1.ManagedAgent{}
 		Expect(k8sClient.Get(ctx, key, second)).To(Succeed())
 
 		Expect(second.Status.Conditions).To(HaveLen(len(firstConditions)))
@@ -242,7 +242,7 @@ var _ = Describe("ManagedAgentReconciler", func() {
 
 		failing := recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))
 		failing[facetModel] = recordingSubReconciler{
-			name: facetModel, condType: platformv1alpha1.ConditionModelReady, calls: &calls,
+			name: facetModel, condType: platformv1beta1.ConditionModelReady, calls: &calls,
 			err: errBoom,
 		}
 
@@ -252,19 +252,19 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).To(HaveOccurred())
 
-		got := &platformv1alpha1.ManagedAgent{}
+		got := &platformv1beta1.ManagedAgent{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
-		Expect(conditionStatus(got.Status.Conditions, platformv1alpha1.ConditionModelReady)).To(Equal(metav1.ConditionFalse))
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
+		Expect(conditionStatus(got.Status.Conditions, platformv1beta1.ConditionModelReady)).To(Equal(metav1.ConditionFalse))
 
 		// Recovery: fix the failing sub-reconciler and reconcile again.
 		r.SubReconcilers = recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		recovered := &platformv1alpha1.ManagedAgent{}
+		recovered := &platformv1beta1.ManagedAgent{}
 		Expect(k8sClient.Get(ctx, key, recovered)).To(Succeed())
-		Expect(recovered.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		Expect(recovered.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
 	})
 })
 

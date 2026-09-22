@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // update regenerates testdata/*.yaml from the current Compile output instead of comparing
@@ -52,15 +52,15 @@ func TestCompile_Golden(t *testing.T) {
 	cases := []struct {
 		name   string
 		golden string
-		aw     *platformv1alpha1.AgentWorkflow
+		aw     *platformv1beta1.AgentWorkflow
 	}{
 		{
 			name:   "linear",
 			golden: "linear.yaml",
-			aw: &platformv1alpha1.AgentWorkflow{
+			aw: &platformv1beta1.AgentWorkflow{
 				ObjectMeta: metav1.ObjectMeta{Name: "research-and-summarize", Namespace: "tenant-a", UID: testUID},
-				Spec: platformv1alpha1.AgentWorkflowSpec{
-					Steps: []platformv1alpha1.AgentWorkflowStep{
+				Spec: platformv1beta1.AgentWorkflowSpec{
+					Steps: []platformv1beta1.AgentWorkflowStep{
 						{Name: "research", AgentRef: "researcher", Input: "find recent news about widgets", TimeoutSeconds: int32Ptr(300)},
 						{Name: "summarize", AgentRef: "summarizer", Dependencies: []string{"research"},
 							Input: "summarize this: {{steps.research.output}}", TimeoutSeconds: int32Ptr(300)},
@@ -71,10 +71,10 @@ func TestCompile_Golden(t *testing.T) {
 		{
 			name:   "fanout",
 			golden: "fanout.yaml",
-			aw: &platformv1alpha1.AgentWorkflow{
+			aw: &platformv1beta1.AgentWorkflow{
 				ObjectMeta: metav1.ObjectMeta{Name: "multi-source-report", Namespace: "tenant-a", UID: testUID},
-				Spec: platformv1alpha1.AgentWorkflowSpec{
-					Steps: []platformv1alpha1.AgentWorkflowStep{
+				Spec: platformv1beta1.AgentWorkflowSpec{
+					Steps: []platformv1beta1.AgentWorkflowStep{
 						{Name: "fetch-a", AgentRef: "fetcher", Input: "fetch source A", TimeoutSeconds: int32Ptr(300)},
 						{Name: "fetch-b", AgentRef: "fetcher", Input: "fetch source B", TimeoutSeconds: int32Ptr(300)},
 						{Name: "merge", AgentRef: "merger", Dependencies: []string{"fetch-a", "fetch-b"},
@@ -86,14 +86,14 @@ func TestCompile_Golden(t *testing.T) {
 		{
 			name:   "approval-gate",
 			golden: "approval-gate.yaml",
-			aw: &platformv1alpha1.AgentWorkflow{
+			aw: &platformv1beta1.AgentWorkflow{
 				ObjectMeta: metav1.ObjectMeta{Name: "risky-deploy", Namespace: "tenant-a", UID: testUID},
-				Spec: platformv1alpha1.AgentWorkflowSpec{
-					Steps: []platformv1alpha1.AgentWorkflowStep{
+				Spec: platformv1beta1.AgentWorkflowSpec{
+					Steps: []platformv1beta1.AgentWorkflowStep{
 						{Name: "plan", AgentRef: "planner", Input: "plan the deployment", TimeoutSeconds: int32Ptr(300)},
 						{Name: "deploy", AgentRef: "deployer", Dependencies: []string{"plan"},
 							Input: "execute: {{steps.plan.output}}", TimeoutSeconds: int32Ptr(600),
-							ApprovalGate: &platformv1alpha1.AgentWorkflowApprovalGate{PolicyRef: "prod-deploys"}},
+							ApprovalGate: &platformv1beta1.AgentWorkflowApprovalGate{PolicyRef: "prod-deploys"}},
 					},
 				},
 			},
@@ -156,10 +156,10 @@ func TestSubstituteInput(t *testing.T) {
 }
 
 func TestCompile_RequiresPersistedUID(t *testing.T) {
-	aw := &platformv1alpha1.AgentWorkflow{
+	aw := &platformv1beta1.AgentWorkflow{
 		ObjectMeta: metav1.ObjectMeta{Name: "no-uid-yet", Namespace: "default"},
-		Spec: platformv1alpha1.AgentWorkflowSpec{
-			Steps: []platformv1alpha1.AgentWorkflowStep{{Name: "a", AgentRef: "agent", Input: "x"}},
+		Spec: platformv1beta1.AgentWorkflowSpec{
+			Steps: []platformv1beta1.AgentWorkflowStep{{Name: "a", AgentRef: "agent", Input: "x"}},
 		},
 	}
 	_, err := Compile(aw, CompileOptions{A2ACallerImage: "img"})
@@ -169,10 +169,10 @@ func TestCompile_RequiresPersistedUID(t *testing.T) {
 }
 
 func TestCompile_RequiresA2ACallerImage(t *testing.T) {
-	aw := &platformv1alpha1.AgentWorkflow{
+	aw := &platformv1beta1.AgentWorkflow{
 		ObjectMeta: metav1.ObjectMeta{Name: "aw", Namespace: "default", UID: testUID},
-		Spec: platformv1alpha1.AgentWorkflowSpec{
-			Steps: []platformv1alpha1.AgentWorkflowStep{{Name: "a", AgentRef: "agent", Input: "x"}},
+		Spec: platformv1beta1.AgentWorkflowSpec{
+			Steps: []platformv1beta1.AgentWorkflowStep{{Name: "a", AgentRef: "agent", Input: "x"}},
 		},
 	}
 	_, err := Compile(aw, CompileOptions{})

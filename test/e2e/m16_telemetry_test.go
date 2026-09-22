@@ -88,7 +88,7 @@ var _ = Describe("M16: telemetry (policy resolution reaches usage-ingest's live 
 
 		// A sandboxed agent's guardian sidecar needs a real GuardrailPolicy to resolve —
 		// the ManagedAgent webhook defaults spec.guardrails.policyRef to the literal name
-		// "default-guardrails" (internal/webhook/v1alpha1/managedagent_webhook.go's
+		// "default-guardrails" (internal/webhook/v1beta1/managedagent_webhook.go's
 		// defaultGuardrailPolicyName) when left unset, but does NOT create one; relying on
 		// that default here left GuardrailReady=False/PolicyNotFound and the guardian sidecar
 		// unable to start, found live when this suite's first Custom-harness attempt hung on
@@ -96,7 +96,7 @@ var _ = Describe("M16: telemetry (policy resolution reaches usage-ingest's live 
 		// sandboxed-echo spec.
 		By("creating the GuardrailPolicy the sandboxed agent's guardian sidecar resolves")
 		applyManifestM16(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -110,7 +110,7 @@ spec:
 
 		By("creating the namespace-default TelemetryPolicy this agent resolves to (no explicit policyRef)")
 		applyManifestM16(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: TelemetryPolicy
 metadata:
   name: %s
@@ -161,7 +161,7 @@ spec:
 		// gap; not in scope for this milestone to close.
 		By("applying the ManagedAgent (no telemetry.policyRef — must resolve to the namespace default above)")
 		applyManifestM16(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

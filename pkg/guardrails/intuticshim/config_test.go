@@ -22,7 +22,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"k8s.io/utils/ptr"
 )
 
@@ -61,7 +61,7 @@ func TestConfig_MarshalUnmarshalRoundTrip(t *testing.T) {
 }
 
 func TestMapPolicy_AppliesDefaults(t *testing.T) {
-	gp := platformv1alpha1.GuardrailPolicy{}
+	gp := platformv1beta1.GuardrailPolicy{}
 	cfg, err := MapPolicy(gp)
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -76,22 +76,22 @@ func TestMapPolicy_AppliesDefaults(t *testing.T) {
 
 func TestMapPolicy_TranslatesEveryField(t *testing.T) {
 	budget := resource.MustParse("25")
-	gp := platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{
+	gp := platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{
 			Mode:      "async",
-			Intercept: platformv1alpha1.GuardrailInterceptSpec{Mode: "sidecar", MTLS: ptr.To(true)},
-			DLP:       platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionBlock)},
-			Egress: platformv1alpha1.GuardrailEgressSpec{
+			Intercept: platformv1beta1.GuardrailInterceptSpec{Mode: "sidecar", MTLS: ptr.To(true)},
+			DLP:       platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: string(DLPActionBlock)},
+			Egress: platformv1beta1.GuardrailEgressSpec{
 				Allow: []string{"api.example.com", "*.internal"}, DefaultPolicy: "allow",
 			},
-			LoopBurn: platformv1alpha1.GuardrailLoopBurnSpec{
+			LoopBurn: platformv1beta1.GuardrailLoopBurnSpec{
 				MaxToolCallsPerMin: 42, MaxUSDPerRun: &budget, Action: string(BreakerActionBlock),
 			},
-			CircuitBreaker: platformv1alpha1.GuardrailCircuitBreakerSpec{
+			CircuitBreaker: platformv1beta1.GuardrailCircuitBreakerSpec{
 				ErrorRatePercent: 25, WindowSeconds: 90, CooldownSeconds: 120, Action: string(BreakerActionKill),
 			},
-			PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true},
-			Audit:           platformv1alpha1.GuardrailAuditSpec{OTel: ptr.To(true)},
+			PromptInjection: platformv1beta1.GuardrailPromptInjectionSpec{Enabled: true},
+			Audit:           platformv1beta1.GuardrailAuditSpec{OTel: ptr.To(true)},
 			ProviderConfig:  map[string]string{"apiKey": "ref"},
 		},
 	}
@@ -130,7 +130,7 @@ func TestMapPolicy_TranslatesEveryField(t *testing.T) {
 }
 
 func TestMapPolicy_CircuitBreakerDefaults(t *testing.T) {
-	cfg, err := MapPolicy(platformv1alpha1.GuardrailPolicy{})
+	cfg, err := MapPolicy(platformv1beta1.GuardrailPolicy{})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
 	}

@@ -60,7 +60,7 @@ const ControllerServiceName = "kagent-controller"
 const ControllerPort = 8083
 
 // kagent's own Agent.spec.type wire values — coincidentally spelled the same as (but
-// semantically distinct from) our ManagedAgent.spec.harness.type values in api/v1alpha1.
+// semantically distinct from) our ManagedAgent.spec.harness.type values in api/v1beta1.
 const (
 	agentTypeDeclarative = "Declarative"
 	agentTypeBYO         = "BYO"

@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
 )
 
@@ -71,8 +71,8 @@ func findWorkflowByOwner(awName string) *unstructured.Unstructured {
 	Expect(k8sClient.List(ctx, list,
 		client.InNamespace(argo.DefaultNamespace),
 		client.MatchingLabels{
-			platformv1alpha1.LabelOwnerKind: "AgentWorkflow",
-			platformv1alpha1.LabelOwnerName: awName,
+			platformv1beta1.LabelOwnerKind: "AgentWorkflow",
+			platformv1beta1.LabelOwnerName: awName,
 		},
 	)).To(Succeed())
 	Expect(list.Items).To(HaveLen(1), "expected exactly one compiled Workflow for AgentWorkflow %q", awName)
@@ -104,16 +104,16 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		}
 	})
 
-	newWorkflow := func(name string, steps ...platformv1alpha1.AgentWorkflowStep) *platformv1alpha1.AgentWorkflow {
-		aw := &platformv1alpha1.AgentWorkflow{
+	newWorkflow := func(name string, steps ...platformv1beta1.AgentWorkflowStep) *platformv1beta1.AgentWorkflow {
+		aw := &platformv1beta1.AgentWorkflow{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.AgentWorkflowSpec{Steps: steps},
+			Spec:       platformv1beta1.AgentWorkflowSpec{Steps: steps},
 		}
 		Expect(k8sClient.Create(ctx, aw)).To(Succeed())
 		return aw
 	}
 
-	reconcileTwice := func(name string) *platformv1alpha1.AgentWorkflow {
+	reconcileTwice := func(name string) *platformv1beta1.AgentWorkflow {
 		key := types.NamespacedName{Namespace: testDefaultNamespace, Name: name}
 		// First pass only adds the finalizer (matches every other reconciler's own
 		// convention — see e.g. ToolBindingReconciler.Reconcile).
@@ -123,7 +123,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.AgentWorkflow{}
+		got := &platformv1beta1.AgentWorkflow{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		return got
 	}
@@ -131,7 +131,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 	It("compiles and submits a Workflow carrying the right owner labels on first reconcile", func() {
 		suffix := randSuffix()
 		name := "aw-submit-" + suffix
-		aw := newWorkflow(name, platformv1alpha1.AgentWorkflowStep{
+		aw := newWorkflow(name, platformv1beta1.AgentWorkflowStep{
 			Name: "only-step", AgentRef: "some-agent", Input: "do the thing",
 		})
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, aw) })
@@ -142,9 +142,9 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		Expect(conditionStatus(got.Status.Conditions, conditionAgentWorkflowSubmitted)).To(Equal(metav1.ConditionTrue))
 
 		wf := findWorkflowByOwner(name)
-		Expect(wf.GetLabels()[platformv1alpha1.LabelOwnerNamespace]).To(Equal(testDefaultNamespace))
-		Expect(wf.GetLabels()[platformv1alpha1.LabelManaged]).To(Equal("true"))
-		Expect(wf.GetLabels()[platformv1alpha1.LabelOwnerUID]).To(Equal(string(got.UID)))
+		Expect(wf.GetLabels()[platformv1beta1.LabelOwnerNamespace]).To(Equal(testDefaultNamespace))
+		Expect(wf.GetLabels()[platformv1beta1.LabelManaged]).To(Equal("true"))
+		Expect(wf.GetLabels()[platformv1beta1.LabelOwnerUID]).To(Equal(string(got.UID)))
 		Expect(wf.GetName()).To(Equal(got.Status.WorkflowRef))
 	})
 
@@ -155,7 +155,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		// a (kind, namespace, name)-only label match — see findOwnedWorkflow's own doc.
 		suffix := randSuffix()
 		name := "aw-recreate-" + suffix
-		step := platformv1alpha1.AgentWorkflowStep{Name: "only-step", AgentRef: "some-agent", Input: "do the thing"}
+		step := platformv1beta1.AgentWorkflowStep{Name: "only-step", AgentRef: "some-agent", Input: "do the thing"}
 
 		first := newWorkflow(name, step)
 		gotFirst := reconcileTwice(name)
@@ -167,7 +167,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() bool {
-			return apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1alpha1.AgentWorkflow{}))
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1beta1.AgentWorkflow{}))
 		}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 		// The first run's Workflow is now cancelled but still very much present in etcd —
@@ -198,7 +198,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 	It("mirrors a step's own phase/output/session once Argo reports its node as Succeeded", func() {
 		suffix := randSuffix()
 		name := "aw-mirror-" + suffix
-		aw := newWorkflow(name, platformv1alpha1.AgentWorkflowStep{
+		aw := newWorkflow(name, platformv1beta1.AgentWorkflowStep{
 			Name: "only-step", AgentRef: "some-agent", Input: "do the thing",
 		})
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, aw) })
@@ -224,7 +224,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.AgentWorkflow{}
+		got := &platformv1beta1.AgentWorkflow{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		Expect(string(got.Status.Phase)).To(Equal("Succeeded"))
 		Expect(got.Status.Steps).To(HaveLen(1))
@@ -234,19 +234,19 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 	})
 
 	Context("with an approval-gated second step", func() {
-		suspendGate := func(name string) (*platformv1alpha1.AgentWorkflow, *unstructured.Unstructured) {
-			policy := &platformv1alpha1.ApprovalPolicy{
+		suspendGate := func(name string) (*platformv1beta1.AgentWorkflow, *unstructured.Unstructured) {
+			policy := &platformv1beta1.ApprovalPolicy{
 				ObjectMeta: metav1.ObjectMeta{Name: "gate-policy-" + name, Namespace: testDefaultNamespace},
-				Spec:       platformv1alpha1.ApprovalPolicySpec{Match: platformv1alpha1.ApprovalMatch{ToolPatterns: []string{"*"}}},
+				Spec:       platformv1beta1.ApprovalPolicySpec{Match: platformv1beta1.ApprovalMatch{ToolPatterns: []string{"*"}}},
 			}
 			Expect(k8sClient.Create(ctx, policy)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, policy) })
 
 			aw := newWorkflow(name,
-				platformv1alpha1.AgentWorkflowStep{Name: "plan", AgentRef: "planner", Input: "plan it"},
-				platformv1alpha1.AgentWorkflowStep{
+				platformv1beta1.AgentWorkflowStep{Name: "plan", AgentRef: "planner", Input: "plan it"},
+				platformv1beta1.AgentWorkflowStep{
 					Name: "execute", AgentRef: "executor", Dependencies: []string{"plan"}, Input: "execute it",
-					ApprovalGate: &platformv1alpha1.AgentWorkflowApprovalGate{PolicyRef: policy.Name},
+					ApprovalGate: &platformv1beta1.AgentWorkflowApprovalGate{PolicyRef: policy.Name},
 				},
 			)
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, aw) })
@@ -269,7 +269,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 
-			got := &platformv1alpha1.AgentWorkflow{}
+			got := &platformv1beta1.AgentWorkflow{}
 			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 			return got, wf
 		}
@@ -283,7 +283,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 			Expect(execStatus.Phase).To(Equal(stepPhaseAwaitingApproval))
 			Expect(execStatus.ApprovalRequestRef).NotTo(BeEmpty())
 
-			ar := &platformv1alpha1.ApprovalRequest{}
+			ar := &platformv1beta1.ApprovalRequest{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: execStatus.ApprovalRequestRef}, ar)).To(Succeed())
 			Expect(ar.Spec.Subject.Kind).To(Equal("WorkflowStep"))
 			Expect(ar.Spec.Subject.WorkflowRef).To(Equal(got.Name))
@@ -297,10 +297,10 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 			got, wf := suspendGate(name)
 			execStatus := got.Status.Steps[1]
 
-			ar := &platformv1alpha1.ApprovalRequest{}
+			ar := &platformv1beta1.ApprovalRequest{}
 			arKey := types.NamespacedName{Namespace: testDefaultNamespace, Name: execStatus.ApprovalRequestRef}
 			Expect(k8sClient.Get(ctx, arKey, ar)).To(Succeed())
-			ar.Status.Phase = platformv1alpha1.ApprovalPhaseApproved
+			ar.Status.Phase = platformv1beta1.ApprovalPhaseApproved
 			Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
 
 			key := types.NamespacedName{Namespace: testDefaultNamespace, Name: name}
@@ -320,17 +320,17 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 			got, wf := suspendGate(name)
 			execStatus := got.Status.Steps[1]
 
-			ar := &platformv1alpha1.ApprovalRequest{}
+			ar := &platformv1beta1.ApprovalRequest{}
 			arKey := types.NamespacedName{Namespace: testDefaultNamespace, Name: execStatus.ApprovalRequestRef}
 			Expect(k8sClient.Get(ctx, arKey, ar)).To(Succeed())
-			ar.Status.Phase = platformv1alpha1.ApprovalPhaseDenied
+			ar.Status.Phase = platformv1beta1.ApprovalPhaseDenied
 			Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
 
 			key := types.NamespacedName{Namespace: testDefaultNamespace, Name: name}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 
-			gotAw := &platformv1alpha1.AgentWorkflow{}
+			gotAw := &platformv1beta1.AgentWorkflow{}
 			Expect(k8sClient.Get(ctx, key, gotAw)).To(Succeed())
 			Expect(gotAw.Status.Steps[1].Phase).To(Equal(stepPhaseFailed))
 
@@ -345,7 +345,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 	It("cancels the underlying Workflow and removes the finalizer on delete", func() {
 		suffix := randSuffix()
 		name := "aw-delete-" + suffix
-		aw := newWorkflow(name, platformv1alpha1.AgentWorkflowStep{
+		aw := newWorkflow(name, platformv1beta1.AgentWorkflowStep{
 			Name: "only-step", AgentRef: "some-agent", Input: "do the thing",
 		})
 		reconcileTwice(name)
@@ -357,7 +357,7 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Eventually(func() bool {
-			return apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1alpha1.AgentWorkflow{}))
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1beta1.AgentWorkflow{}))
 		}, 5*time.Second, 100*time.Millisecond).Should(BeTrue(), "AgentWorkflow should be gone once its finalizer is removed")
 
 		gotWf := &unstructured.Unstructured{}

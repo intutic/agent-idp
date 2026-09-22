@@ -21,7 +21,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // subConditionTypes are the sub-reconciler condition types the phase machine aggregates
@@ -33,11 +33,11 @@ import (
 // Revisit once the gateway is the ONLY invocation path (D14's end state) rather than an
 // overlay on top of the direct endpoints facetHarness/facetSandbox already resolve.
 var subConditionTypes = []string{
-	platformv1alpha1.ConditionModelReady,
-	platformv1alpha1.ConditionHarnessReady,
-	platformv1alpha1.ConditionSandboxReady,
-	platformv1alpha1.ConditionGuardrailReady,
-	platformv1alpha1.ConditionNetworkReady,
+	platformv1beta1.ConditionModelReady,
+	platformv1beta1.ConditionHarnessReady,
+	platformv1beta1.ConditionSandboxReady,
+	platformv1beta1.ConditionGuardrailReady,
+	platformv1beta1.ConditionNetworkReady,
 }
 
 // allSubConditionsReady reports whether every sub-reconciler condition is True.
@@ -79,7 +79,7 @@ type ActivityInfo struct {
 // different reason). NoopActivityProvider below remains the default for anything (tests,
 // call sites) that wants the deliberately-inert original behavior.
 type ActivityProvider interface {
-	Activity(ma *platformv1alpha1.ManagedAgent) ActivityInfo
+	Activity(ma *platformv1beta1.ManagedAgent) ActivityInfo
 }
 
 // NoopActivityProvider reports activity as "now" on every call, so an agent's phase never
@@ -87,7 +87,7 @@ type ActivityProvider interface {
 type NoopActivityProvider struct{}
 
 // Activity implements ActivityProvider.
-func (NoopActivityProvider) Activity(_ *platformv1alpha1.ManagedAgent) ActivityInfo {
+func (NoopActivityProvider) Activity(_ *platformv1beta1.ManagedAgent) ActivityInfo {
 	now := metav1.Now()
 	return ActivityInfo{LastActivity: &now}
 }
@@ -104,51 +104,51 @@ func (NoopActivityProvider) Activity(_ *platformv1alpha1.ManagedAgent) ActivityI
 // allSubConditionsReady/anySubConditionFailed) — mirroring the reconciler pseudocode's
 // `if allReady(ma) { setPhase(phaseFromActivity(ma)) } else if anyFailed(ma) { setPhase(Failed) }`:
 // when neither holds (still provisioning, no errors yet), the previous phase is retained.
-func computePhase(prev platformv1alpha1.Phase, deleting, allReady, anyFailed bool, activity ActivityInfo, ttlDeadline *metav1.Time, now time.Time) platformv1alpha1.Phase {
+func computePhase(prev platformv1beta1.Phase, deleting, allReady, anyFailed bool, activity ActivityInfo, ttlDeadline *metav1.Time, now time.Time) platformv1beta1.Phase {
 	if deleting {
-		return platformv1alpha1.PhaseTerminating
+		return platformv1beta1.PhaseTerminating
 	}
 
 	if allReady {
 		return phaseFromActivity(prev, activity, ttlDeadline, now)
 	}
 	if anyFailed {
-		return platformv1alpha1.PhaseFailed
+		return platformv1beta1.PhaseFailed
 	}
 
 	// Still provisioning, no explicit failure yet: retain phase, defaulting an
 	// unset/Pending/Failed phase forward to Provisioning so both a fresh agent and one
 	// recovering from Failed advance once reconciliation has actually started, even
 	// before every condition reaches True.
-	if prev == "" || prev == platformv1alpha1.PhasePending || prev == platformv1alpha1.PhaseFailed {
-		return platformv1alpha1.PhaseProvisioning
+	if prev == "" || prev == platformv1beta1.PhasePending || prev == platformv1beta1.PhaseFailed {
+		return platformv1beta1.PhaseProvisioning
 	}
 	return prev
 }
 
 // phaseFromActivity decides the Ready/Idle/Hibernated phase for an agent whose sub-
 // conditions are all currently True.
-func phaseFromActivity(prev platformv1alpha1.Phase, activity ActivityInfo, ttlDeadline *metav1.Time, now time.Time) platformv1alpha1.Phase {
+func phaseFromActivity(prev platformv1beta1.Phase, activity ActivityInfo, ttlDeadline *metav1.Time, now time.Time) platformv1beta1.Phase {
 	idle := activity.LastActivity != nil && now.Sub(activity.LastActivity.Time) > idleAfter
 
 	switch prev {
-	case platformv1alpha1.PhaseHibernated:
+	case platformv1beta1.PhaseHibernated:
 		if !idle {
-			return platformv1alpha1.PhaseReady
+			return platformv1beta1.PhaseReady
 		}
-		return platformv1alpha1.PhaseHibernated
-	case platformv1alpha1.PhaseIdle:
+		return platformv1beta1.PhaseHibernated
+	case platformv1beta1.PhaseIdle:
 		if !idle {
-			return platformv1alpha1.PhaseReady
+			return platformv1beta1.PhaseReady
 		}
 		if ttlDeadline != nil && now.After(ttlDeadline.Time) {
-			return platformv1alpha1.PhaseHibernated
+			return platformv1beta1.PhaseHibernated
 		}
-		return platformv1alpha1.PhaseIdle
+		return platformv1beta1.PhaseIdle
 	default:
 		if idle {
-			return platformv1alpha1.PhaseIdle
+			return platformv1beta1.PhaseIdle
 		}
-		return platformv1alpha1.PhaseReady
+		return platformv1beta1.PhaseReady
 	}
 }

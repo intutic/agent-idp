@@ -39,7 +39,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
 )
 
@@ -91,7 +91,7 @@ func substituteInput(input string) string {
 // SAME conversation rather than spawning a parallel one. Requires aw to already carry a
 // real UID (i.e. already persisted) — a zero UID would make every step's identity
 // collide across every not-yet-created AgentWorkflow, defeating the whole point.
-func TaskID(aw *platformv1alpha1.AgentWorkflow, stepName string) string {
+func TaskID(aw *platformv1beta1.AgentWorkflow, stepName string) string {
 	return fmt.Sprintf("awf-%s-%s", aw.UID, stepName)
 }
 
@@ -115,7 +115,7 @@ type CompileOptions struct {
 
 // Compile renders aw into a full, standalone Argo Workflow. aw must already be persisted
 // (have a real UID) — see TaskID's own doc.
-func Compile(aw *platformv1alpha1.AgentWorkflow, opts CompileOptions) (*unstructured.Unstructured, error) {
+func Compile(aw *platformv1beta1.AgentWorkflow, opts CompileOptions) (*unstructured.Unstructured, error) {
 	if aw.UID == "" {
 		return nil, fmt.Errorf("compiling AgentWorkflow %s/%s: object has no UID yet — it must be created/persisted before compiling", aw.Namespace, aw.Name)
 	}
@@ -164,11 +164,11 @@ func Compile(aw *platformv1alpha1.AgentWorkflow, opts CompileOptions) (*unstruct
 	wf.SetGroupVersionKind(argo.WorkflowGVK)
 	wf.SetGenerateName(aw.Name + "-")
 	wf.SetLabels(map[string]string{
-		platformv1alpha1.LabelManaged:        "true",
-		platformv1alpha1.LabelOwnerKind:      "AgentWorkflow",
-		platformv1alpha1.LabelOwnerNamespace: aw.Namespace,
-		platformv1alpha1.LabelOwnerName:      aw.Name,
-		platformv1alpha1.LabelOwnerUID:       string(aw.UID),
+		platformv1beta1.LabelManaged:        "true",
+		platformv1beta1.LabelOwnerKind:      "AgentWorkflow",
+		platformv1beta1.LabelOwnerNamespace: aw.Namespace,
+		platformv1beta1.LabelOwnerName:      aw.Name,
+		platformv1beta1.LabelOwnerUID:       string(aw.UID),
 	})
 
 	spec := map[string]any{

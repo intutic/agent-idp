@@ -27,7 +27,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/analytics"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
@@ -77,7 +77,7 @@ type AnalyticsReconciler struct {
 
 // Reconcile judges one agent's recent activity.
 func (r *AnalyticsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Get(ctx, req.NamespacedName, ma); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -178,7 +178,7 @@ func (r *AnalyticsReconciler) now() time.Time {
 // ManagedAgentReconciler so a slow metering query never delays an agent's provisioning.
 func (r *AnalyticsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ManagedAgent{}).
+		For(&platformv1beta1.ManagedAgent{}).
 		Named("analytics").
 		Complete(r)
 }

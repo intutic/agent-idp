@@ -23,7 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/agentcard"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 )
@@ -45,7 +45,7 @@ type GatewayExtProcResolver struct {
 }
 
 func (r *GatewayExtProcResolver) Resolve(ctx context.Context, namespace, name string) (guardrails.Provider, guardrails.GuardrailConfig, bool, error) {
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, guardrails.GuardrailConfig{}, false, nil
@@ -61,7 +61,7 @@ func (r *GatewayExtProcResolver) Resolve(ctx context.Context, namespace, name st
 		return nil, guardrails.GuardrailConfig{}, false, nil
 	}
 
-	gp := &platformv1alpha1.GuardrailPolicy{}
+	gp := &platformv1beta1.GuardrailPolicy{}
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: g.PolicyRef}, gp); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, guardrails.GuardrailConfig{}, false, nil
@@ -91,7 +91,7 @@ type GatewayExtProcCardSource struct {
 }
 
 func (c *GatewayExtProcCardSource) Card(ctx context.Context, namespace, name string) ([]byte, bool, error) {
-	card := &platformv1alpha1.AgentCard{}
+	card := &platformv1beta1.AgentCard{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, card); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, false, nil

@@ -31,7 +31,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 )
@@ -75,12 +75,12 @@ var _ = Describe("AnalyticsReconciler", func() {
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		return ns.Name
 	}
-	newAgent := func(ns string, placement *platformv1alpha1.PlacementSpec) *platformv1alpha1.ManagedAgent {
-		ma := &platformv1alpha1.ManagedAgent{
+	newAgent := func(ns string, placement *platformv1beta1.PlacementSpec) *platformv1beta1.ManagedAgent {
+		ma := &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: "busy", Namespace: ns},
-			Spec: platformv1alpha1.ManagedAgentSpec{
-				Harness:   platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
-				Model:     platformv1alpha1.ModelSpec{Backend: platformv1alpha1.ModelBackendExternalAPI, Provider: "openai", Model: "m"},
+			Spec: platformv1beta1.ManagedAgentSpec{
+				Harness:   platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+				Model:     platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "m"},
 				Placement: placement,
 			},
 		}
@@ -137,10 +137,10 @@ var _ = Describe("AnalyticsReconciler", func() {
 
 	It("does nothing when the agent's TelemetryPolicy disables analytics", func() {
 		ns := newNamespace()
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.TelemetryPolicy{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.TelemetryPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "quiet", Namespace: ns},
-			Spec: platformv1alpha1.TelemetryPolicySpec{Default: true,
-				Analytics: platformv1alpha1.TelemetryAnalyticsSpec{Enabled: ptr.To(false)}},
+			Spec: platformv1beta1.TelemetryPolicySpec{Default: true,
+				Analytics: platformv1beta1.TelemetryAnalyticsSpec{Enabled: ptr.To(false)}},
 		})).To(Succeed())
 		ma := newAgent(ns, nil)
 		store := &fakeAnalyticsStore{override: map[time.Time]metering.Bucket{
@@ -155,7 +155,7 @@ var _ = Describe("AnalyticsReconciler", func() {
 
 	It("skips placed agents, which run and are judged on their fleet clusters", func() {
 		ns := newNamespace()
-		ma := newAgent(ns, &platformv1alpha1.PlacementSpec{ClusterSet: "agentidp-fleet"})
+		ma := newAgent(ns, &platformv1beta1.PlacementSpec{ClusterSet: "agentidp-fleet"})
 		store := &fakeAnalyticsStore{anomalies: map[string]metering.Anomaly{}}
 		r := &AnalyticsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Store: store,
 			Recorder: record.NewFakeRecorder(10), Now: func() time.Time { return now }}

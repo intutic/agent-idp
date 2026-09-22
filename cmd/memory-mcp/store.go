@@ -29,7 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
@@ -79,8 +79,8 @@ func (s *memoryStore) closeAll() {
 // are the authority on readiness; this method just checks the two status fields that
 // actually gate what it needs (collection, credentialSecret) rather than re-deriving
 // condition logic that belongs to that controller alone.
-func (s *memoryStore) resolve(ctx context.Context, namespace, binding string) (*platformv1alpha1.MemoryBinding, *pooledConn, error) {
-	mb := &platformv1alpha1.MemoryBinding{}
+func (s *memoryStore) resolve(ctx context.Context, namespace, binding string) (*platformv1beta1.MemoryBinding, *pooledConn, error) {
+	mb := &platformv1beta1.MemoryBinding{}
 	if err := s.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: binding}, mb); err != nil {
 		return nil, nil, fmt.Errorf("resolving MemoryBinding %s/%s: %w", namespace, binding, err)
 	}
@@ -236,7 +236,7 @@ func (s *memoryStore) search(ctx context.Context, namespace, binding, query stri
 // fails closed here exactly like Hijack/Kill, matching Verdict.Allow()'s own "HOLD is not
 // permitted" contract.
 func (s *memoryStore) applyDLP(ctx context.Context, namespace, policyRef string, payload []byte) ([]byte, error) {
-	gp := &platformv1alpha1.GuardrailPolicy{}
+	gp := &platformv1beta1.GuardrailPolicy{}
 	if err := s.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: policyRef}, gp); err != nil {
 		return nil, fmt.Errorf("resolving GuardrailPolicy %s/%s: %w", namespace, policyRef, err)
 	}

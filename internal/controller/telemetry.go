@@ -26,7 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
@@ -106,10 +106,10 @@ var _ subreconcilers.SubReconciler = (*TelemetryReconciler)(nil)
 func (r *TelemetryReconciler) Name() string { return facetTelemetry }
 
 func (r *TelemetryReconciler) ConditionType() string {
-	return platformv1alpha1.ConditionTelemetryReady
+	return platformv1beta1.ConditionTelemetryReady
 }
 
-func (r *TelemetryReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+func (r *TelemetryReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	_, reason, message, err := r.resolve(ctx, ma)
 	if err != nil {
 		return subreconcilers.Outcome{}, err
@@ -136,9 +136,9 @@ func (r *TelemetryReconciler) Reconcile(ctx context.Context, ma *platformv1alpha
 // False/PolicyNotFound so the misconfiguration is visible; only the rendered ConfigMap
 // entry fails open, matching this reconciler's own "a metering hiccup must not make things
 // worse than no policy at all" doc.
-func (r *TelemetryReconciler) resolve(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (settings TelemetrySettings, reason, message string, err error) {
+func (r *TelemetryReconciler) resolve(ctx context.Context, ma *platformv1beta1.ManagedAgent) (settings TelemetrySettings, reason, message string, err error) {
 	if ref := ma.Spec.Telemetry.PolicyRef; ref != "" {
-		tp := &platformv1alpha1.TelemetryPolicy{}
+		tp := &platformv1beta1.TelemetryPolicy{}
 		getErr := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ref}, tp)
 		switch {
 		case apierrors.IsNotFound(getErr):
@@ -149,7 +149,7 @@ func (r *TelemetryReconciler) resolve(ctx context.Context, ma *platformv1alpha1.
 		return settingsFrom(tp), reasonPolicyApplied, "", nil
 	}
 
-	var siblings platformv1alpha1.TelemetryPolicyList
+	var siblings platformv1beta1.TelemetryPolicyList
 	if err := r.Client.List(ctx, &siblings, client.InNamespace(ma.Namespace)); err != nil {
 		return TelemetrySettings{}, "", "", err
 	}
@@ -165,7 +165,7 @@ func (r *TelemetryReconciler) resolve(ctx context.Context, ma *platformv1alpha1.
 // builtInTelemetrySettings so any field the CRD's own kubebuilder defaults haven't
 // materialized yet (e.g. a policy applied before structural defaulting, or read via a
 // fake client in a unit test) still resolves to a sane value instead of a zero one.
-func settingsFrom(tp *platformv1alpha1.TelemetryPolicy) TelemetrySettings {
+func settingsFrom(tp *platformv1beta1.TelemetryPolicy) TelemetrySettings {
 	s := builtInTelemetrySettings
 	if tp.Spec.SamplingPercent != nil {
 		s.SamplingPercent = *tp.Spec.SamplingPercent
@@ -191,7 +191,7 @@ func settingsFrom(tp *platformv1alpha1.TelemetryPolicy) TelemetrySettings {
 // cluster and SSA-applies it as one full object — see this type's doc for why a full
 // recompute, not an incremental per-agent key-patch.
 func (r *TelemetryReconciler) render(ctx context.Context) error {
-	var agents platformv1alpha1.ManagedAgentList
+	var agents platformv1beta1.ManagedAgentList
 	if err := r.Client.List(ctx, &agents); err != nil {
 		return fmt.Errorf("listing ManagedAgents: %w", err)
 	}
@@ -220,7 +220,7 @@ func (r *TelemetryReconciler) render(ctx context.Context) error {
 	return r.Applier.Apply(ctx, cm, nil)
 }
 
-func (r *TelemetryReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (r *TelemetryReconciler) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	// Nothing owned per-agent: telemetry-policies is a cluster-wide ConfigMap (owner=nil,
 	// see render's doc) that outlives any single ManagedAgent — the next surviving agent's
 	// reconcile re-renders it without this one's entry. Garbage-collecting the whole

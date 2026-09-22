@@ -80,7 +80,7 @@ var _ = Describe("M10b: fine-tune pipeline (ModelBuild -> aidp-finetune-export-p
 		By("creating the base ModelArtifact this build fine-tunes from")
 		baseName := "base"
 		baseManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: %s
@@ -98,7 +98,7 @@ spec:
 		By("creating the ModelBuild against the real aidp-finetune-export-publish template")
 		buildName := "finetune"
 		buildManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelBuild
 metadata:
   name: %s

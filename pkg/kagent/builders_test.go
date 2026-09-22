@@ -22,19 +22,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-func testAgent(name string) *platformv1alpha1.ManagedAgent {
-	return &platformv1alpha1.ManagedAgent{
+func testAgent(name string) *platformv1beta1.ManagedAgent {
+	return &platformv1beta1.ManagedAgent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team-alpha"},
-		Spec: platformv1alpha1.ManagedAgentSpec{
-			Harness: platformv1alpha1.HarnessSpec{
-				Type:          platformv1alpha1.HarnessTypeDeclarative,
+		Spec: platformv1beta1.ManagedAgentSpec{
+			Harness: platformv1beta1.HarnessSpec{
+				Type:          platformv1beta1.HarnessTypeDeclarative,
 				SystemMessage: "You are helpful.",
 			},
-			Model: platformv1alpha1.ModelSpec{
-				Backend:      platformv1alpha1.ModelBackendExternalAPI,
+			Model: platformv1beta1.ModelSpec{
+				Backend:      platformv1beta1.ModelBackendExternalAPI,
 				Provider:     "anthropic",
 				Model:        "claude-sonnet",
 				APIKeySecret: "anthropic-key",
@@ -158,8 +158,8 @@ func TestBuildDeclarativeAgent(t *testing.T) {
 
 func TestBuildBYOAgent(t *testing.T) {
 	ma := testAgent("custom-harness")
-	ma.Spec.Harness = platformv1alpha1.HarnessSpec{
-		Type:  platformv1alpha1.HarnessTypeCustom,
+	ma.Spec.Harness = platformv1beta1.HarnessSpec{
+		Type:  platformv1beta1.HarnessTypeCustom,
 		Image: "ghcr.io/agentidp/harness-echo:v0.1.0",
 	}
 

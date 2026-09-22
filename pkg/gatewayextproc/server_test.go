@@ -30,7 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
@@ -101,16 +101,16 @@ type fakeProvider struct {
 var _ guardrails.Provider = fakeProvider{}
 
 func (fakeProvider) Name() string { return "fake" }
-func (fakeProvider) RenderSidecar(_ platformv1alpha1.GuardrailPolicy) corev1.Container {
+func (fakeProvider) RenderSidecar(_ platformv1beta1.GuardrailPolicy) corev1.Container {
 	return corev1.Container{}
 }
-func (fakeProvider) MapPolicy(_ platformv1alpha1.GuardrailPolicy) (guardrails.GuardrailConfig, error) {
+func (fakeProvider) MapPolicy(_ platformv1beta1.GuardrailPolicy) (guardrails.GuardrailConfig, error) {
 	return guardrails.GuardrailConfig{}, nil
 }
 func (p fakeProvider) Evaluate(_ context.Context, _ guardrails.Direction, _ []byte, _ guardrails.GuardrailConfig) (guardrails.Verdict, error) {
 	return p.verdict, p.err
 }
-func (fakeProvider) ProgramEgress(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (fakeProvider) ProgramEgress(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }
 func (fakeProvider) Health() metav1.ConditionStatus { return metav1.ConditionTrue }

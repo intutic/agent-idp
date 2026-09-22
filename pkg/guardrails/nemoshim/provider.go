@@ -22,7 +22,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 )
@@ -51,14 +51,14 @@ func (p *NemoShim) Name() string { return ProviderName }
 // charts/agent-idp/templates/guardrails/nemo.yaml), not a per-agent sidecar — the actual
 // per-agent sidecar for every provider value is still guardian's own container, rendered
 // by intuticshim.Intutic.RenderSidecar (see SandboxReconciler.reconcileGuardian).
-func (p *NemoShim) RenderSidecar(_ platformv1alpha1.GuardrailPolicy) corev1.Container {
+func (p *NemoShim) RenderSidecar(_ platformv1beta1.GuardrailPolicy) corev1.Container {
 	return corev1.Container{}
 }
 
 // MapPolicy delegates to intuticshim.MapPolicy: regardless of which provider a
 // GuardrailPolicy names, guardian is the one process that ever reads the rendered Config
 // at request time (see this type's doc), so there is exactly one Config format.
-func (p *NemoShim) MapPolicy(gp platformv1alpha1.GuardrailPolicy) (guardrails.GuardrailConfig, error) {
+func (p *NemoShim) MapPolicy(gp platformv1beta1.GuardrailPolicy) (guardrails.GuardrailConfig, error) {
 	cfg, err := intuticshim.MapPolicy(gp)
 	if err != nil {
 		return guardrails.GuardrailConfig{}, err
@@ -96,7 +96,7 @@ func (p *NemoShim) Evaluate(
 }
 
 // ProgramEgress is a no-op: prompt-injection detection has no egress-layer concern.
-func (p *NemoShim) ProgramEgress(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (p *NemoShim) ProgramEgress(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }
 

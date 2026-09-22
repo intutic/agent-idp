@@ -34,7 +34,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -73,7 +73,7 @@ func fakeLiteLLMTeamServer() (*httptest.Server, *[]string) {
 var _ = Describe("TenantReconciler", func() {
 	It("adds the finalizer on first reconcile without touching LiteLLM (no client configured)", func() {
 		name := "tenant-nolitellm-" + randSuffix()
-		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: name}}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
 
@@ -85,9 +85,9 @@ var _ = Describe("TenantReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.Tenant{}
+		got := &platformv1beta1.Tenant{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(got.Finalizers).To(ContainElement(platformv1alpha1.Finalizer))
+		Expect(got.Finalizers).To(ContainElement(platformv1beta1.Finalizer))
 	})
 
 	It("creates a matching LiteLLM team from quotas and removes it on deletion", func() {
@@ -96,9 +96,9 @@ var _ = Describe("TenantReconciler", func() {
 
 		name := "tenant-acme-" + randSuffix()
 		budget := resource.MustParse("100")
-		tenant := &platformv1alpha1.Tenant{
+		tenant := &platformv1beta1.Tenant{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec:       platformv1alpha1.TenantSpec{Quotas: platformv1alpha1.TenantQuotas{MaxUSDPerDay: &budget}},
+			Spec:       platformv1beta1.TenantSpec{Quotas: platformv1beta1.TenantQuotas{MaxUSDPerDay: &budget}},
 		}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 
@@ -112,7 +112,7 @@ var _ = Describe("TenantReconciler", func() {
 
 		Expect(*created).To(ContainElement(litellm.TeamID(name)))
 
-		got := &platformv1alpha1.Tenant{}
+		got := &platformv1beta1.Tenant{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		found := false
 		for _, c := range got.Status.Conditions {
@@ -127,7 +127,7 @@ var _ = Describe("TenantReconciler", func() {
 		Expect(k8sClient.Delete(ctx, tenant)).To(Succeed())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(k8sClient.Get(ctx, key, &platformv1alpha1.Tenant{})).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, key, &platformv1beta1.Tenant{})).NotTo(Succeed())
 	})
 })
 
@@ -141,9 +141,9 @@ var _ = Describe("TenantReconciler Kueue queue sync (M12e)", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: pipelinesNS}}) })
 
 		name := "tenant-kueue-" + randSuffix()
-		tenant := &platformv1alpha1.Tenant{
+		tenant := &platformv1beta1.Tenant{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec:       platformv1alpha1.TenantSpec{Quotas: platformv1alpha1.TenantQuotas{MaxGPUs: 3}},
+			Spec:       platformv1beta1.TenantSpec{Quotas: platformv1beta1.TenantQuotas{MaxGPUs: 3}},
 		}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
@@ -192,7 +192,7 @@ var _ = Describe("TenantReconciler Kueue queue sync (M12e)", func() {
 		clusterQueueRef, _, _ := unstructured.NestedString(lq.Object, "spec", "clusterQueue")
 		Expect(clusterQueueRef).To(Equal(pkgkueue.QueueName(name)))
 
-		got := &platformv1alpha1.Tenant{}
+		got := &platformv1beta1.Tenant{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		found2 := false
 		for _, c := range got.Status.Conditions {
@@ -206,7 +206,7 @@ var _ = Describe("TenantReconciler Kueue queue sync (M12e)", func() {
 
 	It("leaves Kueue queues untouched when KueueEnabled is false (default posture)", func() {
 		name := "tenant-nokueue-" + randSuffix()
-		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: name}}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
 
@@ -228,18 +228,18 @@ var _ = Describe("Tenant Controller (scaffold smoke test)", func() {
 		const resourceName = "test-resource-scaffold"
 
 		typeNamespacedName := types.NamespacedName{Name: resourceName}
-		tenant := &platformv1alpha1.Tenant{}
+		tenant := &platformv1beta1.Tenant{}
 
 		BeforeEach(func() {
 			err := k8sClient.Get(ctx, typeNamespacedName, tenant)
 			if err != nil {
-				resource := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: resourceName}}
+				resource := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: resourceName}}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}
 		})
 
 		AfterEach(func() {
-			resource := &platformv1alpha1.Tenant{}
+			resource := &platformv1beta1.Tenant{}
 			Expect(k8sClient.Get(ctx, typeNamespacedName, resource)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
 		})

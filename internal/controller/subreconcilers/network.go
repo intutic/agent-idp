@@ -19,7 +19,7 @@ package subreconcilers
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // NetworkStub is the M2 placeholder for the network sub-reconciler. Every managed pod gets
@@ -31,12 +31,12 @@ type NetworkStub struct{}
 
 func (NetworkStub) Name() string { return "network" }
 
-func (NetworkStub) ConditionType() string { return platformv1alpha1.ConditionNetworkReady }
+func (NetworkStub) ConditionType() string { return platformv1beta1.ConditionNetworkReady }
 
-func (NetworkStub) Reconcile(_ context.Context, _ *platformv1alpha1.ManagedAgent) (Outcome, error) {
+func (NetworkStub) Reconcile(_ context.Context, _ *platformv1beta1.ManagedAgent) (Outcome, error) {
 	return NotImplemented("NetworkPolicyNotImplemented"), nil
 }
 
-func (NetworkStub) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (NetworkStub) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }

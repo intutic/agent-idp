@@ -29,7 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Action is a guardrail verdict's disposition. Named after Intutic's own action
@@ -116,10 +116,10 @@ type Provider interface {
 	// provider is sidecar-deployed. Providers that are not sidecar-deployed (e.g. a
 	// standalone service like nemo/presidio) may return a zero-value container and rely
 	// on a separate Deployment instead.
-	RenderSidecar(gp platformv1alpha1.GuardrailPolicy) corev1.Container
+	RenderSidecar(gp platformv1beta1.GuardrailPolicy) corev1.Container
 
 	// MapPolicy translates gp into this provider's native configuration format.
-	MapPolicy(gp platformv1alpha1.GuardrailPolicy) (GuardrailConfig, error)
+	MapPolicy(gp platformv1beta1.GuardrailPolicy) (GuardrailConfig, error)
 
 	// Evaluate runs one inline, latency-budgeted guardrail check. Implementations must
 	// respect ctx's deadline — the operator/guardian caller is responsible for setting a
@@ -128,7 +128,7 @@ type Provider interface {
 
 	// ProgramEgress applies any network-layer egress configuration this provider owns
 	// (e.g. an egress-gateway allowlist) for ma.
-	ProgramEgress(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error
+	ProgramEgress(ctx context.Context, ma *platformv1beta1.ManagedAgent) error
 
 	// Health reports this provider's current health, surfaced as the GuardrailReady
 	// condition.

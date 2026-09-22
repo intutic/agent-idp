@@ -19,7 +19,7 @@ package subreconcilers
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // SandboxStub is the M2 placeholder for the sandbox sub-reconciler. Unlike model/harness,
@@ -30,15 +30,15 @@ type SandboxStub struct{}
 
 func (SandboxStub) Name() string { return "sandbox" }
 
-func (SandboxStub) ConditionType() string { return platformv1alpha1.ConditionSandboxReady }
+func (SandboxStub) ConditionType() string { return platformv1beta1.ConditionSandboxReady }
 
-func (SandboxStub) Reconcile(_ context.Context, ma *platformv1alpha1.ManagedAgent) (Outcome, error) {
+func (SandboxStub) Reconcile(_ context.Context, ma *platformv1beta1.ManagedAgent) (Outcome, error) {
 	if !ma.Spec.Sandbox.Enabled {
 		return NotRequested("SandboxDisabled"), nil
 	}
 	return NotImplemented("SandboxNotImplemented"), nil
 }
 
-func (SandboxStub) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (SandboxStub) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }

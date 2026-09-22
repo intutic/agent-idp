@@ -95,7 +95,7 @@ var _ = Describe("M10a: pipelines core (ModelArtifact -> Argo Workflow -> Verifi
 	It("onboards a ModelArtifact with no expected checksum via trust-on-first-use", func() {
 		name := "tofu"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: %s
@@ -125,7 +125,7 @@ spec:
 	It("fails Verified when the expected checksum doesn't match the observed one", func() {
 		name := "mismatch"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: %s
@@ -152,7 +152,7 @@ spec:
 	It("blocks LicenseApproved when the detected license is not in the allow-list", func() {
 		name := "license-block"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: %s
@@ -179,7 +179,7 @@ spec:
 	It("cancels the underlying Workflow when the ModelArtifact is deleted mid-run", func() {
 		name := "cancel-me"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: %s
@@ -223,7 +223,7 @@ spec:
 	It("submits a ModelBuild against spec.pipelineRef and reports TrainingComplete", func() {
 		name := "build"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelBuild
 metadata:
   name: %s

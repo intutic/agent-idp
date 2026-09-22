@@ -25,7 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/metering"
 )
 
@@ -47,9 +47,9 @@ func (f *fakeUsageStore) SumBySession(_ context.Context, session string) (meteri
 
 var _ = Describe("AgentSessionReconciler", func() {
 	It("rolls up UsageStore sums onto status.usage, keyed by the session object's own Name", func() {
-		session := &platformv1alpha1.AgentSession{
+		session := &platformv1beta1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "sess-rollup", Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "my-agent"},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "my-agent"},
 		}
 		Expect(k8sClient.Create(ctx, session)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
@@ -63,7 +63,7 @@ var _ = Describe("AgentSessionReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
 
-		var got platformv1alpha1.AgentSession
+		var got platformv1beta1.AgentSession
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}, &got)).To(Succeed())
 		Expect(got.Status.Usage.TokensIn).To(Equal(int64(128)))
 		Expect(got.Status.Usage.TokensOut).To(Equal(int64(64)))
@@ -73,9 +73,9 @@ var _ = Describe("AgentSessionReconciler", func() {
 	})
 
 	It("degrades to a requeue-only no-op when UsageStore is nil", func() {
-		session := &platformv1alpha1.AgentSession{
+		session := &platformv1beta1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "sess-nil-store", Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "my-agent"},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "my-agent"},
 		}
 		Expect(k8sClient.Create(ctx, session)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
@@ -85,15 +85,15 @@ var _ = Describe("AgentSessionReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
 
-		var got platformv1alpha1.AgentSession
+		var got platformv1beta1.AgentSession
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}, &got)).To(Succeed())
 		Expect(got.Status.Usage.LastEventTime).To(BeNil())
 	})
 
 	It("stops heartbeating once status.endedAt is set", func() {
-		session := &platformv1alpha1.AgentSession{
+		session := &platformv1beta1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "sess-ended", Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "my-agent"},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "my-agent"},
 		}
 		Expect(k8sClient.Create(ctx, session)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
@@ -109,19 +109,19 @@ var _ = Describe("AgentSessionReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeZero())
 
-		var got platformv1alpha1.AgentSession
+		var got platformv1beta1.AgentSession
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: session.Name, Namespace: testDefaultNamespace}, &got)).To(Succeed())
 		Expect(got.Status.Usage.TokensIn).To(Equal(int64(0)), "ended session must not be re-rolled-up")
 	})
 
 	It("gives two sessions on the same agent distinct totals, not the whole agent's sum", func() {
-		sessionA := &platformv1alpha1.AgentSession{
+		sessionA := &platformv1beta1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "sess-distinct-a", Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "shared-agent"},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "shared-agent"},
 		}
-		sessionB := &platformv1alpha1.AgentSession{
+		sessionB := &platformv1beta1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "sess-distinct-b", Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.AgentSessionSpec{AgentRef: "shared-agent"},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "shared-agent"},
 		}
 		Expect(k8sClient.Create(ctx, sessionA)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, sessionA) })
@@ -139,7 +139,7 @@ var _ = Describe("AgentSessionReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: sessionB.Name, Namespace: testDefaultNamespace}})
 		Expect(err).NotTo(HaveOccurred())
 
-		var gotA, gotB platformv1alpha1.AgentSession
+		var gotA, gotB platformv1beta1.AgentSession
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sessionA.Name, Namespace: testDefaultNamespace}, &gotA)).To(Succeed())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sessionB.Name, Namespace: testDefaultNamespace}, &gotB)).To(Succeed())
 		Expect(gotA.Status.Usage.TokensIn).To(Equal(int64(10)))

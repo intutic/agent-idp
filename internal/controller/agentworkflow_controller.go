@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/agentworkflow"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
@@ -120,7 +120,7 @@ type AgentWorkflowReconciler struct {
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=get;list;watch;create;update;patch;delete
 
 func (r *AgentWorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	aw := &platformv1alpha1.AgentWorkflow{}
+	aw := &platformv1beta1.AgentWorkflow{}
 	if err := r.Get(ctx, req.NamespacedName, aw); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -129,8 +129,8 @@ func (r *AgentWorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.reconcileDelete(ctx, aw)
 	}
 
-	if !controllerutil.ContainsFinalizer(aw, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(aw, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(aw, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(aw, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, aw); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -164,14 +164,14 @@ func (r *AgentWorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 
-	if aw.Status.Phase == platformv1alpha1.Phase(pipelinerunner.PhaseSucceeded) ||
-		aw.Status.Phase == platformv1alpha1.Phase(pipelinerunner.PhaseFailed) {
+	if aw.Status.Phase == platformv1beta1.Phase(pipelinerunner.PhaseSucceeded) ||
+		aw.Status.Phase == platformv1beta1.Phase(pipelinerunner.PhaseFailed) {
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{RequeueAfter: agentWorkflowRequeueInterval}, nil
 }
 
-func (r *AgentWorkflowReconciler) owner(aw *platformv1alpha1.AgentWorkflow) pipelinerunner.OwnerRef {
+func (r *AgentWorkflowReconciler) owner(aw *platformv1beta1.AgentWorkflow) pipelinerunner.OwnerRef {
 	return pipelinerunner.OwnerRef{Kind: ownerKindAgentWorkflow, Namespace: aw.Namespace, Name: aw.Name}
 }
 
@@ -188,7 +188,7 @@ func (r *AgentWorkflowReconciler) owner(aw *platformv1alpha1.AgentWorkflow) pipe
 // match is treated exactly like "not found" — submit() then creates a genuinely new run;
 // the orphaned stale Workflow is abandoned but harmless, the same fate FindByOwner's own
 // doc already accepts for its "multiple matches, pick the newest" tie-break case.
-func (r *AgentWorkflowReconciler) findOwnedWorkflow(ctx context.Context, aw *platformv1alpha1.AgentWorkflow) (pipelinerunner.RunRef, bool, error) {
+func (r *AgentWorkflowReconciler) findOwnedWorkflow(ctx context.Context, aw *platformv1beta1.AgentWorkflow) (pipelinerunner.RunRef, bool, error) {
 	ref, found, err := r.Runner.FindByOwner(ctx, r.owner(aw))
 	if err != nil || !found {
 		return ref, found, err
@@ -199,7 +199,7 @@ func (r *AgentWorkflowReconciler) findOwnedWorkflow(ctx context.Context, aw *pla
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, wf); err != nil {
 		return pipelinerunner.RunRef{}, false, fmt.Errorf("getting Workflow %s/%s to verify ownership: %w", ref.Namespace, ref.Name, err)
 	}
-	if wf.GetLabels()[platformv1alpha1.LabelOwnerUID] != string(aw.UID) {
+	if wf.GetLabels()[platformv1beta1.LabelOwnerUID] != string(aw.UID) {
 		return pipelinerunner.RunRef{}, false, nil
 	}
 	return ref, true, nil
@@ -211,7 +211,7 @@ func (r *AgentWorkflowReconciler) findOwnedWorkflow(ctx context.Context, aw *pla
 // on conditionAgentWorkflowSubmitted, PhaseFailed) rather than endlessly retried: both
 // failure modes (a CompileOptions misconfiguration, or the API server rejecting the rendered
 // Workflow) need an operator/spec fix, not a retry, to ever succeed.
-func (r *AgentWorkflowReconciler) submit(ctx context.Context, aw *platformv1alpha1.AgentWorkflow) (ctrl.Result, error) {
+func (r *AgentWorkflowReconciler) submit(ctx context.Context, aw *platformv1beta1.AgentWorkflow) (ctrl.Result, error) {
 	wf, err := agentworkflow.Compile(aw, agentworkflow.CompileOptions{
 		A2ACallerImage:   r.A2ACallerImage,
 		GatewayName:      r.GatewayName,
@@ -220,7 +220,7 @@ func (r *AgentWorkflowReconciler) submit(ctx context.Context, aw *platformv1alph
 	if err != nil {
 		setCondition(&aw.Status.Conditions, aw.Generation, conditionAgentWorkflowSubmitted,
 			metav1.ConditionFalse, "CompileFailed", err.Error())
-		aw.Status.Phase = platformv1alpha1.Phase(pipelinerunner.PhaseFailed)
+		aw.Status.Phase = platformv1beta1.Phase(pipelinerunner.PhaseFailed)
 		_ = r.Status().Update(ctx, aw)
 		return ctrl.Result{}, err
 	}
@@ -229,14 +229,14 @@ func (r *AgentWorkflowReconciler) submit(ctx context.Context, aw *platformv1alph
 	if err != nil {
 		setCondition(&aw.Status.Conditions, aw.Generation, conditionAgentWorkflowSubmitted,
 			metav1.ConditionFalse, "SubmitFailed", err.Error())
-		aw.Status.Phase = platformv1alpha1.Phase(pipelinerunner.PhaseFailed)
+		aw.Status.Phase = platformv1beta1.Phase(pipelinerunner.PhaseFailed)
 		_ = r.Status().Update(ctx, aw)
 		return ctrl.Result{}, err
 	}
 
 	setCondition(&aw.Status.Conditions, aw.Generation, conditionAgentWorkflowSubmitted, metav1.ConditionTrue, "Submitted", "")
 	aw.Status.WorkflowRef = ref.Name
-	aw.Status.Phase = platformv1alpha1.Phase(pipelinerunner.PhasePending)
+	aw.Status.Phase = platformv1beta1.Phase(pipelinerunner.PhasePending)
 	if err := r.Status().Update(ctx, aw); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -246,18 +246,18 @@ func (r *AgentWorkflowReconciler) submit(ctx context.Context, aw *platformv1alph
 // syncStatus mirrors ref's current Argo state onto aw.status: overall phase, and every
 // step's own phase/timestamps/output/session — driving approval gates (create on suspend,
 // resume on Approved, cancel on Denied/Expired) along the way.
-func (r *AgentWorkflowReconciler) syncStatus(ctx context.Context, aw *platformv1alpha1.AgentWorkflow, ref pipelinerunner.RunRef) error {
+func (r *AgentWorkflowReconciler) syncStatus(ctx context.Context, aw *platformv1beta1.AgentWorkflow, ref pipelinerunner.RunRef) error {
 	nodes, err := r.Runner.Nodes(ctx, ref)
 	if err != nil {
 		return err
 	}
 
-	prevSteps := make(map[string]platformv1alpha1.AgentWorkflowStepStatus, len(aw.Status.Steps))
+	prevSteps := make(map[string]platformv1beta1.AgentWorkflowStepStatus, len(aw.Status.Steps))
 	for _, s := range aw.Status.Steps {
 		prevSteps[s.Name] = s
 	}
 
-	newSteps := make([]platformv1alpha1.AgentWorkflowStepStatus, 0, len(aw.Spec.Steps))
+	newSteps := make([]platformv1beta1.AgentWorkflowStepStatus, 0, len(aw.Spec.Steps))
 	var totalCost float64
 	var haveCost bool
 	for _, step := range aw.Spec.Steps {
@@ -285,7 +285,7 @@ func (r *AgentWorkflowReconciler) syncStatus(ctx context.Context, aw *platformv1
 	if err != nil {
 		return err
 	}
-	aw.Status.Phase = platformv1alpha1.Phase(phase)
+	aw.Status.Phase = platformv1beta1.Phase(phase)
 	switch phase {
 	case pipelinerunner.PhaseFailed:
 		setCondition(&aw.Status.Conditions, aw.Generation, conditionAgentWorkflowSubmitted, metav1.ConditionTrue, "WorkflowFailed", message)
@@ -299,13 +299,13 @@ func (r *AgentWorkflowReconciler) syncStatus(ctx context.Context, aw *platformv1
 // driving that step's approvalGate (if any) through create/resume/cancel along the way.
 func (r *AgentWorkflowReconciler) syncStep(
 	ctx context.Context,
-	aw *platformv1alpha1.AgentWorkflow,
+	aw *platformv1beta1.AgentWorkflow,
 	ref pipelinerunner.RunRef,
-	step platformv1alpha1.AgentWorkflowStep,
-	prev platformv1alpha1.AgentWorkflowStepStatus,
+	step platformv1beta1.AgentWorkflowStep,
+	prev platformv1beta1.AgentWorkflowStepStatus,
 	nodes map[string]argo.NodeStatus,
-) (platformv1alpha1.AgentWorkflowStepStatus, error) {
-	out := platformv1alpha1.AgentWorkflowStepStatus{Name: step.Name, ApprovalRequestRef: prev.ApprovalRequestRef}
+) (platformv1beta1.AgentWorkflowStepStatus, error) {
+	out := platformv1beta1.AgentWorkflowStepStatus{Name: step.Name, ApprovalRequestRef: prev.ApprovalRequestRef}
 	runNode, runExists := nodes[step.Name]
 
 	if step.ApprovalGate != nil {
@@ -326,11 +326,11 @@ func (r *AgentWorkflowReconciler) syncStep(
 				return out, err
 			}
 			switch decided {
-			case platformv1alpha1.ApprovalPhaseApproved:
+			case platformv1beta1.ApprovalPhaseApproved:
 				if err := r.Runner.Resume(ctx, ref, step.Name+approvalGateTaskSuffix); err != nil {
 					return out, fmt.Errorf("resuming approval gate: %w", err)
 				}
-			case platformv1alpha1.ApprovalPhaseDenied, platformv1alpha1.ApprovalPhaseExpired:
+			case platformv1beta1.ApprovalPhaseDenied, platformv1beta1.ApprovalPhaseExpired:
 				if err := r.Runner.Cancel(ctx, ref); err != nil {
 					return out, fmt.Errorf("cancelling workflow after gate %s: %w", decided, err)
 				}
@@ -414,29 +414,29 @@ func toMetaTime(t *time.Time) *metav1.Time {
 // .Owns(&ApprovalRequest{}) (see SetupWithManager) wakes this reconciler the instant a
 // decision lands rather than waiting for the next poll.
 func (r *AgentWorkflowReconciler) ensureApprovalRequest(
-	ctx context.Context, aw *platformv1alpha1.AgentWorkflow, step platformv1alpha1.AgentWorkflowStep, existingRef string,
+	ctx context.Context, aw *platformv1beta1.AgentWorkflow, step platformv1beta1.AgentWorkflowStep, existingRef string,
 ) (string, error) {
 	if existingRef != "" {
 		return existingRef, nil
 	}
 
 	ttl := time.Duration(agentWorkflowApprovalDefaultTTLSeconds) * time.Second
-	policy := &platformv1alpha1.ApprovalPolicy{}
+	policy := &platformv1beta1.ApprovalPolicy{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: aw.Namespace, Name: step.ApprovalGate.PolicyRef}, policy); err == nil {
 		if policy.Spec.TTLSeconds != nil {
 			ttl = time.Duration(*policy.Spec.TTLSeconds) * time.Second
 		}
 	}
 
-	ar := &platformv1alpha1.ApprovalRequest{
+	ar := &platformv1beta1.ApprovalRequest{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      aw.Name + "-" + step.Name + approvalGateTaskSuffix,
 			Namespace: aw.Namespace,
 		},
-		Spec: platformv1alpha1.ApprovalRequestSpec{
+		Spec: platformv1beta1.ApprovalRequestSpec{
 			PolicyRef: step.ApprovalGate.PolicyRef,
 			AgentRef:  step.AgentRef,
-			Subject: platformv1alpha1.ApprovalSubject{
+			Subject: platformv1beta1.ApprovalSubject{
 				Kind:        "WorkflowStep",
 				WorkflowRef: aw.Name,
 				Step:        step.Name,
@@ -462,21 +462,21 @@ func (r *AgentWorkflowReconciler) ensureApprovalRequest(
 // cache; treated as "no decision yet," never as an error, since the next poll/watch-trigger
 // resolves it).
 func (r *AgentWorkflowReconciler) resolveApprovalDecision(ctx context.Context, namespace, arName string) (string, error) {
-	ar := &platformv1alpha1.ApprovalRequest{}
+	ar := &platformv1beta1.ApprovalRequest{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: arName}, ar); err != nil {
 		if apierrors.IsNotFound(err) {
-			return platformv1alpha1.ApprovalPhasePending, nil
+			return platformv1beta1.ApprovalPhasePending, nil
 		}
 		return "", fmt.Errorf("getting ApprovalRequest %s/%s: %w", namespace, arName, err)
 	}
 	if ar.Status.Phase == "" {
-		return platformv1alpha1.ApprovalPhasePending, nil
+		return platformv1beta1.ApprovalPhasePending, nil
 	}
 	return ar.Status.Phase, nil
 }
 
-func (r *AgentWorkflowReconciler) reconcileDelete(ctx context.Context, aw *platformv1alpha1.AgentWorkflow) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(aw, platformv1alpha1.Finalizer) {
+func (r *AgentWorkflowReconciler) reconcileDelete(ctx context.Context, aw *platformv1beta1.AgentWorkflow) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(aw, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 
@@ -489,7 +489,7 @@ func (r *AgentWorkflowReconciler) reconcileDelete(ctx context.Context, aw *platf
 		}
 	}
 
-	controllerutil.RemoveFinalizer(aw, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(aw, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, aw); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -502,8 +502,8 @@ func (r *AgentWorkflowReconciler) reconcileDelete(ctx context.Context, aw *platf
 // SetupWithManager sets up the controller with the Manager.
 func (r *AgentWorkflowReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.AgentWorkflow{}).
-		Owns(&platformv1alpha1.ApprovalRequest{}).
+		For(&platformv1beta1.AgentWorkflow{}).
+		Owns(&platformv1beta1.ApprovalRequest{}).
 		Named("agentworkflow").
 		Complete(r)
 }

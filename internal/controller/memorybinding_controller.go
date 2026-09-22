@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/memory"
 )
@@ -55,7 +55,7 @@ const memoryBindingRequeueInterval = 60 * time.Second
 
 // memoryCredentialSecretName is the deterministic name of a MemoryBinding's own projected
 // credential Secret — "<binding>-memory" per the M20 plan's own naming.
-func memoryCredentialSecretName(mb *platformv1alpha1.MemoryBinding) string {
+func memoryCredentialSecretName(mb *platformv1beta1.MemoryBinding) string {
 	return mb.Name + "-memory"
 }
 
@@ -89,7 +89,7 @@ type MemoryBindingReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 
 func (r *MemoryBindingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	mb := &platformv1alpha1.MemoryBinding{}
+	mb := &platformv1beta1.MemoryBinding{}
 	if err := r.Get(ctx, req.NamespacedName, mb); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -98,8 +98,8 @@ func (r *MemoryBindingReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.reconcileDelete(ctx, mb)
 	}
 
-	if !controllerutil.ContainsFinalizer(mb, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(mb, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(mb, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(mb, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, mb); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -109,7 +109,7 @@ func (r *MemoryBindingReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	class := &platformv1alpha1.MemoryClass{}
+	class := &platformv1beta1.MemoryClass{}
 	if err := r.Get(ctx, client.ObjectKey{Name: mb.Spec.MemoryClassRef}, class); err != nil {
 		if apierrors.IsNotFound(err) {
 			setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingProvisioned,
@@ -165,7 +165,7 @@ func (r *MemoryBindingReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 // no-op (just re-asserts the True conditions) — no per-reconcile provider round-trip for a
 // steady-state binding.
 func (r *MemoryBindingReconciler) reconcileProvision(
-	ctx context.Context, mb *platformv1alpha1.MemoryBinding, class *platformv1alpha1.MemoryClass, provisioner memory.Provisioner,
+	ctx context.Context, mb *platformv1beta1.MemoryBinding, class *platformv1beta1.MemoryClass, provisioner memory.Provisioner,
 ) {
 	if mb.Status.Collection != "" && mb.Status.CredentialSecret != "" {
 		setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingProvisioned, metav1.ConditionTrue, "AlreadyProvisioned", "")
@@ -217,7 +217,7 @@ func (r *MemoryBindingReconciler) reconcileProvision(
 // transient provider outage degrading a stale-but-plausible usage reading beats spuriously
 // flipping QuotaHealthy on every blip.
 func (r *MemoryBindingReconciler) reconcileUsage(
-	ctx context.Context, mb *platformv1alpha1.MemoryBinding, class *platformv1alpha1.MemoryClass, provisioner memory.Provisioner,
+	ctx context.Context, mb *platformv1beta1.MemoryBinding, class *platformv1beta1.MemoryClass, provisioner memory.Provisioner,
 ) {
 	if mb.Status.Collection == "" {
 		return
@@ -227,7 +227,7 @@ func (r *MemoryBindingReconciler) reconcileUsage(
 		return
 	}
 	now := metav1.Now()
-	mb.Status.Usage = platformv1alpha1.MemoryBindingUsage{Vectors: usage.Vectors, Bytes: usage.Bytes, LastMeasured: &now}
+	mb.Status.Usage = platformv1beta1.MemoryBindingUsage{Vectors: usage.Vectors, Bytes: usage.Bytes, LastMeasured: &now}
 
 	var reasons []string
 	if q := mb.Spec.Quota; q != nil {
@@ -262,7 +262,7 @@ const memoryMCPServerSuffix = "-memory-mcp"
 // something the plan's own condition taxonomy (Provisioned/CredentialReady/QuotaHealthy)
 // has a slot for — a transient failure here simply retries on the next periodic reconcile,
 // same as everything else in this loop.
-func (r *MemoryBindingReconciler) reconcileMCPTool(ctx context.Context, mb *platformv1alpha1.MemoryBinding) {
+func (r *MemoryBindingReconciler) reconcileMCPTool(ctx context.Context, mb *platformv1beta1.MemoryBinding) {
 	if r.MemoryMCPServiceName == "" || mb.Status.Collection == "" {
 		return
 	}
@@ -288,13 +288,13 @@ func (r *MemoryBindingReconciler) reconcileMCPTool(ctx context.Context, mb *plat
 // a binding over quota is still fully usable for reads, and blocking Ready on it would make
 // every OTHER consumer of this binding's own readiness (a future memory-mcp health check,
 // `kubectl wait`) see a false negative for a condition that isn't actually blocking traffic.
-func (r *MemoryBindingReconciler) setAggregateReady(mb *platformv1alpha1.MemoryBinding) {
+func (r *MemoryBindingReconciler) setAggregateReady(mb *platformv1beta1.MemoryBinding) {
 	ready := conditionStatus(mb.Status.Conditions, conditionMemoryBindingProvisioned) == metav1.ConditionTrue &&
 		conditionStatus(mb.Status.Conditions, conditionMemoryBindingCredentialReady) == metav1.ConditionTrue
 	if ready {
-		setCondition(&mb.Status.Conditions, mb.Generation, platformv1alpha1.ConditionReady, metav1.ConditionTrue, "Ready", "")
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionReady, metav1.ConditionTrue, "Ready", "")
 	} else {
-		setCondition(&mb.Status.Conditions, mb.Generation, platformv1alpha1.ConditionReady, metav1.ConditionFalse, "NotReady", "")
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionReady, metav1.ConditionFalse, "NotReady", "")
 	}
 }
 
@@ -305,11 +305,11 @@ func (r *MemoryBindingReconciler) setAggregateReady(mb *platformv1alpha1.MemoryB
 // Workspace/Tenant binding is not this check's problem to solve, matching that same
 // precedent's own "not this webhook's problem" reasoning — it returns nil (no conflict
 // detected), not an error, in every case where the chain can't be resolved unambiguously.
-func (r *MemoryBindingReconciler) checkResidency(ctx context.Context, mb *platformv1alpha1.MemoryBinding, class *platformv1alpha1.MemoryClass) error {
+func (r *MemoryBindingReconciler) checkResidency(ctx context.Context, mb *platformv1beta1.MemoryBinding, class *platformv1beta1.MemoryClass) error {
 	if class.Spec.Residency == "" {
 		return nil
 	}
-	var workspaces platformv1alpha1.WorkspaceList
+	var workspaces platformv1beta1.WorkspaceList
 	if err := r.List(ctx, &workspaces, client.InNamespace(mb.Namespace)); err != nil {
 		return fmt.Errorf("listing workspaces: %w", err)
 	}
@@ -317,7 +317,7 @@ func (r *MemoryBindingReconciler) checkResidency(ctx context.Context, mb *platfo
 		return nil
 	}
 	tenantRef := workspaces.Items[0].Spec.TenantRef
-	tenant := &platformv1alpha1.Tenant{}
+	tenant := &platformv1beta1.Tenant{}
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantRef}, tenant); err != nil {
 		return nil
 	}
@@ -339,15 +339,15 @@ func (r *MemoryBindingReconciler) checkResidency(ctx context.Context, mb *platfo
 // left to honor, and blocking deletion forever on an impossible lookup would repeat the
 // exact stuck-finalizer failure mode ManagedAgentCustomValidator's own deletion-timestamp
 // exemption was added to avoid.
-func (r *MemoryBindingReconciler) reconcileDelete(ctx context.Context, mb *platformv1alpha1.MemoryBinding) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(mb, platformv1alpha1.Finalizer) {
+func (r *MemoryBindingReconciler) reconcileDelete(ctx context.Context, mb *platformv1beta1.MemoryBinding) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(mb, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 
 	if mb.Status.Collection != "" {
-		class := &platformv1alpha1.MemoryClass{}
+		class := &platformv1beta1.MemoryClass{}
 		if err := r.Get(ctx, client.ObjectKey{Name: mb.Spec.MemoryClassRef}, class); err == nil {
-			if class.Spec.ReclaimPolicy == platformv1alpha1.MemoryReclaimPolicyDelete {
+			if class.Spec.ReclaimPolicy == platformv1beta1.MemoryReclaimPolicyDelete {
 				if factory, ok := memory.Get(class.Spec.Provider); ok {
 					if err := factory().Deprovision(ctx, class, mb); err != nil {
 						return ctrl.Result{}, fmt.Errorf("deprovisioning: %w", err)
@@ -357,7 +357,7 @@ func (r *MemoryBindingReconciler) reconcileDelete(ctx context.Context, mb *platf
 		}
 	}
 
-	controllerutil.RemoveFinalizer(mb, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(mb, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, mb); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -370,7 +370,7 @@ func (r *MemoryBindingReconciler) reconcileDelete(ctx context.Context, mb *platf
 // SetupWithManager sets up the controller with the Manager.
 func (r *MemoryBindingReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.MemoryBinding{}).
+		For(&platformv1beta1.MemoryBinding{}).
 		Named("memorybinding").
 		Complete(r)
 }

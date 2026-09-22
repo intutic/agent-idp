@@ -13,7 +13,7 @@
 # pattern-matches on the model name even when spec.model.provider is explicit, which 404s
 # against an OpenAI-compatible test double like mockllm for a vendor-flavored name. See
 # pkg/kagent/modelconfig_builder.go's GOTCHA note for the full explanation.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   labels:

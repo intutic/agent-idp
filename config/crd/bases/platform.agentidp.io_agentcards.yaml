@@ -29,7 +29,7 @@ spec:
     - jsonPath: .status.lastRefreshed
       name: Refreshed
       type: date
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: |-

@@ -164,7 +164,7 @@ spec:
 
 		By("applying a ManagedAgent referencing that ESO-materialized Secret as its apiKeySecret")
 		applyManifestM17(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -194,7 +194,7 @@ spec:
 	It("brokers a tool credential via credentialSource=external, patches the RemoteMCPServer, and propagates rotation", func() {
 		By("applying the ToolBinding with credentialSource=external, pointed at the test-scoped SecretStore")
 		tb := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: %s

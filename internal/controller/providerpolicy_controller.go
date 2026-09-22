@@ -24,7 +24,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // ProviderPolicyReconciler reconciles a ProviderPolicy object.
@@ -62,7 +62,7 @@ type ProviderPolicyReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=providerpolicies/finalizers,verbs=update
 
 func (r *ProviderPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	pp := &platformv1alpha1.ProviderPolicy{}
+	pp := &platformv1beta1.ProviderPolicy{}
 	if err := r.Get(ctx, req.NamespacedName, pp); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -70,7 +70,7 @@ func (r *ProviderPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Nothing left to validate beyond what the CRD's own CEL rule + enum/MaxItems markers
 	// already enforce at admission — by the time an object reaches here it is, by
 	// construction, internally consistent. Ready just confirms it's being watched.
-	setCondition(&pp.Status.Conditions, pp.Generation, platformv1alpha1.ConditionReady,
+	setCondition(&pp.Status.Conditions, pp.Generation, platformv1beta1.ConditionReady,
 		metav1.ConditionTrue, "Observed", "")
 	return ctrl.Result{}, r.Status().Update(ctx, pp)
 }
@@ -78,7 +78,7 @@ func (r *ProviderPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // SetupWithManager sets up the controller with the Manager.
 func (r *ProviderPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ProviderPolicy{}).
+		For(&platformv1beta1.ProviderPolicy{}).
 		Named("providerpolicy").
 		Complete(r)
 }

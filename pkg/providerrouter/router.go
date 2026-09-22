@@ -25,7 +25,7 @@ package providerrouter
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Request describes one model request to be routed.
@@ -50,7 +50,7 @@ type Endpoint struct {
 type Router interface {
 	// Route resolves req against mr and pp, applying budgets and failover, and returns
 	// the endpoint to send the request to.
-	Route(ctx context.Context, mr platformv1alpha1.ModelRouteSpec, pp platformv1alpha1.ProviderPolicySpec,
+	Route(ctx context.Context, mr platformv1beta1.ModelRouteSpec, pp platformv1beta1.ProviderPolicySpec,
 		req Request) (Endpoint, error)
 }
 

@@ -23,7 +23,7 @@ package backends
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Status reports one ModelBackend implementation's reconcile outcome.
@@ -41,11 +41,11 @@ type Status struct {
 type Backend interface {
 	// Reconcile drives this backend's child resources toward the desired state
 	// described by ma.Spec.Model.
-	Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (Status, error)
+	Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (Status, error)
 
 	// Endpoint returns the in-cluster address this agent should send model requests to.
 	// Only valid once Reconcile has reported Ready.
-	Endpoint(ma *platformv1alpha1.ManagedAgent) (string, error)
+	Endpoint(ma *platformv1beta1.ManagedAgent) (string, error)
 
 	// SupportsLoRA reports whether this backend can multiplex per-tenant LoRA adapters
 	// onto a shared base model.
@@ -53,7 +53,7 @@ type Backend interface {
 
 	// Teardown removes any resources this backend owns for ma. Idempotent: called
 	// repeatedly during ManagedAgent deletion until it returns nil.
-	Teardown(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error
+	Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error
 }
 
 // Factory constructs a Backend implementation.

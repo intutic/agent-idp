@@ -24,7 +24,7 @@ import (
 // setCondition sets the named condition to the given status/reason/message on conditions,
 // always stamping ObservedGeneration. This is the single call site every sub-reconciler and
 // top-level reconciler uses to report state, matching the conditions taxonomy in
-// api/v1alpha1/common_types.go.
+// api/v1beta1/common_types.go.
 func setCondition(conditions *[]metav1.Condition, generation int64, condType string, status metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(conditions, metav1.Condition{
 		Type:               condType,

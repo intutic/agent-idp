@@ -21,7 +21,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // queueNamePrefix names every per-tenant ClusterQueue/LocalQueue pair deterministically
@@ -63,7 +63,7 @@ const (
 // until quota is explicitly granted, rather than silently falling back to some other
 // queue) under flavorName. Caller (TenantReconciler) is responsible for the Tenant
 // ownerRef via Applier.Apply — this function only builds the object.
-func BuildClusterQueue(tenant *platformv1alpha1.Tenant, flavorName string) *unstructured.Unstructured {
+func BuildClusterQueue(tenant *platformv1beta1.Tenant, flavorName string) *unstructured.Unstructured {
 	gpuQuota := fmt.Sprintf("%d", tenant.Spec.Quotas.MaxGPUs)
 
 	spec := map[string]any{
@@ -98,7 +98,7 @@ func BuildClusterQueue(tenant *platformv1alpha1.Tenant, flavorName string) *unst
 // pipelines namespace (every fine-tune Workflow this operator submits runs there
 // regardless of which tenant's ModelBuild triggered it — see
 // pkg/pipelinerunner/argo.DefaultNamespace), never a tenant's own namespace.
-func BuildLocalQueue(tenant *platformv1alpha1.Tenant, namespace string) *unstructured.Unstructured {
+func BuildLocalQueue(tenant *platformv1beta1.Tenant, namespace string) *unstructured.Unstructured {
 	name := QueueName(tenant.Name)
 	spec := map[string]any{"clusterQueue": name}
 

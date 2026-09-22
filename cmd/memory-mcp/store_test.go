@@ -28,7 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"k8s.io/utils/ptr"
@@ -45,7 +45,7 @@ func init() {
 func newFakeK8sClient(t *testing.T, objs ...runtime.Object) *memoryStore {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := platformv1alpha1.AddToScheme(scheme); err != nil {
+	if err := platformv1beta1.AddToScheme(scheme); err != nil {
 		t.Fatalf("adding scheme: %v", err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objs...).Build()
@@ -53,9 +53,9 @@ func newFakeK8sClient(t *testing.T, objs ...runtime.Object) *memoryStore {
 }
 
 func TestApplyDLP_BypassesWhenNoSecretsConfigured(t *testing.T) {
-	gp := &platformv1alpha1.GuardrailPolicy{
+	gp := &platformv1beta1.GuardrailPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "no-secrets", Namespace: "ns"},
-		Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: intuticshim.ProviderName},
+		Spec:       platformv1beta1.GuardrailPolicySpec{Provider: intuticshim.ProviderName},
 	}
 	s := newFakeK8sClient(t, gp)
 
@@ -69,11 +69,11 @@ func TestApplyDLP_BypassesWhenNoSecretsConfigured(t *testing.T) {
 }
 
 func TestApplyDLP_RedactsOnMatch(t *testing.T) {
-	gp := &platformv1alpha1.GuardrailPolicy{
+	gp := &platformv1beta1.GuardrailPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "redact", Namespace: "ns"},
-		Spec: platformv1alpha1.GuardrailPolicySpec{
+		Spec: platformv1beta1.GuardrailPolicySpec{
 			Provider: intuticshim.ProviderName,
-			DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "redact"},
+			DLP:      platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "redact"},
 		},
 	}
 	s := newFakeK8sClient(t, gp)
@@ -88,11 +88,11 @@ func TestApplyDLP_RedactsOnMatch(t *testing.T) {
 }
 
 func TestApplyDLP_BlocksOnMatchWhenConfiguredToBlock(t *testing.T) {
-	gp := &platformv1alpha1.GuardrailPolicy{
+	gp := &platformv1beta1.GuardrailPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "block", Namespace: "ns"},
-		Spec: platformv1alpha1.GuardrailPolicySpec{
+		Spec: platformv1beta1.GuardrailPolicySpec{
 			Provider: intuticshim.ProviderName,
-			DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "block"},
+			DLP:      platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "block"},
 		},
 	}
 	s := newFakeK8sClient(t, gp)
@@ -112,9 +112,9 @@ func TestApplyDLP_MissingPolicyIsAnError(t *testing.T) {
 }
 
 func TestResolve_RejectsAnUnprovisionedBinding(t *testing.T) {
-	mb := &platformv1alpha1.MemoryBinding{
+	mb := &platformv1beta1.MemoryBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns"},
-		Spec:       platformv1alpha1.MemoryBindingSpec{AgentRef: "a", MemoryClassRef: "c", Scope: platformv1alpha1.MemoryScopeSession},
+		Spec:       platformv1beta1.MemoryBindingSpec{AgentRef: "a", MemoryClassRef: "c", Scope: platformv1beta1.MemoryScopeSession},
 	}
 	s := newFakeK8sClient(t, mb)
 
@@ -125,10 +125,10 @@ func TestResolve_RejectsAnUnprovisionedBinding(t *testing.T) {
 }
 
 func TestResolve_RejectsAnUnexpectedCollectionValue(t *testing.T) {
-	mb := &platformv1alpha1.MemoryBinding{
+	mb := &platformv1beta1.MemoryBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ns"},
-		Spec:       platformv1alpha1.MemoryBindingSpec{AgentRef: "a", MemoryClassRef: "c", Scope: platformv1alpha1.MemoryScopeSession},
-		Status: platformv1alpha1.MemoryBindingStatus{
+		Spec:       platformv1beta1.MemoryBindingSpec{AgentRef: "a", MemoryClassRef: "c", Scope: platformv1beta1.MemoryScopeSession},
+		Status: platformv1beta1.MemoryBindingStatus{
 			Collection:       "mb_ns_b; DROP SCHEMA public CASCADE;--",
 			CredentialSecret: "b-memory",
 		},
@@ -154,15 +154,15 @@ func TestResolve_MissingBindingIsAnError(t *testing.T) {
 // not be served from the pool opened for its deleted predecessor (whose role was dropped).
 func TestResolve_ReopensPoolWhenBindingRecreated(t *testing.T) {
 	scheme := runtime.NewScheme()
-	if err := platformv1alpha1.AddToScheme(scheme); err != nil {
+	if err := platformv1beta1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	mb := &platformv1alpha1.MemoryBinding{
+	mb := &platformv1beta1.MemoryBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "notes", Namespace: "ns", UID: "current"},
-		Status:     platformv1alpha1.MemoryBindingStatus{Collection: "mb_abc", CredentialSecret: "notes-memory"},
+		Status:     platformv1beta1.MemoryBindingStatus{Collection: "mb_abc", CredentialSecret: "notes-memory"},
 	}
 	// Port 1 on loopback refuses immediately, so reopening fails fast at Ping — which is all
 	// this test needs to observe that a reopen was attempted instead of the stale pool reused.

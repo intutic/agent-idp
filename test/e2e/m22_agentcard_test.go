@@ -104,7 +104,7 @@ spec:
 
 	It("creates an owned card for a new agent and projects its baseline", func() {
 		applyManifestM22(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -140,7 +140,7 @@ spec:
 
 	It("converges after a policy, a tool, and a memory binding are attached", func() {
 		applyManifestM22(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: release-guardrails
@@ -167,7 +167,7 @@ spec:
   description: "M22 e2e mock MCP tool"
   url: %[3]s
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: tracker-binding
@@ -178,7 +178,7 @@ spec:
   credentialSource: secret
   secretRef: tracker-token
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: MemoryBinding
 metadata:
   name: release-notes
@@ -188,7 +188,7 @@ spec:
   memoryClassRef: pgvector-dev
   scope: session
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %[2]s

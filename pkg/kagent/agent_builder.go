@@ -21,13 +21,13 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 // AgentName is the deterministic name of the kagent Agent generated for ma — the same as
 // ma's own name, so the A2A endpoint URL is a pure function of (namespace, name).
-func AgentName(ma *platformv1alpha1.ManagedAgent) string {
+func AgentName(ma *platformv1beta1.ManagedAgent) string {
 	return ma.Name
 }
 
@@ -40,7 +40,7 @@ func AgentName(ma *platformv1alpha1.ManagedAgent) string {
 // reach them (kagent's Agent CRD has no generic HTTP-service tool type); only sandboxed and
 // BYO harnesses, which run their own process and can speak an arbitrary protocol, get
 // Service tools via env vars instead (harness.BuildEnv).
-func BuildDeclarativeAgent(ma *platformv1alpha1.ManagedAgent, mcpTools []map[string]any) (*unstructured.Unstructured, error) {
+func BuildDeclarativeAgent(ma *platformv1beta1.ManagedAgent, mcpTools []map[string]any) (*unstructured.Unstructured, error) {
 	declarative := map[string]any{
 		"modelConfig": ModelConfigName(ma),
 		"stream":      false,
@@ -83,7 +83,7 @@ func BuildDeclarativeAgent(ma *platformv1alpha1.ManagedAgent, mcpTools []map[str
 // this milestone uses for kind/CI e2e; M7's router replaces it in production). a2aURL (M15)
 // becomes the harness's AGENTIDP_A2A_URL env var — see harness.BuildEnv's doc.
 func BuildBYOAgent(
-	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL string, tools []harness.ResolvedTool, a2aURL string,
+	ma *platformv1beta1.ManagedAgent, image, modelBaseURL string, tools []harness.ResolvedTool, a2aURL string,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildBYOAgent: image must not be empty")
@@ -109,7 +109,7 @@ func BuildBYOAgent(
 }
 
 func newAgentObject(
-	ma *platformv1alpha1.ManagedAgent, spec map[string]any,
+	ma *platformv1beta1.ManagedAgent, spec map[string]any,
 ) (*unstructured.Unstructured, error) {
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(AgentGVK)
@@ -148,7 +148,7 @@ func hasCondition(u *unstructured.Unstructured, condType string) bool {
 // through kagent-controller's shared gateway (verified empirically — there is no useful
 // per-agent Service endpoint for invocation purposes; kagent-controller proxies to
 // whichever backend, kagent-engine-managed or BYO, based on the URL path).
-func AgentEndpoint(ma *platformv1alpha1.ManagedAgent, kagentNamespace string) string {
+func AgentEndpoint(ma *platformv1beta1.ManagedAgent, kagentNamespace string) string {
 	if kagentNamespace == "" {
 		kagentNamespace = DefaultNamespace
 	}

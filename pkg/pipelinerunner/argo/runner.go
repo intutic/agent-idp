@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
@@ -127,9 +127,9 @@ func (r *Runner) FindByOwner(ctx context.Context, owner pipelinerunner.OwnerRef)
 	err := r.Client.List(ctx, list,
 		client.InNamespace(r.namespace()),
 		client.MatchingLabels{
-			platformv1alpha1.LabelOwnerKind:      owner.Kind,
-			platformv1alpha1.LabelOwnerNamespace: owner.Namespace,
-			platformv1alpha1.LabelOwnerName:      owner.Name,
+			platformv1beta1.LabelOwnerKind:      owner.Kind,
+			platformv1beta1.LabelOwnerNamespace: owner.Namespace,
+			platformv1beta1.LabelOwnerName:      owner.Name,
 		},
 	)
 	if err != nil {
@@ -234,7 +234,7 @@ func (r *Runner) Status(ctx context.Context, ref pipelinerunner.RunRef) (pipelin
 func (r *Runner) Cancel(ctx context.Context, ref pipelinerunner.RunRef) error {
 	patch := buildShutdownPatch(ref.Name, ref.Namespace)
 	// SAFE ONLY BECAUSE Submit uses Create, not SSA. This is a PARTIAL apply (spec.shutdown
-	// and nothing else) under the shared platformv1alpha1.FieldManager: server-side apply
+	// and nothing else) under the shared platformv1beta1.FieldManager: server-side apply
 	// removes fields the applying manager previously owned but has now omitted, so if that
 	// manager also owned the rest of this Workflow, cancelling one would strip its whole
 	// spec. It does not own them today — Submit/SubmitInline create the Workflow, so those
@@ -247,7 +247,7 @@ func (r *Runner) Cancel(ctx context.Context, ref pipelinerunner.RunRef) error {
 	// unstructured.Unstructured doesn't implement — see internal/controller/ssa.go's
 	// Applier.Apply for the identical, more-detailed rationale this mirrors.
 	err := r.Client.Patch(ctx, patch, client.Apply, //nolint:staticcheck
-		client.FieldOwner(platformv1alpha1.FieldManager), client.ForceOwnership)
+		client.FieldOwner(platformv1beta1.FieldManager), client.ForceOwnership)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil

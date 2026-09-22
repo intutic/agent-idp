@@ -28,7 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
@@ -118,25 +118,25 @@ const (
 var _ = Describe("ModelArtifactReconciler", func() {
 	ctx := context.Background()
 
-	newArtifact := func(name string, provenance platformv1alpha1.ModelArtifactProvenance) *platformv1alpha1.ModelArtifact {
-		return &platformv1alpha1.ModelArtifact{
+	newArtifact := func(name string, provenance platformv1beta1.ModelArtifactProvenance) *platformv1beta1.ModelArtifact {
+		return &platformv1beta1.ModelArtifact{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ModelArtifactSpec{
-				Source:     platformv1alpha1.SourceRef{Type: testSourceTypeHuggingFace, Ref: "Qwen/Qwen2.5-0.5B"},
+			Spec: platformv1beta1.ModelArtifactSpec{
+				Source:     platformv1beta1.SourceRef{Type: testSourceTypeHuggingFace, Ref: "Qwen/Qwen2.5-0.5B"},
 				Format:     testArtifactFormat,
 				Provenance: provenance,
 			},
 		}
 	}
 
-	reconcileUntilTerminal := func(r *ModelArtifactReconciler, name string) *platformv1alpha1.ModelArtifact {
+	reconcileUntilTerminal := func(r *ModelArtifactReconciler, name string) *platformv1beta1.ModelArtifact {
 		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
 		for range 5 {
 			_, err := r.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
-			ma := &platformv1alpha1.ModelArtifact{}
+			ma := &platformv1beta1.ModelArtifact{}
 			Expect(k8sClient.Get(ctx, req.NamespacedName, ma)).To(Succeed())
-			if ma.Status.Phase == platformv1alpha1.PhaseReady || ma.Status.Phase == platformv1alpha1.PhaseFailed {
+			if ma.Status.Phase == platformv1beta1.PhaseReady || ma.Status.Phase == platformv1beta1.PhaseFailed {
 				return ma
 			}
 		}
@@ -146,7 +146,7 @@ var _ = Describe("ModelArtifactReconciler", func() {
 
 	It("does nothing but add the finalizer when no Runner is configured", func() {
 		name := "no-runner-" + randSuffix()
-		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{})
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -161,7 +161,7 @@ var _ = Describe("ModelArtifactReconciler", func() {
 
 	It("trusts the observed checksum on first use when spec.provenance.sha256 is unset", func() {
 		name := "tofu-" + randSuffix()
-		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{})
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -178,9 +178,9 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-abc", outputKeyLicense: "mit"}, "")
 
 		got := reconcileUntilTerminal(r, name)
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseReady))
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
 		Expect(got.Status.ObservedSHA256).To(Equal("observed-abc"))
-		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionVerified)
+		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1beta1.ConditionVerified)
 		Expect(verified).NotTo(BeNil())
 		Expect(verified.Status).To(Equal(metav1.ConditionTrue))
 		Expect(verified.Reason).To(Equal("TrustOnFirstUse"))
@@ -188,7 +188,7 @@ var _ = Describe("ModelArtifactReconciler", func() {
 
 	It("fails Verified on a checksum mismatch", func() {
 		name := "mismatch-" + randSuffix()
-		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{SHA256: "expected-xyz"})
+		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{SHA256: "expected-xyz"})
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -202,16 +202,16 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-different", outputKeyLicense: "mit"}, "")
 
 		got := reconcileUntilTerminal(r, name)
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
-		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionVerified)
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
+		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1beta1.ConditionVerified)
 		Expect(verified.Status).To(Equal(metav1.ConditionFalse))
 		Expect(verified.Reason).To(Equal("ChecksumMismatch"))
 	})
 
 	It("blocks LicenseApproved when the detected license is not in the allow-list", func() {
 		name := "license-block-" + randSuffix()
-		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{
-			LicenseGate: platformv1alpha1.LicenseGate{Allow: []string{"apache-2.0"}, OnViolation: "block"},
+		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{
+			LicenseGate: platformv1beta1.LicenseGate{Allow: []string{"apache-2.0"}, OnViolation: "block"},
 		})
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
@@ -226,15 +226,15 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		runner.setResult(owner, map[string]string{outputKeySHA256: "abc", outputKeyLicense: "gpl-3.0"}, "")
 
 		got := reconcileUntilTerminal(r, name)
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
-		license := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionLicenseApproved)
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
+		license := apimeta.FindStatusCondition(got.Status.Conditions, platformv1beta1.ConditionLicenseApproved)
 		Expect(license.Status).To(Equal(metav1.ConditionFalse))
 		Expect(license.Reason).To(Equal("LicenseBlocked"))
 	})
 
 	It("reports OnboardingFailed when the pipeline run fails", func() {
 		name := "onboard-fail-" + randSuffix()
-		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{})
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -248,15 +248,15 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		runner.setResult(owner, nil, "download step exited 1")
 
 		got := reconcileUntilTerminal(r, name)
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.PhaseFailed))
-		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1alpha1.ConditionVerified)
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
+		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1beta1.ConditionVerified)
 		Expect(verified.Status).To(Equal(metav1.ConditionFalse))
 		Expect(verified.Reason).To(Equal("OnboardingFailed"))
 	})
 
 	It("cancels the in-flight run on deletion", func() {
 		name := "cancel-" + randSuffix()
-		ma := newArtifact(name, platformv1alpha1.ModelArtifactProvenance{})
+		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{})
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 
 		runner := newFakePipelineRunner()

@@ -1,5 +1,5 @@
 # harness.type: Custom requires harness.image — CEL rule on HarnessSpec.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: fixture-invalid-custom-no-image

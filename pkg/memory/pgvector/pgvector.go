@@ -38,13 +38,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/memory"
 )
 
 // ProviderName is this package's own registration key, matching
-// platformv1alpha1.MemoryProviderPgvector.
-const ProviderName = platformv1alpha1.MemoryProviderPgvector
+// platformv1beta1.MemoryProviderPgvector.
+const ProviderName = platformv1beta1.MemoryProviderPgvector
 
 // defaultAdminDatabase is the database the admin connection targets when
 // MemoryClassSpec.Parameters["adminDatabase"] is unset — every Postgres instance has one.
@@ -84,7 +84,7 @@ var _ memory.Provisioner = (*Provisioner)(nil)
 // call repeatedly before the caller has durably recorded success, NOT expected to be
 // called again afterward (every call that reaches the role step generates and applies a
 // FRESH password — see roleSQL's own doc for why that's still safe under retry).
-func (p *Provisioner) Provision(ctx context.Context, class *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) (memory.ProvisionResult, error) {
+func (p *Provisioner) Provision(ctx context.Context, class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) (memory.ProvisionResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
@@ -138,7 +138,7 @@ func (p *Provisioner) Provision(ctx context.Context, class *platformv1alpha1.Mem
 // not an error, when the schema doesn't exist yet (Provision hasn't run, or Deprovision
 // already reclaimed it) — an absent collection legitimately has zero usage, this is not a
 // failure the caller needs to distinguish from "usage is genuinely zero."
-func (p *Provisioner) Usage(ctx context.Context, class *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) (memory.Usage, error) {
+func (p *Provisioner) Usage(ctx context.Context, class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) (memory.Usage, error) {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
@@ -170,7 +170,7 @@ func (p *Provisioner) Usage(ctx context.Context, class *platformv1alpha1.MemoryC
 // Deprovision drops mb's own schema (cascading its "vectors" table) and role — only ever
 // called by the controller when class.Spec.ReclaimPolicy == Delete. Idempotent: DROP ...
 // IF EXISTS on both.
-func (p *Provisioner) Deprovision(ctx context.Context, class *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) error {
+func (p *Provisioner) Deprovision(ctx context.Context, class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) error {
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
@@ -193,7 +193,7 @@ func (p *Provisioner) Deprovision(ctx context.Context, class *platformv1alpha1.M
 
 // adminConn opens (and pings) an admin connection to class's own endpoint, authenticated
 // via its adminSecretRef.
-func (p *Provisioner) adminConn(ctx context.Context, class *platformv1alpha1.MemoryClass) (*sql.DB, error) {
+func (p *Provisioner) adminConn(ctx context.Context, class *platformv1beta1.MemoryClass) (*sql.DB, error) {
 	ref := class.Spec.Provisioner.AdminSecretRef
 	secret := &corev1.Secret{}
 	if err := p.Client.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, secret); err != nil {
@@ -215,7 +215,7 @@ func (p *Provisioner) adminConn(ctx context.Context, class *platformv1alpha1.Mem
 	return db, nil
 }
 
-func adminDatabase(class *platformv1alpha1.MemoryClass) string {
+func adminDatabase(class *platformv1beta1.MemoryClass) string {
 	if db := class.Spec.Parameters["adminDatabase"]; db != "" {
 		return db
 	}
@@ -236,12 +236,12 @@ func buildDSN(username, password, endpoint, database string) string {
 // approvalsapi.go's approvalRequestName both already use sidesteps the ambiguity entirely —
 // bounded length, always valid identifier characters, and collision-resistant regardless of
 // what characters DNS-1123 namespace/name values may ever contain.
-func schemaName(mb *platformv1alpha1.MemoryBinding) string {
+func schemaName(mb *platformv1beta1.MemoryBinding) string {
 	sum := sha256.Sum256([]byte(mb.Namespace + "/" + mb.Name))
 	return identifier("mb_" + hex.EncodeToString(sum[:])[:16])
 }
 
-func roleName(mb *platformv1alpha1.MemoryBinding) string {
+func roleName(mb *platformv1beta1.MemoryBinding) string {
 	return identifier(schemaName(mb) + "_role")
 }
 

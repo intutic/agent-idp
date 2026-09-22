@@ -21,20 +21,20 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 // ClaimName is the deterministic name of the SandboxClaim generated for ma — every
 // ManagedAgent owns at most one claim (the implementation plan's "one claim per agent"
 // rule; per-session claims are a later, AgentSession-scoped concern).
-func ClaimName(ma *platformv1alpha1.ManagedAgent) string { return ma.Name + "-sandbox" }
+func ClaimName(ma *platformv1beta1.ManagedAgent) string { return ma.Name + "-sandbox" }
 
 // TemplateName and WarmPoolName are the deterministic names of the per-agent
 // SandboxTemplate/SandboxWarmPool this adapter auto-creates when ma.Spec.Sandbox.WarmPool
 // is empty (the cold-start fallback — see BuildClaim's doc).
-func TemplateName(ma *platformv1alpha1.ManagedAgent) string { return ma.Name + "-sandbox-template" }
-func WarmPoolName(ma *platformv1alpha1.ManagedAgent) string { return ma.Name + "-sandbox-pool" }
+func TemplateName(ma *platformv1beta1.ManagedAgent) string { return ma.Name + "-sandbox-template" }
+func WarmPoolName(ma *platformv1beta1.ManagedAgent) string { return ma.Name + "-sandbox-pool" }
 
 // harnessContainerName is the fixed name of the harness container in every SandboxTemplate
 // this adapter builds — used to target it in additionalPodMetadata/env by convention.
@@ -61,7 +61,7 @@ const harnessContainerName = "harness"
 // (SandboxIDLabel) instead; the claim OBJECT itself still carries our labels via SetLabels
 // below, which the Applier/GC sweeper read directly and which is unaffected by this
 // restriction (it only governs labels propagated onto the Pod).
-func BuildClaim(ma *platformv1alpha1.ManagedAgent, warmPoolName string) (*unstructured.Unstructured, error) {
+func BuildClaim(ma *platformv1beta1.ManagedAgent, warmPoolName string) (*unstructured.Unstructured, error) {
 	if warmPoolName == "" {
 		return nil, fmt.Errorf("BuildClaim: warmPoolName must not be empty")
 	}
@@ -74,7 +74,7 @@ func BuildClaim(ma *platformv1alpha1.ManagedAgent, warmPoolName string) (*unstru
 	u.SetGroupVersionKind(SandboxClaimGVK)
 	u.SetName(ClaimName(ma))
 	u.SetNamespace(ma.Namespace)
-	u.SetLabels(map[string]string{platformv1alpha1.LabelAgent: ma.Name})
+	u.SetLabels(map[string]string{platformv1beta1.LabelAgent: ma.Name})
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
 		return nil, fmt.Errorf("building SandboxClaim spec: %w", err)
 	}
@@ -92,7 +92,7 @@ func BuildClaim(ma *platformv1alpha1.ManagedAgent, warmPoolName string) (*unstru
 // doc for the modelBaseURL contract this requires from the caller (it must already be
 // "http://localhost:<port>/v1" when guardian is set, not the real upstream).
 func BuildSandboxTemplate(
-	ma *platformv1alpha1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
+	ma *platformv1beta1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
 	guardian *GuardianOptions, tools []harness.ResolvedTool, a2aURL string,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
@@ -130,7 +130,7 @@ func BuildSandboxTemplate(
 	podTemplate := map[string]any{"spec": podSpec}
 	if guardian != nil {
 		// Stamps the SAME label the ManagedAgent defaulting webhook already sets on the
-		// ManagedAgent object itself (internal/webhook/v1alpha1/managedagent_webhook.go) —
+		// ManagedAgent object itself (internal/webhook/v1beta1/managedagent_webhook.go) —
 		// previously write-only there (no pod-mutating webhook has ever actually read it;
 		// guardian injection happens directly above via applyGuardian, not a webhook). Now
 		// doubles as the real, live pod-level identity the M18/D15 approvals NetworkPolicy
@@ -140,7 +140,7 @@ func BuildSandboxTemplate(
 		// does for this chart's own control-plane services — a label matched across ALL
 		// namespaces is the only selector that generalizes.
 		podTemplate["metadata"] = map[string]any{
-			"labels": map[string]any{platformv1alpha1.LabelInjectGuardian: "true"},
+			"labels": map[string]any{platformv1beta1.LabelInjectGuardian: "true"},
 		}
 	}
 
@@ -154,7 +154,7 @@ func BuildSandboxTemplate(
 	u.SetGroupVersionKind(SandboxTemplateGVK)
 	u.SetName(TemplateName(ma))
 	u.SetNamespace(ma.Namespace)
-	u.SetLabels(map[string]string{platformv1alpha1.LabelAgent: ma.Name})
+	u.SetLabels(map[string]string{platformv1beta1.LabelAgent: ma.Name})
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
 		return nil, fmt.Errorf("building SandboxTemplate spec: %w", err)
 	}
@@ -172,7 +172,7 @@ const sandboxRuntimeRunc = "runc"
 // (nothing pre-warmed to adopt) — Recreate is still the correct updateStrategy so a
 // template change (e.g. a new harness image after a ManagedAgent spec update) takes effect
 // immediately rather than waiting for a replenish event that a zero-replica pool never has.
-func BuildWarmPool(ma *platformv1alpha1.ManagedAgent) (*unstructured.Unstructured, error) {
+func BuildWarmPool(ma *platformv1beta1.ManagedAgent) (*unstructured.Unstructured, error) {
 	spec := map[string]any{
 		"replicas":           int64(0),
 		"sandboxTemplateRef": map[string]any{jsonKeyName: TemplateName(ma)},
@@ -183,7 +183,7 @@ func BuildWarmPool(ma *platformv1alpha1.ManagedAgent) (*unstructured.Unstructure
 	u.SetGroupVersionKind(SandboxWarmPoolGVK)
 	u.SetName(WarmPoolName(ma))
 	u.SetNamespace(ma.Namespace)
-	u.SetLabels(map[string]string{platformv1alpha1.LabelAgent: ma.Name})
+	u.SetLabels(map[string]string{platformv1beta1.LabelAgent: ma.Name})
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
 		return nil, fmt.Errorf("building SandboxWarmPool spec: %w", err)
 	}

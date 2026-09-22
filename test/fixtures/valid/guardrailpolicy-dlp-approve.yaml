@@ -1,4 +1,4 @@
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: fixture-valid-guardrailpolicy-dlp-approve

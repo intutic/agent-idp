@@ -24,7 +24,7 @@ spec:
     - jsonPath: .status.workflowRef
       name: Workflow
       type: string
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: ModelBuild is the Schema for the modelbuilds API

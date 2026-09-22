@@ -20,7 +20,7 @@ import (
 	"fmt"
 	"slices"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Jurisdiction identifiers, matching the ProviderPolicySpec.DeniedJurisdictions enum.
@@ -86,7 +86,7 @@ type Decision struct {
 // Every entry in preference must be in pp's allowedProviders, and its jurisdiction (looked
 // up in jurisdictions, falling back to DefaultJurisdictions when a provider is absent from
 // a caller-supplied table) must not be in pp's deniedJurisdictions.
-func Evaluate(preference []string, pp platformv1alpha1.ProviderPolicySpec, jurisdictions map[string]string) Decision {
+func Evaluate(preference []string, pp platformv1beta1.ProviderPolicySpec, jurisdictions map[string]string) Decision {
 	for _, p := range preference {
 		if !slices.Contains(pp.AllowedProviders, p) {
 			return Decision{
