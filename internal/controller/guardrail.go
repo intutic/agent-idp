@@ -24,7 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 )
@@ -58,10 +58,10 @@ var _ subreconcilers.SubReconciler = (*GuardrailReconciler)(nil)
 func (r *GuardrailReconciler) Name() string { return facetGuardrail }
 
 func (r *GuardrailReconciler) ConditionType() string {
-	return platformv1alpha1.ConditionGuardrailReady
+	return platformv1beta1.ConditionGuardrailReady
 }
 
-func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	g := ma.Spec.Guardrails
 	if (g.DLP == "" || g.DLP == guardrailDisabledValue) && (g.PromptInjection == "" || g.PromptInjection == guardrailDisabledValue) {
 		return subreconcilers.NotRequested("GuardrailsDisabled"), nil
@@ -79,7 +79,7 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1alpha
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "NoPolicyRef", Message: "guardrails requested but no policyRef resolved"}, nil
 	}
 
-	gp := &platformv1alpha1.GuardrailPolicy{}
+	gp := &platformv1beta1.GuardrailPolicy{}
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: policyName}, gp)
 	switch {
 	case apierrors.IsNotFound(err):
@@ -117,7 +117,7 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1alpha
 //     nothing in this operator launches "-mode=egress-gateway", so an egress allowlist is
 //     now correctly *mapped* into Config (MapPolicy no longer drops it) but nothing reads
 //     that mapped config to actually gate tool-call egress.
-func unsupportedFields(gp *platformv1alpha1.GuardrailPolicy) []string {
+func unsupportedFields(gp *platformv1beta1.GuardrailPolicy) []string {
 	var unsupported []string
 	if gp.Spec.DLP.PII && gp.Spec.Provider != "presidio" {
 		unsupported = append(unsupported, "dlp.pii (requires provider=presidio)")
@@ -136,7 +136,7 @@ func unsupportedFields(gp *platformv1alpha1.GuardrailPolicy) []string {
 // cmd/guardian flag value, not a package API.
 const egressGatewayMode = "egress-gateway"
 
-func (r *GuardrailReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (r *GuardrailReconciler) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	// Nothing owned directly: the ConfigMap/sidecar this facet's policy backs are owned
 	// and torn down by SandboxReconciler (the only reconciler that actually creates them
 	// today — see this type's doc).

@@ -24,20 +24,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-func testAgent() *platformv1alpha1.ManagedAgent {
-	return &platformv1alpha1.ManagedAgent{
+func testAgent() *platformv1beta1.ManagedAgent {
+	return &platformv1beta1.ManagedAgent{
 		ObjectMeta: metav1.ObjectMeta{Name: "coding-helper", Namespace: "default"},
-		Spec: platformv1alpha1.ManagedAgentSpec{
-			Harness: platformv1alpha1.HarnessSpec{
-				Type:          platformv1alpha1.HarnessTypeCustom,
+		Spec: platformv1beta1.ManagedAgentSpec{
+			Harness: platformv1beta1.HarnessSpec{
+				Type:          platformv1beta1.HarnessTypeCustom,
 				Image:         "ghcr.io/intutic/harness-echo:dev",
 				SystemMessage: "You are a helpful assistant.",
 			},
-			Model: platformv1alpha1.ModelSpec{Model: "mockllm"},
-			Sandbox: platformv1alpha1.SandboxSpec{
+			Model: platformv1beta1.ModelSpec{Model: "mockllm"},
+			Sandbox: platformv1beta1.SandboxSpec{
 				Enabled: true,
 				Runtime: "gvisor",
 			},
@@ -76,8 +76,8 @@ func TestBuildClaim(t *testing.T) {
 		t.Error("spec.additionalPodMetadata must never be set by BuildClaim " +
 			"(agent-sandbox rejects our label domain by default — see BuildClaim's doc)")
 	}
-	if got := u.GetLabels()[platformv1alpha1.LabelAgent]; got != ma.Name {
-		t.Errorf("object label %s = %q, want %q", platformv1alpha1.LabelAgent, got, ma.Name)
+	if got := u.GetLabels()[platformv1beta1.LabelAgent]; got != ma.Name {
+		t.Errorf("object label %s = %q, want %q", platformv1beta1.LabelAgent, got, ma.Name)
 	}
 }
 
@@ -222,9 +222,9 @@ func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 	// ALL namespaces, since guardian sidecars live in arbitrary tenant namespaces) — see
 	// this block's own doc comment in builders.go.
 	podLabels, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "labels")
-	if podLabels[platformv1alpha1.LabelInjectGuardian] != "true" {
+	if podLabels[platformv1beta1.LabelInjectGuardian] != "true" {
 		t.Errorf("podTemplate.metadata.labels[%q] = %q, want %q",
-			platformv1alpha1.LabelInjectGuardian, podLabels[platformv1alpha1.LabelInjectGuardian], "true")
+			platformv1beta1.LabelInjectGuardian, podLabels[platformv1beta1.LabelInjectGuardian], "true")
 	}
 
 	// This test's own GuardianOptions leaves ApprovalsAPIURL unset — confirms the M18 env

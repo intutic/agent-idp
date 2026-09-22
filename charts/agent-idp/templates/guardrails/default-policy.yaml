@@ -5,7 +5,7 @@
 # +kubebuilder:resource:scope:Cluster marker), so this only reaches ManagedAgents created in
 # THIS chart's own release namespace; a tenant namespace still needs its own copy (or a
 # namespace-templating mechanism this milestone doesn't build) — see the chart README.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: default-guardrails

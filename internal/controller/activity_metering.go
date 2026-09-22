@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // MeteringActivityProvider is the M9 real ActivityProvider: it reads
@@ -44,10 +44,10 @@ type MeteringActivityProvider struct {
 }
 
 // Activity implements ActivityProvider.
-func (p *MeteringActivityProvider) Activity(ma *platformv1alpha1.ManagedAgent) ActivityInfo {
+func (p *MeteringActivityProvider) Activity(ma *platformv1beta1.ManagedAgent) ActivityInfo {
 	ctx := context.Background()
 
-	var sessions platformv1alpha1.AgentSessionList
+	var sessions platformv1beta1.AgentSessionList
 	if err := p.Client.List(ctx, &sessions,
 		client.InNamespace(ma.Namespace),
 		client.MatchingFields{IndexAgentSessionByAgentRef: ma.Name},

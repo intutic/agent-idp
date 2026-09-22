@@ -21,7 +21,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
@@ -48,13 +48,13 @@ func TestBuildWorkflow(t *testing.T) {
 	}
 
 	labels := wf.GetLabels()
-	if labels[platformv1alpha1.LabelOwnerKind] != testOwnerKind ||
-		labels[platformv1alpha1.LabelOwnerNamespace] != testOwnerNamespace ||
-		labels[platformv1alpha1.LabelOwnerName] != testOwnerName {
+	if labels[platformv1beta1.LabelOwnerKind] != testOwnerKind ||
+		labels[platformv1beta1.LabelOwnerNamespace] != testOwnerNamespace ||
+		labels[platformv1beta1.LabelOwnerName] != testOwnerName {
 		t.Fatalf("owner labels = %v, want %s/%s/%s", labels, testOwnerKind, testOwnerNamespace, testOwnerName)
 	}
-	if labels[platformv1alpha1.LabelManaged] != "true" {
-		t.Fatalf("managed label = %q, want true", labels[platformv1alpha1.LabelManaged])
+	if labels[platformv1beta1.LabelManaged] != "true" {
+		t.Fatalf("managed label = %q, want true", labels[platformv1beta1.LabelManaged])
 	}
 
 	name, found, err := unstructured.NestedString(wf.Object, "spec", "workflowTemplateRef", "name")

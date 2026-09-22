@@ -23,7 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // matchesApprovalPolicy reports whether a held request matches policy's spec.match — the
@@ -37,7 +37,7 @@ import (
 // toolPatterns use path.Match's shell-glob syntax (the same "*"/"?"/"[...]" wildcards
 // path.Match and filepath.Match already give every other glob-matching call site in this
 // codebase, no new dependency needed for this one).
-func matchesApprovalPolicy(policy *platformv1alpha1.ApprovalPolicy, subject platformv1alpha1.ApprovalSubject, ma *platformv1alpha1.ManagedAgent) bool {
+func matchesApprovalPolicy(policy *platformv1beta1.ApprovalPolicy, subject platformv1beta1.ApprovalSubject, ma *platformv1beta1.ManagedAgent) bool {
 	m := policy.Spec.Match
 
 	for _, pattern := range m.ToolPatterns {

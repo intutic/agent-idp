@@ -30,7 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/ray"
 )
 
@@ -43,34 +43,34 @@ var _ = Describe("ModelPoolReconciler", func() {
 		applier.Scheme = k8sClient.Scheme()
 	})
 
-	newVerifiedArtifact := func(name string) *platformv1alpha1.ModelArtifact {
-		artifact := &platformv1alpha1.ModelArtifact{
+	newVerifiedArtifact := func(name string) *platformv1beta1.ModelArtifact {
+		artifact := &platformv1beta1.ModelArtifact{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ModelArtifactSpec{
-				Source: platformv1alpha1.SourceRef{Type: testSourceTypeHuggingFace, Ref: "Qwen/Qwen2.5-0.5B-Instruct"},
+			Spec: platformv1beta1.ModelArtifactSpec{
+				Source: platformv1beta1.SourceRef{Type: testSourceTypeHuggingFace, Ref: "Qwen/Qwen2.5-0.5B-Instruct"},
 				Format: testArtifactFormat,
 			},
 		}
 		Expect(k8sClient.Create(ctx, artifact)).To(Succeed())
 		apimeta.SetStatusCondition(&artifact.Status.Conditions, metav1.Condition{
-			Type: platformv1alpha1.ConditionVerified, Status: metav1.ConditionTrue, Reason: "TrustOnFirstUse",
+			Type: platformv1beta1.ConditionVerified, Status: metav1.ConditionTrue, Reason: "TrustOnFirstUse",
 		})
 		apimeta.SetStatusCondition(&artifact.Status.Conditions, metav1.Condition{
-			Type: platformv1alpha1.ConditionLicenseApproved, Status: metav1.ConditionTrue, Reason: "LicenseAllowed",
+			Type: platformv1beta1.ConditionLicenseApproved, Status: metav1.ConditionTrue, Reason: "LicenseAllowed",
 		})
 		Expect(k8sClient.Status().Update(ctx, artifact)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, artifact) })
 		return artifact
 	}
 
-	newPool := func(name, artifactRef, mode string) *platformv1alpha1.ModelPool {
-		return &platformv1alpha1.ModelPool{
+	newPool := func(name, artifactRef, mode string) *platformv1beta1.ModelPool {
+		return &platformv1beta1.ModelPool{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ModelPoolSpec{
+			Spec: platformv1beta1.ModelPoolSpec{
 				BaseModel:   "qwen-0.5b",
 				ArtifactRef: artifactRef,
-				Autoscaling: platformv1alpha1.ModelPoolAutoscaling{MinReplicas: 1, MaxReplicas: 1, TargetQueueDepth: 4},
-				Serving:     platformv1alpha1.ModelPoolServing{Mode: mode},
+				Autoscaling: platformv1beta1.ModelPoolAutoscaling{MinReplicas: 1, MaxReplicas: 1, TargetQueueDepth: 4},
+				Serving:     platformv1beta1.ModelPoolServing{Mode: mode},
 			},
 		}
 	}
@@ -89,7 +89,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
-		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1alpha1.ConditionArtifactReady)
+		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionArtifactReady)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("ArtifactNotFound"))
@@ -97,10 +97,10 @@ var _ = Describe("ModelPoolReconciler", func() {
 
 	It("reports ArtifactNotVerified when the artifact exists but isn't Verified/LicenseApproved", func() {
 		artifactName := "unverified-" + randSuffix()
-		artifact := &platformv1alpha1.ModelArtifact{
+		artifact := &platformv1beta1.ModelArtifact{
 			ObjectMeta: metav1.ObjectMeta{Name: artifactName, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ModelArtifactSpec{
-				Source: platformv1alpha1.SourceRef{Type: testSourceTypeHuggingFace, Ref: "Qwen/Qwen2.5-0.5B-Instruct"},
+			Spec: platformv1beta1.ModelArtifactSpec{
+				Source: platformv1beta1.SourceRef{Type: testSourceTypeHuggingFace, Ref: "Qwen/Qwen2.5-0.5B-Instruct"},
 				Format: testArtifactFormat,
 			},
 		}
@@ -119,7 +119,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
-		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1alpha1.ConditionArtifactReady)
+		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionArtifactReady)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("ArtifactNotVerified"))
 	})
@@ -150,7 +150,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		// non-zero here — Serving=False/DeploymentNotReady is the correct, honestly
 		// reported state; the pod actually going Ready is verified live against a real
 		// cluster, not here.
-		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1alpha1.ConditionServing)
+		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("DeploymentNotReady"))
 	})
@@ -176,7 +176,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(serveConfigV2).To(ContainSubstring("Qwen/Qwen2.5-0.5B-Instruct"))
 
 		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
-		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1alpha1.ConditionServing)
+		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
 		Expect(cond.Status).To(Equal(metav1.ConditionUnknown), "KubeRay isn't running in envtest, so no status.conditions ever appear")
 		Expect(cond.Reason).To(Equal("RayServiceStatusUnknown"))
 	})
@@ -192,13 +192,13 @@ var _ = Describe("ModelPoolReconciler", func() {
 		_, _ = r.Reconcile(ctx, req)
 		_, _ = r.Reconcile(ctx, req)
 
-		ma := &platformv1alpha1.ManagedAgent{
+		ma := &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: "consumer-" + randSuffix(), Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ManagedAgentSpec{
-				Harness: platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeCustom, Image: testHarnessEchoImage},
-				Model: platformv1alpha1.ModelSpec{
-					Backend: platformv1alpha1.ModelBackendVLLM, ModelPoolRef: name,
-					Hardware: &platformv1alpha1.HardwareSpec{Accelerator: "none"},
+			Spec: platformv1beta1.ManagedAgentSpec{
+				Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessEchoImage},
+				Model: platformv1beta1.ModelSpec{
+					Backend: platformv1beta1.ModelBackendVLLM, ModelPoolRef: name,
+					Hardware: &platformv1beta1.HardwareSpec{Accelerator: "none"},
 				},
 			},
 		}
@@ -209,7 +209,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		_, err := r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed(), "PoolInUse must keep the finalizer, not let the object be removed")
-		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1alpha1.ConditionServing)
+		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
 		Expect(cond.Reason).To(Equal("PoolInUse"))
 
 		Expect(k8sClient.Delete(ctx, ma)).To(Succeed())

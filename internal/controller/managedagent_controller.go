@@ -33,7 +33,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -135,7 +135,7 @@ const defaultMaxConcurrentReconciles = 4
 func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Get(ctx, req.NamespacedName, ma); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -144,8 +144,8 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return r.reconcileDelete(ctx, ma)
 	}
 
-	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(ma, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(ma, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(ma, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, ma); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -158,7 +158,7 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	if ma.Status.Phase == "" {
-		ma.Status.Phase = platformv1alpha1.PhasePending
+		ma.Status.Phase = platformv1beta1.PhasePending
 	}
 
 	// M22: the agent's AgentCard is a read-side artifact — failing to apply it is logged and
@@ -192,11 +192,11 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	anyFailed := anySubConditionFailed(ma.Status.Conditions)
 	switch {
 	case allReady:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionReady, metav1.ConditionTrue, "AllSubReconcilersReady", "")
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionReady, metav1.ConditionTrue, "AllSubReconcilersReady", "")
 	case anyFailed:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionReady, metav1.ConditionFalse, "SubReconcilerFailed", "one or more sub-reconcilers reported an error")
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionReady, metav1.ConditionFalse, "SubReconcilerFailed", "one or more sub-reconcilers reported an error")
 	default:
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionReady, metav1.ConditionFalse, "Provisioning", "")
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionReady, metav1.ConditionFalse, "Provisioning", "")
 	}
 
 	activity := r.activityProvider().Activity(ma)
@@ -217,13 +217,13 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 // ensureAgentCard server-side-applies ma's AgentCard (named after ma, spec.agentRef only)
 // with ma as its controller owner: the API enforces one card per agent by name, and owner
 // garbage collection removes the card with the agent. Status is AgentCardReconciler's.
-func (r *ManagedAgentReconciler) ensureAgentCard(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {
-	card := &platformv1alpha1.AgentCard{
+func (r *ManagedAgentReconciler) ensureAgentCard(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	card := &platformv1beta1.AgentCard{
 		// TypeMeta must be explicit for a typed SSA patch — see ToolBindingReconciler's
 		// projected-Secret apply for the failure mode.
-		TypeMeta:   metav1.TypeMeta{APIVersion: platformv1alpha1.GroupVersion.String(), Kind: "AgentCard"},
+		TypeMeta:   metav1.TypeMeta{APIVersion: platformv1beta1.GroupVersion.String(), Kind: "AgentCard"},
 		ObjectMeta: metav1.ObjectMeta{Name: ma.Name, Namespace: ma.Namespace},
-		Spec:       platformv1alpha1.AgentCardSpec{AgentRef: ma.Name},
+		Spec:       platformv1beta1.AgentCardSpec{AgentRef: ma.Name},
 	}
 	return NewApplier(r.Client, r.Scheme).Apply(ctx, card, ma)
 }
@@ -231,8 +231,8 @@ func (r *ManagedAgentReconciler) ensureAgentCard(ctx context.Context, ma *platfo
 // reconcileDelete runs teardownOrder against ma's sub-reconcilers and removes the
 // finalizer once every one reports done (nil error). Idempotent: a sub-reconciler's
 // Teardown must tolerate being called repeatedly across requeues.
-func (r *ManagedAgentReconciler) reconcileDelete(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(ma, platformv1alpha1.Finalizer) {
+func (r *ManagedAgentReconciler) reconcileDelete(ctx context.Context, ma *platformv1beta1.ManagedAgent) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(ma, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 	if ma.Spec.Placement != nil {
@@ -254,7 +254,7 @@ func (r *ManagedAgentReconciler) reconcileDelete(ctx context.Context, ma *platfo
 		}
 	}
 
-	controllerutil.RemoveFinalizer(ma, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(ma, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, ma); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -281,7 +281,7 @@ func (r *ManagedAgentReconciler) now() time.Time {
 // sandboxTTLDeadline returns the sandbox's shutdown deadline, when known. SandboxReconciler
 // mirrors the bound SandboxClaim's lifecycle.shutdownTime into ma.Status.SandboxTTLDeadline
 // on every successful pass; nil when sandboxing is disabled or not yet ready.
-func sandboxTTLDeadline(ma *platformv1alpha1.ManagedAgent) *metav1.Time {
+func sandboxTTLDeadline(ma *platformv1beta1.ManagedAgent) *metav1.Time {
 	return ma.Status.SandboxTTLDeadline
 }
 
@@ -333,7 +333,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		maxConcurrent = defaultMaxConcurrentReconciles
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ManagedAgent{}).
+		For(&platformv1beta1.ManagedAgent{}).
 		Named("managedagent").
 		WithOptions(ctrlcontroller.Options{
 			MaxConcurrentReconciles: maxConcurrent,

@@ -2,7 +2,7 @@
 # ModelArtifact/ModelPool, provider "self-hosted") stays permitted even while PRC-hosted
 # *API* providers are denied. This is the happy-path twin of the invalid
 # providerpolicy-prc-conflict.yaml fixture.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ProviderPolicy
 metadata:
   name: fixture-valid-prc-distinction

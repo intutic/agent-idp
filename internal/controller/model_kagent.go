@@ -24,7 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
@@ -69,11 +69,11 @@ var _ subreconcilers.SubReconciler = (*KagentModelReconciler)(nil)
 func (r *KagentModelReconciler) Name() string { return facetModel }
 
 func (r *KagentModelReconciler) ConditionType() string {
-	return platformv1alpha1.ConditionModelReady
+	return platformv1beta1.ConditionModelReady
 }
 
-func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
-	if ma.Spec.Model.Backend != platformv1alpha1.ModelBackendExternalAPI {
+func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	if ma.Spec.Model.Backend != platformv1beta1.ModelBackendExternalAPI {
 		return subreconcilers.NotImplemented("BackendNotImplemented"), nil
 	}
 
@@ -126,8 +126,8 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1alp
 	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ModelConfigNotAccepted", Message: msg}, nil
 }
 
-func (r *KagentModelReconciler) Teardown(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {
-	if ma.Spec.Model.Backend != platformv1alpha1.ModelBackendExternalAPI {
+func (r *KagentModelReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	if ma.Spec.Model.Backend != platformv1beta1.ModelBackendExternalAPI {
 		return nil
 	}
 	if r.LiteLLM != nil {

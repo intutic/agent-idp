@@ -76,7 +76,7 @@ var _ = Describe("M7: provider router (Tenant -> LiteLLM team, ManagedAgent -> L
 	It("syncs the Tenant to a LiteLLM team and routes the agent's model traffic through a virtual key", func() {
 		By("creating the Tenant")
 		tenantManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Tenant
 metadata:
   name: %s
@@ -99,7 +99,7 @@ spec:
 
 		By("applying the ManagedAgent")
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

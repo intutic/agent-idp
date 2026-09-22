@@ -30,7 +30,7 @@ import (
 const SessionHeader = "x-agentidp-session"
 
 // SessionBroker mints (or looks up) the AgentSession governing one (namespace, agentName,
-// contextID) triple — see api/v1alpha1's AgentSession.spec.contextId doc for the identity
+// contextID) triple — see api/v1beta1's AgentSession.spec.contextId doc for the identity
 // contract (exactly one AgentSession per first-seen pair). ok reports whether the
 // broker actually knows about the underlying ManagedAgent (mirrors PolicyResolver's
 // fail-open shape) — an error or ok=false both mean "no session header this pass",

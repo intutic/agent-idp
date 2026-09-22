@@ -21,7 +21,7 @@ spec:
     - jsonPath: .spec.samplingPercent
       name: Sampling
       type: integer
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: TelemetryPolicy is the Schema for the telemetrypolicies API

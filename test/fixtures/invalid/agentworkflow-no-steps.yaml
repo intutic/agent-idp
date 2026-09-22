@@ -1,5 +1,5 @@
 # spec.steps has MinItems=1 — an empty workflow has nothing to run.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: AgentWorkflow
 metadata:
   name: fixture-invalid-agentworkflow-no-steps

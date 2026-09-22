@@ -23,7 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"k8s.io/utils/ptr"
 )
 
@@ -31,14 +31,14 @@ var testOptions = Options{Image: "ray:test", RayVersion: "2.56.0"}
 
 const testModelSource = "s3://models/default/qwen-0.5b"
 
-func testPool(name string) *platformv1alpha1.ModelPool {
-	return &platformv1alpha1.ModelPool{
+func testPool(name string) *platformv1beta1.ModelPool {
+	return &platformv1beta1.ModelPool{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: platformv1alpha1.ModelPoolSpec{
+		Spec: platformv1beta1.ModelPoolSpec{
 			BaseModel:    "qwen-0.5b",
 			ArtifactRef:  "qwen-0.5b-artifact",
 			Quantization: "none",
-			Autoscaling: platformv1alpha1.ModelPoolAutoscaling{
+			Autoscaling: platformv1beta1.ModelPoolAutoscaling{
 				MinReplicas: 1, MaxReplicas: 3, TargetQueueDepth: 4,
 			},
 			ScaleToZero: ptr.To(true),
@@ -113,7 +113,7 @@ func TestBuildRayService_RayClusterConfigShape(t *testing.T) {
 
 func TestBuildRayService_GPUAccelerator(t *testing.T) {
 	pool := testPool("gpu-pool")
-	pool.Spec.Hardware = &platformv1alpha1.HardwareSpec{Accelerator: "gpu-l4", Count: 2}
+	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 2}
 
 	rs, err := BuildRayService(pool, testModelSource, "", testOptions)
 	if err != nil {
@@ -190,7 +190,7 @@ func workerContainer(t *testing.T, rs *unstructured.Unstructured) map[string]any
 func TestBuildRayService_LoraPrefixWiresMinIOEnv(t *testing.T) {
 	pool := testPool("qwen-pool")
 	pool.Namespace = "agentidp-system"
-	pool.Spec.Adapters = []platformv1alpha1.ModelPoolAdapter{
+	pool.Spec.Adapters = []platformv1beta1.ModelPoolAdapter{
 		{Name: "customer-a", ArtifactRef: "customer-a-lora"},
 	}
 	loraPrefix := "s3://models/loras/agentidp-system/qwen-pool/"

@@ -28,12 +28,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /mutate-platform-agentidp-io-v1alpha1-managedagent
+      path: /mutate-platform-agentidp-io-v1beta1-managedagent
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: mmanagedagent-v1alpha1.kb.io
+  name: mmanagedagent-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [CREATE, UPDATE]
     resources: [managedagents]
   sideEffects: None
@@ -54,12 +54,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /validate-platform-agentidp-io-v1alpha1-managedagent
+      path: /validate-platform-agentidp-io-v1beta1-managedagent
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: vmanagedagent-v1alpha1.kb.io
+  name: vmanagedagent-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [CREATE, UPDATE]
     resources: [managedagents]
   sideEffects: None
@@ -68,12 +68,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /validate-platform-agentidp-io-v1alpha1-modelpool
+      path: /validate-platform-agentidp-io-v1beta1-modelpool
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: vmodelpool-v1alpha1.kb.io
+  name: vmodelpool-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [CREATE, UPDATE]
     resources: [modelpools]
   sideEffects: None
@@ -82,12 +82,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /validate-platform-agentidp-io-v1alpha1-modelroute
+      path: /validate-platform-agentidp-io-v1beta1-modelroute
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: vmodelroute-v1alpha1.kb.io
+  name: vmodelroute-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [CREATE, UPDATE]
     resources: [modelroutes]
   sideEffects: None
@@ -96,12 +96,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /validate-platform-agentidp-io-v1alpha1-telemetrypolicy
+      path: /validate-platform-agentidp-io-v1beta1-telemetrypolicy
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: vtelemetrypolicy-v1alpha1.kb.io
+  name: vtelemetrypolicy-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [CREATE, UPDATE]
     resources: [telemetrypolicies]
   sideEffects: None
@@ -110,12 +110,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /validate-platform-agentidp-io-v1alpha1-approvalrequest
+      path: /validate-platform-agentidp-io-v1beta1-approvalrequest
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: vapprovalrequest-status-v1alpha1.kb.io
+  name: vapprovalrequest-status-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [UPDATE]
     resources: [approvalrequests/status]
   sideEffects: None
@@ -124,12 +124,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /validate-platform-agentidp-io-v1alpha1-agentworkflow
+      path: /validate-platform-agentidp-io-v1beta1-agentworkflow
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: vagentworkflow-v1alpha1.kb.io
+  name: vagentworkflow-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [CREATE, UPDATE]
     resources: [agentworkflows]
   sideEffects: None
@@ -138,12 +138,12 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
-      path: /validate-platform-agentidp-io-v1alpha1-memorybinding
+      path: /validate-platform-agentidp-io-v1beta1-memorybinding
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
-  name: vmemorybinding-v1alpha1.kb.io
+  name: vmemorybinding-v1beta1.kb.io
   rules:
   - apiGroups: [platform.agentidp.io]
-    apiVersions: [v1alpha1]
+    apiVersions: [v1beta1]
     operations: [CREATE, UPDATE]
     resources: [memorybindings]
   sideEffects: None

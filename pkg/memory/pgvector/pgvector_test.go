@@ -22,11 +22,11 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-func newBinding(namespace, name string) *platformv1alpha1.MemoryBinding {
-	return &platformv1alpha1.MemoryBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+func newBinding(namespace, name string) *platformv1beta1.MemoryBinding {
+	return &platformv1beta1.MemoryBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 }
 
 func TestSchemaAndRoleName(t *testing.T) {

@@ -23,11 +23,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Applier issues server-side-apply patches for every child object the operator creates,
-// under one field manager identity (platformv1alpha1.FieldManager). It exists to enforce
+// under one field manager identity (platformv1beta1.FieldManager). It exists to enforce
 // two rules from the implementation plan's SSA-discipline decision:
 //
 //  1. Third-party CRDs (kagent Agent/ModelConfig, RayService, Sandbox, Workflow, ...) MUST
@@ -63,7 +63,7 @@ func (a *Applier) Apply(ctx context.Context, obj client.Object, owner client.Obj
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	labels[platformv1alpha1.LabelManaged] = "true"
+	labels[platformv1beta1.LabelManaged] = "true"
 	obj.SetLabels(labels)
 
 	if owner != nil {
@@ -79,7 +79,7 @@ func (a *Applier) Apply(ctx context.Context, obj client.Object, owner client.Obj
 	// Patch-based apply below is the only mechanism that works uniformly across typed and
 	// unstructured objects, which this type's contract requires (see the package doc).
 	return a.Patch(ctx, obj, client.Apply, //nolint:staticcheck // see comment above
-		client.FieldOwner(platformv1alpha1.FieldManager),
+		client.FieldOwner(platformv1beta1.FieldManager),
 		client.ForceOwnership,
 	)
 }

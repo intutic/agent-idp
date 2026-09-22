@@ -24,7 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/kagent"
@@ -64,10 +64,10 @@ var _ subreconcilers.SubReconciler = (*KagentHarnessReconciler)(nil)
 func (r *KagentHarnessReconciler) Name() string { return facetHarness }
 
 func (r *KagentHarnessReconciler) ConditionType() string {
-	return platformv1alpha1.ConditionHarnessReady
+	return platformv1beta1.ConditionHarnessReady
 }
 
-func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	// A sandboxed harness runs directly inside an agent-sandbox Sandbox (SandboxReconciler
 	// owns it end-to-end, including ma.Status.Endpoint) — kagent has no role for it. Without
 	// this check, a Custom harness with sandbox.enabled=true got BOTH a kagent BYO
@@ -86,9 +86,9 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1a
 	var desired *unstructured.Unstructured
 
 	switch ma.Spec.Harness.Type {
-	case platformv1alpha1.HarnessTypeDeclarative:
+	case platformv1beta1.HarnessTypeDeclarative:
 		desired, err = kagent.BuildDeclarativeAgent(ma, mcpTools(resolvedTools))
-	case platformv1alpha1.HarnessTypeCustom:
+	case platformv1beta1.HarnessTypeCustom:
 		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride, envTools(resolvedTools), r.a2aURL(ma))
 	default:
 		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
@@ -118,9 +118,9 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1a
 	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "AgentNotReady", Message: msg}, nil
 }
 
-func (r *KagentHarnessReconciler) Teardown(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {
+func (r *KagentHarnessReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	switch ma.Spec.Harness.Type {
-	case platformv1alpha1.HarnessTypeDeclarative, platformv1alpha1.HarnessTypeCustom:
+	case platformv1beta1.HarnessTypeDeclarative, platformv1beta1.HarnessTypeCustom:
 	default:
 		return nil
 	}
@@ -140,7 +140,7 @@ func (r *KagentHarnessReconciler) namespace() string {
 
 // a2aURL returns the AGENTIDP_A2A_URL value to inject into ma's harness container — see
 // this type's GatewayName field doc.
-func (r *KagentHarnessReconciler) a2aURL(ma *platformv1alpha1.ManagedAgent) string {
+func (r *KagentHarnessReconciler) a2aURL(ma *platformv1beta1.ManagedAgent) string {
 	if r.GatewayName == "" {
 		return ""
 	}

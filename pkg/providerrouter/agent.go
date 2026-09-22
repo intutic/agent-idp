@@ -22,7 +22,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // DefaultSystemNamespace is where JurisdictionsConfigMap lives when a caller doesn't say —
@@ -38,7 +38,7 @@ const DefaultSystemNamespace = "agentidp-system"
 //
 // A lookup failure is returned as an error, not a denial: the webhook denies on it (fail
 // closed at admission), the controller retries it.
-func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1alpha1.ManagedAgent, systemNamespace string) (Decision, error) {
+func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, systemNamespace string) (Decision, error) {
 	if systemNamespace == "" {
 		systemNamespace = DefaultSystemNamespace
 	}
@@ -49,7 +49,7 @@ func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1alpha1.Manag
 
 	var tenantResidency string
 	if ma.Spec.TenantRef != "" {
-		tenant := &platformv1alpha1.Tenant{}
+		tenant := &platformv1beta1.Tenant{}
 		if err := c.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
 			return Decision{}, fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
 		}
@@ -60,11 +60,11 @@ func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1alpha1.Manag
 	var policyResidency string
 	switch {
 	case ma.Spec.Model.ModelRouteRef != "":
-		mr := &platformv1alpha1.ModelRoute{}
+		mr := &platformv1beta1.ModelRoute{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ma.Spec.Model.ModelRouteRef}, mr); err != nil {
 			return Decision{}, fmt.Errorf("resolving modelRouteRef %q: %w", ma.Spec.Model.ModelRouteRef, err)
 		}
-		pp := &platformv1alpha1.ProviderPolicy{}
+		pp := &platformv1beta1.ProviderPolicy{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
 			return Decision{}, fmt.Errorf("resolving providerPolicyRef %q (from ModelRoute %q): %w", mr.Spec.ProviderPolicyRef, mr.Name, err)
 		}
@@ -73,7 +73,7 @@ func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1alpha1.Manag
 			return d, nil
 		}
 		providers, policyResidency = mr.Spec.Preference, pp.Spec.DataResidency
-	case ma.Spec.Model.Backend == platformv1alpha1.ModelBackendExternalAPI && ma.Spec.Model.Provider != "":
+	case ma.Spec.Model.Backend == platformv1beta1.ModelBackendExternalAPI && ma.Spec.Model.Provider != "":
 		providers = []string{ma.Spec.Model.Provider}
 	default:
 		// Self-hosted backends (ModelPool/vLLM/...) keep inference in-cluster.
@@ -91,21 +91,21 @@ func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1alpha1.Manag
 // Tenant's residency combined, through PlacementJurisdiction, with the dataResidency of the
 // ProviderPolicy its ModelRoute uses. Shared by the ManagedAgent webhook and the hub's
 // placement reconcile.
-func AgentPlacementJurisdiction(ctx context.Context, c client.Reader, ma *platformv1alpha1.ManagedAgent) (string, error) {
+func AgentPlacementJurisdiction(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (string, error) {
 	var tenantResidency, policyResidency string
 	if ma.Spec.TenantRef != "" {
-		tenant := &platformv1alpha1.Tenant{}
+		tenant := &platformv1beta1.Tenant{}
 		if err := c.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
 			return "", fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
 		}
 		tenantResidency = tenant.Spec.Residency
 	}
 	if ref := ma.Spec.Model.ModelRouteRef; ref != "" {
-		mr := &platformv1alpha1.ModelRoute{}
+		mr := &platformv1beta1.ModelRoute{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ref}, mr); err != nil {
 			return "", fmt.Errorf("resolving modelRouteRef %q: %w", ref, err)
 		}
-		pp := &platformv1alpha1.ProviderPolicy{}
+		pp := &platformv1beta1.ProviderPolicy{}
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
 			return "", fmt.Errorf("resolving providerPolicyRef %q: %w", mr.Spec.ProviderPolicyRef, err)
 		}

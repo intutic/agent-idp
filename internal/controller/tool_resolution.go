@@ -24,7 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 )
@@ -51,13 +51,13 @@ type resolvedAgentTool struct {
 // path keeps only RemoteMCPServer/MCPServer (kagent-native tools[]); every other harness
 // path (BYO-via-kagent, every sandboxed harness) uses the full result as-is, since those
 // run their own process and can speak any tool's protocol via env-injected URL+credential.
-func resolveAgentTools(ctx context.Context, c client.Client, ma *platformv1alpha1.ManagedAgent) ([]resolvedAgentTool, error) {
+func resolveAgentTools(ctx context.Context, c client.Client, ma *platformv1beta1.ManagedAgent) ([]resolvedAgentTool, error) {
 	var resolved []resolvedAgentTool
 
 	for _, t := range ma.Spec.Tools {
 		var credentialSecret, bindingEndpoint string
 		if t.ToolBindingRef != "" {
-			tb := &platformv1alpha1.ToolBinding{}
+			tb := &platformv1beta1.ToolBinding{}
 			if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: t.ToolBindingRef}, tb); err != nil {
 				if apierrors.IsNotFound(err) {
 					continue

@@ -24,7 +24,7 @@ spec:
     - jsonPath: .status.startedAt
       name: Started
       type: date
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: AgentSession is the Schema for the agentsessions API

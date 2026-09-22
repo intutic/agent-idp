@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
@@ -66,7 +66,7 @@ const ownerKindModelBuild = "ModelBuild"
 
 // Reconcile drives mb toward TrainingComplete via the configured pipeline Runner.
 func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	mb := &platformv1alpha1.ModelBuild{}
+	mb := &platformv1beta1.ModelBuild{}
 	if err := r.Get(ctx, req.NamespacedName, mb); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -75,8 +75,8 @@ func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.reconcileDelete(ctx, mb)
 	}
 
-	if !controllerutil.ContainsFinalizer(mb, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(mb, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(mb, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(mb, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, mb); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -107,15 +107,15 @@ func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	switch phase {
 	case pipelinerunner.PhasePending, pipelinerunner.PhaseRunning:
-		mb.Status.Phase = platformv1alpha1.PhaseProvisioning
+		mb.Status.Phase = platformv1beta1.PhaseProvisioning
 		if err := r.Status().Update(ctx, mb); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
 	case pipelinerunner.PhaseFailed:
-		setCondition(&mb.Status.Conditions, mb.Generation, platformv1alpha1.ConditionTrainingComplete,
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
 			metav1.ConditionFalse, "BuildFailed", message)
-		mb.Status.Phase = platformv1alpha1.PhaseFailed
+		mb.Status.Phase = platformv1beta1.PhaseFailed
 		return ctrl.Result{}, r.Status().Update(ctx, mb)
 	default: // PhaseSucceeded
 		refs, err := r.publishExports(ctx, mb)
@@ -123,9 +123,9 @@ func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		mb.Status.ExportedArtifactRefs = refs
-		setCondition(&mb.Status.Conditions, mb.Generation, platformv1alpha1.ConditionTrainingComplete,
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
 			metav1.ConditionTrue, "BuildSucceeded", "")
-		mb.Status.Phase = platformv1alpha1.PhaseReady
+		mb.Status.Phase = platformv1beta1.PhaseReady
 		return ctrl.Result{}, r.Status().Update(ctx, mb)
 	}
 }
@@ -143,20 +143,20 @@ func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // than "succeeded or not" (see that template's doc) — a real M12 pipeline able to fail or
 // substitute individual exports would need to report that back via outputs instead of this
 // blindly trusting spec.
-func (r *ModelBuildReconciler) publishExports(ctx context.Context, mb *platformv1alpha1.ModelBuild) ([]string, error) {
+func (r *ModelBuildReconciler) publishExports(ctx context.Context, mb *platformv1beta1.ModelBuild) ([]string, error) {
 	if len(mb.Status.ExportedArtifactRefs) > 0 {
 		return mb.Status.ExportedArtifactRefs, nil
 	}
 
 	refs := make([]string, 0, len(mb.Spec.Exports))
 	for i, export := range mb.Spec.Exports {
-		artifact := &platformv1alpha1.ModelArtifact{
+		artifact := &platformv1beta1.ModelArtifact{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      fmt.Sprintf("%s-export-%d", mb.Name, i),
 				Namespace: mb.Namespace,
 			},
-			Spec: platformv1alpha1.ModelArtifactSpec{
-				Source: platformv1alpha1.SourceRef{
+			Spec: platformv1beta1.ModelArtifactSpec{
+				Source: platformv1beta1.SourceRef{
 					Type: "s3",
 					Ref:  fmt.Sprintf("s3://models/builds/%s/%s/export-%d", mb.Namespace, mb.Name, i),
 				},
@@ -191,23 +191,23 @@ func quantizationForExportFormat(format string) string {
 	return "none"
 }
 
-func (r *ModelBuildReconciler) owner(mb *platformv1alpha1.ModelBuild) pipelinerunner.OwnerRef {
+func (r *ModelBuildReconciler) owner(mb *platformv1beta1.ModelBuild) pipelinerunner.OwnerRef {
 	return pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: mb.Namespace, Name: mb.Name}
 }
 
 // submitQueueName resolves which Kueue queue (if any) mb's fine-tune Workflow pods should
 // be labeled with (M12e). Empty (unmanaged by Kueue) when KueueEnabled is false. Otherwise
-// mirrors internal/webhook/v1alpha1/managedagent_webhook.go's inferTenantFromWorkspace:
+// mirrors internal/webhook/v1beta1/managedagent_webhook.go's inferTenantFromWorkspace:
 // exactly one Workspace bound to mb.Namespace resolves that Workspace's tenantRef to
 // pkgkueue.QueueName(tenantRef) (TenantReconciler's per-tenant ClusterQueue/LocalQueue —
 // see tenant_controller.go); anything ambiguous (no Workspace, more than one, or an unset
 // tenantRef) falls back to r.DefaultKueueQueue rather than erroring the build — an
 // unresolved tenant is not a reason to block a fine-tune run, just to not scope its quota.
-func (r *ModelBuildReconciler) submitQueueName(ctx context.Context, mb *platformv1alpha1.ModelBuild) string {
+func (r *ModelBuildReconciler) submitQueueName(ctx context.Context, mb *platformv1beta1.ModelBuild) string {
 	if !r.KueueEnabled {
 		return ""
 	}
-	var workspaces platformv1alpha1.WorkspaceList
+	var workspaces platformv1beta1.WorkspaceList
 	if err := r.List(ctx, &workspaces, client.InNamespace(mb.Namespace)); err != nil {
 		return r.DefaultKueueQueue
 	}
@@ -218,7 +218,7 @@ func (r *ModelBuildReconciler) submitQueueName(ctx context.Context, mb *platform
 }
 
 func (r *ModelBuildReconciler) submit(
-	ctx context.Context, mb *platformv1alpha1.ModelBuild, owner pipelinerunner.OwnerRef,
+	ctx context.Context, mb *platformv1beta1.ModelBuild, owner pipelinerunner.OwnerRef,
 ) (ctrl.Result, error) {
 	params := map[string]string{
 		"method":            mb.Spec.Method,
@@ -232,14 +232,14 @@ func (r *ModelBuildReconciler) submit(
 	opts := pipelinerunner.SubmitOptions{QueueName: r.submitQueueName(ctx, mb)}
 	ref, err := r.Runner.Submit(ctx, mb.Spec.PipelineRef, params, owner, opts)
 	if err != nil {
-		setCondition(&mb.Status.Conditions, mb.Generation, platformv1alpha1.ConditionTrainingComplete,
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
 			metav1.ConditionFalse, "SubmitFailed", err.Error())
-		mb.Status.Phase = platformv1alpha1.PhaseFailed
+		mb.Status.Phase = platformv1beta1.PhaseFailed
 		_ = r.Status().Update(ctx, mb)
 		return ctrl.Result{}, err
 	}
 	mb.Status.WorkflowRef = ref.Name
-	mb.Status.Phase = platformv1alpha1.PhaseProvisioning
+	mb.Status.Phase = platformv1beta1.PhaseProvisioning
 	if err := r.Status().Update(ctx, mb); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -247,9 +247,9 @@ func (r *ModelBuildReconciler) submit(
 }
 
 func (r *ModelBuildReconciler) reconcileDelete(
-	ctx context.Context, mb *platformv1alpha1.ModelBuild,
+	ctx context.Context, mb *platformv1beta1.ModelBuild,
 ) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(mb, platformv1alpha1.Finalizer) {
+	if !controllerutil.ContainsFinalizer(mb, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 
@@ -259,7 +259,7 @@ func (r *ModelBuildReconciler) reconcileDelete(
 		}
 	}
 
-	controllerutil.RemoveFinalizer(mb, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(mb, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, mb); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -272,7 +272,7 @@ func (r *ModelBuildReconciler) reconcileDelete(
 // SetupWithManager sets up the controller with the Manager.
 func (r *ModelBuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.ModelBuild{}).
+		For(&platformv1beta1.ModelBuild{}).
 		Named("modelbuild").
 		Complete(r)
 }

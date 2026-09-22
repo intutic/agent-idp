@@ -22,14 +22,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-func testTenant(name string, maxGPUs int32) *platformv1alpha1.Tenant {
-	return &platformv1alpha1.Tenant{
+func testTenant(name string, maxGPUs int32) *platformv1beta1.Tenant {
+	return &platformv1beta1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: platformv1alpha1.TenantSpec{
-			Quotas: platformv1alpha1.TenantQuotas{MaxGPUs: maxGPUs},
+		Spec: platformv1beta1.TenantSpec{
+			Quotas: platformv1beta1.TenantQuotas{MaxGPUs: maxGPUs},
 		},
 	}
 }

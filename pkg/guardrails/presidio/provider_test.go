@@ -23,7 +23,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
@@ -60,8 +60,8 @@ func TestPresidio_Evaluate_BypassesWhenPIIDisabled(t *testing.T) {
 	analyzerURL, anonymizerURL := fakePresidio(t, true)
 	p := &Presidio{AnalyzerURL: analyzerURL, AnonymizerURL: anonymizerURL}
 
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{PII: false}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{PII: false}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -79,8 +79,8 @@ func TestPresidio_Evaluate_EnhancesOnRedact(t *testing.T) {
 	analyzerURL, anonymizerURL := fakePresidio(t, true)
 	p := &Presidio{AnalyzerURL: analyzerURL, AnonymizerURL: anonymizerURL}
 
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{PII: true, Action: "redact"}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{PII: true, Action: "redact"}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -101,8 +101,8 @@ func TestPresidio_Evaluate_HijacksOnBlock(t *testing.T) {
 	analyzerURL, anonymizerURL := fakePresidio(t, true)
 	p := &Presidio{AnalyzerURL: analyzerURL, AnonymizerURL: anonymizerURL}
 
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{PII: true, Action: "block"}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{PII: true, Action: "block"}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -120,8 +120,8 @@ func TestPresidio_Evaluate_BypassesNoMatch(t *testing.T) {
 	analyzerURL, anonymizerURL := fakePresidio(t, false)
 	p := &Presidio{AnalyzerURL: analyzerURL, AnonymizerURL: anonymizerURL}
 
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{PII: true, Action: "block"}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{PII: true, Action: "block"}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -136,7 +136,7 @@ func TestPresidio_Evaluate_BypassesNoMatch(t *testing.T) {
 }
 
 func TestPresidio_RenderSidecarIsZeroValue(t *testing.T) {
-	c := (&Presidio{}).RenderSidecar(platformv1alpha1.GuardrailPolicy{})
+	c := (&Presidio{}).RenderSidecar(platformv1beta1.GuardrailPolicy{})
 	if c.Name != "" || c.Image != "" {
 		t.Errorf("RenderSidecar() = %+v, want a zero-value container (presidio is a standalone Deployment, not a sidecar)", c)
 	}

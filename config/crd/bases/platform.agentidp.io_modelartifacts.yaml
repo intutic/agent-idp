@@ -24,7 +24,7 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="LicenseApproved")].status
       name: LicenseApproved
       type: string
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: ModelArtifact is the Schema for the modelartifacts API

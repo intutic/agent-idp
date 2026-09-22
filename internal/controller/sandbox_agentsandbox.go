@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
@@ -37,7 +37,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
-// ttlFieldManager is a field manager distinct from platformv1alpha1.FieldManager, owning
+// ttlFieldManager is a field manager distinct from platformv1beta1.FieldManager, owning
 // only SandboxClaim.spec.lifecycle.shutdownTime/shutdownPolicy. Bootstrapping or refreshing
 // the TTL deadline through a separate field manager means it never conflicts with (or gets
 // silently reset forward by) the main claim Apply's ownership of warmPoolRef/
@@ -71,7 +71,7 @@ type SandboxReconciler struct {
 
 	// KagentNamespace and SystemNamespace are the two in-cluster namespaces a sandboxed
 	// harness's NetworkPolicy allows egress to — see pkg/sandbox.BuildNetworkPolicy's doc.
-	// Default to kagent.DefaultNamespace / platformv1alpha1's operator namespace convention
+	// Default to kagent.DefaultNamespace / platformv1beta1's operator namespace convention
 	// when empty.
 	KagentNamespace string
 	SystemNamespace string
@@ -100,10 +100,10 @@ var _ subreconcilers.SubReconciler = (*SandboxReconciler)(nil)
 func (r *SandboxReconciler) Name() string { return facetSandbox }
 
 func (r *SandboxReconciler) ConditionType() string {
-	return platformv1alpha1.ConditionSandboxReady
+	return platformv1beta1.ConditionSandboxReady
 }
 
-func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	if !ma.Spec.Sandbox.Enabled {
 		return subreconcilers.NotRequested("SandboxDisabled"), nil
 	}
@@ -161,7 +161,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.
 
 // reconcileAutoPool applies the per-agent SandboxTemplate/SandboxWarmPool this ManagedAgent
 // owns outright and returns the pool's name for the caller's claim to reference.
-func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (string, error) {
+func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, error) {
 	image := ma.Spec.Harness.Image
 	if image == "" {
 		return "", fmt.Errorf("sandbox.warmPool is empty and harness.image is unset: nothing to build a per-agent SandboxTemplate from")
@@ -202,7 +202,7 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 }
 
 // guardianConfigMapName is the ConfigMap name reconcileGuardian renders guardian.yaml into.
-func guardianConfigMapName(ma *platformv1alpha1.ManagedAgent) string {
+func guardianConfigMapName(ma *platformv1beta1.ManagedAgent) string {
 	return ma.Name + "-guardian-config"
 }
 
@@ -214,7 +214,7 @@ func guardianConfigMapName(ma *platformv1alpha1.ManagedAgent) string {
 // the sandbox otherwise Ready), not a hard failure — matching this codebase's established
 // posture that a guardrail-provider gap is a platform installation issue, not proof this
 // specific agent is unsafe to run.
-func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (*sandbox.GuardianOptions, error) {
+func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv1beta1.ManagedAgent) (*sandbox.GuardianOptions, error) {
 	if r.LiteLLM == nil {
 		return nil, nil
 	}
@@ -223,7 +223,7 @@ func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv
 	if policyName == "" {
 		return nil, nil
 	}
-	gp := &platformv1alpha1.GuardrailPolicy{}
+	gp := &platformv1beta1.GuardrailPolicy{}
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: policyName}, gp); err != nil {
 		return nil, nil //nolint:nilerr // missing GuardrailPolicy is a warning, not a reconcile error — see the doc above
 	}
@@ -299,7 +299,7 @@ func approvalsAPIURL(systemNamespace string) string {
 // part of BuildClaim's desired state. Refreshing the deadline on real activity is M9's
 // concern (ActivityProvider is a no-op until then — see phase.go — so there is no real
 // signal to refresh on yet).
-func (r *SandboxReconciler) reconcileTTL(ctx context.Context, ma *platformv1alpha1.ManagedAgent, live *unstructured.Unstructured) (*metav1.Time, error) {
+func (r *SandboxReconciler) reconcileTTL(ctx context.Context, ma *platformv1beta1.ManagedAgent, live *unstructured.Unstructured) (*metav1.Time, error) {
 	if existing, found, _ := unstructured.NestedString(live.Object, "spec", "lifecycle", "shutdownTime"); found {
 		parsed, err := time.Parse(time.RFC3339, existing)
 		if err != nil {
@@ -332,7 +332,7 @@ func (r *SandboxReconciler) reconcileTTL(ctx context.Context, ma *platformv1alph
 // task endpoint on that Sandbox (see pkg/harness's contract doc). Unlike
 // KagentHarnessReconciler, this is only called once the claim itself is Ready — a claim
 // with no adopted Sandbox yet has nothing to resolve.
-func (r *SandboxReconciler) resolveEndpoint(ctx context.Context, ma *platformv1alpha1.ManagedAgent, claim *unstructured.Unstructured) error {
+func (r *SandboxReconciler) resolveEndpoint(ctx context.Context, ma *platformv1beta1.ManagedAgent, claim *unstructured.Unstructured) error {
 	sandboxName, ok := sandbox.ClaimSandboxName(claim)
 	if !ok {
 		return nil
@@ -352,7 +352,7 @@ func (r *SandboxReconciler) resolveEndpoint(ctx context.Context, ma *platformv1a
 	return nil
 }
 
-func (r *SandboxReconciler) Teardown(ctx context.Context, ma *platformv1alpha1.ManagedAgent) error {
+func (r *SandboxReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	if !ma.Spec.Sandbox.Enabled {
 		return nil
 	}
@@ -400,7 +400,7 @@ func (r *SandboxReconciler) systemNamespace() string {
 
 // a2aURL returns the AGENTIDP_A2A_URL value to inject into ma's harness container — see
 // this type's GatewayName field doc.
-func (r *SandboxReconciler) a2aURL(ma *platformv1alpha1.ManagedAgent) string {
+func (r *SandboxReconciler) a2aURL(ma *platformv1beta1.ManagedAgent) string {
 	if r.GatewayName == "" {
 		return ""
 	}

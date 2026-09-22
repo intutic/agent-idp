@@ -143,7 +143,7 @@ var _ = Describe("M6: guardian shim (ManagedAgent -> sandboxed pod -> injected g
 
 		By("creating the GuardrailPolicy")
 		gpManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -163,7 +163,7 @@ spec:
 
 		By("applying the sandboxed, guardrail-enabled ManagedAgent (Custom harness forces the auto-pool path)")
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -244,7 +244,7 @@ spec:
 
 		By("creating a tight loop-burn GuardrailPolicy (1 call/min, action=kill)")
 		gpManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -260,7 +260,7 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -312,7 +312,7 @@ spec:
 		agentName := "guardian-sharedpool"
 
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

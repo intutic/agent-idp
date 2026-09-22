@@ -1,5 +1,5 @@
 # credentialSource=spiffe requires spec.spiffe (CEL on ToolBindingSpec) — omitting it must be rejected.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: fixture-invalid-toolbinding-spiffe-no-spec

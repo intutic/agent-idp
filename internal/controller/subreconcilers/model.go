@@ -19,7 +19,7 @@ package subreconcilers
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // ModelStub is the M2 placeholder for the model sub-reconciler. ManagedAgent.spec.model is
@@ -31,12 +31,12 @@ type ModelStub struct{}
 
 func (ModelStub) Name() string { return "model" }
 
-func (ModelStub) ConditionType() string { return platformv1alpha1.ConditionModelReady }
+func (ModelStub) ConditionType() string { return platformv1beta1.ConditionModelReady }
 
-func (ModelStub) Reconcile(_ context.Context, _ *platformv1alpha1.ManagedAgent) (Outcome, error) {
+func (ModelStub) Reconcile(_ context.Context, _ *platformv1beta1.ManagedAgent) (Outcome, error) {
 	return NotImplemented("ModelBackendNotImplemented"), nil
 }
 
-func (ModelStub) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (ModelStub) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }

@@ -32,7 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/agentcard"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
@@ -84,13 +84,13 @@ type AgentCardReconciler struct {
 
 // Reconcile refreshes card's projection and requeues after agentCardRefreshInterval.
 func (r *AgentCardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	card := &platformv1alpha1.AgentCard{}
+	card := &platformv1beta1.AgentCard{}
 	if err := r.Get(ctx, req.NamespacedName, card); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	now := r.now()
 
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: card.Namespace, Name: card.Spec.AgentRef}, ma); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
@@ -128,8 +128,8 @@ func (r *AgentCardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // project builds ma's card status. gaps lists data that could not be read without the
 // projection being wrong (only metering today); err is reserved for API-server failures,
 // which fail the reconcile rather than publishing a card missing whole sections.
-func (r *AgentCardReconciler) project(ctx context.Context, ma *platformv1alpha1.ManagedAgent, now time.Time) (platformv1alpha1.AgentCardStatus, []string, error) {
-	st := platformv1alpha1.AgentCardStatus{
+func (r *AgentCardReconciler) project(ctx context.Context, ma *platformv1beta1.ManagedAgent, now time.Time) (platformv1beta1.AgentCardStatus, []string, error) {
+	st := platformv1beta1.AgentCardStatus{
 		Purpose:         ma.Spec.Purpose,
 		Endpoint:        ma.Status.Endpoint,
 		AgentGeneration: ma.Generation,
@@ -151,7 +151,7 @@ func (r *AgentCardReconciler) project(ctx context.Context, ma *platformv1alpha1.
 		return st, nil, err
 	}
 
-	gp, err := getOptional(ctx, r.Client, ma.Namespace, ma.Spec.Guardrails.PolicyRef, &platformv1alpha1.GuardrailPolicy{})
+	gp, err := getOptional(ctx, r.Client, ma.Namespace, ma.Spec.Guardrails.PolicyRef, &platformv1beta1.GuardrailPolicy{})
 	if err != nil {
 		return st, nil, err
 	}
@@ -163,7 +163,7 @@ func (r *AgentCardReconciler) project(ctx context.Context, ma *platformv1alpha1.
 	if err != nil {
 		return st, nil, err
 	}
-	st.Policies = platformv1alpha1.AgentCardPolicies{Provider: providerPolicy, Telemetry: telemetry}
+	st.Policies = platformv1beta1.AgentCardPolicies{Provider: providerPolicy, Telemetry: telemetry}
 	if gp != nil {
 		st.Policies.Guardrail = gp.Name
 	}
@@ -204,9 +204,9 @@ func (r *AgentCardReconciler) project(ctx context.Context, ma *platformv1alpha1.
 	return st, gaps, nil
 }
 
-func (r *AgentCardReconciler) owner(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (platformv1alpha1.AgentCardOwner, error) {
-	owner := platformv1alpha1.AgentCardOwner{Tenant: ma.Spec.TenantRef}
-	var workspaces platformv1alpha1.WorkspaceList
+func (r *AgentCardReconciler) owner(ctx context.Context, ma *platformv1beta1.ManagedAgent) (platformv1beta1.AgentCardOwner, error) {
+	owner := platformv1beta1.AgentCardOwner{Tenant: ma.Spec.TenantRef}
+	var workspaces platformv1beta1.WorkspaceList
 	if err := r.List(ctx, &workspaces, client.InNamespace(ma.Namespace)); err != nil {
 		return owner, err
 	}
@@ -223,22 +223,22 @@ func (r *AgentCardReconciler) owner(ctx context.Context, ma *platformv1alpha1.Ma
 
 // capabilities lists every tool the agent declares, plus any ToolBinding naming the agent
 // that no declared tool references (a binding brokers access even before the agent lists it).
-func (r *AgentCardReconciler) capabilities(ctx context.Context, ma *platformv1alpha1.ManagedAgent) ([]platformv1alpha1.AgentCardCapability, error) {
-	var bindings platformv1alpha1.ToolBindingList
+func (r *AgentCardReconciler) capabilities(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]platformv1beta1.AgentCardCapability, error) {
+	var bindings platformv1beta1.ToolBindingList
 	if err := r.List(ctx, &bindings, client.InNamespace(ma.Namespace)); err != nil {
 		return nil, err
 	}
-	byName := map[string]*platformv1alpha1.ToolBinding{}
+	byName := map[string]*platformv1beta1.ToolBinding{}
 	for i := range bindings.Items {
 		if bindings.Items[i].Spec.AgentRef == ma.Name {
 			byName[bindings.Items[i].Name] = &bindings.Items[i]
 		}
 	}
 
-	var out []platformv1alpha1.AgentCardCapability
+	var out []platformv1beta1.AgentCardCapability
 	referenced := map[string]bool{}
 	for _, t := range ma.Spec.Tools {
-		c := platformv1alpha1.AgentCardCapability{Name: t.Name, Kind: t.Kind, ToolNames: t.ToolNames, ToolBindingRef: t.ToolBindingRef, Bound: true}
+		c := platformv1beta1.AgentCardCapability{Name: t.Name, Kind: t.Kind, ToolNames: t.ToolNames, ToolBindingRef: t.ToolBindingRef, Bound: true}
 		if t.ToolBindingRef != "" {
 			referenced[t.ToolBindingRef] = true
 			tb, ok := byName[t.ToolBindingRef]
@@ -253,45 +253,45 @@ func (r *AgentCardReconciler) capabilities(ctx context.Context, ma *platformv1al
 		if referenced[name] {
 			continue
 		}
-		out = append(out, platformv1alpha1.AgentCardCapability{
+		out = append(out, platformv1beta1.AgentCardCapability{
 			Name: tb.Spec.ToolRef.Name, Kind: tb.Spec.ToolRef.Kind, ToolBindingRef: name,
 			CredentialSource: tb.Spec.CredentialSource, Bound: conditionTrue(tb.Status.Conditions, conditionToolBindingBound),
 		})
 	}
-	slices.SortStableFunc(out[len(ma.Spec.Tools):], func(a, b platformv1alpha1.AgentCardCapability) int {
+	slices.SortStableFunc(out[len(ma.Spec.Tools):], func(a, b platformv1beta1.AgentCardCapability) int {
 		return strings.Compare(a.ToolBindingRef, b.ToolBindingRef)
 	})
 	return out, nil
 }
 
-func (r *AgentCardReconciler) memoryBindings(ctx context.Context, ma *platformv1alpha1.ManagedAgent) ([]platformv1alpha1.AgentCardMemory, error) {
-	var list platformv1alpha1.MemoryBindingList
+func (r *AgentCardReconciler) memoryBindings(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]platformv1beta1.AgentCardMemory, error) {
+	var list platformv1beta1.MemoryBindingList
 	if err := r.List(ctx, &list, client.InNamespace(ma.Namespace)); err != nil {
 		return nil, err
 	}
-	var out []platformv1alpha1.AgentCardMemory
+	var out []platformv1beta1.AgentCardMemory
 	for _, mb := range list.Items {
 		if mb.Spec.AgentRef != ma.Name {
 			continue
 		}
-		out = append(out, platformv1alpha1.AgentCardMemory{
+		out = append(out, platformv1beta1.AgentCardMemory{
 			Name: mb.Name, Scope: mb.Spec.Scope, MemoryClass: mb.Spec.MemoryClassRef,
-			Ready: conditionTrue(mb.Status.Conditions, platformv1alpha1.ConditionReady),
+			Ready: conditionTrue(mb.Status.Conditions, platformv1beta1.ConditionReady),
 		})
 	}
-	slices.SortFunc(out, func(a, b platformv1alpha1.AgentCardMemory) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out, func(a, b platformv1beta1.AgentCardMemory) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
 // dependencies reads AgentWorkflow step edges: for each step this agent runs, every step it
 // depends on contributes that step's agent. Edges are the only reliable dependency source
 // in v1 — traffic-inferred dependencies are deliberately not guessed.
-func (r *AgentCardReconciler) dependencies(ctx context.Context, ma *platformv1alpha1.ManagedAgent) ([]platformv1alpha1.AgentCardDependency, error) {
-	var list platformv1alpha1.AgentWorkflowList
+func (r *AgentCardReconciler) dependencies(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]platformv1beta1.AgentCardDependency, error) {
+	var list platformv1beta1.AgentWorkflowList
 	if err := r.List(ctx, &list, client.InNamespace(ma.Namespace)); err != nil {
 		return nil, err
 	}
-	var out []platformv1alpha1.AgentCardDependency
+	var out []platformv1beta1.AgentCardDependency
 	for _, wf := range list.Items {
 		stepAgent := map[string]string{}
 		for _, s := range wf.Spec.Steps {
@@ -303,12 +303,12 @@ func (r *AgentCardReconciler) dependencies(ctx context.Context, ma *platformv1al
 			}
 			for _, dep := range s.Dependencies {
 				if upstream := stepAgent[dep]; upstream != "" {
-					out = append(out, platformv1alpha1.AgentCardDependency{AgentRef: upstream, Workflow: wf.Name, Step: s.Name})
+					out = append(out, platformv1beta1.AgentCardDependency{AgentRef: upstream, Workflow: wf.Name, Step: s.Name})
 				}
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b platformv1alpha1.AgentCardDependency) int {
+	slices.SortFunc(out, func(a, b platformv1beta1.AgentCardDependency) int {
 		return strings.Compare(a.Workflow+"/"+a.Step+"/"+a.AgentRef, b.Workflow+"/"+b.Step+"/"+b.AgentRef)
 	})
 	return slices.Compact(out), nil
@@ -316,9 +316,9 @@ func (r *AgentCardReconciler) dependencies(ctx context.Context, ma *platformv1al
 
 // modelProviders returns the providers the agent may call and, when it routes through a
 // ModelRoute, that route's ProviderPolicy name.
-func (r *AgentCardReconciler) modelProviders(ctx context.Context, ma *platformv1alpha1.ManagedAgent) ([]string, string, error) {
+func (r *AgentCardReconciler) modelProviders(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]string, string, error) {
 	if ref := ma.Spec.Model.ModelRouteRef; ref != "" {
-		mr, err := getOptional(ctx, r.Client, ma.Namespace, ref, &platformv1alpha1.ModelRoute{})
+		mr, err := getOptional(ctx, r.Client, ma.Namespace, ref, &platformv1beta1.ModelRoute{})
 		if err != nil || mr == nil {
 			return nil, "", err
 		}
@@ -332,15 +332,15 @@ func (r *AgentCardReconciler) modelProviders(ctx context.Context, ma *platformv1
 
 // telemetryPolicy mirrors TelemetryReconciler.resolve's precedence: explicit ref, else the
 // namespace default, else none.
-func (r *AgentCardReconciler) telemetryPolicy(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (string, error) {
+func (r *AgentCardReconciler) telemetryPolicy(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, error) {
 	if ref := ma.Spec.Telemetry.PolicyRef; ref != "" {
-		tp, err := getOptional(ctx, r.Client, ma.Namespace, ref, &platformv1alpha1.TelemetryPolicy{})
+		tp, err := getOptional(ctx, r.Client, ma.Namespace, ref, &platformv1beta1.TelemetryPolicy{})
 		if err != nil || tp == nil {
 			return "", err
 		}
 		return tp.Name, nil
 	}
-	var list platformv1alpha1.TelemetryPolicyList
+	var list platformv1beta1.TelemetryPolicyList
 	if err := r.List(ctx, &list, client.InNamespace(ma.Namespace)); err != nil {
 		return "", err
 	}
@@ -364,8 +364,8 @@ const (
 // egress, DLP, or prompt-injection scanning for the agent, so those read as open/off — the
 // ManagedAgent's inline dlp enum alone selects a provider but no policy for it to enforce
 // (GuardrailReconciler reports NoPolicyRef in exactly that case).
-func permissions(ma *platformv1alpha1.ManagedAgent, gp *platformv1alpha1.GuardrailPolicy, providers []string) platformv1alpha1.AgentCardPermissions {
-	p := platformv1alpha1.AgentCardPermissions{
+func permissions(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, providers []string) platformv1beta1.AgentCardPermissions {
+	p := platformv1beta1.AgentCardPermissions{
 		Sandboxed:      ma.Spec.Sandbox.Enabled,
 		EgressDefault:  "allow",
 		EgressAllow:    slices.Clone(ma.Spec.Guardrails.EgressAllowlist),
@@ -431,7 +431,7 @@ func (r *AgentCardReconciler) now() time.Time {
 // SetupWithManager sets up the controller with the Manager.
 func (r *AgentCardReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.AgentCard{}).
+		For(&platformv1beta1.AgentCard{}).
 		Named("agentcard").
 		Complete(r)
 }

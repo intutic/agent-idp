@@ -1,5 +1,5 @@
 # model.backend: ExternalAPI requires model.provider — CEL rule on ModelSpec.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: fixture-invalid-externalapi-no-provider

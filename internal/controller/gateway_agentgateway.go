@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/harness"
@@ -61,9 +61,9 @@ var _ subreconcilers.SubReconciler = (*GatewayReconciler)(nil)
 
 func (r *GatewayReconciler) Name() string { return facetGateway }
 
-func (r *GatewayReconciler) ConditionType() string { return platformv1alpha1.ConditionGatewayReady }
+func (r *GatewayReconciler) ConditionType() string { return platformv1beta1.ConditionGatewayReady }
 
-func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	if r.GatewayName == "" {
 		return subreconcilers.NotRequested("GatewayDisabled"), nil
 	}
@@ -122,7 +122,7 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1alpha1.
 // source of truth for it. Non-sandboxed (kagent-routed) agents get their own per-agent
 // Service, named after the agent (see kagent.AgentName's doc and pkg/gateway's package doc
 // for why this is the target, not kagent-controller's shared multi-tenant A2A gateway).
-func (r *GatewayReconciler) backendTarget(ma *platformv1alpha1.ManagedAgent) (string, int32, error) {
+func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent) (string, int32, error) {
 	if ma.Spec.Sandbox.Enabled {
 		u, err := url.Parse(ma.Status.Endpoint)
 		if err != nil {
@@ -136,7 +136,7 @@ func (r *GatewayReconciler) backendTarget(ma *platformv1alpha1.ManagedAgent) (st
 	return fmt.Sprintf("%s.%s.svc.cluster.local", kagent.AgentName(ma), ma.Namespace), harness.Port, nil
 }
 
-func (r *GatewayReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (r *GatewayReconciler) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	// No-op: the AgentgatewayBackend/HTTPRoute this facet creates carry an ownerRef to ma
 	// (see Applier.Apply's doc) — Kubernetes garbage-collects them on ManagedAgent
 	// deletion, the same pattern GuardrailReconciler's Teardown doc describes.

@@ -1,5 +1,5 @@
 # spiffe.url must be https (ToolBindingSpiffe.URL pattern) — the upstream leg is mTLS by definition.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: fixture-invalid-toolbinding-spiffe-plaintext-url

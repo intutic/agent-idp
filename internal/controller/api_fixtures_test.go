@@ -33,11 +33,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // This file exercises the CEL/required/enum validation markers declared across the
-// api/v1alpha1 types against a real envtest API server — the only authoritative check for
+// api/v1beta1 types against a real envtest API server — the only authoritative check for
 // CEL compile/cost errors (see the implementation plan's top risk on the ProviderPolicy
 // PRC-distinction rule). It also asserts structural (CRD-level) defaulting and the
 // ManagedAgent scale subresource.
@@ -93,14 +93,14 @@ var _ = Describe("CRD validation fixtures", func() {
 
 var _ = Describe("ManagedAgent structural defaults", func() {
 	It("applies CRD-level defaults on create", func() {
-		ma := &platformv1alpha1.ManagedAgent{}
+		ma := &platformv1beta1.ManagedAgent{}
 		Expect(yaml.Unmarshal(mustRead("../../test/fixtures/valid/managedagent-externalapi.yaml"), ma)).To(Succeed())
 		ma.Name = "fixture-defaults-roundtrip"
 
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, ma)).To(Succeed()) })
 
-		got := &platformv1alpha1.ManagedAgent{}
+		got := &platformv1beta1.ManagedAgent{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
 
 		Expect(got.Spec.Replicas).NotTo(BeNil())
@@ -123,19 +123,19 @@ var _ = Describe("ManagedAgent structural defaults", func() {
 // Found live in envtest while writing M22's AgentCard tests.
 var _ = Describe("true-defaulting optional bools survive a typed-client round trip", func() {
 	It("keeps an explicit false through Create and Update", func() {
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "false-roundtrip", Namespace: "default"},
-			Spec: platformv1alpha1.GuardrailPolicySpec{
+			Spec: platformv1beta1.GuardrailPolicySpec{
 				Provider:  "intutic",
-				DLP:       platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(false)},
-				Audit:     platformv1alpha1.GuardrailAuditSpec{OTel: ptr.To(false)},
-				Intercept: platformv1alpha1.GuardrailInterceptSpec{MTLS: ptr.To(false)},
+				DLP:       platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(false)},
+				Audit:     platformv1beta1.GuardrailAuditSpec{OTel: ptr.To(false)},
+				Intercept: platformv1beta1.GuardrailInterceptSpec{MTLS: ptr.To(false)},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, gp)).To(Succeed()) })
 
-		got := &platformv1alpha1.GuardrailPolicy{}
+		got := &platformv1beta1.GuardrailPolicy{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gp), got)).To(Succeed())
 		Expect(got.Spec.DLP.Secrets).To(Equal(ptr.To(false)), "dlp.secrets must stay false after Create")
 		Expect(got.Spec.Audit.OTel).To(Equal(ptr.To(false)), "audit.otel must stay false after Create")
@@ -144,20 +144,20 @@ var _ = Describe("true-defaulting optional bools survive a typed-client round tr
 		By("a read-modify-write that turns it off, the shape this operator itself uses")
 		got.Spec.DLP.Secrets = ptr.To(false)
 		Expect(k8sClient.Update(ctx, got)).To(Succeed())
-		again := &platformv1alpha1.GuardrailPolicy{}
+		again := &platformv1beta1.GuardrailPolicy{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gp), again)).To(Succeed())
 		Expect(again.Spec.DLP.Secrets).To(Equal(ptr.To(false)), "dlp.secrets must survive a typed Update")
 	})
 
 	It("still defaults an unset field to true", func() {
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "unset-defaults-true", Namespace: "default"},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "intutic"},
+			Spec:       platformv1beta1.GuardrailPolicySpec{Provider: "intutic"},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, gp)).To(Succeed()) })
 
-		got := &platformv1alpha1.GuardrailPolicy{}
+		got := &platformv1beta1.GuardrailPolicy{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(gp), got)).To(Succeed())
 		Expect(got.Spec.DLP.Secrets).To(Equal(ptr.To(true)))
 		Expect(got.Spec.Audit.OTel).To(Equal(ptr.To(true)))
@@ -167,7 +167,7 @@ var _ = Describe("true-defaulting optional bools survive a typed-client round tr
 
 var _ = Describe("ManagedAgent scale subresource", func() {
 	It("supports get/update via the scale subresource", func() {
-		ma := &platformv1alpha1.ManagedAgent{}
+		ma := &platformv1beta1.ManagedAgent{}
 		Expect(yaml.Unmarshal(mustRead("../../test/fixtures/valid/managedagent-externalapi.yaml"), ma)).To(Succeed())
 		ma.Name = "fixture-scale-smoke"
 
@@ -181,7 +181,7 @@ var _ = Describe("ManagedAgent scale subresource", func() {
 		scale.Spec.Replicas = 3
 		Expect(k8sClient.SubResource("scale").Update(ctx, ma, client.WithSubResourceBody(scale))).To(Succeed())
 
-		got := &platformv1alpha1.ManagedAgent{}
+		got := &platformv1beta1.ManagedAgent{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
 		Expect(*got.Spec.Replicas).To(Equal(int32(3)))
 	})
@@ -207,7 +207,7 @@ var _ = Describe("PRC provider list consistency", func() {
 		}
 		slices.Sort(fromCEL)
 
-		fromGo := slices.Clone(platformv1alpha1.PRCProviders)
+		fromGo := slices.Clone(platformv1beta1.PRCProviders)
 		slices.Sort(fromGo)
 
 		Expect(fromCEL).To(Equal(fromGo), "run `make manifests` after editing PRCProviders or the CEL rule")

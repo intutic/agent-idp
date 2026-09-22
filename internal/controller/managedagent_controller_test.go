@@ -27,7 +27,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 var _ = Describe("ManagedAgent Controller", func() {
@@ -43,21 +43,21 @@ var _ = Describe("ManagedAgent Controller", func() {
 			Name:      resourceName,
 			Namespace: resourceNamespace,
 		}
-		managedagent := &platformv1alpha1.ManagedAgent{}
+		managedagent := &platformv1beta1.ManagedAgent{}
 
 		BeforeEach(func() {
 			By("creating the custom resource for the Kind ManagedAgent")
 			err := k8sClient.Get(ctx, typeNamespacedName, managedagent)
 			if err != nil && errors.IsNotFound(err) {
-				resource := &platformv1alpha1.ManagedAgent{
+				resource := &platformv1beta1.ManagedAgent{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      resourceName,
 						Namespace: resourceNamespace,
 					},
-					Spec: platformv1alpha1.ManagedAgentSpec{
-						Harness: platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
-						Model: platformv1alpha1.ModelSpec{
-							Backend:  platformv1alpha1.ModelBackendExternalAPI,
+					Spec: platformv1beta1.ManagedAgentSpec{
+						Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+						Model: platformv1beta1.ModelSpec{
+							Backend:  platformv1beta1.ModelBackendExternalAPI,
 							Provider: testProviderAnthropic,
 							Model:    testModelName,
 						},
@@ -69,7 +69,7 @@ var _ = Describe("ManagedAgent Controller", func() {
 
 		AfterEach(func() {
 			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &platformv1alpha1.ManagedAgent{}
+			resource := &platformv1beta1.ManagedAgent{}
 			err := k8sClient.Get(ctx, typeNamespacedName, resource)
 			Expect(err).NotTo(HaveOccurred())
 

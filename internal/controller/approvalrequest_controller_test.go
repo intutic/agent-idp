@@ -27,7 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 func TestDecidePhase(t *testing.T) {
@@ -35,32 +35,32 @@ func TestDecidePhase(t *testing.T) {
 	future := metav1.NewTime(now.Add(time.Hour))
 	past := metav1.NewTime(now.Add(-time.Hour))
 
-	decision := func(verdict string) platformv1alpha1.ApprovalDecision {
-		return platformv1alpha1.ApprovalDecision{By: "u", Verdict: verdict, DecidedAt: metav1.Now()}
+	decision := func(verdict string) platformv1beta1.ApprovalDecision {
+		return platformv1beta1.ApprovalDecision{By: "u", Verdict: verdict, DecidedAt: metav1.Now()}
 	}
 
 	cases := []struct {
 		name         string
-		decisions    []platformv1alpha1.ApprovalDecision
+		decisions    []platformv1beta1.ApprovalDecision
 		minApprovals int32
 		expiresAt    metav1.Time
 		wantPhase    string
 		wantRequeue  bool
 	}{
-		{"no decisions, not expired -> Pending", nil, 1, future, platformv1alpha1.ApprovalPhasePending, true},
-		{"no decisions, expired -> Expired", nil, 1, past, platformv1alpha1.ApprovalPhaseExpired, false},
-		{"one approve meets minApprovals=1 -> Approved", []platformv1alpha1.ApprovalDecision{decision("Approve")}, 1, future, platformv1alpha1.ApprovalPhaseApproved, false},
-		{"one approve short of minApprovals=2 -> Pending", []platformv1alpha1.ApprovalDecision{decision("Approve")}, 2, future, platformv1alpha1.ApprovalPhasePending, true},
-		{"two approves meet minApprovals=2 -> Approved", []platformv1alpha1.ApprovalDecision{decision("Approve"), decision("Approve")}, 2, future, platformv1alpha1.ApprovalPhaseApproved, false},
-		{"a single deny wins even with enough approves -> Denied", []platformv1alpha1.ApprovalDecision{decision("Approve"), decision("Deny")}, 1, future, platformv1alpha1.ApprovalPhaseDenied, false},
-		{"deny takes priority over expiry too", []platformv1alpha1.ApprovalDecision{decision("Deny")}, 1, past, platformv1alpha1.ApprovalPhaseDenied, false},
+		{"no decisions, not expired -> Pending", nil, 1, future, platformv1beta1.ApprovalPhasePending, true},
+		{"no decisions, expired -> Expired", nil, 1, past, platformv1beta1.ApprovalPhaseExpired, false},
+		{"one approve meets minApprovals=1 -> Approved", []platformv1beta1.ApprovalDecision{decision("Approve")}, 1, future, platformv1beta1.ApprovalPhaseApproved, false},
+		{"one approve short of minApprovals=2 -> Pending", []platformv1beta1.ApprovalDecision{decision("Approve")}, 2, future, platformv1beta1.ApprovalPhasePending, true},
+		{"two approves meet minApprovals=2 -> Approved", []platformv1beta1.ApprovalDecision{decision("Approve"), decision("Approve")}, 2, future, platformv1beta1.ApprovalPhaseApproved, false},
+		{"a single deny wins even with enough approves -> Denied", []platformv1beta1.ApprovalDecision{decision("Approve"), decision("Deny")}, 1, future, platformv1beta1.ApprovalPhaseDenied, false},
+		{"deny takes priority over expiry too", []platformv1beta1.ApprovalDecision{decision("Deny")}, 1, past, platformv1beta1.ApprovalPhaseDenied, false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ar := &platformv1alpha1.ApprovalRequest{
-				Spec: platformv1alpha1.ApprovalRequestSpec{ExpiresAt: tc.expiresAt},
-				Status: platformv1alpha1.ApprovalRequestStatus{
+			ar := &platformv1beta1.ApprovalRequest{
+				Spec: platformv1beta1.ApprovalRequestSpec{ExpiresAt: tc.expiresAt},
+				Status: platformv1beta1.ApprovalRequestStatus{
 					Decisions: tc.decisions,
 				},
 			}
@@ -79,11 +79,11 @@ func TestDecidePhase(t *testing.T) {
 }
 
 var _ = Describe("ApprovalRequestReconciler", func() {
-	newPolicy := func(name string, minApprovals int32) *platformv1alpha1.ApprovalPolicy {
-		p := &platformv1alpha1.ApprovalPolicy{
+	newPolicy := func(name string, minApprovals int32) *platformv1beta1.ApprovalPolicy {
+		p := &platformv1beta1.ApprovalPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ApprovalPolicySpec{
-				Match:        platformv1alpha1.ApprovalMatch{ToolPatterns: []string{"*"}},
+			Spec: platformv1beta1.ApprovalPolicySpec{
+				Match:        platformv1beta1.ApprovalMatch{ToolPatterns: []string{"*"}},
 				MinApprovals: &minApprovals,
 			},
 		}
@@ -91,13 +91,13 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		return p
 	}
 
-	newRequest := func(name, policyRef string, expiresAt time.Time) *platformv1alpha1.ApprovalRequest {
-		ar := &platformv1alpha1.ApprovalRequest{
+	newRequest := func(name, policyRef string, expiresAt time.Time) *platformv1beta1.ApprovalRequest {
+		ar := &platformv1beta1.ApprovalRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ApprovalRequestSpec{
+			Spec: platformv1beta1.ApprovalRequestSpec{
 				PolicyRef: policyRef,
 				AgentRef:  "some-agent",
-				Subject:   platformv1alpha1.ApprovalSubject{Kind: "ToolCall", Tool: "some-tool"},
+				Subject:   platformv1beta1.ApprovalSubject{Kind: "ToolCall", Tool: "some-tool"},
 				ExpiresAt: metav1.NewTime(expiresAt),
 			},
 		}
@@ -118,9 +118,9 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 
-		got := &platformv1alpha1.ApprovalRequest{}
+		got := &platformv1beta1.ApprovalRequest{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.ApprovalPhasePending))
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.ApprovalPhasePending))
 		Expect(conditionStatus(got.Status.Conditions, conditionApprovalDecided)).To(Equal(metav1.ConditionFalse))
 	})
 
@@ -137,7 +137,7 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(k8sClient.Get(ctx, key, ar)).To(Succeed())
-		ar.Status.Decisions = append(ar.Status.Decisions, platformv1alpha1.ApprovalDecision{
+		ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
 			By: "admin", Verdict: "Approve", DecidedAt: metav1.Now(),
 		})
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -146,10 +146,10 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, key, ar)).To(Succeed())
-		Expect(ar.Status.Phase).To(Equal(platformv1alpha1.ApprovalPhasePending))
+		Expect(ar.Status.Phase).To(Equal(platformv1beta1.ApprovalPhasePending))
 
 		// A second, distinct approver's decision meets minApprovals=2.
-		ar.Status.Decisions = append(ar.Status.Decisions, platformv1alpha1.ApprovalDecision{
+		ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
 			By: "second-approver", Verdict: "Approve", DecidedAt: metav1.Now(),
 		})
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -158,9 +158,9 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeZero(), "a terminal phase needs no further requeue")
 
-		got := &platformv1alpha1.ApprovalRequest{}
+		got := &platformv1beta1.ApprovalRequest{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.ApprovalPhaseApproved))
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.ApprovalPhaseApproved))
 		Expect(conditionStatus(got.Status.Conditions, conditionApprovalDecided)).To(Equal(metav1.ConditionTrue))
 	})
 
@@ -183,9 +183,9 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		Expect(res.RequeueAfter).To(BeNumerically("<=", 3*time.Second))
 
 		Eventually(func(g Gomega) {
-			got := &platformv1alpha1.ApprovalRequest{}
+			got := &platformv1beta1.ApprovalRequest{}
 			g.Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-			g.Expect(got.Status.Phase).To(Equal(platformv1alpha1.ApprovalPhasePending))
+			g.Expect(got.Status.Phase).To(Equal(platformv1beta1.ApprovalPhasePending))
 		}).Should(Succeed())
 
 		time.Sleep(3 * time.Second)
@@ -193,9 +193,9 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeZero())
 
-		got := &platformv1alpha1.ApprovalRequest{}
+		got := &platformv1beta1.ApprovalRequest{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.ApprovalPhaseExpired))
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.ApprovalPhaseExpired))
 	})
 
 	It("falls back to the safe default minApprovals when policyRef is dangling", func() {
@@ -209,7 +209,7 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		Expect(k8sClient.Get(ctx, key, ar)).To(Succeed())
-		ar.Status.Decisions = append(ar.Status.Decisions, platformv1alpha1.ApprovalDecision{
+		ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
 			By: "admin", Verdict: "Approve", DecidedAt: metav1.Now(),
 		})
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -217,9 +217,9 @@ var _ = Describe("ApprovalRequestReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.ApprovalRequest{}
+		got := &platformv1beta1.ApprovalRequest{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(got.Status.Phase).To(Equal(platformv1alpha1.ApprovalPhaseApproved),
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.ApprovalPhaseApproved),
 			"one approval must satisfy the safe default (1) when the policy no longer resolves")
 	})
 })

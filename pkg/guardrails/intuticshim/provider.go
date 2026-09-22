@@ -23,7 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
@@ -62,11 +62,11 @@ var _ guardrails.Provider = (*Intutic)(nil)
 func (p *Intutic) Name() string { return ProviderName }
 
 // RenderSidecar returns the native-sidecar container spec for gp — the pod-mutating
-// webhook (internal/webhook/v1alpha1/guardian_injector.go) appends this to a pod's
+// webhook (internal/webhook/v1beta1/guardian_injector.go) appends this to a pod's
 // initContainers with restartPolicy Always, per the implementation plan's D2 decision.
 // Callers own setting UPSTREAM_BASE_URL/UPSTREAM_API_KEY on the returned container (the
 // webhook resolves those per-pod; this method has no pod context to derive them from).
-func (p *Intutic) RenderSidecar(_ platformv1alpha1.GuardrailPolicy) corev1.Container {
+func (p *Intutic) RenderSidecar(_ platformv1beta1.GuardrailPolicy) corev1.Container {
 	image := p.Image
 	if image == "" {
 		image = "ghcr.io/intutic/guardian:dev"
@@ -92,7 +92,7 @@ func boolPtr(b bool) *bool { return &b }
 
 // MapPolicy renders gp into guardian's native Config (see config.go) and wraps it as the
 // Provider interface's opaque GuardrailConfig.Raw payload.
-func (p *Intutic) MapPolicy(gp platformv1alpha1.GuardrailPolicy) (guardrails.GuardrailConfig, error) {
+func (p *Intutic) MapPolicy(gp platformv1beta1.GuardrailPolicy) (guardrails.GuardrailConfig, error) {
 	cfg, err := MapPolicy(gp)
 	if err != nil {
 		return guardrails.GuardrailConfig{}, err
@@ -155,7 +155,7 @@ func (p *Intutic) Evaluate(
 // allowlist directly from that rendered config. There is no additional per-ManagedAgent
 // runtime programming step the way a provider fronting a stateful network appliance (e.g.
 // a cloud firewall API) might need.
-func (p *Intutic) ProgramEgress(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (p *Intutic) ProgramEgress(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }
 

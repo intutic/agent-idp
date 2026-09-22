@@ -26,7 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/kagent"
 )
@@ -34,13 +34,13 @@ import (
 // newTestManagedAgent creates a minimal valid ManagedAgent (Declarative/ExternalAPI, the
 // same shape as test/fixtures/valid/managedagent-externalapi.yaml) under name in the
 // default namespace, returning it after creation.
-func newTestManagedAgent(name string) *platformv1alpha1.ManagedAgent {
-	ma := &platformv1alpha1.ManagedAgent{
+func newTestManagedAgent(name string) *platformv1beta1.ManagedAgent {
+	ma := &platformv1beta1.ManagedAgent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: platformv1alpha1.ManagedAgentSpec{
-			Harness: platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
-			Model: platformv1alpha1.ModelSpec{
-				Backend:  platformv1alpha1.ModelBackendExternalAPI,
+		Spec: platformv1beta1.ManagedAgentSpec{
+			Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+			Model: platformv1beta1.ModelSpec{
+				Backend:  platformv1beta1.ModelBackendExternalAPI,
 				Provider: "anthropic",
 				Model:    "claude-sonnet",
 			},
@@ -83,11 +83,11 @@ var _ = Describe("ToolBindingReconciler", func() {
 		}
 		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
-			Spec: platformv1alpha1.ToolBindingSpec{
+			Spec: platformv1beta1.ToolBindingSpec{
 				AgentRef:         agentName,
-				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: toolName},
+				ToolRef:          platformv1beta1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: toolName},
 				CredentialSource: "secret",
 				SecretRef:        secret.Name,
 			},
@@ -105,9 +105,9 @@ var _ = Describe("ToolBindingReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.ToolBinding{}
+		got := &platformv1beta1.ToolBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		Expect(got.Finalizers).To(ContainElement(platformv1alpha1.Finalizer))
+		Expect(got.Finalizers).To(ContainElement(platformv1beta1.Finalizer))
 		Expect(conditionTrue(got.Status.Conditions, conditionToolBindingBound)).To(BeTrue())
 		Expect(conditionTrue(got.Status.Conditions, conditionToolBindingCredentialReady)).To(BeTrue())
 		Expect(got.Status.ObservedGeneration).To(Equal(got.Generation))
@@ -140,7 +140,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Delete(ctx, got)).To(Succeed())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(k8sClient.Get(ctx, key, &platformv1alpha1.ToolBinding{})).To(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, &platformv1beta1.ToolBinding{})).To(HaveOccurred())
 	})
 
 	It("reports CredentialReady=False/SecretMissing when spec.secretRef doesn't exist", func() {
@@ -152,11 +152,11 @@ var _ = Describe("ToolBindingReconciler", func() {
 		newTestManagedAgent(agentName)
 		newTestRemoteMCPServer("default", toolName)
 
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
-			Spec: platformv1alpha1.ToolBindingSpec{
+			Spec: platformv1beta1.ToolBindingSpec{
 				AgentRef:         agentName,
-				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: toolName},
+				ToolRef:          platformv1beta1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: toolName},
 				CredentialSource: "secret",
 				SecretRef:        "does-not-exist-" + suffix,
 			},
@@ -171,7 +171,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.ToolBinding{}
+		got := &platformv1beta1.ToolBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		Expect(conditionTrue(got.Status.Conditions, conditionToolBindingBound)).To(BeTrue())
 		cond := findCondition(got.Status.Conditions, conditionToolBindingCredentialReady)
@@ -187,13 +187,13 @@ var _ = Describe("ToolBindingReconciler", func() {
 
 		newTestManagedAgent(agentName)
 
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
-			Spec: platformv1alpha1.ToolBindingSpec{
+			Spec: platformv1beta1.ToolBindingSpec{
 				AgentRef:         agentName,
-				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "Service", Name: "some-service-" + suffix},
+				ToolRef:          platformv1beta1.ToolBindingToolRef{Kind: "Service", Name: "some-service-" + suffix},
 				CredentialSource: "spiffe",
-				Spiffe: &platformv1alpha1.ToolBindingSpiffe{
+				Spiffe: &platformv1beta1.ToolBindingSpiffe{
 					URL:      "https://tool.default.svc.cluster.local:8443/mcp",
 					ServerID: "spiffe://agentidp.dev/ns/default/sa/tool",
 				},
@@ -209,7 +209,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.ToolBinding{}
+		got := &platformv1beta1.ToolBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		cond := findCondition(got.Status.Conditions, conditionToolBindingCredentialReady)
 		Expect(cond).NotTo(BeNil())
@@ -218,11 +218,11 @@ var _ = Describe("ToolBindingReconciler", func() {
 	})
 
 	It("rejects credentialSource=spiffe without spec.spiffe at admission (CEL)", func() {
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "tb-no-spiffe-" + randSuffix(), Namespace: "default"},
-			Spec: platformv1alpha1.ToolBindingSpec{
+			Spec: platformv1beta1.ToolBindingSpec{
 				AgentRef:         "a",
-				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "Service", Name: "s"},
+				ToolRef:          platformv1beta1.ToolBindingToolRef{Kind: "Service", Name: "s"},
 				CredentialSource: "spiffe",
 			},
 		}
@@ -246,11 +246,11 @@ var _ = Describe("ToolBindingReconciler", func() {
 		}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
-			Spec: platformv1alpha1.ToolBindingSpec{
+			Spec: platformv1beta1.ToolBindingSpec{
 				AgentRef:         agentName,
-				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: toolName},
+				ToolRef:          platformv1beta1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: toolName},
 				CredentialSource: "secret",
 				SecretRef:        source.Name,
 			},
@@ -271,11 +271,11 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Get(ctx, projectedKey, &corev1.Secret{})).To(Succeed())
 
 		// Switch to spiffe.
-		got := &platformv1alpha1.ToolBinding{}
+		got := &platformv1beta1.ToolBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		got.Spec.CredentialSource = "spiffe"
 		got.Spec.SecretRef = ""
-		got.Spec.Spiffe = &platformv1alpha1.ToolBindingSpiffe{
+		got.Spec.Spiffe = &platformv1beta1.ToolBindingSpiffe{
 			URL:      "https://memory-mcp.agentidp-system.svc.cluster.local:8443/mcp/default/notes",
 			ServerID: serverID,
 		}
@@ -369,11 +369,11 @@ var _ = Describe("ToolBindingReconciler", func() {
 
 		newTestManagedAgent(agentName)
 
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
-			Spec: platformv1alpha1.ToolBindingSpec{
+			Spec: platformv1beta1.ToolBindingSpec{
 				AgentRef:         agentName,
-				ToolRef:          platformv1alpha1.ToolBindingToolRef{Kind: "Service", Name: "some-service-" + suffix},
+				ToolRef:          platformv1beta1.ToolBindingToolRef{Kind: "Service", Name: "some-service-" + suffix},
 				CredentialSource: "external",
 			},
 		}
@@ -387,7 +387,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.ToolBinding{}
+		got := &platformv1beta1.ToolBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		cond := findCondition(got.Status.Conditions, conditionToolBindingCredentialReady)
 		Expect(cond).NotTo(BeNil())
@@ -399,11 +399,11 @@ var _ = Describe("ToolBindingReconciler", func() {
 		suffix := randSuffix()
 		bindingName := "tb-binding-" + suffix
 
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: bindingName, Namespace: "default"},
-			Spec: platformv1alpha1.ToolBindingSpec{
+			Spec: platformv1beta1.ToolBindingSpec{
 				AgentRef: "does-not-exist-" + suffix,
-				ToolRef:  platformv1alpha1.ToolBindingToolRef{Kind: "Service", Name: "irrelevant"},
+				ToolRef:  platformv1beta1.ToolBindingToolRef{Kind: "Service", Name: "irrelevant"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
@@ -416,7 +416,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 
-		got := &platformv1alpha1.ToolBinding{}
+		got := &platformv1beta1.ToolBinding{}
 		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 		cond := findCondition(got.Status.Conditions, conditionToolBindingBound)
 		Expect(cond).NotTo(BeNil())

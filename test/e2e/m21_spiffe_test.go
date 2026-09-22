@@ -89,7 +89,7 @@ spec:
 
 		By("provisioning a MemoryBinding for the tool to serve")
 		applyManifestM21(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: MemoryBinding
 metadata:
   name: %s
@@ -175,7 +175,7 @@ spec:
   description: memory tool reached over SPIFFE mTLS
   url: http://unrouted.invalid/
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: %[1]s
@@ -284,7 +284,7 @@ metadata:
 stringData:
   api-key: not-checked-by-memory-mcp
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: memory-secret

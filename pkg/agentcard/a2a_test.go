@@ -24,31 +24,31 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 func TestToA2A(t *testing.T) {
 	cost := resource.MustParse("0.570001")
 	refreshed := metav1.NewTime(time.Date(2026, 9, 17, 6, 0, 0, 0, time.UTC))
-	card := &platformv1alpha1.AgentCard{
+	card := &platformv1beta1.AgentCard{
 		ObjectMeta: metav1.ObjectMeta{Name: "planner", Namespace: "team-a"},
-		Spec:       platformv1alpha1.AgentCardSpec{AgentRef: "planner"},
-		Status: platformv1alpha1.AgentCardStatus{
-			Owner:           platformv1alpha1.AgentCardOwner{Tenant: "acme", Workspace: "ws"},
+		Spec:       platformv1beta1.AgentCardSpec{AgentRef: "planner"},
+		Status: platformv1beta1.AgentCardStatus{
+			Owner:           platformv1beta1.AgentCardOwner{Tenant: "acme", Workspace: "ws"},
 			Purpose:         "Plans release work",
 			Endpoint:        "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/team-a/planner/",
 			AgentGeneration: 3,
-			Capabilities: []platformv1alpha1.AgentCardCapability{
+			Capabilities: []platformv1beta1.AgentCardCapability{
 				{Name: "memory", Kind: "RemoteMCPServer", ToolNames: []string{"memory_read"}, CredentialSource: "spiffe", Bound: true},
 				{Name: "broken", Kind: "Service", Bound: false},
 			},
-			Policies:           platformv1alpha1.AgentCardPolicies{Guardrail: "strict"},
-			PermissionsSummary: platformv1alpha1.AgentCardPermissions{Sandboxed: true, EgressDefault: "deny", DLP: "secrets"},
+			Policies:           platformv1beta1.AgentCardPolicies{Guardrail: "strict"},
+			PermissionsSummary: platformv1beta1.AgentCardPermissions{Sandboxed: true, EgressDefault: "deny", DLP: "secrets"},
 			CostToDateUSD:      &cost,
 			RiskScore:          10,
 			RiskFactors:        []string{"prompt-injection scanning off (+10)"},
-			Dependencies:       []platformv1alpha1.AgentCardDependency{{AgentRef: "researcher", Workflow: "release", Step: "plan"}},
-			CurrentState:       platformv1alpha1.PhaseReady,
+			Dependencies:       []platformv1beta1.AgentCardDependency{{AgentRef: "researcher", Workflow: "release", Step: "plan"}},
+			CurrentState:       platformv1beta1.PhaseReady,
 			LastRefreshed:      &refreshed,
 		},
 	}
@@ -98,9 +98,9 @@ func TestToA2A(t *testing.T) {
 }
 
 func TestToA2A_Defaults(t *testing.T) {
-	card := &platformv1alpha1.AgentCard{
+	card := &platformv1beta1.AgentCard{
 		ObjectMeta: metav1.ObjectMeta{Name: "bare", Namespace: "ns"},
-		Spec:       platformv1alpha1.AgentCardSpec{AgentRef: "bare"},
+		Spec:       platformv1beta1.AgentCardSpec{AgentRef: "bare"},
 	}
 	got := ToA2A(card)
 	if got.Description != "Agent-IDP managed agent ns/bare" {

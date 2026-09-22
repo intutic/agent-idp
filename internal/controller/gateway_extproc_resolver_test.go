@@ -22,7 +22,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"k8s.io/utils/ptr"
 )
 
@@ -41,7 +41,7 @@ var _ = Describe("GatewayExtProcResolver", func() {
 
 	It("reports ok=false when guardrails are disabled", func() {
 		ma := newTestManagedAgent("extproc-disabled-" + randSuffix())
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{DLP: guardrailDisabledValue, PromptInjection: guardrailDisabledValue}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: guardrailDisabledValue, PromptInjection: guardrailDisabledValue}
 		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -52,7 +52,7 @@ var _ = Describe("GatewayExtProcResolver", func() {
 
 	It("reports ok=false when the referenced GuardrailPolicy doesn't exist", func() {
 		ma := newTestManagedAgent("extproc-nopolicy-" + randSuffix())
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: "does-not-exist-" + randSuffix(), DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: "does-not-exist-" + randSuffix(), DLP: testGuardrailsRequestedDLP}
 		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -63,15 +63,15 @@ var _ = Describe("GatewayExtProcResolver", func() {
 
 	It("reports ok=false when the resolved provider isn't registered", func() {
 		policyName := "extproc-unregistered-" + randSuffix()
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
+			Spec:       platformv1beta1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestManagedAgent("extproc-unregisteredprovider-" + randSuffix())
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -82,15 +82,15 @@ var _ = Describe("GatewayExtProcResolver", func() {
 
 	It("resolves a real provider and mapped config for a fully-configured agent", func() {
 		policyName := "extproc-resolved-" + randSuffix()
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "intutic", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "block"}},
+			Spec:       platformv1beta1.GuardrailPolicySpec{Provider: "intutic", DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "block"}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestManagedAgent("extproc-resolved-" + randSuffix())
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 

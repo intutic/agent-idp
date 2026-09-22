@@ -93,7 +93,7 @@ var _ = Describe("M8: serving (ModelPool -> RayService/Standalone vLLM)", Ordere
 
 	applyVerifiedArtifact := func(name string) {
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: %s
@@ -118,7 +118,7 @@ spec:
 	It("blocks RayService creation until the referenced ModelArtifact is Verified/LicenseApproved", func() {
 		poolName := "no-artifact-pool"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelPool
 metadata:
   name: %s
@@ -153,7 +153,7 @@ spec:
 
 		poolName := "ray-pool"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelPool
 metadata:
   name: %s
@@ -202,7 +202,7 @@ spec:
 
 		poolName := "inuse-pool"
 		poolManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelPool
 metadata:
   name: %s
@@ -219,7 +219,7 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 
 		agentManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: consumer
@@ -263,7 +263,7 @@ spec:
 
 		poolName := "standalone-pool"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelPool
 metadata:
   name: %s

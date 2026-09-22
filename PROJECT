@@ -16,8 +16,8 @@ resources:
   domain: agentidp.io
   group: platform
   kind: ManagedAgent
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
   webhooks:
     defaulting: true
     validation: true
@@ -29,8 +29,8 @@ resources:
   domain: agentidp.io
   group: platform
   kind: ModelPool
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
   webhooks:
     validation: true
     webhookVersion: v1
@@ -41,8 +41,8 @@ resources:
   domain: agentidp.io
   group: platform
   kind: ModelArtifact
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
     namespaced: true
@@ -50,8 +50,8 @@ resources:
   domain: agentidp.io
   group: platform
   kind: ModelBuild
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
     namespaced: true
@@ -59,8 +59,8 @@ resources:
   domain: agentidp.io
   group: platform
   kind: ProviderPolicy
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
     namespaced: true
@@ -68,40 +68,40 @@ resources:
   domain: agentidp.io
   group: platform
   kind: AgentSession
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
   controller: true
   domain: agentidp.io
   group: platform
   kind: Tenant
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
     namespaced: true
   domain: agentidp.io
   group: platform
   kind: Workspace
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
     namespaced: true
   domain: agentidp.io
   group: platform
   kind: GuardrailPolicy
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
     namespaced: true
   domain: agentidp.io
   group: platform
   kind: ModelRoute
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
   webhooks:
     validation: true
     webhookVersion: v1
@@ -111,14 +111,14 @@ resources:
   domain: agentidp.io
   group: platform
   kind: ToolBinding
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 - api:
     crdVersion: v1
     namespaced: true
   domain: agentidp.io
   group: platform
   kind: PipelineBinding
-  path: github.com/intutic/agent-idp/api/v1alpha1
-  version: v1alpha1
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 version: "3"

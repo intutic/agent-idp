@@ -84,11 +84,11 @@ func TestDecidedClusters(t *testing.T) {
 func TestBuildManifestWorkAndReadStatus(t *testing.T) {
 	ns := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "team-a"}}}
 	tenant := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "platform.agentidp.io/v1alpha1", "kind": "Tenant",
+		"apiVersion": "platform.agentidp.io/v1beta1", "kind": "Tenant",
 		"metadata": map[string]any{"name": "acme"},
 	}}
 	agent := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "platform.agentidp.io/v1alpha1", "kind": "ManagedAgent",
+		"apiVersion": "platform.agentidp.io/v1beta1", "kind": "ManagedAgent",
 		"metadata": map[string]any{"name": "planner", "namespace": "team-a"},
 	}}
 	ref := AgentRef{Namespace: "team-a", Name: "planner"}

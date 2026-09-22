@@ -70,7 +70,7 @@ var _ = Describe("M19: agent workflows (two-agent A2A pipeline with a mid-flow a
 
 		By("creating the GuardrailPolicy every agent below needs to get a guardian sidecar at all")
 		applyManifestM19(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: default-guardrails
@@ -83,7 +83,7 @@ spec:
 
 		By("creating the ApprovalPolicy the execute step's gate resolves against")
 		applyManifestM19(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ApprovalPolicy
 metadata:
   name: workflow-gate
@@ -97,7 +97,7 @@ spec:
 
 		newAgent := func(agentName string) {
 			applyManifestM19(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -136,7 +136,7 @@ spec:
 	It("runs plan->execute through a suspended approval gate to completion, surviving the operator being killed while suspended", func() {
 		workflowName := "plan-then-execute"
 		applyManifestM19(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: AgentWorkflow
 metadata:
   name: %s
@@ -226,7 +226,7 @@ spec:
 	It("reuses the same AgentSession when a step's deterministic identity is replayed by a fresh pod, exactly what Argo's own retryStrategy would produce", func() {
 		workflowName := "single-step-retry"
 		applyManifestM19(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: AgentWorkflow
 metadata:
   name: %s

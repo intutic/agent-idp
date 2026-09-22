@@ -22,7 +22,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"k8s.io/utils/ptr"
 )
 
@@ -41,16 +41,16 @@ var _ = Describe("GuardrailReconciler", func() {
 		r = &GuardrailReconciler{Client: k8sClient}
 	})
 
-	newTestAgent := func(name string) *platformv1alpha1.ManagedAgent {
-		return &platformv1alpha1.ManagedAgent{
+	newTestAgent := func(name string) *platformv1beta1.ManagedAgent {
+		return &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.ManagedAgentSpec{
-				Harness: platformv1alpha1.HarnessSpec{
-					Type:  platformv1alpha1.HarnessTypeCustom,
+			Spec: platformv1beta1.ManagedAgentSpec{
+				Harness: platformv1beta1.HarnessSpec{
+					Type:  platformv1beta1.HarnessTypeCustom,
 					Image: testHarnessEchoImage,
 				},
-				Model: platformv1alpha1.ModelSpec{
-					Backend:  platformv1alpha1.ModelBackendExternalAPI,
+				Model: platformv1beta1.ModelSpec{
+					Backend:  platformv1beta1.ModelBackendExternalAPI,
 					Provider: testProviderAnthropic,
 					Model:    testModelName,
 				},
@@ -60,7 +60,7 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports NotRequested when both DLP and prompt-injection are disabled", func() {
 		ma := newTestAgent("guardrail-disabled-" + randSuffix())
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{DLP: guardrailDisabledValue, PromptInjection: guardrailDisabledValue}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: guardrailDisabledValue, PromptInjection: guardrailDisabledValue}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -70,7 +70,7 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports NotImplemented for the kagent-routed path (sandbox disabled)", func() {
 		ma := newTestAgent("guardrail-kagent-" + randSuffix())
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: testGuardrailPolicyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: testGuardrailPolicyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -80,8 +80,8 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports NotImplemented for a sandboxed agent claiming from a shared warm pool", func() {
 		ma := newTestAgent("guardrail-sharedpool-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName}
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: testGuardrailPolicyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: testGuardrailPolicyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -91,8 +91,8 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports False when the referenced GuardrailPolicy doesn't exist", func() {
 		ma := newTestAgent("guardrail-notfound-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: "does-not-exist-" + randSuffix(), DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: "does-not-exist-" + randSuffix(), DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -102,16 +102,16 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports False/ProviderNotRegistered when the policy names an unregistered provider", func() {
 		policyName := "unregistered-provider-" + randSuffix()
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
+			Spec:       platformv1beta1.GuardrailPolicySpec{Provider: "nemo", DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-unregistered-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -121,19 +121,19 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports False/UnsupportedField when dlp.pii is requested against the intutic provider", func() {
 		policyName := "pii-unsupported-" + randSuffix()
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.GuardrailPolicySpec{
+			Spec: platformv1beta1.GuardrailPolicySpec{
 				Provider: "intutic",
-				DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), PII: true},
+				DLP:      platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), PII: true},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-pii-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -144,20 +144,20 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports False/UnsupportedField when promptInjection is requested against the intutic provider", func() {
 		policyName := "promptinjection-unsupported-" + randSuffix()
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.GuardrailPolicySpec{
+			Spec: platformv1beta1.GuardrailPolicySpec{
 				Provider:        "intutic",
-				DLP:             platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
-				PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true},
+				DLP:             platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)},
+				PromptInjection: platformv1beta1.GuardrailPromptInjectionSpec{Enabled: true},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-promptinjection-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -168,19 +168,19 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports False/UnsupportedField when an egress allowlist is requested (no live enforcement path yet)", func() {
 		policyName := "egress-unsupported-" + randSuffix()
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.GuardrailPolicySpec{
-				DLP:    platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
-				Egress: platformv1alpha1.GuardrailEgressSpec{Allow: []string{"api.example.com"}},
+			Spec: platformv1beta1.GuardrailPolicySpec{
+				DLP:    platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)},
+				Egress: platformv1beta1.GuardrailEgressSpec{Allow: []string{"api.example.com"}},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-egress-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -191,16 +191,16 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports Reconciled when the sandboxed agent uses the auto-pool path and the policy resolves", func() {
 		policyName := "default-guardrails-" + randSuffix()
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.GuardrailPolicySpec{DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
+			Spec:       platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-resolved-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
-		ma.Spec.Guardrails = platformv1alpha1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())

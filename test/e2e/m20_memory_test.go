@@ -112,7 +112,7 @@ spec:
 	It("provisions real storage, and an agent writes/reads through the memory MCP tool with DLP redacting a secret on write", func() {
 		bindingName := "agent-memory"
 		applyManifestM20(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: memory-dlp
@@ -123,7 +123,7 @@ spec:
     secrets: true
     action: redact
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: MemoryBinding
 metadata:
   name: %s
@@ -177,7 +177,7 @@ spec:
 	It("degrades QuotaHealthy when usage exceeds the binding's own quota, without blocking Ready", func() {
 		bindingName := "quota-binding"
 		applyManifestM20(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: MemoryBinding
 metadata:
   name: %s
@@ -231,7 +231,7 @@ spec:
 		workspaceName := "e2e-m20-workspace"
 		classAName := "e2e-m20-us-class"
 		applyManifestM20(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Tenant
 metadata:
   name: %s
@@ -243,7 +243,7 @@ spec:
 		})
 
 		applyManifestM20(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Workspace
 metadata:
   name: %s
@@ -253,7 +253,7 @@ spec:
 `, workspaceName, testNamespace, tenantName))
 
 		applyManifestM20(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: MemoryClass
 metadata:
   name: %s
@@ -271,7 +271,7 @@ spec:
 		})
 
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: MemoryBinding
 metadata:
   name: residency-conflict

@@ -20,7 +20,7 @@ import (
 	"context"
 	"testing"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
@@ -32,8 +32,8 @@ func TestNemoShim_Name(t *testing.T) {
 
 func TestNemoShim_Evaluate_BypassesWhenDisabled(t *testing.T) {
 	p := &NemoShim{}
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: false}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{PromptInjection: platformv1beta1.GuardrailPromptInjectionSpec{Enabled: false}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -49,8 +49,8 @@ func TestNemoShim_Evaluate_BypassesWhenDisabled(t *testing.T) {
 
 func TestNemoShim_Evaluate_HijacksOnDetection(t *testing.T) {
 	p := &NemoShim{}
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{PromptInjection: platformv1beta1.GuardrailPromptInjectionSpec{Enabled: true}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -69,8 +69,8 @@ func TestNemoShim_Evaluate_HijacksOnDetection(t *testing.T) {
 
 func TestNemoShim_Evaluate_BypassesCleanText(t *testing.T) {
 	p := &NemoShim{}
-	cfg, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true}},
+	cfg, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{PromptInjection: platformv1beta1.GuardrailPromptInjectionSpec{Enabled: true}},
 	})
 	if err != nil {
 		t.Fatalf("MapPolicy: %v", err)
@@ -85,7 +85,7 @@ func TestNemoShim_Evaluate_BypassesCleanText(t *testing.T) {
 }
 
 func TestNemoShim_RenderSidecarIsZeroValue(t *testing.T) {
-	c := (&NemoShim{}).RenderSidecar(platformv1alpha1.GuardrailPolicy{})
+	c := (&NemoShim{}).RenderSidecar(platformv1beta1.GuardrailPolicy{})
 	if c.Name != "" || c.Image != "" {
 		t.Errorf("RenderSidecar() = %+v, want a zero-value container (nemo-shim is a standalone Deployment, not a sidecar)", c)
 	}

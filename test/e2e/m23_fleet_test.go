@@ -78,7 +78,7 @@ var _ = Describe("M23: fleet (3-kind-cluster lane: agent placed only on jurisdic
 	}
 	agentManifest := func(extraClaims string) string {
 		return fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -117,7 +117,7 @@ spec:
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apply(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Tenant
 metadata:
   name: %s

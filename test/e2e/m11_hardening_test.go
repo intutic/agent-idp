@@ -114,7 +114,7 @@ var _ = Describe("M11: hardening (NetworkPolicy enforcement probe + chaos drill)
 		By("confirming reconciliation resumes: a Tenant created right after the kill still syncs")
 		tenantName := "e2e-m11-chaos-tenant"
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Tenant
 metadata:
   name: %s

@@ -26,7 +26,7 @@ import (
 	"context"
 	"errors"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Usage mirrors one MemoryBinding's own observed storage footprint, polled against its
@@ -62,17 +62,17 @@ type Provisioner interface {
 	// generated credential is not necessarily recoverable from the provider itself
 	// (pgvector: the role's password isn't independently queryable), so this is a
 	// provision-once contract, not a reconcile-every-pass one.
-	Provision(ctx context.Context, class *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) (ProvisionResult, error)
+	Provision(ctx context.Context, class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) (ProvisionResult, error)
 
 	// Usage polls mb's own observed storage footprint. Safe to call on every reconcile
 	// pass once provisioned.
-	Usage(ctx context.Context, class *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) (Usage, error)
+	Usage(ctx context.Context, class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) (Usage, error)
 
 	// Deprovision reclaims mb's own schema/role (or collection) — called only when
 	// class.Spec.ReclaimPolicy == MemoryReclaimPolicyDelete (Retain, the default, leaves
 	// the data and never calls this). Idempotent: called repeatedly during MemoryBinding
 	// deletion until it returns nil, matching backends.Backend.Teardown's own contract.
-	Deprovision(ctx context.Context, class *platformv1alpha1.MemoryClass, mb *platformv1alpha1.MemoryBinding) error
+	Deprovision(ctx context.Context, class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) error
 }
 
 // Factory constructs a Provisioner implementation.

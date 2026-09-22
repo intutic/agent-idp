@@ -28,7 +28,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 var _ = Describe("ProviderPolicy Controller", func() {
@@ -44,18 +44,18 @@ var _ = Describe("ProviderPolicy Controller", func() {
 			Name:      resourceName,
 			Namespace: resourceNamespace,
 		}
-		providerpolicy := &platformv1alpha1.ProviderPolicy{}
+		providerpolicy := &platformv1beta1.ProviderPolicy{}
 
 		BeforeEach(func() {
 			By("creating the custom resource for the Kind ProviderPolicy")
 			err := k8sClient.Get(ctx, typeNamespacedName, providerpolicy)
 			if err != nil && errors.IsNotFound(err) {
-				resource := &platformv1alpha1.ProviderPolicy{
+				resource := &platformv1beta1.ProviderPolicy{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      resourceName,
 						Namespace: resourceNamespace,
 					},
-					Spec: platformv1alpha1.ProviderPolicySpec{
+					Spec: platformv1beta1.ProviderPolicySpec{
 						AllowedProviders: []string{testProviderAnthropic, "self-hosted"},
 					},
 				}
@@ -65,7 +65,7 @@ var _ = Describe("ProviderPolicy Controller", func() {
 
 		AfterEach(func() {
 			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &platformv1alpha1.ProviderPolicy{}
+			resource := &platformv1beta1.ProviderPolicy{}
 			err := k8sClient.Get(ctx, typeNamespacedName, resource)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -85,7 +85,7 @@ var _ = Describe("ProviderPolicy Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(k8sClient.Get(ctx, typeNamespacedName, providerpolicy)).To(Succeed())
-			cond := apimeta.FindStatusCondition(providerpolicy.Status.Conditions, platformv1alpha1.ConditionReady)
+			cond := apimeta.FindStatusCondition(providerpolicy.Status.Conditions, platformv1beta1.ConditionReady)
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 			Expect(cond.Reason).To(Equal("Observed"))

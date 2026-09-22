@@ -21,7 +21,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // Field index keys, registered once at manager startup (see SetupIndexers) and consumed by
@@ -39,9 +39,9 @@ const (
 // SetupIndexers registers every field indexer the operator's controllers rely on. Must be
 // called once, before any controller that consumes an index is set up with the manager.
 func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
-	if err := indexer.IndexField(ctx, &platformv1alpha1.ManagedAgent{}, IndexManagedAgentByTenant,
+	if err := indexer.IndexField(ctx, &platformv1beta1.ManagedAgent{}, IndexManagedAgentByTenant,
 		func(obj client.Object) []string {
-			ma := obj.(*platformv1alpha1.ManagedAgent)
+			ma := obj.(*platformv1beta1.ManagedAgent)
 			if ma.Spec.TenantRef == "" {
 				return nil
 			}
@@ -50,9 +50,9 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 		return err
 	}
 
-	if err := indexer.IndexField(ctx, &platformv1alpha1.ManagedAgent{}, IndexManagedAgentByModelPool,
+	if err := indexer.IndexField(ctx, &platformv1beta1.ManagedAgent{}, IndexManagedAgentByModelPool,
 		func(obj client.Object) []string {
-			ma := obj.(*platformv1alpha1.ManagedAgent)
+			ma := obj.(*platformv1beta1.ManagedAgent)
 			if ma.Spec.Model.ModelPoolRef == "" {
 				return nil
 			}
@@ -61,9 +61,9 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 		return err
 	}
 
-	if err := indexer.IndexField(ctx, &platformv1alpha1.ModelBuild{}, IndexModelBuildByWorkflowRef,
+	if err := indexer.IndexField(ctx, &platformv1beta1.ModelBuild{}, IndexModelBuildByWorkflowRef,
 		func(obj client.Object) []string {
-			mb := obj.(*platformv1alpha1.ModelBuild)
+			mb := obj.(*platformv1beta1.ModelBuild)
 			if mb.Status.WorkflowRef == "" {
 				return nil
 			}
@@ -72,9 +72,9 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 		return err
 	}
 
-	if err := indexer.IndexField(ctx, &platformv1alpha1.AgentSession{}, IndexAgentSessionByAgentRef,
+	if err := indexer.IndexField(ctx, &platformv1beta1.AgentSession{}, IndexAgentSessionByAgentRef,
 		func(obj client.Object) []string {
-			as := obj.(*platformv1alpha1.AgentSession)
+			as := obj.(*platformv1beta1.AgentSession)
 			if as.Spec.AgentRef == "" {
 				return nil
 			}
@@ -83,9 +83,9 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 		return err
 	}
 
-	if err := indexer.IndexField(ctx, &platformv1alpha1.ToolBinding{}, IndexToolBindingByAgentRef,
+	if err := indexer.IndexField(ctx, &platformv1beta1.ToolBinding{}, IndexToolBindingByAgentRef,
 		func(obj client.Object) []string {
-			tb := obj.(*platformv1alpha1.ToolBinding)
+			tb := obj.(*platformv1beta1.ToolBinding)
 			if tb.Spec.AgentRef == "" {
 				return nil
 			}

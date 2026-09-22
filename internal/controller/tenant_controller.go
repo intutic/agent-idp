@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -92,7 +92,7 @@ type TenantReconciler struct {
 // and removes the LiteLLM team on deletion (Kueue's pair is owner-ref garbage collected —
 // no finalizer work needed for it).
 func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	tenant := &platformv1alpha1.Tenant{}
+	tenant := &platformv1beta1.Tenant{}
 	if err := r.Get(ctx, req.NamespacedName, tenant); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -101,8 +101,8 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.reconcileDelete(ctx, tenant)
 	}
 
-	if !controllerutil.ContainsFinalizer(tenant, platformv1alpha1.Finalizer) {
-		controllerutil.AddFinalizer(tenant, platformv1alpha1.Finalizer)
+	if !controllerutil.ContainsFinalizer(tenant, platformv1beta1.Finalizer) {
+		controllerutil.AddFinalizer(tenant, platformv1beta1.Finalizer)
 		if err := r.Update(ctx, tenant); err != nil {
 			if apierrors.IsConflict(err) {
 				return ctrl.Result{Requeue: true}, nil
@@ -167,7 +167,7 @@ func (r *TenantReconciler) kueueFlavorName() string {
 	return defaultKueueFlavorName
 }
 
-func (r *TenantReconciler) syncKueueQueues(ctx context.Context, tenant *platformv1alpha1.Tenant) error {
+func (r *TenantReconciler) syncKueueQueues(ctx context.Context, tenant *platformv1beta1.Tenant) error {
 	cq := pkgkueue.BuildClusterQueue(tenant, r.kueueFlavorName())
 	if err := r.Applier.Apply(ctx, cq, tenant); err != nil {
 		return fmt.Errorf("applying ClusterQueue %q: %w", cq.GetName(), err)
@@ -179,8 +179,8 @@ func (r *TenantReconciler) syncKueueQueues(ctx context.Context, tenant *platform
 	return nil
 }
 
-func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platformv1alpha1.Tenant) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(tenant, platformv1alpha1.Finalizer) {
+func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platformv1beta1.Tenant) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(tenant, platformv1beta1.Finalizer) {
 		return ctrl.Result{}, nil
 	}
 
@@ -190,7 +190,7 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platform
 		}
 	}
 
-	controllerutil.RemoveFinalizer(tenant, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(tenant, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, tenant); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
@@ -203,7 +203,7 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platform
 // SetupWithManager sets up the controller with the Manager.
 func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.Tenant{}).
+		For(&platformv1beta1.Tenant{}).
 		Named("tenant").
 		Complete(r)
 }

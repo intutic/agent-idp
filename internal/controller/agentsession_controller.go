@@ -27,7 +27,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/metering"
 )
 
@@ -71,7 +71,7 @@ type AgentSessionReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions/finalizers,verbs=update
 
 func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var session platformv1alpha1.AgentSession
+	var session platformv1beta1.AgentSession
 	if err := r.Get(ctx, req.NamespacedName, &session); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -109,8 +109,8 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{RequeueAfter: sessionMeteringRequeueInterval}, nil
 }
 
-func agentSessionUsageFrom(u metering.AgentUsage) platformv1alpha1.AgentSessionUsage {
-	out := platformv1alpha1.AgentSessionUsage{
+func agentSessionUsageFrom(u metering.AgentUsage) platformv1beta1.AgentSessionUsage {
+	out := platformv1beta1.AgentSessionUsage{
 		TokensIn:       u.TokensIn,
 		TokensOut:      u.TokensOut,
 		SandboxSeconds: u.SandboxSeconds,
@@ -130,7 +130,7 @@ func agentSessionUsageFrom(u metering.AgentUsage) platformv1alpha1.AgentSessionU
 // SetupWithManager sets up the controller with the Manager.
 func (r *AgentSessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&platformv1alpha1.AgentSession{}).
+		For(&platformv1beta1.AgentSession{}).
 		Named("agentsession").
 		Complete(r)
 }

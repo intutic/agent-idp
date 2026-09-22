@@ -74,7 +74,7 @@ var _ = Describe("M18: approvals (guardian hold -> ApprovalRequest -> RBAC-gated
 
 		By("creating the GuardrailPolicy every agent below shares (dlp.action=approve on a secret match)")
 		applyManifestM18(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: approve-guardrails
@@ -196,7 +196,7 @@ spec:
 
 	newAgent := func(agentName, guardrailPolicy string) {
 		applyManifestM18(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -221,7 +221,7 @@ spec:
 	It("holds a secret-matching request, and an RBAC-gated kubectl approval resumes it", func() {
 		agentName := "approve-resume"
 		applyManifestM18(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ApprovalPolicy
 metadata:
   name: %s-policy
@@ -257,7 +257,7 @@ spec:
 	It("denies a held request, blocking it (HIJACK-equivalent)", func() {
 		agentName := "approve-deny"
 		applyManifestM18(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ApprovalPolicy
 metadata:
   name: %s-policy
@@ -294,7 +294,7 @@ spec:
 	It("fails closed when an ApprovalRequest expires before any decision", func() {
 		agentName := "approve-expire"
 		applyManifestM18(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ApprovalPolicy
 metadata:
   name: %s-policy
@@ -327,7 +327,7 @@ spec:
 	It("rejects an impersonated approval decision", func() {
 		agentName := "approve-impersonate"
 		applyManifestM18(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ApprovalPolicy
 metadata:
   name: %s-policy

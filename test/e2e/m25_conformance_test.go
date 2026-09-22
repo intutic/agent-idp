@@ -71,7 +71,7 @@ var _ = Describe("M25: conformance (Agent Runtime Contract holds for every harne
 
 		var manifest strings.Builder
 		fmt.Fprintf(&manifest, `
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -83,7 +83,7 @@ spec:
 `, policyName, testNamespace)
 		for _, a := range agents {
 			fmt.Fprintf(&manifest, `---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

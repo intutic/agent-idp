@@ -1,5 +1,5 @@
 # placement.clusterSet is required — a Placement with no ClusterSet can select nothing.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: fixture-invalid-managedagent-placement-no-clusterset

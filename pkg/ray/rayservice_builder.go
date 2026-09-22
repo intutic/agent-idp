@@ -21,7 +21,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/ray/serveconfig"
 	"k8s.io/utils/ptr"
 )
@@ -93,7 +93,7 @@ const volcanoQueueLabel = "volcano.sh/queue-name"
 // note). modelSource is the resolved ModelArtifact URI to serve; loraPrefix is the shared
 // adapter-registry S3 prefix (empty when pool has no adapters).
 func BuildRayService(
-	pool *platformv1alpha1.ModelPool, modelSource, loraPrefix string, opts Options,
+	pool *platformv1beta1.ModelPool, modelSource, loraPrefix string, opts Options,
 ) (*unstructured.Unstructured, error) {
 	autoscaling := serveconfig.AutoscalingConfig{
 		MinReplicas:           pool.Spec.Autoscaling.MinReplicas,
@@ -201,7 +201,7 @@ func loraS3Env(namespace string) []any {
 // reads this field at RayCluster creation (see the package doc's GOTCHA); the live
 // replica count afterward is Ray Serve's own autoscaler acting through
 // enableInTreeAutoscaling, not this operator rewriting the field.
-func workerGroupSpec(pool *platformv1alpha1.ModelPool, image string, loraEnv []any) map[string]any {
+func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any) map[string]any {
 	resources := map[string]any{"cpu": workerCPU, "memory": workerMemory}
 	if hw := pool.Spec.Hardware; hw != nil && hw.Accelerator != "" && hw.Accelerator != "none" {
 		count := hw.Count

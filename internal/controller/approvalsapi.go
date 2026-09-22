@@ -36,7 +36,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // ApprovalsAPIPort is the plain-HTTP port ApprovalsAPIServer listens on — no TLS, matching
@@ -113,10 +113,10 @@ func (s *ApprovalsAPIServer) Start(ctx context.Context) error {
 
 // createApprovalRequestBody is POST /v1/approvals' JSON request shape.
 type createApprovalRequestBody struct {
-	Namespace string                           `json:"namespace"`
-	AgentRef  string                           `json:"agentRef"`
-	Signature string                           `json:"signature"`
-	Subject   platformv1alpha1.ApprovalSubject `json:"subject"`
+	Namespace string                          `json:"namespace"`
+	AgentRef  string                          `json:"agentRef"`
+	Signature string                          `json:"signature"`
+	Subject   platformv1beta1.ApprovalSubject `json:"subject"`
 }
 
 // approvalRequestResponse is both handlers' JSON response shape.
@@ -126,7 +126,7 @@ type approvalRequestResponse struct {
 	Phase     string `json:"phase"`
 }
 
-func writeApprovalJSON(w http.ResponseWriter, status int, ar *platformv1alpha1.ApprovalRequest) {
+func writeApprovalJSON(w http.ResponseWriter, status int, ar *platformv1beta1.ApprovalRequest) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(approvalRequestResponse{
@@ -157,7 +157,7 @@ func (s *ApprovalsAPIServer) handleCreate(w http.ResponseWriter, r *http.Request
 	}
 
 	ctx := r.Context()
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: body.Namespace, Name: body.AgentRef}, ma); err != nil {
 		if !apierrors.IsNotFound(err) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -173,7 +173,7 @@ func (s *ApprovalsAPIServer) handleCreate(w http.ResponseWriter, r *http.Request
 	}
 
 	baseName := approvalRequestName(body.AgentRef, body.Signature)
-	existing := &platformv1alpha1.ApprovalRequest{}
+	existing := &platformv1beta1.ApprovalRequest{}
 	getErr := s.Client.Get(ctx, client.ObjectKey{Namespace: body.Namespace, Name: baseName}, existing)
 	switch {
 	case getErr == nil && time.Now().Before(existing.Spec.ExpiresAt.Time):
@@ -202,9 +202,9 @@ func (s *ApprovalsAPIServer) handleCreate(w http.ResponseWriter, r *http.Request
 		name = baseName + "-" + randomHex(4)
 	}
 
-	ar := &platformv1alpha1.ApprovalRequest{
+	ar := &platformv1beta1.ApprovalRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: body.Namespace},
-		Spec: platformv1alpha1.ApprovalRequestSpec{
+		Spec: platformv1beta1.ApprovalRequestSpec{
 			PolicyRef: policy.Name,
 			AgentRef:  body.AgentRef,
 			Subject:   body.Subject,
@@ -235,12 +235,12 @@ func (s *ApprovalsAPIServer) handleCreate(w http.ResponseWriter, r *http.Request
 // means "no policy governs this hold at all" — the caller (guardian/gateway) is expected to
 // fall back to its own pre-M18 interim behavior in that case (see
 // pkg/guardrails/intuticshim.Proxy.holdThenDeny's doc), not to treat it as a hard failure.
-func (s *ApprovalsAPIServer) resolvePolicy(ctx context.Context, namespace string, subject platformv1alpha1.ApprovalSubject, ma *platformv1alpha1.ManagedAgent) (*platformv1alpha1.ApprovalPolicy, int32, error) {
-	var policies platformv1alpha1.ApprovalPolicyList
+func (s *ApprovalsAPIServer) resolvePolicy(ctx context.Context, namespace string, subject platformv1beta1.ApprovalSubject, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.ApprovalPolicy, int32, error) {
+	var policies platformv1beta1.ApprovalPolicyList
 	if err := s.Client.List(ctx, &policies, client.InNamespace(namespace)); err != nil {
 		return nil, 0, fmt.Errorf("listing ApprovalPolicies in namespace %q: %w", namespace, err)
 	}
-	slices.SortFunc(policies.Items, func(a, b platformv1alpha1.ApprovalPolicy) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(policies.Items, func(a, b platformv1beta1.ApprovalPolicy) int { return strings.Compare(a.Name, b.Name) })
 
 	for i := range policies.Items {
 		p := &policies.Items[i]
@@ -259,7 +259,7 @@ func (s *ApprovalsAPIServer) handleGet(w http.ResponseWriter, r *http.Request) {
 	ns := r.PathValue("namespace")
 	name := r.PathValue("name")
 
-	ar := &platformv1alpha1.ApprovalRequest{}
+	ar := &platformv1beta1.ApprovalRequest{}
 	if err := s.Client.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, ar); err != nil {
 		if apierrors.IsNotFound(err) {
 			http.Error(w, "not found", http.StatusNotFound)

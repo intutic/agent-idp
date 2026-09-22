@@ -66,7 +66,7 @@ var _ = Describe("M12e: Kueue + Volcano scheduling (ModelBuild->Workflow queue l
 		Expect(err).NotTo(HaveOccurred())
 
 		tenantManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Tenant
 metadata:
   name: %s
@@ -79,7 +79,7 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 
 		workspaceManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: Workspace
 metadata:
   name: %s
@@ -122,7 +122,7 @@ spec:
 	It("labels a ModelBuild's Workflow with the resolved tenant queue, and Kueue admits a real Workload for it", func() {
 		By("creating the base ModelArtifact this build fine-tunes from")
 		baseManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: base
@@ -145,7 +145,7 @@ spec:
 		By("creating the ModelBuild")
 		buildName := "finetune"
 		buildManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelBuild
 metadata:
   name: %s
@@ -190,7 +190,7 @@ spec:
 	It("labels a RayService with the Volcano queue, and it propagates to a real gang-scheduling PodGroup", func() {
 		By("creating the base ModelArtifact")
 		baseManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
 metadata:
   name: rayservice-base
@@ -213,7 +213,7 @@ spec:
 		By("creating a RayService-backed ModelPool (pods won't actually run without a real GPU node — see this suite's doc)")
 		poolName := "gang-pool"
 		poolManifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ModelPool
 metadata:
   name: %s

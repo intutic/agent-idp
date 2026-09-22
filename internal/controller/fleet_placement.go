@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
 )
@@ -55,18 +55,18 @@ const placedRequeueInterval = 30 * time.Second
 // Pull-based by design: the hub writes ManifestWorks into each cluster's namespace and the
 // spoke's own work agent pulls and applies them, so the hub never holds spoke credentials.
 // Secrets are not propagated; a spoke provides credentials itself (e.g. through ESO, M17).
-func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (ctrl.Result, error) {
+func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent) (ctrl.Result, error) {
 	placement := ma.Spec.Placement
 	if ma.Status.Placement == nil {
-		ma.Status.Placement = &platformv1alpha1.PlacementStatus{}
+		ma.Status.Placement = &platformv1beta1.PlacementStatus{}
 	}
-	finish := func(placed metav1.ConditionStatus, reason, message string, phase platformv1alpha1.Phase) (ctrl.Result, error) {
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionPlaced, placed, reason, message)
+	finish := func(placed metav1.ConditionStatus, reason, message string, phase platformv1beta1.Phase) (ctrl.Result, error) {
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionPlaced, placed, reason, message)
 		ready := metav1.ConditionFalse
-		if phase == platformv1alpha1.PhaseReady {
+		if phase == platformv1beta1.PhaseReady {
 			ready = metav1.ConditionTrue
 		}
-		setCondition(&ma.Status.Conditions, ma.Generation, platformv1alpha1.ConditionReady, ready, reason, message)
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionReady, ready, reason, message)
 		ma.Status.Phase = phase
 		ma.Status.ObservedGeneration = ma.Generation
 		if err := r.Status().Update(ctx, ma); err != nil {
@@ -77,13 +77,13 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 
 	jurisdiction, err := providerrouter.AgentPlacementJurisdiction(ctx, r.Client, ma)
 	if err != nil {
-		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1alpha1.PhaseFailed)
+		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
 	}
 	ma.Status.Placement.Jurisdiction = jurisdiction
 
 	applier := NewApplier(r.Client, r.Scheme)
 	if err := applier.Apply(ctx, fleet.BuildClusterSetBinding(ma.Namespace, placement.ClusterSet), nil); err != nil {
-		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("binding ClusterSet %q: %v", placement.ClusterSet, err), platformv1alpha1.PhasePending)
+		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("binding ClusterSet %q: %v", placement.ClusterSet, err), platformv1beta1.PhasePending)
 	}
 	numberOfClusters := placement.NumberOfClusters
 	if numberOfClusters == 0 {
@@ -92,7 +92,7 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	placementObj := fleet.BuildPlacement(ma.Namespace, fleet.PlacementName(ma.Name), placement.ClusterSet, numberOfClusters,
 		claimRequirements(placement, jurisdiction))
 	if err := applier.Apply(ctx, placementObj, ma); err != nil {
-		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("applying Placement: %v", err), platformv1alpha1.PhasePending)
+		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("applying Placement: %v", err), platformv1beta1.PhasePending)
 	}
 
 	decisions := &unstructured.UnstructuredList{}
@@ -122,7 +122,7 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	var statuses []platformv1alpha1.ClusterPlacementStatus
+	var statuses []platformv1beta1.ClusterPlacementStatus
 	for i := range works {
 		work := &works[i]
 		if !slices.Contains(clusters, work.GetNamespace()) {
@@ -132,11 +132,11 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 			continue
 		}
 		ws := fleet.ReadWorkStatus(work, agentRef)
-		statuses = append(statuses, platformv1alpha1.ClusterPlacementStatus{
+		statuses = append(statuses, platformv1beta1.ClusterPlacementStatus{
 			Cluster: work.GetNamespace(), Applied: ws.Applied, Phase: ws.Phase, Ready: ws.Ready, Endpoint: ws.Endpoint,
 		})
 	}
-	slices.SortFunc(statuses, func(a, b platformv1alpha1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
+	slices.SortFunc(statuses, func(a, b platformv1beta1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
 	ma.Status.Placement.Clusters = statuses
 
 	if len(clusters) == 0 {
@@ -144,7 +144,7 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		if jurisdiction != "" {
 			msg += fmt.Sprintf(" (jurisdiction %s required by residency)", jurisdiction)
 		}
-		return finish(metav1.ConditionFalse, "NoMatchingClusters", msg, platformv1alpha1.PhasePending)
+		return finish(metav1.ConditionFalse, "NoMatchingClusters", msg, platformv1beta1.PhasePending)
 	}
 	allApplied, allReady := len(statuses) == len(clusters), len(statuses) == len(clusters)
 	for _, s := range statuses {
@@ -153,18 +153,18 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	}
 	switch {
 	case !allApplied:
-		return finish(metav1.ConditionUnknown, "Applying", "waiting for work agents to apply the agent", platformv1alpha1.PhaseProvisioning)
+		return finish(metav1.ConditionUnknown, "Applying", "waiting for work agents to apply the agent", platformv1beta1.PhaseProvisioning)
 	case !allReady:
-		return finish(metav1.ConditionTrue, "Placed", "placed; waiting for every cluster to report Ready", platformv1alpha1.PhaseProvisioning)
+		return finish(metav1.ConditionTrue, "Placed", "placed; waiting for every cluster to report Ready", platformv1beta1.PhaseProvisioning)
 	default:
-		return finish(metav1.ConditionTrue, "Placed", "", platformv1alpha1.PhaseReady)
+		return finish(metav1.ConditionTrue, "Placed", "", platformv1beta1.PhaseReady)
 	}
 }
 
 // teardownPlaced deletes every ManifestWork of a placed agent and reports whether they are
 // gone. Works live in cluster namespaces, so owner references cannot garbage-collect them;
 // the Placement itself is owner-referenced and goes with the agent.
-func (r *ManagedAgentReconciler) teardownPlaced(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (bool, error) {
+func (r *ManagedAgentReconciler) teardownPlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent) (bool, error) {
 	works, err := r.placedWorks(ctx, ma)
 	if err != nil {
 		return false, err
@@ -177,28 +177,28 @@ func (r *ManagedAgentReconciler) teardownPlaced(ctx context.Context, ma *platfor
 	return len(works) == 0, nil
 }
 
-func (r *ManagedAgentReconciler) placedWorks(ctx context.Context, ma *platformv1alpha1.ManagedAgent) ([]unstructured.Unstructured, error) {
+func (r *ManagedAgentReconciler) placedWorks(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]unstructured.Unstructured, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(fleet.ManifestWorkGVK.GroupVersion().WithKind("ManifestWorkList"))
-	if err := r.List(ctx, list, client.MatchingLabels{platformv1alpha1.LabelOwnerUID: string(ma.UID)}); err != nil {
+	if err := r.List(ctx, list, client.MatchingLabels{platformv1beta1.LabelOwnerUID: string(ma.UID)}); err != nil {
 		return nil, fmt.Errorf("listing ManifestWorks: %w", err)
 	}
 	return list.Items, nil
 }
 
-func placementWorkLabels(ma *platformv1alpha1.ManagedAgent) map[string]string {
+func placementWorkLabels(ma *platformv1beta1.ManagedAgent) map[string]string {
 	return map[string]string{
-		platformv1alpha1.LabelOwnerKind:      "ManagedAgent",
-		platformv1alpha1.LabelOwnerNamespace: ma.Namespace,
-		platformv1alpha1.LabelOwnerName:      ma.Name,
-		platformv1alpha1.LabelOwnerUID:       string(ma.UID),
+		platformv1beta1.LabelOwnerKind:      "ManagedAgent",
+		platformv1beta1.LabelOwnerNamespace: ma.Namespace,
+		platformv1beta1.LabelOwnerName:      ma.Name,
+		platformv1beta1.LabelOwnerUID:       string(ma.UID),
 	}
 }
 
 // claimRequirements merges the user's required claims with the residency-derived
 // jurisdiction, which always wins (the webhook denies a contradicting user claim, so this only
 // matters for a residency that changed after admission).
-func claimRequirements(p *platformv1alpha1.PlacementSpec, jurisdiction string) []fleet.ClaimRequirement {
+func claimRequirements(p *platformv1beta1.PlacementSpec, jurisdiction string) []fleet.ClaimRequirement {
 	var out []fleet.ClaimRequirement
 	for _, c := range p.RequiredClaims {
 		if jurisdiction != "" && c.Name == fleet.JurisdictionClaim {
@@ -217,7 +217,7 @@ func claimRequirements(p *platformv1alpha1.PlacementSpec, jurisdiction string) [
 // and bindings it references. Only platform-owned kinds are carried; referenced Secrets,
 // RemoteMCPServers, and MemoryClasses are the spoke's to provide. Status, and metadata other
 // than name/namespace/labels, never cross.
-func (r *ManagedAgentReconciler) placementManifests(ctx context.Context, ma *platformv1alpha1.ManagedAgent) ([]*unstructured.Unstructured, error) {
+func (r *ManagedAgentReconciler) placementManifests(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]*unstructured.Unstructured, error) {
 	out := []*unstructured.Unstructured{{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ma.Namespace},
 	}}}
@@ -246,7 +246,7 @@ func (r *ManagedAgentReconciler) placementManifests(ctx context.Context, ma *pla
 		return add(obj, kind)
 	}
 
-	if err := getAndAdd(ma.Spec.TenantRef, "Tenant", &platformv1alpha1.Tenant{}); err != nil {
+	if err := getAndAdd(ma.Spec.TenantRef, "Tenant", &platformv1beta1.Tenant{}); err != nil {
 		return nil, err
 	}
 	spoke := ma.DeepCopy()
@@ -254,24 +254,24 @@ func (r *ManagedAgentReconciler) placementManifests(ctx context.Context, ma *pla
 	if err := add(spoke, "ManagedAgent"); err != nil {
 		return nil, err
 	}
-	if err := getAndAdd(ma.Spec.Guardrails.PolicyRef, "GuardrailPolicy", &platformv1alpha1.GuardrailPolicy{}); err != nil {
+	if err := getAndAdd(ma.Spec.Guardrails.PolicyRef, "GuardrailPolicy", &platformv1beta1.GuardrailPolicy{}); err != nil {
 		return nil, err
 	}
 	if ref := ma.Spec.Model.ModelRouteRef; ref != "" {
-		mr := &platformv1alpha1.ModelRoute{}
+		mr := &platformv1beta1.ModelRoute{}
 		if err := getAndAdd(ref, "ModelRoute", mr); err != nil {
 			return nil, err
 		}
-		if err := getAndAdd(mr.Spec.ProviderPolicyRef, "ProviderPolicy", &platformv1alpha1.ProviderPolicy{}); err != nil {
+		if err := getAndAdd(mr.Spec.ProviderPolicyRef, "ProviderPolicy", &platformv1beta1.ProviderPolicy{}); err != nil {
 			return nil, err
 		}
 	}
 	for _, t := range ma.Spec.Tools {
-		if err := getAndAdd(t.ToolBindingRef, "ToolBinding", &platformv1alpha1.ToolBinding{}); err != nil {
+		if err := getAndAdd(t.ToolBindingRef, "ToolBinding", &platformv1beta1.ToolBinding{}); err != nil {
 			return nil, err
 		}
 	}
-	var memory platformv1alpha1.MemoryBindingList
+	var memory platformv1beta1.MemoryBindingList
 	if err := r.List(ctx, &memory, client.InNamespace(ma.Namespace)); err != nil {
 		return nil, err
 	}
@@ -304,7 +304,7 @@ func propagatedManifest(obj client.Object, kind string) (*unstructured.Unstructu
 		metadata["labels"] = copied
 	}
 	m := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": platformv1alpha1.GroupVersion.String(), "kind": kind, "metadata": metadata,
+		"apiVersion": platformv1beta1.GroupVersion.String(), "kind": kind, "metadata": metadata,
 	}}
 	if spec, ok := content["spec"]; ok {
 		m.Object["spec"] = spec
@@ -315,7 +315,7 @@ func propagatedManifest(obj client.Object, kind string) (*unstructured.Unstructu
 // reconcileDeletePlaced finishes deleting a placed agent once its ManifestWorks are gone —
 // deleting a work makes the spoke's work agent remove what it applied, so the agent stops
 // running everywhere before the hub object disappears.
-func (r *ManagedAgentReconciler) reconcileDeletePlaced(ctx context.Context, ma *platformv1alpha1.ManagedAgent) (ctrl.Result, error) {
+func (r *ManagedAgentReconciler) reconcileDeletePlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent) (ctrl.Result, error) {
 	done, err := r.teardownPlaced(ctx, ma)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -323,7 +323,7 @@ func (r *ManagedAgentReconciler) reconcileDeletePlaced(ctx context.Context, ma *
 	if !done {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
-	controllerutil.RemoveFinalizer(ma, platformv1alpha1.Finalizer)
+	controllerutil.RemoveFinalizer(ma, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, ma); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil

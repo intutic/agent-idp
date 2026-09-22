@@ -26,7 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
@@ -66,9 +66,9 @@ var _ = Describe("TelemetryReconciler", func() {
 	})
 
 	It("resolves an explicit policyRef and renders its settings into the shared ConfigMap", func() {
-		tp := &platformv1alpha1.TelemetryPolicy{
+		tp := &platformv1beta1.TelemetryPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "telemetry-explicit-policy-" + randSuffix(), Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.TelemetryPolicySpec{SamplingPercent: int32Ptr(25), RetentionDays: int32Ptr(14)},
+			Spec:       platformv1beta1.TelemetryPolicySpec{SamplingPercent: int32Ptr(25), RetentionDays: int32Ptr(14)},
 		}
 		Expect(k8sClient.Create(ctx, tp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tp) })
@@ -89,9 +89,9 @@ var _ = Describe("TelemetryReconciler", func() {
 	})
 
 	It("falls back to the namespace default TelemetryPolicy when policyRef is unset", func() {
-		tp := &platformv1alpha1.TelemetryPolicy{
+		tp := &platformv1beta1.TelemetryPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "telemetry-ns-default-" + randSuffix(), Namespace: testDefaultNamespace},
-			Spec:       platformv1alpha1.TelemetryPolicySpec{Default: true, SamplingPercent: int32Ptr(50)},
+			Spec:       platformv1beta1.TelemetryPolicySpec{Default: true, SamplingPercent: int32Ptr(50)},
 		}
 		Expect(k8sClient.Create(ctx, tp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tp) })

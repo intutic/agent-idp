@@ -1,5 +1,5 @@
 # subject.kind must be one of ToolCall;WorkflowStep;ModelCall — enum rule on ApprovalSubject.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ApprovalRequest
 metadata:
   name: fixture-invalid-approvalrequest-bad-kind

@@ -30,7 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -40,16 +40,16 @@ import (
 // envtest, so "ready" is simulated by patching status.conditions directly, the same way a
 // real kagent reconciler would).
 
-func newKagentTestAgent(name string) *platformv1alpha1.ManagedAgent {
-	return &platformv1alpha1.ManagedAgent{
+func newKagentTestAgent(name string) *platformv1beta1.ManagedAgent {
+	return &platformv1beta1.ManagedAgent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-		Spec: platformv1alpha1.ManagedAgentSpec{
-			Harness: platformv1alpha1.HarnessSpec{
-				Type:          platformv1alpha1.HarnessTypeDeclarative,
+		Spec: platformv1beta1.ManagedAgentSpec{
+			Harness: platformv1beta1.HarnessSpec{
+				Type:          platformv1beta1.HarnessTypeDeclarative,
 				SystemMessage: "You are a helpful assistant.",
 			},
-			Model: platformv1alpha1.ModelSpec{
-				Backend:      platformv1alpha1.ModelBackendExternalAPI,
+			Model: platformv1beta1.ModelSpec{
+				Backend:      platformv1beta1.ModelBackendExternalAPI,
 				Provider:     testProviderAnthropic,
 				Model:        testModelName,
 				APIKeySecret: "dummy-key",
@@ -123,7 +123,7 @@ var _ = Describe("KagentModelReconciler", func() {
 
 	It("reports NotImplemented for a non-ExternalAPI backend", func() {
 		ma := newKagentTestAgent("model-notimpl-" + randSuffix())
-		ma.Spec.Model.Backend = platformv1alpha1.ModelBackendVLLM
+		ma.Spec.Model.Backend = platformv1beta1.ModelBackendVLLM
 		r := &KagentModelReconciler{Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
@@ -167,7 +167,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		defer srv.Close()
 
 		ma := newKagentTestAgent("model-litellm-" + randSuffix())
-		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "acme-" + randSuffix()}}
+		tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "acme-" + randSuffix()}}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
 		ma.Spec.TenantRef = tenant.Name
@@ -210,7 +210,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		srv, keys := fakeLiteLLMKeyServer()
 		defer srv.Close()
 
-		tenant := &platformv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "residency-" + randSuffix()}}
+		tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "residency-" + randSuffix()}}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
 		ma := newKagentTestAgent("model-residency-" + randSuffix())
@@ -273,7 +273,7 @@ var _ = Describe("KagentHarnessReconciler", func() {
 
 	It("defers to the sandbox sub-reconciler entirely when sandbox.enabled is true", func() {
 		ma := newKagentTestAgent("harness-sandboxed-" + randSuffix())
-		ma.Spec.Harness.Type = platformv1alpha1.HarnessTypeCustom
+		ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
 		ma.Spec.Harness.Image = testHarnessEchoImage
 		ma.Spec.Sandbox.Enabled = true
 		r := &KagentHarnessReconciler{Client: k8sClient, Applier: applier}

@@ -22,7 +22,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 func mkTime(t time.Time) *metav1.Time {
@@ -37,28 +37,28 @@ func TestComputePhase(t *testing.T) {
 
 	cases := []struct {
 		name        string
-		prev        platformv1alpha1.Phase
+		prev        platformv1beta1.Phase
 		deleting    bool
 		allReady    bool
 		anyFailed   bool
 		activity    ActivityInfo
 		ttlDeadline *metav1.Time
-		want        platformv1alpha1.Phase
+		want        platformv1beta1.Phase
 	}{
-		{"deleting always wins", platformv1alpha1.PhaseReady, true, true, false, fresh, nil, platformv1alpha1.PhaseTerminating},
-		{"pending to provisioning while not ready", platformv1alpha1.PhasePending, false, false, false, fresh, nil, platformv1alpha1.PhaseProvisioning},
-		{"empty prev to provisioning while not ready", "", false, false, false, fresh, nil, platformv1alpha1.PhaseProvisioning},
-		{"provisioning to ready once allReady", platformv1alpha1.PhaseProvisioning, false, true, false, fresh, nil, platformv1alpha1.PhaseReady},
-		{"any failure to failed", platformv1alpha1.PhaseProvisioning, false, false, true, fresh, nil, platformv1alpha1.PhaseFailed},
-		{"failed recovers to ready once allReady", platformv1alpha1.PhaseFailed, false, true, false, fresh, nil, platformv1alpha1.PhaseReady},
-		{"failed stays provisioning while still not ready and not failing", platformv1alpha1.PhaseFailed, false, false, false, fresh, nil, platformv1alpha1.PhaseProvisioning},
-		{"ready with fresh activity stays ready", platformv1alpha1.PhaseReady, false, true, false, fresh, nil, platformv1alpha1.PhaseReady},
-		{"ready with stale activity goes idle", platformv1alpha1.PhaseReady, false, true, false, stale, nil, platformv1alpha1.PhaseIdle},
-		{"idle with fresh activity returns to ready", platformv1alpha1.PhaseIdle, false, true, false, fresh, nil, platformv1alpha1.PhaseReady},
-		{"idle stays idle before ttl deadline", platformv1alpha1.PhaseIdle, false, true, false, stale, mkTime(now.Add(time.Hour)), platformv1alpha1.PhaseIdle},
-		{"idle hibernates past ttl deadline", platformv1alpha1.PhaseIdle, false, true, false, stale, mkTime(now.Add(-time.Minute)), platformv1alpha1.PhaseHibernated},
-		{"hibernated with fresh activity wakes to ready", platformv1alpha1.PhaseHibernated, false, true, false, fresh, nil, platformv1alpha1.PhaseReady},
-		{"hibernated stays hibernated while idle", platformv1alpha1.PhaseHibernated, false, true, false, stale, nil, platformv1alpha1.PhaseHibernated},
+		{"deleting always wins", platformv1beta1.PhaseReady, true, true, false, fresh, nil, platformv1beta1.PhaseTerminating},
+		{"pending to provisioning while not ready", platformv1beta1.PhasePending, false, false, false, fresh, nil, platformv1beta1.PhaseProvisioning},
+		{"empty prev to provisioning while not ready", "", false, false, false, fresh, nil, platformv1beta1.PhaseProvisioning},
+		{"provisioning to ready once allReady", platformv1beta1.PhaseProvisioning, false, true, false, fresh, nil, platformv1beta1.PhaseReady},
+		{"any failure to failed", platformv1beta1.PhaseProvisioning, false, false, true, fresh, nil, platformv1beta1.PhaseFailed},
+		{"failed recovers to ready once allReady", platformv1beta1.PhaseFailed, false, true, false, fresh, nil, platformv1beta1.PhaseReady},
+		{"failed stays provisioning while still not ready and not failing", platformv1beta1.PhaseFailed, false, false, false, fresh, nil, platformv1beta1.PhaseProvisioning},
+		{"ready with fresh activity stays ready", platformv1beta1.PhaseReady, false, true, false, fresh, nil, platformv1beta1.PhaseReady},
+		{"ready with stale activity goes idle", platformv1beta1.PhaseReady, false, true, false, stale, nil, platformv1beta1.PhaseIdle},
+		{"idle with fresh activity returns to ready", platformv1beta1.PhaseIdle, false, true, false, fresh, nil, platformv1beta1.PhaseReady},
+		{"idle stays idle before ttl deadline", platformv1beta1.PhaseIdle, false, true, false, stale, mkTime(now.Add(time.Hour)), platformv1beta1.PhaseIdle},
+		{"idle hibernates past ttl deadline", platformv1beta1.PhaseIdle, false, true, false, stale, mkTime(now.Add(-time.Minute)), platformv1beta1.PhaseHibernated},
+		{"hibernated with fresh activity wakes to ready", platformv1beta1.PhaseHibernated, false, true, false, fresh, nil, platformv1beta1.PhaseReady},
+		{"hibernated stays hibernated while idle", platformv1beta1.PhaseHibernated, false, true, false, stale, nil, platformv1beta1.PhaseHibernated},
 	}
 
 	for _, tc := range cases {

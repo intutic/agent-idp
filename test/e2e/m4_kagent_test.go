@@ -85,7 +85,7 @@ var _ = Describe("M4: kagent adapter (ManagedAgent -> kagent Agent/ModelConfig -
 		// routing pattern-matches on the name, not only spec.model.provider) — see
 		// pkg/kagent/modelconfig_builder.go's GOTCHA note.
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

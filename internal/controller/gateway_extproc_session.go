@@ -26,7 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // GatewayExtProcSessionBroker implements gatewayextproc.SessionBroker against live
@@ -42,7 +42,7 @@ type GatewayExtProcSessionBroker struct {
 func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespace, agentName, contextID string) (string, error) {
 	name := sessionName(agentName, contextID)
 
-	existing := &platformv1alpha1.AgentSession{}
+	existing := &platformv1beta1.AgentSession{}
 	err := b.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, existing)
 	if err == nil {
 		return name, nil
@@ -51,12 +51,12 @@ func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespa
 		return "", fmt.Errorf("getting AgentSession %s/%s: %w", namespace, name, err)
 	}
 
-	ma := &platformv1alpha1.ManagedAgent{}
+	ma := &platformv1beta1.ManagedAgent{}
 	if err := b.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: agentName}, ma); err != nil {
 		return "", fmt.Errorf("getting ManagedAgent %s/%s: %w", namespace, agentName, err)
 	}
 
-	session := &platformv1alpha1.AgentSession{}
+	session := &platformv1beta1.AgentSession{}
 	session.Name = name
 	session.Namespace = namespace
 	session.Labels = map[string]string{

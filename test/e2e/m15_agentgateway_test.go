@@ -79,7 +79,7 @@ var _ = Describe("M15: agentgateway (kagent-routed, sandboxed, and BYO agents al
 
 		By("creating a GuardrailPolicy with secrets detection on, shared by every agent below")
 		applyManifestM15(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -141,7 +141,7 @@ spec:
 	It("invokes a kagent-routed agent via the gateway URL, discovers its card, mints a session, and redacts a secret the agent has no other guardrail for", func() {
 		agentName := "kagent-routed"
 		applyManifestM15(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -189,7 +189,7 @@ spec:
 	It("invokes a sandboxed Custom-harness agent via the gateway URL and mints a session alongside its own guardian sidecar", func() {
 		agentName := "sandboxed-echo"
 		applyManifestM15(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -231,7 +231,7 @@ spec:
 	It("invokes the BYO harness-claudecode agent via the gateway URL with multi-turn contextId continuity — exactly one session per contextId", func() {
 		agentName := "byo-claudecode"
 		applyManifestM15(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

@@ -24,7 +24,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/gateway"
 )
 
@@ -90,7 +90,7 @@ var _ = Describe("GatewayReconciler", func() {
 
 	It("resolves a sandboxed agent's backend host from its own status.Endpoint rather than kagent's per-agent Service convention", func() {
 		ma := newTestManagedAgent("gateway-sandbox-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
 		ma.Status.Endpoint = "http://gateway-sandbox-headless.default.svc.cluster.local:8080/v1/tasks"
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 

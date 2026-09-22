@@ -31,7 +31,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
@@ -70,31 +70,31 @@ var _ = Describe("AgentCard", func() {
 		return ns.Name
 	}
 
-	newAgent := func(ns, name string) *platformv1alpha1.ManagedAgent {
+	newAgent := func(ns, name string) *platformv1beta1.ManagedAgent {
 		ceiling := resource.MustParse("1")
-		ma := &platformv1alpha1.ManagedAgent{
+		ma := &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
-			Spec: platformv1alpha1.ManagedAgentSpec{
+			Spec: platformv1beta1.ManagedAgentSpec{
 				Purpose: "Plans release work",
-				Harness: platformv1alpha1.HarnessSpec{Type: platformv1alpha1.HarnessTypeDeclarative},
-				Model: platformv1alpha1.ModelSpec{
-					Backend: platformv1alpha1.ModelBackendExternalAPI, Provider: "anthropic", Model: "claude-sonnet",
+				Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+				Model: platformv1beta1.ModelSpec{
+					Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "anthropic", Model: "claude-sonnet",
 				},
-				Tools: []platformv1alpha1.ToolSpec{
+				Tools: []platformv1beta1.ToolSpec{
 					{Name: "memory", Kind: "RemoteMCPServer", ToolBindingRef: "memory-binding", ToolNames: []string{"memory_read"}},
 					{Name: "search", Kind: "Service", URL: "http://search"},
 				},
-				Guardrails: platformv1alpha1.GuardrailSpec{PolicyRef: "strict", CostCeilingUSD: &ceiling},
+				Guardrails: platformv1beta1.GuardrailSpec{PolicyRef: "strict", CostCeilingUSD: &ceiling},
 			},
 		}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		return ma
 	}
 
-	reconcileCard := func(r *AgentCardReconciler, ns, name string) *platformv1alpha1.AgentCard {
+	reconcileCard := func(r *AgentCardReconciler, ns, name string) *platformv1beta1.AgentCard {
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
 		Expect(err).NotTo(HaveOccurred())
-		card := &platformv1alpha1.AgentCard{}
+		card := &platformv1beta1.AgentCard{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, card)).To(Succeed())
 		return card
 	}
@@ -111,7 +111,7 @@ var _ = Describe("AgentCard", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 
-		card := &platformv1alpha1.AgentCard{}
+		card := &platformv1beta1.AgentCard{}
 		Expect(k8sClient.Get(ctx, key, card)).To(Succeed())
 		Expect(card.Spec.AgentRef).To(Equal(ma.Name))
 		Expect(card.OwnerReferences).To(HaveLen(1))
@@ -119,9 +119,9 @@ var _ = Describe("AgentCard", func() {
 		Expect(*card.OwnerReferences[0].Controller).To(BeTrue())
 
 		// A card for a different agent name is rejected by the API.
-		other := &platformv1alpha1.AgentCard{
+		other := &platformv1beta1.AgentCard{
 			ObjectMeta: metav1.ObjectMeta{Name: "second-card", Namespace: ns},
-			Spec:       platformv1alpha1.AgentCardSpec{AgentRef: ma.Name},
+			Spec:       platformv1beta1.AgentCardSpec{AgentRef: ma.Name},
 		}
 		err := k8sClient.Create(ctx, other)
 		Expect(err).To(HaveOccurred())
@@ -133,40 +133,40 @@ var _ = Describe("AgentCard", func() {
 		ma := newAgent(ns, "planner")
 		ma.Status.Endpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/" + ns + "/planner/"
 		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.AgentCard{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.AgentCard{
 			ObjectMeta: metav1.ObjectMeta{Name: ma.Name, Namespace: ns},
-			Spec:       platformv1alpha1.AgentCardSpec{AgentRef: ma.Name},
+			Spec:       platformv1beta1.AgentCardSpec{AgentRef: ma.Name},
 		})).To(Succeed())
 
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.Workspace{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: "release-ws", Namespace: ns},
-			Spec:       platformv1alpha1.WorkspaceSpec{TenantRef: "acme"},
+			Spec:       platformv1beta1.WorkspaceSpec{TenantRef: "acme"},
 		})).To(Succeed())
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: "strict", Namespace: ns},
-			Spec: platformv1alpha1.GuardrailPolicySpec{
+			Spec: platformv1beta1.GuardrailPolicySpec{
 				Provider: "intutic",
-				DLP:      platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
-				Egress:   platformv1alpha1.GuardrailEgressSpec{Allow: []string{"api.github.com"}, DefaultPolicy: "deny"},
+				DLP:      platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)},
+				Egress:   platformv1beta1.GuardrailEgressSpec{Allow: []string{"api.github.com"}, DefaultPolicy: "deny"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
-		tb := &platformv1alpha1.ToolBinding{
+		tb := &platformv1beta1.ToolBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "memory-binding", Namespace: ns},
-			Spec: platformv1alpha1.ToolBindingSpec{AgentRef: ma.Name, CredentialSource: "spiffe",
-				ToolRef: platformv1alpha1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: "memory"},
-				Spiffe:  &platformv1alpha1.ToolBindingSpiffe{URL: "https://memory:8443/mcp", ServerID: "spiffe://agentidp.dev/ns/x/sa/y"}},
+			Spec: platformv1beta1.ToolBindingSpec{AgentRef: ma.Name, CredentialSource: "spiffe",
+				ToolRef: platformv1beta1.ToolBindingToolRef{Kind: "RemoteMCPServer", Name: "memory"},
+				Spiffe:  &platformv1beta1.ToolBindingSpiffe{URL: "https://memory:8443/mcp", ServerID: "spiffe://agentidp.dev/ns/x/sa/y"}},
 		}
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingBound, metav1.ConditionTrue, "Bound", "")
 		Expect(k8sClient.Status().Update(ctx, tb)).To(Succeed())
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.MemoryBinding{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.MemoryBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "notes", Namespace: ns},
-			Spec:       platformv1alpha1.MemoryBindingSpec{AgentRef: ma.Name, MemoryClassRef: "pgvector-dev", Scope: "session"},
+			Spec:       platformv1beta1.MemoryBindingSpec{AgentRef: ma.Name, MemoryClassRef: "pgvector-dev", Scope: "session"},
 		})).To(Succeed())
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.AgentWorkflow{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.AgentWorkflow{
 			ObjectMeta: metav1.ObjectMeta{Name: "release", Namespace: ns},
-			Spec: platformv1alpha1.AgentWorkflowSpec{Steps: []platformv1alpha1.AgentWorkflowStep{
+			Spec: platformv1beta1.AgentWorkflowSpec{Steps: []platformv1beta1.AgentWorkflowStep{
 				{Name: "research", AgentRef: "researcher", Input: "go"},
 				{Name: "plan", AgentRef: ma.Name, Dependencies: []string{"research"}, Input: "{{steps.research.output}}"},
 			}},
@@ -180,17 +180,17 @@ var _ = Describe("AgentCard", func() {
 		Expect(conditionTrue(st.Conditions, conditionAgentCardProjected)).To(BeTrue())
 		Expect(findCondition(st.Conditions, conditionAgentCardProjected).Reason).To(Equal(reasonAgentCardRefreshed))
 		Expect(st.Purpose).To(Equal("Plans release work"))
-		Expect(st.Owner).To(Equal(platformv1alpha1.AgentCardOwner{Tenant: "acme", Workspace: "release-ws"}))
+		Expect(st.Owner).To(Equal(platformv1beta1.AgentCardOwner{Tenant: "acme", Workspace: "release-ws"}))
 		Expect(st.AgentGeneration).To(Equal(ma.Generation))
 		Expect(st.Capabilities).To(ConsistOf(
-			platformv1alpha1.AgentCardCapability{Name: "memory", Kind: "RemoteMCPServer", ToolNames: []string{"memory_read"},
+			platformv1beta1.AgentCardCapability{Name: "memory", Kind: "RemoteMCPServer", ToolNames: []string{"memory_read"},
 				ToolBindingRef: "memory-binding", CredentialSource: "spiffe", Bound: true},
-			platformv1alpha1.AgentCardCapability{Name: "search", Kind: "Service", Bound: true},
+			platformv1beta1.AgentCardCapability{Name: "search", Kind: "Service", Bound: true},
 		))
-		Expect(st.MemoryBindings).To(Equal([]platformv1alpha1.AgentCardMemory{{Name: "notes", Scope: "session", MemoryClass: "pgvector-dev"}}))
-		Expect(st.Dependencies).To(Equal([]platformv1alpha1.AgentCardDependency{{AgentRef: "researcher", Workflow: "release", Step: "plan"}}))
+		Expect(st.MemoryBindings).To(Equal([]platformv1beta1.AgentCardMemory{{Name: "notes", Scope: "session", MemoryClass: "pgvector-dev"}}))
+		Expect(st.Dependencies).To(Equal([]platformv1beta1.AgentCardDependency{{AgentRef: "researcher", Workflow: "release", Step: "plan"}}))
 		Expect(st.Policies.Guardrail).To(Equal("strict"))
-		Expect(st.PermissionsSummary).To(Equal(platformv1alpha1.AgentCardPermissions{
+		Expect(st.PermissionsSummary).To(Equal(platformv1beta1.AgentCardPermissions{
 			EgressDefault: "deny", EgressAllow: []string{"api.github.com"}, DLP: "secrets", ModelProviders: []string{"anthropic"},
 		}))
 
@@ -240,9 +240,9 @@ var _ = Describe("AgentCard", func() {
 	It("reports PartialData and omits cost when metering is unavailable", func() {
 		ns := newNamespace()
 		ma := newAgent(ns, "planner")
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.AgentCard{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.AgentCard{
 			ObjectMeta: metav1.ObjectMeta{Name: ma.Name, Namespace: ns},
-			Spec:       platformv1alpha1.AgentCardSpec{AgentRef: ma.Name},
+			Spec:       platformv1beta1.AgentCardSpec{AgentRef: ma.Name},
 		})).To(Succeed())
 
 		for _, store := range []AgentCardUsageStore{nil, &fakeAgentCardUsage{err: errors.New("connection refused")}} {
@@ -258,9 +258,9 @@ var _ = Describe("AgentCard", func() {
 
 	It("reports AgentNotFound for a card whose agent does not exist, and the gateway does not serve it", func() {
 		ns := newNamespace()
-		Expect(k8sClient.Create(ctx, &platformv1alpha1.AgentCard{
+		Expect(k8sClient.Create(ctx, &platformv1beta1.AgentCard{
 			ObjectMeta: metav1.ObjectMeta{Name: "ghost", Namespace: ns},
-			Spec:       platformv1alpha1.AgentCardSpec{AgentRef: "ghost"},
+			Spec:       platformv1beta1.AgentCardSpec{AgentRef: "ghost"},
 		})).To(Succeed())
 		r := &AgentCardReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Now: func() time.Time { return now }}
 		st := reconcileCard(r, ns, "ghost").Status

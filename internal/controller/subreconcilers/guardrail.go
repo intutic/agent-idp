@@ -19,7 +19,7 @@ package subreconcilers
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 // GuardrailStub is the M2 placeholder for the guardrail sub-reconciler. Guardrails default
@@ -30,9 +30,9 @@ type GuardrailStub struct{}
 
 func (GuardrailStub) Name() string { return "guardrail" }
 
-func (GuardrailStub) ConditionType() string { return platformv1alpha1.ConditionGuardrailReady }
+func (GuardrailStub) ConditionType() string { return platformv1beta1.ConditionGuardrailReady }
 
-func (GuardrailStub) Reconcile(_ context.Context, ma *platformv1alpha1.ManagedAgent) (Outcome, error) {
+func (GuardrailStub) Reconcile(_ context.Context, ma *platformv1beta1.ManagedAgent) (Outcome, error) {
 	g := ma.Spec.Guardrails
 	if (g.DLP == "" || g.DLP == "none") && (g.PromptInjection == "" || g.PromptInjection == "none") {
 		return NotRequested("GuardrailsDisabled"), nil
@@ -40,6 +40,6 @@ func (GuardrailStub) Reconcile(_ context.Context, ma *platformv1alpha1.ManagedAg
 	return NotImplemented("GuardrailNotImplemented"), nil
 }
 
-func (GuardrailStub) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (GuardrailStub) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }

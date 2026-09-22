@@ -82,7 +82,7 @@ var _ = Describe("M5: sandbox adapter (ManagedAgent -> agent-sandbox SandboxClai
 	It("auto-creates a per-agent sandbox pool, reaches SandboxReady, and is reachable through its NetworkPolicy", func() {
 		By("applying the ManagedAgent")
 		manifest := fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

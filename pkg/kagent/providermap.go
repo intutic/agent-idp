@@ -22,7 +22,7 @@ const (
 	ProviderOpenAI    = "OpenAI"
 )
 
-// nativeProviders maps our provider identifiers (api/v1alpha1.AllowedProviders) to a
+// nativeProviders maps our provider identifiers (api/v1beta1.AllowedProviders) to a
 // kagent-native provider enum value, for the handful kagent supports directly. Every other
 // provider — aggregators, self-hosted, and every Chinese-origin provider — is OpenAI-
 // compatible and gets rendered as ModelConfig.spec.provider=OpenAI with an explicit

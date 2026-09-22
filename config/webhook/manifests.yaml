@@ -10,14 +10,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /mutate-platform-agentidp-io-v1alpha1-managedagent
+      path: /mutate-platform-agentidp-io-v1beta1-managedagent
   failurePolicy: Fail
-  name: mmanagedagent-v1alpha1.kb.io
+  name: mmanagedagent-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE
@@ -36,14 +36,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-platform-agentidp-io-v1alpha1-agentworkflow
+      path: /validate-platform-agentidp-io-v1beta1-agentworkflow
   failurePolicy: Fail
-  name: vagentworkflow-v1alpha1.kb.io
+  name: vagentworkflow-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE
@@ -56,14 +56,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-platform-agentidp-io-v1alpha1-approvalrequest
+      path: /validate-platform-agentidp-io-v1beta1-approvalrequest
   failurePolicy: Fail
-  name: vapprovalrequest-status-v1alpha1.kb.io
+  name: vapprovalrequest-status-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - UPDATE
     resources:
@@ -75,14 +75,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-platform-agentidp-io-v1alpha1-managedagent
+      path: /validate-platform-agentidp-io-v1beta1-managedagent
   failurePolicy: Fail
-  name: vmanagedagent-v1alpha1.kb.io
+  name: vmanagedagent-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE
@@ -95,14 +95,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-platform-agentidp-io-v1alpha1-memorybinding
+      path: /validate-platform-agentidp-io-v1beta1-memorybinding
   failurePolicy: Fail
-  name: vmemorybinding-v1alpha1.kb.io
+  name: vmemorybinding-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE
@@ -115,14 +115,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-platform-agentidp-io-v1alpha1-modelpool
+      path: /validate-platform-agentidp-io-v1beta1-modelpool
   failurePolicy: Fail
-  name: vmodelpool-v1alpha1.kb.io
+  name: vmodelpool-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE
@@ -135,14 +135,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-platform-agentidp-io-v1alpha1-modelroute
+      path: /validate-platform-agentidp-io-v1beta1-modelroute
   failurePolicy: Fail
-  name: vmodelroute-v1alpha1.kb.io
+  name: vmodelroute-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE
@@ -155,14 +155,14 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-platform-agentidp-io-v1alpha1-telemetrypolicy
+      path: /validate-platform-agentidp-io-v1beta1-telemetrypolicy
   failurePolicy: Fail
-  name: vtelemetrypolicy-v1alpha1.kb.io
+  name: vtelemetrypolicy-v1beta1.kb.io
   rules:
   - apiGroups:
     - platform.agentidp.io
     apiVersions:
-    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE

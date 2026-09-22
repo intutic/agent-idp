@@ -144,7 +144,7 @@ var _ = Describe("M14: guardrails v2 (error-rate breaker, presidio redaction, ap
 
 		By("creating a GuardrailPolicy with a tight error-rate breaker")
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -162,7 +162,7 @@ spec:
 `, policyName, testNamespace))
 
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -242,7 +242,7 @@ spec:
 
 		By("creating a GuardrailPolicy delegating PII detection to the in-cluster Presidio deployment")
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -264,7 +264,7 @@ spec:
 `, policyName, testNamespace))
 
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -308,7 +308,7 @@ spec:
 
 		By("creating a GuardrailPolicy with dlp.action=approve on a secret match")
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -320,7 +320,7 @@ spec:
 `, policyName, testNamespace))
 
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s
@@ -360,7 +360,7 @@ spec:
 		policyName := "egress-guardrails"
 
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
   name: %s
@@ -373,7 +373,7 @@ spec:
 `, policyName, testNamespace))
 
 		applyManifest(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata:
   name: %s

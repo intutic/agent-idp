@@ -1,5 +1,5 @@
 # externalRef.key is +required (ToolBindingExternalRef) — omitting it must be rejected.
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: ToolBinding
 metadata:
   name: fixture-invalid-toolbinding-external-no-key

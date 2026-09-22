@@ -21,15 +21,15 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-func testPool() *platformv1alpha1.ModelPool {
-	return &platformv1alpha1.ModelPool{
+func testPool() *platformv1beta1.ModelPool {
+	return &platformv1beta1.ModelPool{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen-pool", Namespace: "default"},
-		Spec: platformv1alpha1.ModelPoolSpec{
+		Spec: platformv1beta1.ModelPoolSpec{
 			BaseModel: "qwen-0.5b",
-			Autoscaling: platformv1alpha1.ModelPoolAutoscaling{
+			Autoscaling: platformv1beta1.ModelPoolAutoscaling{
 				MinReplicas: 0, MaxReplicas: 1, TargetQueueDepth: 4,
 			},
 		},

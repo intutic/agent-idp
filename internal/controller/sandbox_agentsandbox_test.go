@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/sandbox"
@@ -36,16 +36,16 @@ import (
 
 const testWarmPoolName = "pool-standard"
 
-func newSandboxTestAgent(name string) *platformv1alpha1.ManagedAgent {
-	return &platformv1alpha1.ManagedAgent{
+func newSandboxTestAgent(name string) *platformv1beta1.ManagedAgent {
+	return &platformv1beta1.ManagedAgent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
-		Spec: platformv1alpha1.ManagedAgentSpec{
-			Harness: platformv1alpha1.HarnessSpec{
-				Type:  platformv1alpha1.HarnessTypeCustom,
+		Spec: platformv1beta1.ManagedAgentSpec{
+			Harness: platformv1beta1.HarnessSpec{
+				Type:  platformv1beta1.HarnessTypeCustom,
 				Image: testHarnessEchoImage,
 			},
-			Model: platformv1alpha1.ModelSpec{
-				Backend:  platformv1alpha1.ModelBackendExternalAPI,
+			Model: platformv1beta1.ModelSpec{
+				Backend:  platformv1beta1.ModelBackendExternalAPI,
 				Provider: testProviderAnthropic,
 				Model:    testModelName,
 			},
@@ -97,7 +97,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 	It("claims against a named shared pool, bootstraps TTL once, and resolves the endpoint once ready", func() {
 		ma := newSandboxTestAgent("sandbox-shared-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName, TTLSeconds: 60}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName, TTLSeconds: 60}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -141,7 +141,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 	It("auto-creates a per-agent template and pool when warmPool is empty", func() {
 		ma := newSandboxTestAgent("sandbox-auto-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true, Runtime: "gvisor"}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Runtime: "gvisor"}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -180,17 +180,17 @@ var _ = Describe("SandboxReconciler", func() {
 		srv, keys := fakeLiteLLMKeyServer()
 		defer srv.Close()
 
-		gp := &platformv1alpha1.GuardrailPolicy{
+		gp := &platformv1beta1.GuardrailPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: testGuardrailPolicyName, Namespace: testDefaultNamespace},
-			Spec: platformv1alpha1.GuardrailPolicySpec{
-				DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "redact"},
+			Spec: platformv1beta1.GuardrailPolicySpec{
+				DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), Action: "redact"},
 			},
 		}
 		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newSandboxTestAgent("sandbox-guardian-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
 		ma.Spec.Guardrails.PolicyRef = testGuardrailPolicyName
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
@@ -257,7 +257,7 @@ var _ = Describe("SandboxReconciler", func() {
 	It("errors when warmPool is empty and no harness image is set", func() {
 		ma := newSandboxTestAgent("sandbox-noimage-" + randSuffix())
 		ma.Spec.Harness.Image = ""
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
 
 		r := &SandboxReconciler{Client: k8sClient, Applier: applier}
 		_, err := r.Reconcile(ctx, ma)
@@ -288,7 +288,7 @@ var _ = Describe("NetworkReconciler", func() {
 var _ = Describe("SandboxGCSweeper", func() {
 	It("deletes an auto-created pool whose ManagedAgent switched to a named shared pool", func() {
 		ma := newSandboxTestAgent("gc-switched-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -320,7 +320,7 @@ var _ = Describe("SandboxGCSweeper", func() {
 
 	It("leaves an auto-created pool alone while its agent still needs it", func() {
 		ma := newSandboxTestAgent("gc-live-" + randSuffix())
-		ma.Spec.Sandbox = platformv1alpha1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 

@@ -27,7 +27,7 @@ spec:
     - jsonPath: .spec.expiresAt
       name: Expires
       type: date
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: ApprovalRequest is the Schema for the approvalrequests API
@@ -199,7 +199,7 @@ spec:
                 items:
                   description: |-
                     ApprovalDecision records one approve/deny vote — append-only once written (a
-                    status-subresource validating webhook, internal/webhook/v1alpha1/
+                    status-subresource validating webhook, internal/webhook/v1beta1/
                     approvalrequest_webhook.go, enforces both the append-only property and that By always
                     matches the authenticated admission request's own username, never client-supplied trust —
                     the Kargo-style pattern D15 borrows: approving is an RBAC-gated status.decisions patch,

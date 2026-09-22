@@ -60,7 +60,7 @@ stringData:
   username: {{ .Values.memory.pgvector.user | quote }}
   password: {{ .Values.memory.pgvector.password | quote }}
 ---
-apiVersion: platform.agentidp.io/v1alpha1
+apiVersion: platform.agentidp.io/v1beta1
 kind: MemoryClass
 metadata:
   name: pgvector-dev

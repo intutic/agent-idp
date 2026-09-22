@@ -24,7 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
 )
 
@@ -52,10 +52,10 @@ func buildWorkflow(
 	wf.SetGenerateName(templateRef + "-")
 	wf.SetNamespace(namespace)
 	wf.SetLabels(map[string]string{
-		platformv1alpha1.LabelManaged:        "true",
-		platformv1alpha1.LabelOwnerKind:      owner.Kind,
-		platformv1alpha1.LabelOwnerNamespace: owner.Namespace,
-		platformv1alpha1.LabelOwnerName:      owner.Name,
+		platformv1beta1.LabelManaged:        "true",
+		platformv1beta1.LabelOwnerKind:      owner.Kind,
+		platformv1beta1.LabelOwnerNamespace: owner.Namespace,
+		platformv1beta1.LabelOwnerName:      owner.Name,
 	})
 
 	spec := map[string]any{

@@ -19,7 +19,7 @@ package controller
 import (
 	"context"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 )
 
@@ -45,15 +45,15 @@ var _ subreconcilers.SubReconciler = NetworkReconciler{}
 
 func (NetworkReconciler) Name() string { return facetNetwork }
 
-func (NetworkReconciler) ConditionType() string { return platformv1alpha1.ConditionNetworkReady }
+func (NetworkReconciler) ConditionType() string { return platformv1beta1.ConditionNetworkReady }
 
-func (NetworkReconciler) Reconcile(_ context.Context, ma *platformv1alpha1.ManagedAgent) (subreconcilers.Outcome, error) {
+func (NetworkReconciler) Reconcile(_ context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	if !ma.Spec.Sandbox.Enabled {
 		return subreconcilers.NotImplemented("NonSandboxedNetworkPolicyNotImplemented"), nil
 	}
 	return subreconcilers.Reconciled("EmbeddedInSandboxTemplate"), nil
 }
 
-func (NetworkReconciler) Teardown(_ context.Context, _ *platformv1alpha1.ManagedAgent) error {
+func (NetworkReconciler) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
 	return nil
 }

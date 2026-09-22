@@ -19,7 +19,7 @@ package providerrouter
 import (
 	"testing"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 const (
@@ -30,11 +30,11 @@ const (
 )
 
 func TestEvaluate(t *testing.T) {
-	prcDenied := platformv1alpha1.ProviderPolicySpec{
+	prcDenied := platformv1beta1.ProviderPolicySpec{
 		AllowedProviders:    []string{providerAnthropic, providerSelfHosted},
 		DeniedJurisdictions: []string{JurisdictionPRC},
 	}
-	anthropicAndQwenAllowed := platformv1alpha1.ProviderPolicySpec{
+	anthropicAndQwenAllowed := platformv1beta1.ProviderPolicySpec{
 		AllowedProviders:    []string{providerAnthropic, providerQwen},
 		DeniedJurisdictions: []string{JurisdictionPRC},
 	}
@@ -42,7 +42,7 @@ func TestEvaluate(t *testing.T) {
 	cases := []struct {
 		name       string
 		preference []string
-		pp         platformv1alpha1.ProviderPolicySpec
+		pp         platformv1beta1.ProviderPolicySpec
 		wantAllow  bool
 		wantDenied string
 	}{

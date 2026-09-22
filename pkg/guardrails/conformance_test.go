@@ -26,7 +26,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	platformv1alpha1 "github.com/intutic/agent-idp/api/v1alpha1"
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
@@ -56,16 +56,16 @@ func TestConformance_NameMatchesRegistryKey(t *testing.T) {
 
 func TestConformance_MapPolicyNeverErrorsOnEmptyPolicy(t *testing.T) {
 	for name, p := range conformanceProviders() {
-		if _, err := p.MapPolicy(platformv1alpha1.GuardrailPolicy{}); err != nil {
+		if _, err := p.MapPolicy(platformv1beta1.GuardrailPolicy{}); err != nil {
 			t.Errorf("%s.MapPolicy(empty policy) errored: %v — MapPolicy's contract is translation, it must apply defaults, not reject an empty spec", name, err)
 		}
 	}
 }
 
 func TestConformance_MapPolicyRaw(t *testing.T) {
-	gp := platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP: platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true), PII: true, Action: "redact"},
+	gp := platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{
+			DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true), PII: true, Action: "redact"},
 		},
 	}
 	for name, p := range conformanceProviders() {
@@ -80,10 +80,10 @@ func TestConformance_MapPolicyRaw(t *testing.T) {
 }
 
 func TestConformance_EvaluateNeverPanics(t *testing.T) {
-	gp := platformv1alpha1.GuardrailPolicy{
-		Spec: platformv1alpha1.GuardrailPolicySpec{
-			DLP:             platformv1alpha1.GuardrailDLPSpec{Secrets: ptr.To(true)},
-			PromptInjection: platformv1alpha1.GuardrailPromptInjectionSpec{Enabled: true},
+	gp := platformv1beta1.GuardrailPolicy{
+		Spec: platformv1beta1.GuardrailPolicySpec{
+			DLP:             platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)},
+			PromptInjection: platformv1beta1.GuardrailPromptInjectionSpec{Enabled: true},
 		},
 	}
 	for name, p := range conformanceProviders() {

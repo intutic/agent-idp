@@ -21,7 +21,7 @@ spec:
     - jsonPath: .spec.ttlSeconds
       name: TTLSeconds
       type: integer
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: ApprovalPolicy is the Schema for the approvalpolicies API
