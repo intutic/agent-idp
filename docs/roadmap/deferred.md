@@ -13,12 +13,12 @@ The four trigger-gated items were evaluated against the code on 2026-09-22 —
 fields the platform accepts and does not enforce (`Tenant.spec.isolationMode: vcluster|cluster`,
 `AgentSession.spec.sandboxRef`), which are defects, not deferrals; that document has the plan.
 
-## Do now
+## Done since this file was written
 
 | Item | Trigger | State |
 |---|---|---|
-| **kagent 0.9.12 → 0.10.1** | "pin-review at M15 exit" — **fired** | Ready. Verified 2026-09-22: v0.10.1 still serves `v1alpha2` as its storage version, identical to our vendored CRDs, so this is a version bump and not an API migration. New kinds appear (`SandboxAgent`, `AgentHarness`) but nothing we build requires them. |
-| **v1beta1 + conversion webhooks** | "post-plan" — plan complete at M25 | The highest-value product item left. `v1alpha1` tells every prospective adopter the API will break them, and it blocks the CNCF path. M25's Agent Runtime Contract was written as this work's input. Large: storage version, hub/spoke types, conversion webhook per kind, a storage-migration story for existing objects. |
+| **kagent 0.9.12 → 0.10.1** | "pin-review at M15 exit" — **fired** | **Done** (`90b8510`). v0.10.1 still serves `v1alpha2` as storage, so it was a version bump, not a migration; M4/M13/M20 pass 6/6 against it. |
+| **v1beta1** | "post-plan" — plan complete at M25 | **Done** (`c8614b7`), promoted in place with no conversion webhook — the API is field-identical and there were no releases to stay compatible with. Four upgrade constraints found live are in [docs/migration/v1alpha1-to-v1beta1.md](../migration/v1alpha1-to-v1beta1.md). It also surfaced a missing drift gate (`check-webhook-sync.py`) and an admission bug (`371e158`: validators read a lagging cache). |
 
 ## Do when the trigger fires, not before
 
