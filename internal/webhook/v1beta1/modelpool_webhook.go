@@ -34,7 +34,7 @@ var modelpoollog = logf.Log.WithName("modelpool-resource")
 // SetupModelPoolWebhookWithManager registers the webhook for ModelPool in the manager.
 func SetupModelPoolWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.ModelPool{}).
-		WithValidator(&ModelPoolCustomValidator{Client: mgr.GetClient()}).
+		WithValidator(&ModelPoolCustomValidator{Client: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -52,7 +52,14 @@ func SetupModelPoolWebhookWithManager(mgr ctrl.Manager) error {
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ModelPoolCustomValidator struct {
-	Client client.Client
+	// Client is an UNCACHED reader (manager.GetAPIReader), deliberately. Admission decides
+	// whether a reference resolves, and the manager's cached client can lag the API server by
+	// enough to answer "not found" for an object that was created moments earlier — so
+	// `kubectl apply -f policy.yaml && kubectl apply -f route.yaml` could be rejected for a
+	// policy that plainly exists. Caught by CI on a loaded runner (2026-09-22); invisible
+	// locally, where the cache syncs faster than the next request arrives. Validators only Get
+	// and List, so the extra API round trip per admission is the whole cost.
+	Client client.Reader
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ModelPool.

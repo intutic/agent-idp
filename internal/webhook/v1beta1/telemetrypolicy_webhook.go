@@ -36,7 +36,7 @@ var telemetrypolicylog = logf.Log.WithName("telemetrypolicy-resource")
 // SetupTelemetryPolicyWebhookWithManager registers the webhook for TelemetryPolicy in the manager.
 func SetupTelemetryPolicyWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.TelemetryPolicy{}).
-		WithValidator(&TelemetryPolicyCustomValidator{Client: mgr.GetClient()}).
+		WithValidator(&TelemetryPolicyCustomValidator{Client: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -48,7 +48,14 @@ func SetupTelemetryPolicyWebhookWithManager(mgr ctrl.Manager) error {
 // List of siblings, the same shape internal/webhook/v1beta1/managedagent_webhook.go's
 // Workspace-inference defaulter already uses for a different cross-object lookup).
 type TelemetryPolicyCustomValidator struct {
-	Client client.Client
+	// Client is an UNCACHED reader (manager.GetAPIReader), deliberately. Admission decides
+	// whether a reference resolves, and the manager's cached client can lag the API server by
+	// enough to answer "not found" for an object that was created moments earlier — so
+	// `kubectl apply -f policy.yaml && kubectl apply -f route.yaml` could be rejected for a
+	// policy that plainly exists. Caught by CI on a loaded runner (2026-09-22); invisible
+	// locally, where the cache syncs faster than the next request arrives. Validators only Get
+	// and List, so the extra API round trip per admission is the whole cost.
+	Client client.Reader
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type TelemetryPolicy.
