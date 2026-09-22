@@ -8,6 +8,11 @@ why the file exists.
 Re-read this at each milestone exit. An item whose trigger has fired is either work or a
 decision — never a shrug.
 
+The four trigger-gated items were evaluated against the code on 2026-09-22 —
+[trigger-gated-evaluation.md](trigger-gated-evaluation.md). Two of them turned out to hide API
+fields the platform accepts and does not enforce (`Tenant.spec.isolationMode: vcluster|cluster`,
+`AgentSession.spec.sandboxRef`), which are defects, not deferrals; that document has the plan.
+
 ## Do now
 
 | Item | Trigger | State |
