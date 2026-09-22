@@ -54,6 +54,14 @@ The gate needed one change to run on both lanes: the spoke kubeconfig context pr
 `FLEET_CONTEXT_PREFIX` (default `kind-`, `gke-` here). The ManagedCluster names are identical on
 either lane, so nothing else in the test moved.
 
+**Pending on this lane: M23b (cluster isolation).** `bootstrap-fleet-gke.sh` now adds a fourth
+cluster, the tenant-reserved spoke `agentidp-spoke-acme` (default `aidp-m23-acme` in
+`europe-west1-b`, ClusterSet `tenant-acme`), and the M23b gate (`-ginkgo.focus="M23b:"`) runs
+against it exactly as M23 does. It passed on the kind fleet on 2026-09-22 and has not yet run
+here: a fourth `e2-standard-2` is 2 more vCPUs than the quota had free last time. Either raise
+`CPUS_ALL_REGIONS`, or run the smaller lane the gate needs — `SPOKES` set to the EU and reserved
+entries only, three clusters — and accept that M23's US re-placement spec then skips.
+
 Reproduce with [`hack/fleet/bootstrap-fleet-gke.sh`](../../hack/fleet/bootstrap-fleet-gke.sh),
 then:
 

@@ -291,13 +291,14 @@ agent-conformance: ## M25: check one agent against the Agent Runtime Contract, e
 	go run ./cmd/agent-conformance --url "$(URL)"
 
 .PHONY: fleet-up
-fleet-up: ## M23: add the OCM fleet lane (hub = the dev kind cluster, plus EU/US kind spokes). Run hack/kind/bootstrap.sh first.
+fleet-up: ## M23/M23b: add the OCM fleet lane (hub = the dev kind cluster, plus EU/US kind spokes and one tenant-reserved spoke). Run hack/kind/bootstrap.sh first.
 	hack/fleet/bootstrap-fleet.sh
 
 .PHONY: fleet-down
 fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager is left in place).
 	-$(KIND) delete cluster --name agentidp-spoke-eu
 	-$(KIND) delete cluster --name agentidp-spoke-us
+	-$(KIND) delete cluster --name agentidp-spoke-$(or $(RESERVED_TENANT),acme)
 
 .PHONY: kind-up
 kind-up: kustomize ## Stand up the M0-M3 sanity-check kind cluster + cert-manager + our CRDs/operator.

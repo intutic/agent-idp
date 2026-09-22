@@ -3,9 +3,12 @@
 #
 #   hub   = the kind cluster hack/kind/bootstrap.sh already built (agentidp): gains the OCM
 #           cluster manager; its operator places agents with spec.placement.
-#   spokes = two new, light kind clusters, one per jurisdiction, each running the klusterlet,
-#           the operator in its spoke profile (hack/fleet/spoke-values.yaml), and ClusterClaims
-#           declaring jurisdiction.agentidp.io / region.agentidp.io.
+#   spokes = three new, light kind clusters, each running the klusterlet, the operator in its
+#           spoke profile (hack/fleet/spoke-values.yaml), and ClusterClaims declaring
+#           jurisdiction.agentidp.io / region.agentidp.io: two shared spokes (EU, US) in the
+#           agentidp-fleet ClusterSet, and one RESERVED spoke (M23b) in its own ClusterSet
+#           tenant-<RESERVED_TENANT>, additionally claiming tenant.agentidp.io=<RESERVED_TENANT>
+#           — the cluster a Tenant with isolationMode=cluster gets placed onto, and nobody else.
 #
 # Deliberately separate from hack/kind/bootstrap.sh: the fleet lane is opt-in and heavier.
 #
@@ -27,8 +30,14 @@ AGENTIDP_NAMESPACE="agentidp-system"
 FLEET_KUBECONFIG="${FLEET_KUBECONFIG:-${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}"
 CLUSTERADM="${CLUSTERADM:-${ROOT_DIR}/bin/clusteradm}"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
-# name:jurisdiction:region — the ManagedCluster name equals the kind cluster name.
-SPOKES=("agentidp-spoke-eu:EU:eu-west" "agentidp-spoke-us:US:us-east")
+RESERVED_TENANT="${RESERVED_TENANT:-acme}"
+# name:jurisdiction:region[:tenant] — the ManagedCluster name equals the kind cluster name. A
+# spoke with a tenant field joins ClusterSet tenant-<tenant> instead of ${CLUSTER_SET}: a
+# reserved cluster is in exactly one set, and that set is the tenant's. It shares the EU
+# jurisdiction with the EU spoke on purpose, so the gate proves the tenant claim — not the
+# jurisdiction — is what keeps the two apart.
+SPOKES=("agentidp-spoke-eu:EU:eu-west" "agentidp-spoke-us:US:us-east" "agentidp-spoke-${RESERVED_TENANT}:EU:eu-west:${RESERVED_TENANT}")
+clusterset_for() { if [[ -n "$1" ]]; then echo "tenant-$1"; else echo "${CLUSTER_SET}"; fi; }
 
 log() { printf '\n==> %s\n' "$*"; }
 hubctl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}" "$@"; }
@@ -55,7 +64,7 @@ HUB_APISERVER="$(hubctl config view --minify -o jsonpath='{.clusters[0].cluster.
 
 log "2/4: spoke clusters"
 for spoke in "${SPOKES[@]}"; do
-  IFS=: read -r name jurisdiction region <<<"${spoke}"
+  IFS=: read -r name jurisdiction region tenant <<<"${spoke}"
   ctx="kind-${name}"
   spokectl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}" "$@"; }
 
@@ -86,7 +95,7 @@ for spoke in "${SPOKES[@]}"; do
   fi
   "${CLUSTERADM}" accept --clusters "${name}" --wait --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
 
-  log "${name}: ClusterClaims ${jurisdiction}/${region}"
+  log "${name}: ClusterClaims ${jurisdiction}/${region}${tenant:+ (reserved for tenant ${tenant})}"
   spokectl wait --for=condition=Established crd/clusterclaims.cluster.open-cluster-management.io --timeout=120s
   cat <<EOF | spokectl apply -f -
 apiVersion: cluster.open-cluster-management.io/v1alpha1
@@ -103,26 +112,51 @@ metadata:
 spec:
   value: ${region}
 EOF
+  if [[ -n "${tenant}" ]]; then
+    cat <<EOF | spokectl apply -f -
+apiVersion: cluster.open-cluster-management.io/v1alpha1
+kind: ClusterClaim
+metadata:
+  name: tenant.agentidp.io
+spec:
+  value: ${tenant}
+EOF
+  else
+    # A rerun after a spoke stops being reserved must not leave the claim behind.
+    spokectl delete clusterclaim tenant.agentidp.io --ignore-not-found >/dev/null
+  fi
 done
 
-log "3/4: ClusterSet ${CLUSTER_SET}"
-spoke_names="$(printf '%s\n' "${SPOKES[@]}" | cut -d: -f1 | paste -sd, -)"
-if ! hubctl get managedclusterset "${CLUSTER_SET}" >/dev/null 2>&1; then
-  "${CLUSTERADM}" create clusterset "${CLUSTER_SET}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
-fi
-"${CLUSTERADM}" clusterset set "${CLUSTER_SET}" --clusters "${spoke_names}" \
-  --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+log "3/4: ClusterSets"
+for spoke in "${SPOKES[@]}"; do
+  IFS=: read -r name _ _ tenant <<<"${spoke}"
+  set_name="$(clusterset_for "${tenant}")"
+  if ! hubctl get managedclusterset "${set_name}" >/dev/null 2>&1; then
+    "${CLUSTERADM}" create clusterset "${set_name}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+  fi
+  # A ManagedCluster belongs to exactly one set (a label); setting it moves it.
+  "${CLUSTERADM}" clusterset set "${set_name}" --clusters "${name}" \
+    --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+done
 
 log "4/4: waiting for every spoke's claims to reach the hub"
-for spoke in "${SPOKES[@]}"; do
-  IFS=: read -r name jurisdiction _ <<<"${spoke}"
+claim_synced() { # cluster claim expected
+  local got=""
   for _ in $(seq 1 60); do
-    got="$(hubctl get managedcluster "${name}" -o jsonpath='{.status.clusterClaims[?(@.name=="jurisdiction.agentidp.io")].value}')"
-    [[ "${got}" == "${jurisdiction}" ]] && break
+    got="$(hubctl get managedcluster "$1" -o jsonpath="{.status.clusterClaims[?(@.name==\"$2\")].value}")"
+    [[ "${got}" == "$3" ]] && return 0
     sleep 5
   done
-  [[ "${got}" == "${jurisdiction}" ]] || { echo "${name}: jurisdiction claim never synced to the hub" >&2; exit 1; }
+  echo "$1: claim $2=$3 never synced to the hub (got '${got}')" >&2
+  return 1
+}
+for spoke in "${SPOKES[@]}"; do
+  IFS=: read -r name jurisdiction _ tenant <<<"${spoke}"
+  claim_synced "${name}" jurisdiction.agentidp.io "${jurisdiction}"
+  [[ -z "${tenant}" ]] || claim_synced "${name}" tenant.agentidp.io "${tenant}"
 done
 hubctl get managedclusters
+hubctl get managedclustersets
 
+spoke_names="$(printf '%s\n' "${SPOKES[@]}" | cut -d: -f1 | paste -sd, -)"
 log "fleet ready — kubeconfig: ${FLEET_KUBECONFIG} (contexts ${HUB_CONTEXT}, $(printf 'kind-%s ' ${spoke_names//,/ }))"

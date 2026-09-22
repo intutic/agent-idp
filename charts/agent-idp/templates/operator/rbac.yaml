@@ -114,6 +114,7 @@ rules:
 - apiGroups:
   - cluster.open-cluster-management.io
   resources:
+  - clusterclaims
   - placementdecisions
   verbs:
   - get

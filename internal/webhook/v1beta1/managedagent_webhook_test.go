@@ -24,9 +24,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/fleet"
 )
 
 var uniqueCounter int
@@ -129,22 +131,33 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("resolving tenantRef"))
 		})
 
-		It("rejects a Tenant declaring an isolation mode the platform does not enforce", func() {
-			// vcluster and cluster were accepted for nine months and delivered a namespace.
-			// The runc denial below the webhook's hard-isolation branch still exists and is
-			// dormant until `cluster` returns backed by OCM placement (Phase 1 in
-			// docs/roadmap/trigger-gated-evaluation.md); this test is what replaces the one
-			// that used to exercise it, because the only honest thing to prove today is the
-			// refusal.
-			for _, mode := range []string{"cluster", "vcluster"} {
-				tenant := &platformv1beta1.Tenant{
-					ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unenforced-" + mode)},
-					Spec:       platformv1beta1.TenantSpec{IsolationMode: mode},
-				}
-				err := k8sClient.Create(ctx, tenant)
-				Expect(err).To(HaveOccurred(), "isolationMode=%s must be rejected until it is enforced", mode)
-				Expect(err.Error()).To(ContainSubstring("isolationMode"))
+		It("rejects the isolation modes the platform does not enforce, and a cluster mode with nowhere to go", func() {
+			// vcluster was accepted for nine months and delivered a namespace; it is gone from the
+			// enum. cluster is back (M23b) but only with spec.placement naming the reserved
+			// ClusterSet — the CRD's CEL rule refuses the declaration without the backing.
+			tenant := &platformv1beta1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unenforced-vcluster")},
+				Spec:       platformv1beta1.TenantSpec{IsolationMode: "vcluster"},
 			}
+			err := k8sClient.Create(ctx, tenant)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("isolationMode"))
+
+			tenant = &platformv1beta1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("cluster-no-placement")},
+				Spec:       platformv1beta1.TenantSpec{IsolationMode: platformv1beta1.IsolationModeCluster},
+			}
+			err = k8sClient.Create(ctx, tenant)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("isolationMode=cluster requires spec.placement.clusterSet"))
+
+			tenant = &platformv1beta1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("placement-no-cluster")},
+				Spec:       platformv1beta1.TenantSpec{Placement: &platformv1beta1.TenantPlacementSpec{ClusterSet: "tenant-x"}},
+			}
+			err = k8sClient.Create(ctx, tenant)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("only meaningful with isolationMode=cluster"))
 		})
 
 		It("allows runc sandboxes for a namespace-isolated tenant", func() {
@@ -247,6 +260,99 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			err := k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring(`dataResidency "US" conflicts with tenant residency "eu"`))
+		})
+	})
+
+	Context("validation: cluster isolation (M23b)", func() {
+		isolatedTenant := func() *platformv1beta1.Tenant {
+			name := uniqueName("acme")
+			tenant := &platformv1beta1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: platformv1beta1.TenantSpec{
+					IsolationMode: platformv1beta1.IsolationModeCluster,
+					Placement:     &platformv1beta1.TenantPlacementSpec{ClusterSet: "tenant-" + name},
+				},
+			}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(tenant) })
+			return tenant
+		}
+		agentOf := func(tenant *platformv1beta1.Tenant, placement *platformv1beta1.PlacementSpec) *platformv1beta1.ManagedAgent {
+			ma := minimalAgent(uniqueName("isolated"), testNamespace)
+			ma.Spec.TenantRef = tenant.Name
+			ma.Spec.Placement = placement
+			return ma
+		}
+
+		It("denies an agent of a cluster-isolated tenant that is not placed, naming the ClusterSet to use", func() {
+			tenant := isolatedTenant()
+			err := k8sClient.Create(ctx, agentOf(tenant, nil))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("isolationMode=cluster"))
+			Expect(err.Error()).To(ContainSubstring(`spec.placement.clusterSet: "tenant-` + tenant.Name + `"`))
+		})
+
+		It("denies placing it anywhere but the reserved ClusterSet, and allows the reserved one", func() {
+			tenant := isolatedTenant()
+			err := k8sClient.Create(ctx, agentOf(tenant, &platformv1beta1.PlacementSpec{ClusterSet: "agentidp-fleet"}))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(`is isolated to ClusterSet "tenant-` + tenant.Name + `"`))
+
+			ma := agentOf(tenant, &platformv1beta1.PlacementSpec{ClusterSet: "tenant-" + tenant.Name})
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ma) })
+		})
+
+		It("denies runc sandboxes for a cluster-isolated tenant (the dormant branch is live again)", func() {
+			tenant := isolatedTenant()
+			ma := agentOf(tenant, &platformv1beta1.PlacementSpec{ClusterSet: "tenant-" + tenant.Name})
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Runtime: "runc"}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("sandbox.runtime=runc is not permitted"))
+		})
+
+		It("keeps every other tenant off the reserved ClusterSet, and the tenant claim out of anyone's hands", func() {
+			reserved := isolatedTenant()
+			other := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("shared")}}
+			Expect(k8sClient.Create(ctx, other)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(other) })
+
+			err := k8sClient.Create(ctx, agentOf(other, &platformv1beta1.PlacementSpec{ClusterSet: "tenant-" + reserved.Name}))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(`is reserved for tenant "` + reserved.Name + `"`))
+
+			err = k8sClient.Create(ctx, agentOf(other, &platformv1beta1.PlacementSpec{ClusterSet: "agentidp-fleet",
+				RequiredClaims: []platformv1beta1.PlacementClaim{{Name: "tenant.agentidp.io", Values: []string{reserved.Name}}}}))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("tenant.agentidp.io is platform-owned"))
+
+			ma := agentOf(other, &platformv1beta1.PlacementSpec{ClusterSet: "agentidp-fleet"})
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed(), "the shared fleet stays open to everyone else")
+			DeferCleanup(func() { deleteAndWait(ma) })
+		})
+
+		It("admits the tenant's agent without placement on a cluster that claims to be reserved for it", func() {
+			// This is what the hub's propagated copy looks like arriving on a spoke that runs the
+			// full chart, webhooks included: no spec.placement, a cluster-isolated tenant — and
+			// the cluster's own tenant.agentidp.io ClusterClaim saying it is the right place.
+			tenant := isolatedTenant()
+			claim := &unstructured.Unstructured{}
+			claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
+			claim.SetName(fleet.TenantClaim)
+			Expect(unstructured.SetNestedField(claim.Object, "someone-else", "spec", "value")).To(Succeed())
+			Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(claim) })
+
+			err := k8sClient.Create(ctx, agentOf(tenant, nil))
+			Expect(err).To(HaveOccurred(), "a cluster reserved for a different tenant is still the wrong place")
+			Expect(err.Error()).To(ContainSubstring("isolationMode=cluster"))
+
+			Expect(unstructured.SetNestedField(claim.Object, tenant.Name, "spec", "value")).To(Succeed())
+			Expect(k8sClient.Update(ctx, claim)).To(Succeed())
+			ma := agentOf(tenant, nil)
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 	})
 

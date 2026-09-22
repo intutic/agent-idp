@@ -53,11 +53,13 @@ const sandboxRuntimeRunc = "runc"
 // This webhook reads Tenant, ModelRoute, ProviderPolicy, and GuardrailPolicy for the
 // cross-resource checks below, and Workspace for tenant inference. Tenant/ProviderPolicy
 // RBAC already comes from their own controllers; ModelRoute/Workspace/GuardrailPolicy have
-// no controller (resource-only kinds), so their read RBAC is granted here.
+// no controller (resource-only kinds), so their read RBAC is granted here. The ClusterClaim
+// read is the cluster-isolation rule asking whether THIS cluster is a tenant's reserved spoke.
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelroutes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=guardrailpolicies,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=toolbindings,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=clusterclaims,verbs=get;list;watch
 
 // SetupManagedAgentWebhookWithManager registers the webhook for ManagedAgent in the manager.
 func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
@@ -207,8 +209,9 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 
 	var warnings admission.Warnings
 
+	var tenant *platformv1beta1.Tenant
 	if ma.Spec.TenantRef != "" {
-		tenant := &platformv1beta1.Tenant{}
+		tenant = &platformv1beta1.Tenant{}
 		if err := v.Client.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
 			return nil, denyf("resolving tenantRef %q: %v", ma.Spec.TenantRef, err)
 		}
@@ -234,6 +237,9 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		if err := v.validatePlacement(ctx, ma); err != nil {
 			return nil, err
 		}
+	}
+	if err := v.validateClusterIsolation(ctx, ma, tenant); err != nil {
+		return nil, err
 	}
 
 	if ma.Spec.Guardrails.PolicyRef != "" {
@@ -284,7 +290,68 @@ func checkTenantQuota(tenant *platformv1beta1.Tenant) error {
 // requiresIsolation reports whether tenant's isolation mode demands hard sandbox isolation
 // (gVisor/Kata/Firecracker) rather than permitting the bare runc RuntimeClass.
 func requiresIsolation(tenant *platformv1beta1.Tenant) bool {
-	return tenant.Spec.IsolationMode != "" && tenant.Spec.IsolationMode != "namespace"
+	return tenant.Spec.IsolationMode != "" && tenant.Spec.IsolationMode != platformv1beta1.IsolationModeNamespace
+}
+
+// validateClusterIsolation is the admission half of Tenant.spec.isolationMode=cluster. Two
+// rules, one per direction of exclusivity:
+//
+//  1. An agent of a cluster-isolated tenant must be placed into the tenant's reserved
+//     ClusterSet — unless this very cluster claims to be one of the tenant's reserved spokes,
+//     in which case the agent runs here without placement (that is exactly what the hub's
+//     propagated copy looks like on a spoke running the full chart).
+//  2. No agent of any OTHER tenant may name a reserved ClusterSet, and nobody may write the
+//     platform-owned tenant.agentidp.io claim by hand.
+//
+// The hub reconcile enforces the same through the Placement's claim selector; this catches
+// the contradiction where the author can see it.
+func (v *ManagedAgentCustomValidator) validateClusterIsolation(ctx context.Context, ma *platformv1beta1.ManagedAgent, tenant *platformv1beta1.Tenant) error {
+	isolated := tenant != nil && tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster
+	if isolated && tenant.Spec.Placement == nil {
+		// The CRD's CEL rule refuses this shape; fail closed if it ever gets past it.
+		return denyf("tenant %q declares isolationMode=cluster without spec.placement.clusterSet; fix the Tenant first", tenant.Name)
+	}
+
+	if ma.Spec.Placement == nil {
+		if !isolated {
+			return nil
+		}
+		local, err := fleet.LocalTenantClaim(ctx, v.Client)
+		if err != nil {
+			return denyf("checking whether this cluster is reserved for tenant %q: %v", tenant.Name, err)
+		}
+		if local == tenant.Name {
+			return nil
+		}
+		return denyf("tenant %q has isolationMode=cluster: its agents run only on clusters reserved for it — set spec.placement.clusterSet: %q",
+			tenant.Name, tenant.Spec.Placement.ClusterSet)
+	}
+
+	for _, claim := range ma.Spec.Placement.RequiredClaims {
+		if claim.Name == fleet.TenantClaim {
+			return denyf("placement claim %s is platform-owned: it is set from the tenant's isolationMode, not by hand", fleet.TenantClaim)
+		}
+	}
+	if isolated {
+		if ma.Spec.Placement.ClusterSet != tenant.Spec.Placement.ClusterSet {
+			return denyf("tenant %q is isolated to ClusterSet %q; placement.clusterSet %q is not it",
+				tenant.Name, tenant.Spec.Placement.ClusterSet, ma.Spec.Placement.ClusterSet)
+		}
+		return nil
+	}
+	tenants := &platformv1beta1.TenantList{}
+	if err := v.Client.List(ctx, tenants); err != nil {
+		return denyf("listing Tenants to check ClusterSet reservations: %v", err)
+	}
+	for i := range tenants.Items {
+		t := &tenants.Items[i]
+		if t.Spec.IsolationMode == platformv1beta1.IsolationModeCluster && t.Spec.Placement != nil &&
+			t.Spec.Placement.ClusterSet == ma.Spec.Placement.ClusterSet {
+			return denyf("ClusterSet %q is reserved for tenant %q; only that tenant's agents may be placed there",
+				ma.Spec.Placement.ClusterSet, t.Name)
+		}
+	}
+	return nil
 }
 
 // validatePlacement denies a fleet placement (M23) that residency makes unsatisfiable: a
