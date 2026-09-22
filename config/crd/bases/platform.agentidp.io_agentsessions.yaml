@@ -64,10 +64,6 @@ spec:
                 x-kubernetes-validations:
                 - message: contextId is immutable
                   rule: self == oldSelf
-              sandboxRef:
-                description: sandboxRef optionally names the bound SandboxClaim, once
-                  one has been assigned.
-                type: string
             required:
             - agentRef
             type: object

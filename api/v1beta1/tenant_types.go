@@ -44,8 +44,17 @@ type TenantQuotas struct {
 // customer/organization on the platform.
 type TenantSpec struct {
 	// isolationMode selects the multi-tenancy isolation strength for this tenant's
-	// workloads.
-	// +kubebuilder:validation:Enum=namespace;vcluster;cluster
+	// workloads. Only "namespace" is implemented, so only "namespace" is accepted.
+	//
+	// "vcluster" and "cluster" were in this enum from M0 to 2026-09-22 and enforced NOTHING
+	// beyond a runc-sandbox denial: a tenant declaring `cluster` — a claim a regulated
+	// customer makes deliberately and audits — got the same namespace as one declaring
+	// nothing. A declaration the platform accepts and does not enforce is a defect (it is
+	// the reason kaito-rag stays a stub), so the values are gone until they mean something.
+	// "cluster" returns when it is backed by OCM placement onto a tenant-reserved spoke;
+	// "vcluster" is not coming back, a spoke being the stronger isolation. See
+	// docs/roadmap/trigger-gated-evaluation.md.
+	// +kubebuilder:validation:Enum=namespace
 	// +kubebuilder:default=namespace
 	// +optional
 	IsolationMode string `json:"isolationMode,omitempty"`

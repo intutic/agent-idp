@@ -64,12 +64,13 @@ than vcluster offers, using machinery that exists and is gated. So:
 
 ### Plan
 
-**Phase 0 — stop lying (one small change, do immediately)**
-- Webhook: reject `Tenant.spec.isolationMode` values the platform does not enforce, with a
-  message naming this document. Until Phase 1 lands, that means both `vcluster` and `cluster`.
-- Docs: state plainly that `namespace` is the only implemented mode.
-- Gate: envtest — a Tenant with `isolationMode: cluster` is denied with the expected message.
-- Cost: hours.
+**Phase 0 — stop lying — DONE 2026-09-22**
+- Done as a CRD enum change rather than a webhook rule: the enum is now `namespace` only, so the
+  API server itself rejects the others — `spec.isolationMode: Unsupported value: "cluster":
+  supported values: "namespace"` — with no webhook in the path to fail open. The type's doc
+  comment explains why the values left and which one returns.
+- Gate: envtest proves `cluster` and `vcluster` are both rejected; confirmed against the live
+  cluster as well. The webhook's runc-denial branch stays, dormant, for Phase 1.
 
 **Phase 1 — make `cluster` real on OCM (one slice)**
 - API: `Tenant.spec.isolationMode: cluster` requires `Tenant.spec.placement.clusterSet` (or a
@@ -122,11 +123,10 @@ runtimes (working directories, tool output on disk) and for any BYO harness that
 
 ### Plan
 
-**Phase 0 — stop lying (small, do immediately)**
-- Either populate `AgentSession.status` with the claim it actually runs in (rename the field to
-  status, since it is observed, not desired), or remove it. Remove is honest and cheap; a
-  field that says "optionally names the bound claim" and is never bound is worse than no field.
-- Cost: hours.
+**Phase 0 — stop lying — DONE 2026-09-22**
+- Removed. The field's own comment now lives in the type as an explanation of its absence, and
+  says where the observed claim will go (status, not spec) when Phase 1 lands. Nothing read it,
+  so nothing changed behaviour.
 
 **Phase 1 — opt-in per-session isolation (one to two slices)**
 - API: `ManagedAgent.spec.sandbox.scope: agent | session` (default `agent`, today's behaviour).
