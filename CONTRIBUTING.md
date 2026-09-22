@@ -59,12 +59,13 @@ E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp \
 Run `M19` on its own; in combined runs it has hit a namespace-termination race.
 
 **The milestone gates do not run in CI.** GitHub Actions runs build, tests and lint; the E2E
-workflow is manual (`workflow_dispatch`) because the dev cluster does not fit on a standard
-4-vCPU runner. Measured, twice: the bootstrap reaches step 12 of 15 and Kueue's controller
-cannot be scheduled, because the upstreams installed before it have already reserved 83% of
-the single 2-vCPU worker's CPU requests — before our own chart installs, and before any test
-runs. More CPU would fix it; more patience would not. The workflow takes a `runner` input for
-anyone who wants to try a larger one.
+workflow is manual (`workflow_dispatch`) because the dev cluster does not fit on the hosted
+runner this organization gets: a private repository on the free plan runs on **2 cores**.
+Measured across three dispatches — the bootstrap reaches step 11 or 12 of 15 with the node at
+95% of its CPU requests, and Kueue's or Kyverno's controllers cannot be scheduled, before our
+own chart installs and before any test pod runs. More CPU would fix it; more patience would
+not. Roughly 8 vCPU is the first size worth trying, via the workflow's `runner` input and a
+self-hosted label. Making the repository public would also move hosted runners to 4 cores.
 
 So the live verification for a change is the one you run locally, and a PR should say which
 gates were run and what they reported.

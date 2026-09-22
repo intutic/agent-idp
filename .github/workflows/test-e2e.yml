@@ -6,36 +6,44 @@ name: E2E Tests
 # Kueue/Volcano and SPIRE. `make test-e2e` creates a BARE kind cluster, so running this on every
 # push reported 23 of 30 specs failing for the one uninteresting reason: nothing was installed.
 #
-# Bootstrapping all of that DOES NOT FIT on a standard 4-vCPU hosted runner. That is now
-# measured, not suspected. Two dispatches against main:
+# Bootstrapping all of that DOES NOT FIT on this organization's hosted runners, and the
+# reason is smaller than it first looked: a private repository on GitHub's free plan gets a
+# 2-core Linux runner. Not 4. Three dispatches against main established that:
 #
-#   2026-09-20  reached step 11 of 15, failed waiting for Kueue at the old 120s timeout.
+#   2026-09-20  reached step 11 of 15, failed waiting for Kueue at a 120s timeout.
 #   2026-09-21  same failure with READY_TIMEOUT=600s, so it was never about waiting. The
-#               diagnostic step below gave the real answer:
-#                 FailedScheduling: 0/2 nodes are available:
-#                   1 Insufficient cpu, 1 node(s) had untolerated taint(s)
-#                 worker node: cpu 1660m (83%) requested of 2000m allocatable
+#               diagnostic step reported Insufficient cpu.
+#   2026-09-21  single-node topology (see below), failed at step 11 with the node at
+#               cpu 1910m (95%) of ~2000m allocatable, Kyverno's reports-controller and
+#               others unschedulable.
 #
-# The runner has 4 vCPU; kind splits it into a tainted control-plane and one 2-vCPU worker.
-# By step 12 the upstreams already installed — Cilium, cert-manager, kagent + its Postgres,
-# agent-sandbox, SPIRE (server, agent, CSI driver), agentgateway, Volcano, KubeRay, Argo,
-# Kyverno — have reserved 83% of that worker's CPU REQUESTS, and Kueue's controller cannot
-# be placed. Note this is before our own chart installs at step 15, and before a single test
-# pod runs; raising timeouts cannot help, because nothing is slow.
+# That last number is the one that matters, and it also corrects the earlier reading. With
+# the default two-node layout, kind gives EACH node container the host's full CPU count, so
+# a 2-core host advertised 2000m on the control-plane AND 2000m on the worker — 4 CPUs the
+# scheduler believed in and the machine did not have. Pods were admitted against imaginary
+# capacity and then fought over two real cores. The single-node cluster reports honestly,
+# which is why its 95% is the trustworthy figure.
 #
-# Two ways to buy back CPU, and only one of them is free:
+# So: ~2 vCPU available, and the upstreams alone (Cilium, cert-manager, kagent + Postgres,
+# agent-sandbox, SPIRE, agentgateway, Volcano, KubeRay, Argo, Kyverno) want more than that
+# before our own chart installs at step 15 and before a single test pod runs. This is not a
+# tuning problem. Roughly 8 vCPU is the first size worth trying.
 #
-#   1. Stop wasting half the runner. kind taints the control-plane NoSchedule whenever the
-#      cluster has a worker, so the default two-node layout gives workloads only one 2-vCPU
-#      node while the other sits idle under a taint. KIND_CONFIG below selects a single-node
-#      cluster (hack/kind/kind-ci.yaml), which leaves that node schedulable and puts the
-#      whole machine behind the install. Costs nothing; tried first.
-#   2. A larger runner. GitHub-hosted larger runners need a Team or Enterprise plan, which
-#      this organization does not have, so the `runner` input below is for a self-hosted
-#      label (or after a plan change). ~8 vCPU is the first size worth trying.
+# Two levers, neither of them free here:
+#   1. A larger runner. GitHub-hosted larger runners need a Team or Enterprise plan, which
+#      this organization does not have; the `runner` input below takes a self-hosted label.
+#   2. Making the repository public, which switches hosted runners to 4-core at no cost.
+#      Still short of 8, but it would get further.
+#
+# KIND_CONFIG selects hack/kind/kind-ci.yaml, a single-node cluster. Keep it even though it
+# did not rescue the run: it stops kind from advertising capacity that does not exist, which
+# is what made the first two failures so hard to read. One known side effect — Cilium's
+# operator defaults to 2 replicas contending for the same host port, so one stays Pending on
+# a single node. Harmless (the other serves), but it appears in the diagnostics.
 #
 # The milestone gates run on the persistent local kind cluster regardless — see
 # CONTRIBUTING.md. CI covering them is a convenience, not the source of truth.
+
 on:
   workflow_dispatch:
     inputs:
