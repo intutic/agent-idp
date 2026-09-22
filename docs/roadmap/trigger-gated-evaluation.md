@@ -150,7 +150,9 @@ runtimes (working directories, tool output on disk) and for any BYO harness that
   does not hold.
 
 **Trigger to start Phase 1:** a multi-principal agent with a stateful harness — or the first
-customer who asks the question. Do Phase 0 regardless.
+customer who asks the question — **and** kagent's `isolateSessions` (#2504) having landed in a
+release, so ours is designed against their shape rather than in parallel with it. Do Phase 0
+regardless (done).
 
 ---
 
@@ -185,7 +187,12 @@ already makes between `spec.harness` and everything else.
 
 ### Plan
 
-**Now — a mapping spike, no code (one day)**
+**Now — a mapping spike, no code — DONE 2026-09-22**, output in
+[kagent-v1-mapping.md](kagent-v1-mapping.md); the asks it produced are posted on
+[kagent#2884](https://github.com/kagent-dev/kagent/issues/2884#issuecomment-5781031293).
+The spike also found kagent building `isolateSessions`, so item 2's Phase 1 now waits on that.
+
+The original plan for the spike, kept for the record:
 - Table: every field `pkg/kagent` renders into `Agent`/`ModelConfig` → its v1alpha3 home
   (`AgentTemplate`, `Harness`, or nowhere). The "nowhere" rows are the upstream asks.
 - Compare `Harness.byo` with ARC-1…8. Where they agree, say so on #2884; where they differ,
