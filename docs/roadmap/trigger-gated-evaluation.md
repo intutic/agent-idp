@@ -1,0 +1,248 @@
+# The trigger-gated items: are they worth building, and how
+
+Written 2026-09-22 against the code as it stands, not against the register's one-line
+summaries. Each item below was checked in two places — what the API already promises, and what
+the controllers actually do — and that comparison changed the verdict on two of them.
+
+The organising question is the project's own rule: **the platform must never accept a
+declaration it does not enforce.** It is why `kaito-rag` stays a stub. Applied here, it turns
+two "deferred" items into two overdue fixes.
+
+## Summary
+
+| Item | Verdict | Why, in one line |
+|---|---|---|
+| vcluster hard multi-tenancy | **Fix the API now; build `cluster` on OCM; drop `vcluster`** | `Tenant.spec.isolationMode` accepts `vcluster` and `cluster` today and delivers a namespace either way |
+| Per-session sandbox claims | **Fix the dead field now; build per-session as opt-in** | `AgentSession.sandboxRef` is never set; every session of an agent shares one sandbox filesystem |
+| kagent v1alpha3 | **Prepare now, migrate at v1.0.0 GA** | Their new `Harness` kind converges on our Agent Runtime Contract — an alignment opportunity, still alpha |
+| SGLang backend | **Wait; trigger clarified** | No workload asks for it; the Standalone builder is vLLM-coupled in six places, so it is a real slice when needed, and near-free to defer |
+
+---
+
+## 1. vcluster hard multi-tenancy
+
+### What the API says today
+
+```go
+// +kubebuilder:validation:Enum=namespace;vcluster;cluster
+// +kubebuilder:default=namespace
+IsolationMode string `json:"isolationMode,omitempty"`
+```
+
+### What the controllers do with it
+
+One thing: the ManagedAgent webhook denies `sandbox.runtime=runc` when the mode is anything
+other than `namespace`. That is the entire enforcement. A tenant that declares
+`isolationMode: cluster` — a claim a regulated customer would make deliberately, and audit —
+gets exactly the same namespace as one that declares nothing.
+
+This is the KAITO problem in our own API. It is not a deferral; it is a defect.
+
+### Who this is for
+
+- **Regulated tenants** (financial, health, public sector) who must show a control boundary
+  stronger than a Kubernetes namespace: separate API server, separate etcd, separate RBAC root.
+- **Hostile-tenant SaaS**, where one tenant's agent must not be able to reach another's even
+  through a misconfigured NetworkPolicy or a CRD-level escalation.
+
+Evidence of demand: none recorded from a customer. Evidence that the shape is wanted: the
+enum was designed in at M0 and the CNCF draft leads with "which agents can touch customer
+data, and where do they run?" — a question this field is supposed to answer.
+
+### The re-evaluation the register asked for
+
+M23 changed the calculus, as predicted. Each tenant's agents can already be **placed onto a
+dedicated OCM spoke cluster** by jurisdiction. A spoke is a whole cluster — stronger isolation
+than vcluster offers, using machinery that exists and is gated. So:
+
+- `cluster` mode is **mostly built**. What is missing is the binding: a tenant in `cluster`
+  mode must have its agents placed on a spoke reserved for that tenant, and the webhook must
+  refuse an agent for such a tenant that has no `spec.placement`.
+- `vcluster` mode sits *between* namespace and cluster and now has no job. It would add a
+  vcluster operator, per-tenant control planes, a second placement mechanism, and a kubeconfig
+  hand-off, to deliver less than a spoke does. **Drop it from the enum.**
+
+### Plan
+
+**Phase 0 — stop lying (one small change, do immediately)**
+- Webhook: reject `Tenant.spec.isolationMode` values the platform does not enforce, with a
+  message naming this document. Until Phase 1 lands, that means both `vcluster` and `cluster`.
+- Docs: state plainly that `namespace` is the only implemented mode.
+- Gate: envtest — a Tenant with `isolationMode: cluster` is denied with the expected message.
+- Cost: hours.
+
+**Phase 1 — make `cluster` real on OCM (one slice)**
+- API: `Tenant.spec.isolationMode: cluster` requires `Tenant.spec.placement.clusterSet` (or a
+  tenant-scoped ClusterClaim, e.g. `tenant.agentidp.io = <name>`), and the enum drops `vcluster`.
+- Webhook: a ManagedAgent whose tenant is in `cluster` mode must carry `spec.placement`
+  resolving only to spokes claiming that tenant; deny otherwise. Reuse the residency check's
+  shape (`providerrouter.CheckAgent` already walks tenant → constraint → placement).
+- Controller: `TenantReconciler` creates the `Placement` and `ManagedClusterSetBinding` for the
+  tenant's set, so the agent author only names the tenant.
+- Fleet bootstrap: a third kind spoke claiming `tenant.agentidp.io=acme`, so the gate is live.
+- Gate (e2e, kind fleet lane): an agent of a `cluster`-mode tenant lands only on the tenant's
+  spoke; an agent of that tenant with no placement is denied; a `namespace`-mode tenant is
+  unaffected. Re-run on the GKE fleet lane once, since this is the isolation claim customers
+  will audit.
+- Cost: one milestone-sized slice.
+
+**Not doing:** vcluster. Revisit only if a customer needs per-tenant control planes *within*
+one cluster for a reason a spoke cannot meet (cost of a spoke per tenant is the likely one —
+and at that point the answer may be vcluster-*as*-a-spoke, which OCM supports, not a third
+isolation mechanism).
+
+---
+
+## 2. Per-AgentSession sandbox claims
+
+### What the API says today
+
+```go
+// sandboxRef optionally names the bound SandboxClaim, once one has been assigned.
+SandboxRef string `json:"sandboxRef,omitempty"`
+```
+
+### What the controllers do with it
+
+Nothing. `SandboxRef` is written by no code path. Every `AgentSession` of a given agent runs in
+the **one** `SandboxClaim` the agent owns; sessions share a filesystem and a process tree.
+
+### Who this is for, and whether it matters
+
+It matters exactly when two sessions of one agent belong to **different principals**: a
+customer-support agent serving many end users, a coding agent operated by several engineers.
+Then a file written during one conversation is readable in the next, and a process left
+running by one user is visible to another. For a platform whose sandbox story is "your agent
+cannot see what it should not", shared per-agent sandboxes are a real gap — but only for
+multi-principal agents, and only if the harness touches disk or leaves state.
+
+**Measure before building.** The reference harnesses are request-scoped and write nothing;
+for them, a shared sandbox leaks nothing. The gap is real for `harness-claudecode`-shaped
+runtimes (working directories, tool output on disk) and for any BYO harness that keeps state.
+
+### Plan
+
+**Phase 0 — stop lying (small, do immediately)**
+- Either populate `AgentSession.status` with the claim it actually runs in (rename the field to
+  status, since it is observed, not desired), or remove it. Remove is honest and cheap; a
+  field that says "optionally names the bound claim" and is never bound is worse than no field.
+- Cost: hours.
+
+**Phase 1 — opt-in per-session isolation (one to two slices)**
+- API: `ManagedAgent.spec.sandbox.scope: agent | session` (default `agent`, today's behaviour).
+  Only meaningful with `sandbox.enabled: true`; webhook rejects `session` otherwise.
+- Broker: the gateway session broker (`pkg/gatewayextproc`, M15/D14) already mints one
+  `AgentSession` per `(agentRef, contextId)`. For `scope: session` it additionally requests a
+  `SandboxClaim` from the agent's `SandboxWarmPool` and records it in `AgentSession.status`.
+- Routing: the ext_proc must route a request to *its session's* pod, not the agent's shared
+  Service. That is the hard part — it means per-session upstream selection in the gateway
+  (a headless Service plus host rewrite to the claim's pod, or one Service per claim). Design
+  this first; it is where the slice can fail.
+- Lifecycle: the claim's TTL follows the session's inactivity window; `AgentSession` deletion
+  releases the claim. The existing `ttlFieldManager` path in `sandbox_agentsandbox.go` is the
+  precedent for TTL ownership.
+- Warm pool sizing: `session` scope multiplies claim demand by concurrent sessions; the warm
+  pool's `replicas` becomes a capacity decision the docs must call out.
+- Gate (e2e): two contextIds against one `scope: session` agent land on two different pods; a
+  file written in session A is absent in session B; the claim is released when the session
+  expires; `scope: agent` behaviour is byte-identical to today.
+- Cost: one slice for broker + lifecycle, a second for gateway routing if the first design
+  does not hold.
+
+**Trigger to start Phase 1:** a multi-principal agent with a stateful harness — or the first
+customer who asks the question. Do Phase 0 regardless.
+
+---
+
+## 3. kagent v1alpha3 (`Agent` → `AgentTemplate` + `Harness`)
+
+### What changed upstream
+
+Verified against `v1.0.0-alpha1` (2026-09-18): `agents.yaml` is gone. In its place:
+
+```
+AgentTemplate.spec: description, modelConfig, plugins, promptTemplate, skills,
+                    systemPrompt, systemPromptFrom, tools
+Harness.spec:       allowedAgentTemplates, byo, claude, codex, env, kagent,
+                    substrate, workload
+```
+
+`Harness` — "a reusable runtime and its infrastructure policy" — with first-class `byo`,
+`claude` and `codex` runtimes, is the abstraction this project spent M25 specifying as the
+Agent Runtime Contract, and the split into template-vs-runtime is the split `ManagedAgent`
+already makes between `spec.harness` and everything else.
+
+### Why this is more than a version bump
+
+- **Alignment.** kagent is converging on our model. Our RFC [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884)
+  asks them to document the BYO contract; their `Harness.byo` is that contract's home. The
+  right move is to engage on the design while it is alpha, not to adopt it after.
+- **Surface reduction.** If kagent's `Harness` can carry what `pkg/kagent` renders today, the
+  adapter shrinks. If it cannot (governance hooks, our gateway, SPIFFE), the delta is exactly
+  the list of things we should be proposing upstream.
+- **Risk.** It is four days old and alpha. Building against it means tracking churn we do not
+  control. Every argument for waiting in the register still holds.
+
+### Plan
+
+**Now — a mapping spike, no code (one day)**
+- Table: every field `pkg/kagent` renders into `Agent`/`ModelConfig` → its v1alpha3 home
+  (`AgentTemplate`, `Harness`, or nowhere). The "nowhere" rows are the upstream asks.
+- Compare `Harness.byo` with ARC-1…8. Where they agree, say so on #2884; where they differ,
+  that is the substantive comment to leave.
+- Decide, and record: on GA, do we (a) keep our `ManagedAgent.spec.harness` and render a
+  kagent `Harness` from it, or (b) let a `ManagedAgent` reference a kagent `Harness` directly?
+  (a) preserves the contract as ours; (b) reduces surface but makes kagent's API ours by proxy.
+- Output: `docs/roadmap/kagent-v1-mapping.md`. Cost: a day.
+
+**At v1.0.0 GA — the migration (two slices)**
+- Re-vendor CRDs, bump `KAGENT_VERSION`, update `pkg/kagent` GVKs and builders per the
+  mapping, and re-run M4/M13/M20 plus any gate the mapping identifies.
+- Do not skip GA for an RC; the spike above tells us how much moves between alphas.
+
+---
+
+## 4. SGLang serving backend
+
+### What exists
+
+`ModelPool.spec.serving.mode` is `RayService | Standalone`. The Standalone builder is
+vLLM-specific in six places — `--kv-cache-memory-bytes`, `/dev/shm` sizing, the model-load and
+JIT assumptions the comments document from live failures. The RayService path is Ray Serve LLM,
+whose engine is vLLM. SGLang is therefore not a config value away; it is a third builder.
+
+### Who it is for
+
+Production GPU serving where SGLang's RadixAttention prefix caching or its structured-output
+performance beats vLLM for a specific workload — chat with long shared system prompts, or heavy
+JSON-constrained generation. Real, but workload-specific; nobody here has that workload today.
+
+### Plan
+
+**Trigger, made concrete:** a `ModelPool` whose stated latency or throughput target the vLLM
+path cannot meet in a measured run. Not "SGLang exists", not a benchmark blog post.
+
+**When triggered (one slice):**
+- `serving.mode: Standalone` gains `serving.engine: vllm | sglang` (default `vllm`; the enum is
+  the honest place, since the flags are engine-specific).
+- `pkg/backends/sglangstandalone`: mirror `vllmstandalone`'s shape — Deployment + Service,
+  OpenAI-compatible port, engine-specific args and memory budget, the readiness-vs-compilation
+  trap documented the same way vLLM's is (SGLang also compiles on first request).
+- Gate: M8's nightly spec parameterised over engine, real tokens from both, on kind and once on
+  amd64 GKE — the vLLM lane showed why "runs on the Mac" is not evidence.
+
+**Until then:** nothing. The enum makes the future change small, and a backend nobody has
+asked for is exactly the speculative surface the register exists to refuse.
+
+---
+
+## Order of work, if all of it is approved
+
+1. **Phase 0 of items 1 and 2** — the two honesty fixes. Hours, no design risk, and they
+   remove two places where the API currently promises something it does not do.
+2. **Item 3's mapping spike** — a day, and it feeds the open RFC while maintainers are reading it.
+3. **Item 1, Phase 1** — `cluster` isolation on OCM. The most customer-legible outcome on this
+   list, built almost entirely from existing gated machinery.
+4. **Item 2, Phase 1** — when a multi-principal stateful agent exists.
+5. **Item 3 migration** — at kagent v1.0.0 GA.
+6. **Item 4** — on its trigger.
