@@ -81,6 +81,25 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	}
 	ma.Status.Placement.Jurisdiction = jurisdiction
 
+	// Tenant.spec.isolationMode=cluster: the agent may only go to the tenant's reserved
+	// ClusterSet. Admission already denied anything else, so a mismatch here means the Tenant
+	// changed after the agent was admitted — surface it, never place around it.
+	tenant, err := r.placementTenant(ctx, ma)
+	if err != nil {
+		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
+	}
+	if tenant != nil && tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster {
+		reserved := ""
+		if tenant.Spec.Placement != nil {
+			reserved = tenant.Spec.Placement.ClusterSet
+		}
+		if reserved != placement.ClusterSet {
+			return finish(metav1.ConditionFalse, "ReservedClusterSetMismatch",
+				fmt.Sprintf("tenant %q is isolated to ClusterSet %q; this agent is placed into %q", tenant.Name, reserved, placement.ClusterSet),
+				platformv1beta1.PhaseFailed)
+		}
+	}
+
 	applier := NewApplier(r.Client, r.Scheme)
 	if err := applier.Apply(ctx, fleet.BuildClusterSetBinding(ma.Namespace, placement.ClusterSet), nil); err != nil {
 		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("binding ClusterSet %q: %v", placement.ClusterSet, err), platformv1beta1.PhasePending)
@@ -90,7 +109,7 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		numberOfClusters = 1
 	}
 	placementObj := fleet.BuildPlacement(ma.Namespace, fleet.PlacementName(ma.Name), placement.ClusterSet, numberOfClusters,
-		claimRequirements(placement, jurisdiction))
+		claimRequirements(placement, jurisdiction, tenant))
 	if err := applier.Apply(ctx, placementObj, ma); err != nil {
 		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("applying Placement: %v", err), platformv1beta1.PhasePending)
 	}
@@ -195,19 +214,41 @@ func placementWorkLabels(ma *platformv1beta1.ManagedAgent) map[string]string {
 	}
 }
 
-// claimRequirements merges the user's required claims with the residency-derived
-// jurisdiction, which always wins (the webhook denies a contradicting user claim, so this only
-// matters for a residency that changed after admission).
-func claimRequirements(p *platformv1beta1.PlacementSpec, jurisdiction string) []fleet.ClaimRequirement {
+// placementTenant resolves a placed agent's Tenant; nil when the agent names none.
+func (r *ManagedAgentReconciler) placementTenant(ctx context.Context, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.Tenant, error) {
+	if ma.Spec.TenantRef == "" {
+		return nil, nil
+	}
+	tenant := &platformv1beta1.Tenant{}
+	if err := r.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
+		return nil, fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
+	}
+	return tenant, nil
+}
+
+// claimRequirements merges the user's required claims with the two platform-owned ones,
+// which always win (the webhook denies a contradicting user claim, so this only matters for
+// a Tenant that changed after admission):
+//   - the residency-derived jurisdiction, when there is one;
+//   - the tenant reservation: a cluster-isolated tenant's agent goes only to clusters
+//     claiming that tenant, and every other agent only to clusters claiming no tenant — so a
+//     reserved spoke is exclusive in both directions, enforced by the placement engine itself
+//     rather than by anything this operator checks after the fact.
+func claimRequirements(p *platformv1beta1.PlacementSpec, jurisdiction string, tenant *platformv1beta1.Tenant) []fleet.ClaimRequirement {
 	var out []fleet.ClaimRequirement
 	for _, c := range p.RequiredClaims {
-		if jurisdiction != "" && c.Name == fleet.JurisdictionClaim {
+		if (jurisdiction != "" && c.Name == fleet.JurisdictionClaim) || c.Name == fleet.TenantClaim {
 			continue
 		}
 		out = append(out, fleet.ClaimRequirement{Name: c.Name, Values: c.Values})
 	}
 	if jurisdiction != "" {
 		out = append(out, fleet.ClaimRequirement{Name: fleet.JurisdictionClaim, Values: []string{jurisdiction}})
+	}
+	if tenant != nil && tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster {
+		out = append(out, fleet.TenantClaimRequirement(tenant.Name))
+	} else {
+		out = append(out, fleet.UnreservedClusterRequirement())
 	}
 	return out
 }

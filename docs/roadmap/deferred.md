@@ -11,7 +11,8 @@ decision — never a shrug.
 The four trigger-gated items were evaluated against the code on 2026-09-22 —
 [trigger-gated-evaluation.md](trigger-gated-evaluation.md). Two of them turned out to hide API
 fields the platform accepts and does not enforce (`Tenant.spec.isolationMode: vcluster|cluster`,
-`AgentSession.spec.sandboxRef`), which are defects, not deferrals; that document has the plan.
+`AgentSession.spec.sandboxRef`), which are defects, not deferrals; that document has the plan, and
+the first of them is now enforced (`cluster`, below).
 
 ## Done since this file was written
 
@@ -19,6 +20,7 @@ fields the platform accepts and does not enforce (`Tenant.spec.isolationMode: vc
 |---|---|---|
 | **kagent 0.9.12 → 0.10.1** | "pin-review at M15 exit" — **fired** | **Done** (`90b8510`). v0.10.1 still serves `v1alpha2` as storage, so it was a version bump, not a migration; M4/M13/M20 pass 6/6 against it. |
 | **v1beta1** | "post-plan" — plan complete at M25 | **Done** (`c8614b7`), promoted in place with no conversion webhook — the API is field-identical and there were no releases to stay compatible with. Four upgrade constraints found live are in [docs/migration/v1alpha1-to-v1beta1.md](../migration/v1alpha1-to-v1beta1.md). It also surfaced a missing drift gate (`check-webhook-sync.py`) and an admission bug (`371e158`: validators read a lagging cache). |
+| **vcluster hard multi-tenancy** → **`Tenant.spec.isolationMode: cluster` on OCM** | the re-evaluation the register asked for, done 2026-09-22 | **Done as `cluster`, not vcluster** (M23b). A tenant in `cluster` mode names a reserved OCM ClusterSet; its agents are admitted only when placed there, the hub places them only onto members claiming `tenant.agentidp.io=<name>`, every other agent is kept off those clusters by the same claim selector, and the Tenant reports its reserved clusters. `vcluster` is gone from the enum for good: a reserved spoke is stronger isolation than a virtual control plane inside a shared cluster. Detail in [trigger-gated-evaluation.md](trigger-gated-evaluation.md#1-vcluster-hard-multi-tenancy). |
 
 ## Do when the trigger fires, not before
 
@@ -27,7 +29,6 @@ fields the platform accepts and does not enforce (`Tenant.spec.isolationMode: vc
 | **kagent v1alpha3 (`Agent` → `AgentTemplate` + `Harness`)** | kagent v1.0.0 **stable**, not alpha — mapping done, see [kagent-v1-mapping.md](kagent-v1-mapping.md) | The original note called this "v0.10/v1alpha3" and conflated two things. v1alpha3 does not exist in v0.10.x; it arrived in `v1.0.0-alpha1` (2026-09-18) together with a kind restructure — `agents.yaml` is gone, replaced by `agenttemplates.yaml` and `harnesses.yaml`, all at `v1alpha3` storage. Migrating onto a four-day-old alpha would mean tracking churn we do not control. Note our own [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884) asks them to document the BYO contract we reverse-engineered from 0.9.x — their answer may change this shape again. |
 | **SGLang serving backend** | A workload vLLM cannot serve at acceptable throughput | `ModelPool.spec.serving.mode` is an enum (`RayService`, `Standalone`); adding a backend is an enum value plus a builder, so the cost of waiting is near zero. TGI is fading and Ollama adds little over the Standalone vLLM path we already run. |
 | **Per-AgentSession sandbox claims** | Sessions become a hot path (claim latency shows up in a real measurement) | `AgentSession.sandboxRef` already models the binding; what is missing is the warm-pool rework behind it. Nothing in scope needs it yet. |
-| **vcluster hard multi-tenancy** | A tenant requires isolation that namespaces plus OCM placement cannot give | This is a **decision before it is code**: M23 put each tenant's agents on jurisdiction-matched OCM spokes, which may already be the isolation story. Re-evaluate the requirement before building anything. |
 | **Collector-level per-tenant sampling** | Ingest-side sampling proves insufficient at real volume | `TelemetryPolicy.spec.analytics`/export already applies `samplingPercent` at first-party ingest (D17). A second mechanism means one policy with two places to be wrong. |
 
 ## Not building

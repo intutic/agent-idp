@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# M23 live GKE lane: the same fleet the kind lane builds, across three real GKE clusters in
-# three regions (hub us-west1, spokes europe-west1 / us-east1). Proves what kind cannot: the
-# klusterlet reaching a hub over the public internet, and placement across real regions.
+# M23 live GKE lane: the same fleet the kind lane builds, across real GKE clusters in real
+# regions (hub us-west1, spokes europe-west1 / us-east1, and — M23b — a tenant-reserved spoke).
+# Proves what kind cannot: the klusterlet reaching a hub over the public internet, and
+# placement across real regions.
 #
 # Prerequisites, because this lane costs real money and cannot build its own inputs:
-#   1. three GKE clusters already created (one node each is enough; the lane was verified on
-#      e2-standard-2, which is 2 vCPU — GKE's own system pods leave ~1.2 of them);
+#   1. the GKE clusters already created — one per HUB/SPOKES entry, so four by default (one
+#      node each is enough; the lane was verified on e2-standard-2, which is 2 vCPU — GKE's own
+#      system pods leave ~1.2 of them). Override SPOKES (space-separated entries) to run a
+#      smaller lane: the M23b gate alone needs the hub, the EU spoke and the reserved spoke;
 #   2. the operator image cross-built for linux/amd64 and pushed where those clusters can pull
 #      it, e.g. docker buildx build --platform=linux/amd64 --push -t "${IMAGE_REPO}:${IMAGE_TAG}" .
 # Override PROJECT / IMAGE_REPO / IMAGE_TAG / HUB / SPOKES from the environment to run it
@@ -25,9 +28,18 @@ CLUSTERADM="${ROOT_DIR}/bin/clusteradm"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 NS=agentidp-system
 CLUSTER_SET=agentidp-fleet
-# gke cluster:zone:ManagedCluster name:jurisdiction:region
+RESERVED_TENANT="${RESERVED_TENANT:-acme}"
+# gke cluster:zone:ManagedCluster name:jurisdiction:region[:tenant] — a spoke with a tenant
+# field joins ClusterSet tenant-<tenant> and claims tenant.agentidp.io=<tenant> (M23b); see
+# bootstrap-fleet.sh for why it deliberately shares the EU jurisdiction with the EU spoke.
 HUB="${HUB:-aidp-m23-hub:us-west1-b}"
-SPOKES=("aidp-m23-eu:europe-west1-b:agentidp-spoke-eu:EU:eu-west" "aidp-m23-us:us-east1-b:agentidp-spoke-us:US:us-east")
+if [[ -z "${SPOKES:-}" ]]; then
+  SPOKES=("aidp-m23-eu:europe-west1-b:agentidp-spoke-eu:EU:eu-west" "aidp-m23-us:us-east1-b:agentidp-spoke-us:US:us-east"
+    "aidp-m23-${RESERVED_TENANT}:europe-west1-b:agentidp-spoke-${RESERVED_TENANT}:EU:eu-west:${RESERVED_TENANT}")
+else
+  read -r -a SPOKES <<<"${SPOKES[*]}"
+fi
+clusterset_for() { if [[ -n "$1" ]]; then echo "tenant-$1"; else echo "${CLUSTER_SET}"; fi; }
 HUB_CONTEXT=gke-agentidp-hub
 
 log() { printf '\n==> %s\n' "$*"; }
@@ -45,7 +57,7 @@ rm -f "${FLEET_KUBECONFIG}"
 IFS=: read -r hub_name hub_zone <<<"${HUB}"
 creds "${hub_name}" "${hub_zone}" "${HUB_CONTEXT}"
 for s in "${SPOKES[@]}"; do
-  IFS=: read -r name zone mc _ _ <<<"${s}"
+  IFS=: read -r name zone mc _ _ _ <<<"${s}"
   creds "${name}" "${zone}" "gke-${mc}"
 done
 KUBECONFIG="${FLEET_KUBECONFIG}" kubectl config use-context "${HUB_CONTEXT}" >/dev/null
@@ -69,7 +81,7 @@ echo "hub apiserver: ${HUB_APISERVER}"
 
 log "4/5: spokes"
 for s in "${SPOKES[@]}"; do
-  IFS=: read -r name zone mc jurisdiction region <<<"${s}"
+  IFS=: read -r name zone mc jurisdiction region tenant <<<"${s}"
   ctx="gke-${mc}"
   spokectl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}" "$@"; }
 
@@ -88,7 +100,7 @@ for s in "${SPOKES[@]}"; do
   fi
   "${CLUSTERADM}" accept --clusters "${mc}" --wait --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
 
-  log "${mc}: ClusterClaims ${jurisdiction}/${region}"
+  log "${mc}: ClusterClaims ${jurisdiction}/${region}${tenant:+ (reserved for tenant ${tenant})}"
   spokectl wait --for=condition=Established crd/clusterclaims.cluster.open-cluster-management.io --timeout=180s
   cat <<EOF | spokectl apply -f -
 apiVersion: cluster.open-cluster-management.io/v1alpha1
@@ -105,21 +117,43 @@ metadata:
 spec:
   value: ${region}
 EOF
+  if [[ -n "${tenant}" ]]; then
+    cat <<EOF | spokectl apply -f -
+apiVersion: cluster.open-cluster-management.io/v1alpha1
+kind: ClusterClaim
+metadata:
+  name: tenant.agentidp.io
+spec:
+  value: ${tenant}
+EOF
+  else
+    spokectl delete clusterclaim tenant.agentidp.io --ignore-not-found >/dev/null
+  fi
 done
 
-log "5/5: ClusterSet ${CLUSTER_SET} + claim sync"
-names="$(printf '%s\n' "${SPOKES[@]}" | cut -d: -f3 | paste -sd, -)"
-hubctl get managedclusterset "${CLUSTER_SET}" >/dev/null 2>&1 || \
-  "${CLUSTERADM}" create clusterset "${CLUSTER_SET}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
-"${CLUSTERADM}" clusterset set "${CLUSTER_SET}" --clusters "${names}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+log "5/5: ClusterSets + claim sync"
 for s in "${SPOKES[@]}"; do
-  IFS=: read -r _ _ mc jurisdiction _ <<<"${s}"
+  IFS=: read -r _ _ mc _ _ tenant <<<"${s}"
+  set_name="$(clusterset_for "${tenant}")"
+  hubctl get managedclusterset "${set_name}" >/dev/null 2>&1 || \
+    "${CLUSTERADM}" create clusterset "${set_name}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+  "${CLUSTERADM}" clusterset set "${set_name}" --clusters "${mc}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+done
+claim_synced() { # cluster claim expected
+  local got=""
   for _ in $(seq 1 60); do
-    got="$(hubctl get managedcluster "${mc}" -o jsonpath='{.status.clusterClaims[?(@.name=="jurisdiction.agentidp.io")].value}')"
-    [[ "${got}" == "${jurisdiction}" ]] && break
+    got="$(hubctl get managedcluster "$1" -o jsonpath="{.status.clusterClaims[?(@.name==\"$2\")].value}")"
+    [[ "${got}" == "$3" ]] && return 0
     sleep 5
   done
-  [[ "${got}" == "${jurisdiction}" ]] || { echo "${mc}: jurisdiction claim never reached the hub" >&2; exit 1; }
+  echo "$1: claim $2=$3 never reached the hub (got '${got}')" >&2
+  return 1
+}
+for s in "${SPOKES[@]}"; do
+  IFS=: read -r _ _ mc jurisdiction _ tenant <<<"${s}"
+  claim_synced "${mc}" jurisdiction.agentidp.io "${jurisdiction}"
+  [[ -z "${tenant}" ]] || claim_synced "${mc}" tenant.agentidp.io "${tenant}"
 done
 hubctl get managedclusters
+hubctl get managedclustersets
 log "GKE fleet ready — KUBECONFIG=${FLEET_KUBECONFIG}, hub context ${HUB_CONTEXT}"

@@ -39,25 +39,7 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		return ns.Name
 	}
 
-	// decide simulates OCM's placement controller writing a PlacementDecision.
-	decide := func(ns, placement string, clusters ...string) {
-		name := placement + "-decision-1"
-		d := &unstructured.Unstructured{}
-		d.SetGroupVersionKind(fleet.PlacementDecisionGVK)
-		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, d)
-		if err != nil {
-			d.SetName(name)
-			d.SetNamespace(ns)
-			d.SetLabels(map[string]string{fleet.PlacementLabel: placement})
-			Expect(k8sClient.Create(ctx, d)).To(Succeed())
-		}
-		entries := make([]any, 0, len(clusters))
-		for _, c := range clusters {
-			entries = append(entries, map[string]any{"clusterName": c, "reason": "matched"})
-		}
-		Expect(unstructured.SetNestedSlice(d.Object, entries, "status", "decisions")).To(Succeed())
-		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
-	}
+	decide := decidePlacement
 
 	// feedBack simulates the spoke work agent applying the agent and reporting its status.
 	feedBack := func(cluster, workName, agentNS, agentName, phase, ready string) {
@@ -137,6 +119,8 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		Expect(exprs).To(ConsistOf(
 			map[string]any{"key": fleet.JurisdictionClaim, "operator": "In", "values": []any{"EU"}},
 			map[string]any{"key": "region.agentidp.io", "operator": "In", "values": []any{"eu-west"}},
+			// A namespace-isolated tenant's agent never lands on a cluster reserved for someone.
+			map[string]any{"key": fleet.TenantClaim, "operator": "DoesNotExist"},
 		))
 
 		By("OCM decides the EU spoke: a ManifestWork carries the agent graph there, without spec.placement")
@@ -190,6 +174,66 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		Expect(calls).To(BeEmpty(), "teardown of a placed agent must not run local sub-reconciler teardown either")
 	})
 
+	It("places a cluster-isolated tenant's agent only onto clusters claiming that tenant, and fails it when the tenant's ClusterSet moves", func() {
+		agentNS := createNamespace("fleet-isolated")
+		tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "isolated-tenant-" + randSuffix()},
+			Spec: platformv1beta1.TenantSpec{
+				IsolationMode: platformv1beta1.IsolationModeCluster,
+				Placement:     &platformv1beta1.TenantPlacementSpec{ClusterSet: "tenant-acme"},
+				Residency:     "eu",
+			}}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+		ma := &platformv1beta1.ManagedAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: "isolated", Namespace: agentNS},
+			Spec: platformv1beta1.ManagedAgentSpec{
+				TenantRef: tenant.Name,
+				Harness:   platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+				Model:     platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "mistral", Model: "m"},
+				// A hand-written tenant claim is denied at admission; here, without the webhook,
+				// it proves the hub replaces rather than trusts it.
+				Placement: &platformv1beta1.PlacementSpec{ClusterSet: "tenant-acme",
+					RequiredClaims: []platformv1beta1.PlacementClaim{{Name: fleet.TenantClaim, Values: []string{"someone-else"}}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		r := &ManagedAgentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), SubReconcilers: recordingSubReconcilers(new([]string), subreconcilers.Reconciled("Ok"))}
+		key := types.NamespacedName{Namespace: agentNS, Name: ma.Name}
+		reconcileAgent := func() *platformv1beta1.ManagedAgent {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			got := &platformv1beta1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+			return got
+		}
+		reconcileAgent() // finalizer
+		got := reconcileAgent()
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionPlaced).Reason).To(Equal("NoMatchingClusters"))
+
+		placement := &unstructured.Unstructured{}
+		placement.SetGroupVersionKind(fleet.PlacementGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: agentNS, Name: fleet.PlacementName(ma.Name)}, placement)).To(Succeed())
+		preds, _, _ := unstructured.NestedSlice(placement.Object, "spec", "predicates")
+		exprs, _, _ := unstructured.NestedSlice(preds[0].(map[string]any), "requiredClusterSelector", "claimSelector", "matchExpressions")
+		Expect(exprs).To(ConsistOf(
+			map[string]any{"key": fleet.JurisdictionClaim, "operator": "In", "values": []any{"EU"}},
+			map[string]any{"key": fleet.TenantClaim, "operator": "In", "values": []any{tenant.Name}},
+		), "the tenant's own name replaces the hand-written claim; residency still applies")
+
+		By("the Tenant's reserved ClusterSet changes under an admitted agent: the agent fails rather than being placed elsewhere")
+		tenant.Spec.Placement.ClusterSet = "tenant-acme-v2"
+		Expect(k8sClient.Update(ctx, tenant)).To(Succeed())
+		got = reconcileAgent()
+		placed := findCondition(got.Status.Conditions, platformv1beta1.ConditionPlaced)
+		Expect(placed.Reason).To(Equal("ReservedClusterSetMismatch"))
+		Expect(placed.Message).To(ContainSubstring(`isolated to ClusterSet "tenant-acme-v2"`))
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
+		Expect(k8sClient.Delete(ctx, got)).To(Succeed())
+		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	})
+
 	It("rejects adding placement to an existing agent", func() {
 		agentNS := createNamespace("fleet-transition")
 		ma := &platformv1beta1.ManagedAgent{
@@ -206,3 +250,24 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		Expect(err.Error()).To(ContainSubstring("placement cannot be added to or removed"))
 	})
 })
+
+// decidePlacement simulates OCM's placement controller writing a PlacementDecision for
+// placement in ns, selecting clusters.
+func decidePlacement(ns, placement string, clusters ...string) {
+	name := placement + "-decision-1"
+	d := &unstructured.Unstructured{}
+	d.SetGroupVersionKind(fleet.PlacementDecisionGVK)
+	err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, d)
+	if err != nil {
+		d.SetName(name)
+		d.SetNamespace(ns)
+		d.SetLabels(map[string]string{fleet.PlacementLabel: placement})
+		Expect(k8sClient.Create(ctx, d)).To(Succeed())
+	}
+	entries := make([]any, 0, len(clusters))
+	for _, c := range clusters {
+		entries = append(entries, map[string]any{"clusterName": c, "reason": "matched"})
+	}
+	Expect(unstructured.SetNestedSlice(d.Object, entries, "status", "decisions")).To(Succeed())
+	Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+}

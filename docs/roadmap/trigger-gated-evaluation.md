@@ -12,7 +12,7 @@ two "deferred" items into two overdue fixes.
 
 | Item | Verdict | Why, in one line |
 |---|---|---|
-| vcluster hard multi-tenancy | **Fix the API now; build `cluster` on OCM; drop `vcluster`** | `Tenant.spec.isolationMode` accepts `vcluster` and `cluster` today and delivers a namespace either way |
+| vcluster hard multi-tenancy | **Fix the API now; build `cluster` on OCM; drop `vcluster`** — both done 2026-09-22 | `Tenant.spec.isolationMode` accepted `vcluster` and `cluster` and delivered a namespace either way; `cluster` is now a reserved OCM ClusterSet plus claim, exclusive both ways |
 | Per-session sandbox claims | **Fix the dead field now; build per-session as opt-in** | `AgentSession.sandboxRef` is never set; every session of an agent shares one sandbox filesystem |
 | kagent v1alpha3 | **Prepare now, migrate at v1.0.0 GA** | Their new `Harness` kind converges on our Agent Runtime Contract — an alignment opportunity, still alpha |
 | SGLang backend | **Wait; trigger clarified** | No workload asks for it; the Standalone builder is vLLM-coupled in six places, so it is a real slice when needed, and near-free to defer |
@@ -72,20 +72,56 @@ than vcluster offers, using machinery that exists and is gated. So:
 - Gate: envtest proves `cluster` and `vcluster` are both rejected; confirmed against the live
   cluster as well. The webhook's runc-denial branch stays, dormant, for Phase 1.
 
-**Phase 1 — make `cluster` real on OCM (one slice)**
-- API: `Tenant.spec.isolationMode: cluster` requires `Tenant.spec.placement.clusterSet` (or a
-  tenant-scoped ClusterClaim, e.g. `tenant.agentidp.io = <name>`), and the enum drops `vcluster`.
-- Webhook: a ManagedAgent whose tenant is in `cluster` mode must carry `spec.placement`
-  resolving only to spokes claiming that tenant; deny otherwise. Reuse the residency check's
-  shape (`providerrouter.CheckAgent` already walks tenant → constraint → placement).
-- Controller: `TenantReconciler` creates the `Placement` and `ManagedClusterSetBinding` for the
-  tenant's set, so the agent author only names the tenant.
-- Fleet bootstrap: a third kind spoke claiming `tenant.agentidp.io=acme`, so the gate is live.
-- Gate (e2e, kind fleet lane): an agent of a `cluster`-mode tenant lands only on the tenant's
-  spoke; an agent of that tenant with no placement is denied; a `namespace`-mode tenant is
-  unaffected. Re-run on the GKE fleet lane once, since this is the isolation claim customers
-  will audit.
-- Cost: one milestone-sized slice.
+**Phase 1 — make `cluster` real on OCM — BUILT 2026-09-22 (M23b)**
+
+What shipped, and where it differs from the sketch above:
+
+- **API.** `isolationMode` is `namespace | cluster`. `cluster` requires `spec.placement.clusterSet`
+  (a CEL rule on the CRD; the reverse — placement without cluster mode — is refused too). The
+  Tenant reports `status.reservedClusters` and a `ClusterIsolationReady` condition.
+- **The reservation is a ClusterSet *and* a claim, and it is exclusive both ways.** A reserved
+  spoke lives in its own ClusterSet (`tenant-<name>`), never in the shared `agentidp-fleet`, and
+  additionally claims `tenant.agentidp.io=<name>`. The set is the hub administrator's
+  declaration, the claim is the spoke's own; the hub places only where both agree. The sketch
+  had only the first direction (the tenant's agents go only to its spokes). The second is the
+  one a regulated customer actually cares about — *nobody else's* agent lands on their spoke —
+  and it comes for free from the placement engine: every non-isolated agent's Placement now
+  carries `tenant.agentidp.io DoesNotExist`, so a shared spoke that is accidentally moved into a
+  tenant's set still selects nothing for anyone but that tenant.
+- **Webhook.** An agent of a `cluster` tenant with no `spec.placement` is denied, and the
+  message says exactly what to write. Placement into any other ClusterSet is denied. Any other
+  tenant's agent naming a reserved ClusterSet is denied, and the `tenant.agentidp.io` claim is
+  refused by hand from anyone — it is set from the tenant, like the jurisdiction claim. One
+  deliberate exception: on a cluster whose own `ClusterClaim tenant.agentidp.io` names the
+  tenant, the unplaced agent is admitted — that is what the hub's propagated copy looks like
+  arriving on a reserved spoke that runs the full chart, webhooks included. The runc denial that
+  sat dormant since Phase 0 is live again for these tenants.
+- **Controller.** `reconcilePlaced` adds the tenant requirement (or its `DoesNotExist` twin) to
+  every agent Placement and fails an agent (`ReservedClusterSetMismatch`) whose Tenant moved
+  to a different ClusterSet after admission, rather than placing around it. `TenantReconciler`
+  keeps a *reservation* Placement per cluster-isolated tenant in the operator's namespace,
+  selecting every member of the set that claims the tenant, and folds its decisions into the
+  Tenant's status — so "which clusters are mine" is read on the Tenant, before the first agent
+  exists, and turns False the moment the fleet stops agreeing. Decisions are polled at the same
+  30s cadence as agent placements: a watch on an OCM kind would keep the manager from starting
+  on clusters without OCM.
+- **Not done: the author "only names the tenant".** The agent still writes
+  `spec.placement.clusterSet` (the Tenant's). Defaulting it would silently flip an agent from
+  "runs here" to "runs on a fleet", and the denial message hands over the exact line to add. The
+  hub fills in the claim; that is the part nobody should write by hand.
+- **Fleet lanes.** Both bootstraps gain a third spoke, `agentidp-spoke-acme`, in ClusterSet
+  `tenant-acme`, claiming `tenant.agentidp.io=acme` — and, on purpose, jurisdiction `EU` like
+  the shared EU spoke, so the gate proves the tenant claim rather than the jurisdiction is what
+  keeps them apart. `RESERVED_TENANT` renames it.
+- **Gate** (`test/e2e/m23b_cluster_isolation_test.go`, skipped unless the reserved ClusterSet
+  exists): the Tenant reports the reserved spoke before any agent exists; the unplaced and
+  the misplaced agent are denied; another tenant's agent naming the reserved set is denied;
+  the tenant's agent lands only on the reserved spoke and never on the shared EU spoke it also
+  matches by jurisdiction; deletion withdraws it. **Kind fleet lane, 2026-09-22: 5/5, with the
+  M23 gate still 4/4 alongside it (146s together)** — the reserved spoke and the shared EU spoke
+  both claim `EU`, and the agent reached only the reserved one. The GKE re-run the plan asks for
+  has not happened yet: it needs a fourth `e2-standard-2` cluster (or `SPOKES` overridden to
+  hub + EU + reserved), which is more CPU than the project's quota had free at the last lane.
 
 **Not doing:** vcluster. Revisit only if a customer needs per-tenant control planes *within*
 one cluster for a reason a spoke cannot meet (cost of a spoke per tenant is the likely one —
@@ -249,7 +285,8 @@ asked for is exactly the speculative surface the register exists to refuse.
    remove two places where the API currently promises something it does not do.
 2. **Item 3's mapping spike** — a day, and it feeds the open RFC while maintainers are reading it.
 3. **Item 1, Phase 1** — `cluster` isolation on OCM. The most customer-legible outcome on this
-   list, built almost entirely from existing gated machinery.
+   list, built almost entirely from existing gated machinery. **BUILT 2026-09-22** — see the
+   Phase 1 entry above for what differs from this sketch.
 4. **Item 2, Phase 1** — when a multi-principal stateful agent exists.
 5. **Item 3 migration** — at kagent v1.0.0 GA.
 6. **Item 4** — on its trigger.

@@ -32,14 +32,18 @@ limitations under the License.
 package fleet
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // GVKs of the OCM kinds this package builds or reads.
@@ -53,6 +57,10 @@ var (
 	PlacementDecisionGVK        = schema.GroupVersionKind{Group: clusterGroup, Version: "v1beta1", Kind: "PlacementDecision"}
 	ManagedClusterSetBindingGVK = schema.GroupVersionKind{Group: clusterGroup, Version: "v1beta2", Kind: "ManagedClusterSetBinding"}
 	ManifestWorkGVK             = schema.GroupVersionKind{Group: workGroup, Version: "v1", Kind: "ManifestWork"}
+	// ClusterClaimGVK is the spoke-side object a managed cluster declares its claims with; the
+	// klusterlet syncs them into the hub's ManagedCluster status, where Placements select on
+	// them. Served only where a klusterlet runs, never on a plain hub.
+	ClusterClaimGVK = schema.GroupVersionKind{Group: clusterGroup, Version: "v1alpha1", Kind: "ClusterClaim"}
 )
 
 const (
@@ -61,16 +69,61 @@ const (
 	// JurisdictionClaim is the ClusterClaim a spoke declares its jurisdiction with (US, EU, ...),
 	// matched against the owning tenant's residency.
 	JurisdictionClaim = "jurisdiction.agentidp.io"
+	// TenantClaim is the ClusterClaim a spoke declares itself reserved for one tenant with
+	// (Tenant.spec.isolationMode=cluster). A cluster-isolated tenant's agents are placed only
+	// onto clusters claiming its name; every other agent is placed only onto clusters with no
+	// tenant claim at all. Both are platform-owned requirements — a user-written one is
+	// denied at admission and replaced on the hub.
+	TenantClaim = "tenant.agentidp.io"
+
+	// OperatorIn and OperatorDoesNotExist are the claimSelector operators this package renders.
+	OperatorIn           = "In"
+	OperatorDoesNotExist = "DoesNotExist"
 )
 
-// ClaimRequirement requires ClusterClaim Name to have one of Values.
+// ClaimRequirement requires ClusterClaim Name to have one of Values (Operator In, the
+// default), or to be absent (Operator DoesNotExist, Values ignored).
 type ClaimRequirement struct {
-	Name   string
-	Values []string
+	Name     string
+	Values   []string
+	Operator string
+}
+
+// TenantClaimRequirement is the requirement that places a cluster-isolated tenant's agents
+// only onto clusters reserved for it.
+func TenantClaimRequirement(tenant string) ClaimRequirement {
+	return ClaimRequirement{Name: TenantClaim, Values: []string{tenant}}
+}
+
+// UnreservedClusterRequirement is the requirement that keeps every other agent off reserved
+// clusters.
+func UnreservedClusterRequirement() ClaimRequirement {
+	return ClaimRequirement{Name: TenantClaim, Operator: OperatorDoesNotExist}
 }
 
 // PlacementName is the Placement name for an agent — in the agent's namespace.
 func PlacementName(agentName string) string { return "ma-" + agentName }
+
+// TenantPlacementName is the Placement name for a cluster-isolated tenant's reservation — in
+// the operator's namespace, since a Tenant is cluster-scoped and a Placement is not.
+func TenantPlacementName(tenantName string) string { return "tenant-" + tenantName }
+
+// LocalTenantClaim reads which tenant, if any, THIS cluster declares itself reserved for: the
+// value of its own tenant.agentidp.io ClusterClaim. Empty when the claim does not exist, or
+// when the ClusterClaim kind is not served here at all — a hub without a klusterlet, or any
+// cluster outside a fleet — so callers can treat "not a reserved cluster" uniformly.
+func LocalTenantClaim(ctx context.Context, c client.Reader) (string, error) {
+	claim := &unstructured.Unstructured{}
+	claim.SetGroupVersionKind(ClusterClaimGVK)
+	if err := c.Get(ctx, client.ObjectKey{Name: TenantClaim}, claim); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading ClusterClaim %s: %w", TenantClaim, err)
+	}
+	value, _, _ := unstructured.NestedString(claim.Object, "spec", "value")
+	return value, nil
+}
 
 // WorkName is the ManifestWork name for a placed agent inside a cluster's namespace; the
 // agent's namespace is part of it because every agent placed on a cluster shares that cluster
@@ -95,7 +148,8 @@ func BuildClusterSetBinding(namespace, clusterSet string) *unstructured.Unstruct
 }
 
 // BuildPlacement selects numberOfClusters clusters from clusterSet whose claims satisfy every
-// requirement. Requirements are sorted by name so the rendered object is deterministic.
+// requirement — every matching cluster when numberOfClusters is 0. Requirements are sorted by
+// name so the rendered object is deterministic.
 func BuildPlacement(
 	namespace, name, clusterSet string, numberOfClusters int32, requirements []ClaimRequirement,
 ) *unstructured.Unstructured {
@@ -104,16 +158,23 @@ func BuildPlacement(
 	})
 	expressions := make([]any, 0, len(sorted))
 	for _, r := range sorted {
-		values := make([]any, len(r.Values))
-		for i, v := range r.Values {
-			values[i] = v
+		expr := map[string]any{"key": r.Name, "operator": OperatorIn}
+		if r.Operator != "" {
+			expr["operator"] = r.Operator
 		}
-		expressions = append(expressions, map[string]any{"key": r.Name, "operator": "In", "values": values})
+		if expr["operator"] != OperatorDoesNotExist {
+			values := make([]any, len(r.Values))
+			for i, v := range r.Values {
+				values[i] = v
+			}
+			expr["values"] = values
+		}
+		expressions = append(expressions, expr)
 	}
 
-	spec := map[string]any{
-		"clusterSets":      []any{clusterSet},
-		"numberOfClusters": int64(numberOfClusters),
+	spec := map[string]any{"clusterSets": []any{clusterSet}}
+	if numberOfClusters > 0 {
+		spec["numberOfClusters"] = int64(numberOfClusters)
 	}
 	if len(expressions) > 0 {
 		spec["predicates"] = []any{map[string]any{
@@ -236,8 +297,8 @@ func ReadWorkStatus(work *unstructured.Unstructured, agent AgentRef) WorkStatus 
 		if !ok {
 			continue
 		}
-		meta, _ := m["resourceMeta"].(map[string]any)
-		if meta["kind"] != "ManagedAgent" || meta["namespace"] != agent.Namespace || meta["name"] != agent.Name {
+		resourceMeta, _ := m["resourceMeta"].(map[string]any)
+		if resourceMeta["kind"] != "ManagedAgent" || resourceMeta["namespace"] != agent.Namespace || resourceMeta["name"] != agent.Name {
 			continue
 		}
 		conditions, _ := m["conditions"].([]any)

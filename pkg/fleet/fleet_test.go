@@ -57,6 +57,41 @@ func TestBuildPlacement(t *testing.T) {
 	if _, found, _ := unstructured.NestedSlice(bare.Object, "spec", "predicates"); found {
 		t.Error("no requirements must render no predicates")
 	}
+
+	// A tenant reservation (M23b): "every matching cluster" is numberOfClusters omitted, and a
+	// DoesNotExist requirement renders with no values key — OCM rejects DoesNotExist with values.
+	reserved := BuildPlacement("agentidp-system", TenantPlacementName("acme"), "tenant-acme", 0, []ClaimRequirement{
+		UnreservedClusterRequirement(), TenantClaimRequirement("acme"),
+	})
+	if _, found, _ := unstructured.NestedInt64(reserved.Object, "spec", "numberOfClusters"); found {
+		t.Error("numberOfClusters=0 must render no numberOfClusters (select every match)")
+	}
+	preds, _, _ = unstructured.NestedSlice(reserved.Object, "spec", "predicates")
+	exprs, _, _ = unstructured.NestedSlice(preds[0].(map[string]any), "requiredClusterSelector", "claimSelector", "matchExpressions")
+	if len(exprs) != 2 {
+		t.Fatalf("matchExpressions = %v", exprs)
+	}
+	for _, raw := range exprs {
+		e := raw.(map[string]any)
+		if e["key"] != TenantClaim {
+			t.Errorf("key = %v", e["key"])
+		}
+		switch e["operator"] {
+		case OperatorIn:
+			if values, _ := e["values"].([]any); len(values) != 1 || values[0] != "acme" {
+				t.Errorf("In values = %v", e["values"])
+			}
+		case OperatorDoesNotExist:
+			if _, has := e["values"]; has {
+				t.Error("DoesNotExist must not carry values")
+			}
+		default:
+			t.Errorf("operator = %v", e["operator"])
+		}
+	}
+	if reserved.GetName() != "tenant-acme" {
+		t.Errorf("TenantPlacementName = %q", reserved.GetName())
+	}
 }
 
 func TestBuildClusterSetBinding(t *testing.T) {
