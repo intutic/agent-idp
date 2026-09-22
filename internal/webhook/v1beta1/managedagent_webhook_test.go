@@ -129,23 +129,22 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("resolving tenantRef"))
 		})
 
-		It("denies runc sandboxes for a tenant whose isolationMode requires stronger isolation", func() {
-			tenantName := uniqueName("hard-isolation-tenant")
-			tenant := &platformv1beta1.Tenant{
-				ObjectMeta: metav1.ObjectMeta{Name: tenantName},
-				Spec:       platformv1beta1.TenantSpec{IsolationMode: "cluster"},
+		It("rejects a Tenant declaring an isolation mode the platform does not enforce", func() {
+			// vcluster and cluster were accepted for nine months and delivered a namespace.
+			// The runc denial below the webhook's hard-isolation branch still exists and is
+			// dormant until `cluster` returns backed by OCM placement (Phase 1 in
+			// docs/roadmap/trigger-gated-evaluation.md); this test is what replaces the one
+			// that used to exercise it, because the only honest thing to prove today is the
+			// refusal.
+			for _, mode := range []string{"cluster", "vcluster"} {
+				tenant := &platformv1beta1.Tenant{
+					ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unenforced-" + mode)},
+					Spec:       platformv1beta1.TenantSpec{IsolationMode: mode},
+				}
+				err := k8sClient.Create(ctx, tenant)
+				Expect(err).To(HaveOccurred(), "isolationMode=%s must be rejected until it is enforced", mode)
+				Expect(err.Error()).To(ContainSubstring("isolationMode"))
 			}
-			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-			DeferCleanup(func() { deleteAndWait(tenant) })
-
-			ma := minimalAgent(uniqueName("runc-denied"), testNamespace)
-			ma.Spec.TenantRef = tenantName
-			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Runtime: sandboxRuntimeRunc}
-
-			err := k8sClient.Create(ctx, ma)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring(sandboxRuntimeRunc))
 		})
 
 		It("allows runc sandboxes for a namespace-isolated tenant", func() {

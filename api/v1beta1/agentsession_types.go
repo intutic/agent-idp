@@ -29,9 +29,13 @@ type AgentSessionSpec struct {
 	// +required
 	AgentRef string `json:"agentRef"`
 
-	// sandboxRef optionally names the bound SandboxClaim, once one has been assigned.
-	// +optional
-	SandboxRef string `json:"sandboxRef,omitempty"`
+	// There is deliberately no sandboxRef here. One existed from M0 to 2026-09-22, described
+	// as "the bound SandboxClaim, once one has been assigned", and no code path ever
+	// assigned it: every session of an agent runs in the agent's single SandboxClaim. A field
+	// that promises a binding that never happens is worse than no field. Per-session claims
+	// are planned as an opt-in (ManagedAgent.spec.sandbox.scope: session), and when they land
+	// the observed claim belongs in status, not spec — see
+	// docs/roadmap/trigger-gated-evaluation.md.
 
 	// contextId is the A2A protocol's context identifier (params.message.contextId) this
 	// session was minted for — M15's gateway session broker mints exactly one AgentSession
