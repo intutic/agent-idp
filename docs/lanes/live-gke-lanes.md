@@ -54,13 +54,35 @@ The gate needed one change to run on both lanes: the spoke kubeconfig context pr
 `FLEET_CONTEXT_PREFIX` (default `kind-`, `gke-` here). The ManagedCluster names are identical on
 either lane, so nothing else in the test moved.
 
-**Pending on this lane: M23b (cluster isolation).** `bootstrap-fleet-gke.sh` now adds a fourth
-cluster, the tenant-reserved spoke `agentidp-spoke-acme` (default `aidp-m23-acme` in
-`europe-west1-b`, ClusterSet `tenant-acme`), and the M23b gate (`-ginkgo.focus="M23b:"`) runs
-against it exactly as M23 does. It passed on the kind fleet on 2026-09-22 and has not yet run
-here: a fourth `e2-standard-2` is 2 more vCPUs than the quota had free last time. Either raise
-`CPUS_ALL_REGIONS`, or run the smaller lane the gate needs — `SPOKES` set to the EU and reserved
-entries only, three clusters — and accept that M23's US re-placement spec then skips.
+### M23b — cluster isolation on the same lane (2026-09-22)
+
+`bootstrap-fleet-gke.sh` gained the tenant-reserved spoke (`aidp-m23-acme` in `europe-west1-b`,
+ManagedCluster `agentidp-spoke-acme`, ClusterSet `tenant-acme`, claim `tenant.agentidp.io=acme`).
+The full lane is now four clusters; the quota still had exactly 6 free vCPUs, so this run used
+the three the M23b gate needs — hub, EU spoke, reserved spoke — by overriding `SPOKES`, and did
+not re-run M23's US re-placement spec (unchanged code path, 4/4 earlier the same day on kind).
+
+| Role | Cluster | Zone | ManagedCluster | ClusterSet | claims |
+| --- | --- | --- | --- | --- | --- |
+| hub | `aidp-m23-hub` | `us-west1-b` | — | — | — |
+| shared spoke | `aidp-m23-eu` | `europe-west1-b` | `agentidp-spoke-eu` | `agentidp-fleet` | jurisdiction `EU` |
+| reserved spoke | `aidp-m23-acme` | `europe-west1-b` | `agentidp-spoke-acme` | `tenant-acme` | jurisdiction `EU`, tenant `acme` |
+
+**Result: the M23b gate passed 5 of 5 specs in 51 seconds**, the same specs that passed on the
+kind fleet. The Tenant reported `agentidp-spoke-acme` as its reserved cluster before any agent
+existed; the unplaced agent, the agent placed into `agentidp-fleet`, and another tenant's agent
+naming `tenant-acme` were all denied at admission; the tenant's agent reached only the reserved
+spoke although the shared EU spoke matched it on jurisdiction; deletion withdrew it. Both spokes
+registered over the public internet as before. The clusters and the throwaway registry
+repository were deleted after the run.
+
+```sh
+PROJECT=<project> IMAGE_TAG=m23b \
+  SPOKES="aidp-m23-eu:europe-west1-b:agentidp-spoke-eu:EU:eu-west aidp-m23-acme:europe-west1-b:agentidp-spoke-acme:EU:eu-west:acme" \
+  hack/fleet/bootstrap-fleet-gke.sh
+FLEET_KUBECONFIG=$KUBECONFIG FLEET_CONTEXT_PREFIX=gke- E2E_SKIP_MANAGER_BUILD=true \
+  go test -tags=e2e ./test/e2e/ -ginkgo.focus="M23b:"
+```
 
 Reproduce with [`hack/fleet/bootstrap-fleet-gke.sh`](../../hack/fleet/bootstrap-fleet-gke.sh),
 then:

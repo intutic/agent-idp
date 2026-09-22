@@ -119,9 +119,10 @@ What shipped, and where it differs from the sketch above:
   the tenant's agent lands only on the reserved spoke and never on the shared EU spoke it also
   matches by jurisdiction; deletion withdraws it. **Kind fleet lane, 2026-09-22: 5/5, with the
   M23 gate still 4/4 alongside it (146s together)** — the reserved spoke and the shared EU spoke
-  both claim `EU`, and the agent reached only the reserved one. The GKE re-run the plan asks for
-  has not happened yet: it needs a fourth `e2-standard-2` cluster (or `SPOKES` overridden to
-  hub + EU + reserved), which is more CPU than the project's quota had free at the last lane.
+  both claim `EU`, and the agent reached only the reserved one. **GKE fleet lane, same day: 5/5 in 51s** on
+  hub + EU spoke + reserved spoke in real regions (`SPOKES` overridden to the three the gate
+  needs; the quota had exactly 6 free vCPUs) — see
+  [live-gke-lanes.md](../lanes/live-gke-lanes.md#m23b--cluster-isolation-on-the-same-lane-2026-09-22).
 
 **Not doing:** vcluster. Revisit only if a customer needs per-tenant control planes *within*
 one cluster for a reason a spoke cannot meet (cost of a spoke per tenant is the likely one —
@@ -186,9 +187,17 @@ runtimes (working directories, tool output on disk) and for any BYO harness that
   does not hold.
 
 **Trigger to start Phase 1:** a multi-principal agent with a stateful harness — or the first
-customer who asks the question — **and** kagent's `isolateSessions` (#2504) having landed in a
-release, so ours is designed against their shape rather than in parallel with it. Do Phase 0
-regardless (done).
+customer who asks the question. Do Phase 0 regardless (done).
+
+*Correction, 2026-09-22 (later the same day):* the kagent spike had added "and kagent's
+`isolateSessions` (#2504) has landed" to this trigger, reading it as per-session runtime
+isolation. It is not. Read from the merged PRs (#2153 Go, #2504 Python), `isolateSessions` is a
+per-tool flag on `tools[].type: Agent` that mints a fresh A2A `context_id` for **each call a
+coordinator makes to a sub-agent**, so parallel fan-out does not pile into one session. Same
+word, different layer: it isolates the *caller's* conversation with a sub-agent, not the
+sub-agent's *filesystem or process* across principals — which is what a per-session
+SandboxClaim is for. Nothing in it changes our design or waits on their release; the gate is
+back to the two triggers above.
 
 ---
 
@@ -226,7 +235,9 @@ already makes between `spec.harness` and everything else.
 **Now — a mapping spike, no code — DONE 2026-09-22**, output in
 [kagent-v1-mapping.md](kagent-v1-mapping.md); the asks it produced are posted on
 [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884#issuecomment-5781031293).
-The spike also found kagent building `isolateSessions`, so item 2's Phase 1 now waits on that.
+The spike also flagged kagent's `isolateSessions` as the same feature as item 2; that was a
+misread, corrected under item 2's trigger — it is per-call A2A session isolation for sub-agent
+tools, and item 2 no longer waits on it.
 
 The original plan for the spike, kept for the record:
 - Table: every field `pkg/kagent` renders into `Agent`/`ModelConfig` → its v1alpha3 home

@@ -66,7 +66,7 @@ substantive upstream asks.
 |---|---|---|
 | `Harness.claude`, `Harness.codex` — real Claude Code and Codex runtimes | `images/harness-claudecode` — a demo, and documented as one | **Adopt theirs at GA.** Ours exists to prove the contract, not to be a coding agent |
 | `substrate.workerPoolRef`, `snapshotPolicy`, "resume from golden snapshot" | agent-sandbox `SandboxWarmPool` + `SandboxClaim` (M5) | Two warm-pool systems. Ours is a Kubernetes SIG project with a RuntimeClass story (gVisor/Kata); theirs is kagent-internal. **Keep ours for sandboxed agents; do not run both for one agent** |
-| `isolateSessions` (#2504) | Item 2 of the trigger-gated plan — per-session sandbox claims, not yet built | **They are building the same thing.** Wait to see their shape before designing ours; the routing problem we identified is the same problem they have to solve |
+| `isolateSessions` (#2153, #2504 — merged Jul/Aug 2026) | Nothing of ours, on a second read | **Not the same thing as item 2** (per-session sandbox claims), which this row first claimed. It is a per-tool flag on `tools[].type: Agent` that mints a fresh A2A `context_id` for each call a coordinator makes to a sub-agent, so parallel fan-out does not share one session. That is caller-side conversation isolation; a per-session SandboxClaim is runtime isolation of the callee. The one thing we might borrow is the *vocabulary*: if our AgentSession ever grows a per-call mode for agent-to-agent tools, their flag name is the precedent |
 | `tools[].mcp.requireApproval` | `ApprovalPolicy` / `ApprovalRequest` (M18), RBAC-enforced | Complementary, not duplicate. Theirs is a per-tool flag inside the agent; ours is a platform policy with an audit trail. The interesting question is whether their flag can *call* our approval flow |
 | "agent instance lifecycle contracts" (#2427) | The Agent Runtime Contract (M25) | Different layer — theirs is kagent-internal lifecycle, ours is the wire contract — but the vocabulary is converging, and that is the moment to align it |
 
@@ -116,5 +116,10 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
 - **At v1.0.0 GA:** implement (a): `pkg/kagent` grows `BuildHarness` and `BuildAgentTemplate`,
   `BuildDeclarativeAgent`/`BuildBYOAgent` retire, `KAGENT_VERSION` bumps, CRDs re-vendor, and
   M4/M13/M20 plus the M25 conformance gate run against it. Two slices, as the register says.
-- **Item 2 of the trigger-gated plan (per-session claims):** explicitly wait on kagent's
-  `isolateSessions` landing before designing ours.
+- **Item 2 of the trigger-gated plan (per-session claims):** does *not* wait on kagent — see the
+  corrected overlap row; `isolateSessions` is a different layer.
+- **v1.0.0-alpha2 (checked 2026-09-22):** `AgentTemplate` byte-identical to alpha1; `Harness`
+  gains `spec.compaction` (`tokenThreshold`, `compactionInterval`, `eventRetentionSize`,
+  `overlapSize`, `summarizer{modelConfigRef, promptTemplate}`) — context compaction, a
+  runtime-level policy that lands where we would expect it. Every *nowhere* row above still
+  stands.
