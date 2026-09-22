@@ -49,7 +49,7 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 	It("accepts a decision whose by matches the real authenticated user, on a Pending request", func() {
 		ar := newRequest(uniqueName("ar-accept"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ar) })
+		DeferCleanup(func() { deleteAndWait(ar) })
 
 		ar.Status.Phase = platformv1alpha1.ApprovalPhasePending
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -63,7 +63,7 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 	It("denies an impersonated decision (by != the authenticated user)", func() {
 		ar := newRequest(uniqueName("ar-impersonate"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ar) })
+		DeferCleanup(func() { deleteAndWait(ar) })
 
 		ar.Status.Phase = platformv1alpha1.ApprovalPhasePending
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -79,7 +79,7 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 	It("denies a decision on an already-terminal request", func() {
 		ar := newRequest(uniqueName("ar-terminal"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ar) })
+		DeferCleanup(func() { deleteAndWait(ar) })
 
 		ar.Status.Phase = platformv1alpha1.ApprovalPhaseExpired
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -95,7 +95,7 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 	It("denies mutating an existing decision entry", func() {
 		ar := newRequest(uniqueName("ar-mutate"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ar) })
+		DeferCleanup(func() { deleteAndWait(ar) })
 
 		ar.Status.Phase = platformv1alpha1.ApprovalPhasePending
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -114,7 +114,7 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 	It("denies a status update that changes phase and adds a decision in the same request", func() {
 		ar := newRequest(uniqueName("ar-bundled"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ar) })
+		DeferCleanup(func() { deleteAndWait(ar) })
 
 		ar.Status.Phase = platformv1alpha1.ApprovalPhasePending
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -131,7 +131,7 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 	It("allows a phase-only recompute that leaves decisions untouched", func() {
 		ar := newRequest(uniqueName("ar-phase-only"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ar) })
+		DeferCleanup(func() { deleteAndWait(ar) })
 
 		ar.Status.Phase = platformv1alpha1.ApprovalPhasePending
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
@@ -143,7 +143,7 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 	It("denies mutating spec on the main resource (CEL self == oldSelf)", func() {
 		ar := newRequest(uniqueName("ar-immutable-spec"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ar) })
+		DeferCleanup(func() { deleteAndWait(ar) })
 
 		ar.Spec.AgentRef = "a-different-agent"
 		err := k8sClient.Update(ctx, ar)

@@ -48,13 +48,13 @@ var _ = Describe("ModelPool Webhook", func() {
 		It("allows fp8", func() {
 			pool := newPool(uniqueName("pool-fp8"), "fp8")
 			Expect(k8sClient.Create(ctx, pool)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+			DeferCleanup(func() { deleteAndWait(pool) })
 		})
 
 		It("allows the unset (none) default", func() {
 			pool := newPool(uniqueName("pool-none"), "")
 			Expect(k8sClient.Create(ctx, pool)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+			DeferCleanup(func() { deleteAndWait(pool) })
 		})
 	})
 })

@@ -37,7 +37,7 @@ var _ = Describe("MemoryBinding Webhook", func() {
 	newNamespace := func(prefix string) string {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uniqueName(prefix)}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ns) })
+		DeferCleanup(func() { deleteAndWait(ns) })
 		return ns.Name
 	}
 
@@ -47,7 +47,7 @@ var _ = Describe("MemoryBinding Webhook", func() {
 			Spec:       platformv1alpha1.TenantSpec{Residency: residency},
 		}
 		Expect(k8sClient.Create(ctx, t)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, t) })
+		DeferCleanup(func() { deleteAndWait(t) })
 		return t
 	}
 
@@ -72,7 +72,7 @@ var _ = Describe("MemoryBinding Webhook", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+		DeferCleanup(func() { deleteAndWait(class) })
 		return class
 	}
 
@@ -105,7 +105,7 @@ var _ = Describe("MemoryBinding Webhook", func() {
 
 		mb := newBinding(ns, class.Name)
 		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+		DeferCleanup(func() { deleteAndWait(mb) })
 	})
 
 	It("allows a binding when the class declares no residency at all", func() {
@@ -116,7 +116,7 @@ var _ = Describe("MemoryBinding Webhook", func() {
 
 		mb := newBinding(ns, class.Name)
 		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+		DeferCleanup(func() { deleteAndWait(mb) })
 	})
 
 	It("denies a binding whose memoryClassRef doesn't resolve at all", func() {

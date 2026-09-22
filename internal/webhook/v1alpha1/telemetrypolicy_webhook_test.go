@@ -37,13 +37,13 @@ var _ = Describe("TelemetryPolicy Webhook", func() {
 		It("allows the first default policy in a namespace", func() {
 			tp := newPolicy(uniqueName("tp-first-default"), true)
 			Expect(k8sClient.Create(ctx, tp)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tp) })
+			DeferCleanup(func() { deleteAndWait(tp) })
 		})
 
 		It("denies a second default policy while the first still exists", func() {
 			first := newPolicy(uniqueName("tp-existing-default"), true)
 			Expect(k8sClient.Create(ctx, first)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, first) })
+			DeferCleanup(func() { deleteAndWait(first) })
 
 			second := newPolicy(uniqueName("tp-conflicting-default"), true)
 			err := k8sClient.Create(ctx, second)
@@ -54,17 +54,17 @@ var _ = Describe("TelemetryPolicy Webhook", func() {
 		It("allows any number of non-default policies", func() {
 			a := newPolicy(uniqueName("tp-nondefault-a"), false)
 			Expect(k8sClient.Create(ctx, a)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, a) })
+			DeferCleanup(func() { deleteAndWait(a) })
 
 			b := newPolicy(uniqueName("tp-nondefault-b"), false)
 			Expect(k8sClient.Create(ctx, b)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, b) })
+			DeferCleanup(func() { deleteAndWait(b) })
 		})
 
 		It("allows updating an already-default policy without self-conflicting", func() {
 			tp := newPolicy(uniqueName("tp-self-update"), true)
 			Expect(k8sClient.Create(ctx, tp)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tp) })
+			DeferCleanup(func() { deleteAndWait(tp) })
 
 			tp.Spec.SamplingPercent = int32Ptr(42)
 			Expect(k8sClient.Update(ctx, tp)).To(Succeed())
@@ -77,7 +77,7 @@ var _ = Describe("TelemetryPolicy Webhook", func() {
 
 			second := newPolicy(uniqueName("tp-replacement-default"), true)
 			Expect(k8sClient.Create(ctx, second)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, second) })
+			DeferCleanup(func() { deleteAndWait(second) })
 		})
 	})
 })

@@ -33,7 +33,7 @@ var _ = Describe("ModelRoute Webhook", func() {
 				Spec:       platformv1alpha1.ProviderPolicySpec{AllowedProviders: []string{testProviderAnthropic}},
 			}
 			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+			DeferCleanup(func() { deleteAndWait(pp) })
 
 			mr := &platformv1alpha1.ModelRoute{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-not-allowed"), Namespace: testNamespace},
@@ -53,14 +53,14 @@ var _ = Describe("ModelRoute Webhook", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+			DeferCleanup(func() { deleteAndWait(pp) })
 
 			mr := &platformv1alpha1.ModelRoute{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-prc"), Namespace: testNamespace},
 				Spec:       platformv1alpha1.ModelRouteSpec{Preference: []string{"self-hosted"}, ProviderPolicyRef: pp.Name},
 			}
 			Expect(k8sClient.Create(ctx, mr)).To(Succeed(), "self-hosted stays in-cluster, never PRC-denied")
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
+			DeferCleanup(func() { deleteAndWait(mr) })
 		})
 
 		It("denies a preference entry hosted outside the policy's dataResidency (M23)", func() {
@@ -71,7 +71,7 @@ var _ = Describe("ModelRoute Webhook", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, pp) })
+			DeferCleanup(func() { deleteAndWait(pp) })
 
 			mr := &platformv1alpha1.ModelRoute{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-eu-residency"), Namespace: testNamespace},
@@ -83,7 +83,7 @@ var _ = Describe("ModelRoute Webhook", func() {
 
 			mr.Spec.Preference = []string{"mistral"}
 			Expect(k8sClient.Create(ctx, mr)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mr) })
+			DeferCleanup(func() { deleteAndWait(mr) })
 		})
 
 		It("is fail-closed when providerPolicyRef does not resolve", func() {

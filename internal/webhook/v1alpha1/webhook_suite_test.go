@@ -29,6 +29,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -190,4 +192,36 @@ func getFirstFoundEnvTestBinaryDir() string {
 		}
 	}
 	return ""
+}
+
+// deleteAndWait deletes obj and blocks until the API server reports it gone.
+//
+// k8sClient.Delete returns as soon as the delete is ACCEPTED, not when the object is
+// actually removed, so `DeferCleanup(func() { deleteAndWait(obj) })` lets the
+// next spec start while the object is still there. That is harmless for most tests and not
+// harmless here: several of these webhooks decide by looking at what ALREADY EXISTS — at
+// most one default TelemetryPolicy per namespace, a toolBindingRef that must resolve — so a
+// leftover makes the next spec fail on a rule that is working correctly.
+//
+// Caught in CI rather than locally (run 35721087111, 3 of 41 specs: "namespace \"default\"
+// already has a default TelemetryPolicy", and a toolBindingRef that no longer resolved).
+// The window is invisible on a fast machine with a local envtest and opens up on a loaded
+// 2-core runner, which is exactly the kind of flake that gets re-run until it passes and
+// never fixed.
+func deleteAndWait(obj client.Object) {
+	GinkgoHelper()
+	Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
+	if _, isNamespace := obj.(*corev1.Namespace); isNamespace {
+		// envtest runs no namespace controller, so a deleted Namespace stays Terminating
+		// forever and waiting on it would hang every spec that makes one. Namespaces are
+		// also the one object here whose lingering does not confuse a later spec: each is
+		// uniquely named, and the webhooks under test key off objects INSIDE a namespace,
+		// never off the namespace itself.
+		return
+	}
+	key := client.ObjectKeyFromObject(obj)
+	Eventually(func() bool {
+		return apierrors.IsNotFound(k8sClient.Get(ctx, key, obj))
+	}, 15*time.Second, 50*time.Millisecond).Should(BeTrue(),
+		"%T %s was still present after Delete; a later spec would see it", obj, key)
 }
