@@ -21,7 +21,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +35,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -116,9 +120,12 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 		return
 	}
 
+	// No ContextId on the wire: a kagent AgentInstance IS one conversation and carries its own
+	// context_id, and kagent rejects any other value ("message context does not match
+	// AgentInstance" — found live, 2026-09-23). The session broker keyed the AgentSession on
+	// the client's contextId, so the client's id is restored on the reply below.
 	msg := &a2apb.Message{
 		MessageId: rpc.Params.Message.MessageID,
-		ContextId: rpc.Params.Message.ContextID,
 		Role:      a2apb.Role_ROLE_USER,
 	}
 	if msg.MessageId == "" {
@@ -150,7 +157,15 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	ctx, cancel := context.WithTimeout(req.Context(), r.readyTimeout()*3)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, InstanceIDHeader, target.InstanceID, PrincipalHeader, principal)
-	resp, err := client.SendMessage(ctx, &a2apb.SendMessageRequest{Message: msg})
+	// SendStreamingMessage, not SendMessage: kagent's ADK runtime emits the agent's reply as
+	// TaskArtifactUpdate events, and the unary call returns the bare Task before the store has
+	// the artifacts (found live, 2026-09-23: "completed", history = the user's message only).
+	// The stream carries every event of the turn, so aggregate it into one Task and answer.
+	stream, err := client.SendStreamingMessage(ctx, &a2apb.SendMessageRequest{Message: msg})
+	var result map[string]any
+	if err == nil {
+		result, err = aggregateStream(stream)
+	}
 	if err != nil {
 		switch status.Code(err) {
 		case codes.NotFound, codes.FailedPrecondition, codes.Unavailable:
@@ -161,34 +176,12 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 			WriteJSONRPCError(w, http.StatusBadGateway, -32000,
 				fmt.Sprintf("session router: kagent refused principal %q for instance %s: %s", principal, target.InstanceID, status.Convert(err).Message()))
 		default:
-			WriteJSONRPCError(w, http.StatusBadGateway, -32000, "session router: kagent SendMessage: "+err.Error())
+			WriteJSONRPCError(w, http.StatusBadGateway, -32000, "session router: kagent SendStreamingMessage: "+err.Error())
 		}
 		return
 	}
-
-	var result map[string]any
-	switch payload := resp.GetPayload().(type) {
-	case *a2apb.SendMessageResponse_Message:
-		result = messageToV03(payload.Message)
-	case *a2apb.SendMessageResponse_Task:
-		task := payload.Task
-		result = map[string]any{"kind": "task", "id": task.GetId(), "contextId": task.GetContextId()}
-		if st := task.GetStatus(); st != nil {
-			state := map[string]any{"state": strings.ToLower(strings.TrimPrefix(st.GetState().String(), "TASK_STATE_"))}
-			if st.GetMessage() != nil {
-				state["message"] = messageToV03(st.GetMessage())
-			}
-			result["status"] = state
-		}
-		if arts := task.GetArtifacts(); len(arts) > 0 {
-			out := make([]any, 0, len(arts))
-			for _, a := range arts {
-				out = append(out, map[string]any{"artifactId": a.GetArtifactId(), "name": a.GetName(), "parts": partsToV03(a.GetParts())})
-			}
-			result["artifacts"] = out
-		}
-	default:
-		WriteJSONRPCError(w, http.StatusBadGateway, -32000, "session router: kagent returned an empty A2A response")
+	if result == nil {
+		WriteJSONRPCError(w, http.StatusBadGateway, -32000, "session router: kagent returned an empty A2A stream")
 		return
 	}
 	// Keep the client's contextId when kagent's instance reports its own: kagent routes by
@@ -198,6 +191,143 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+}
+
+// aggregateStream folds one turn's stream into a single v0.3 result: a Message event stands
+// alone; Task/StatusUpdate/ArtifactUpdate events accumulate into one Task whose artifacts are
+// assembled chunk by chunk. Ends when the server closes the stream.
+func aggregateStream(stream grpc.ServerStreamingClient[a2apb.StreamResponse]) (map[string]any, error) {
+	var task *a2apb.Task
+	artifacts := map[string]*a2apb.Artifact{}
+	var order []string
+	var lastMessage *a2apb.Message
+	debug := os.Getenv("SESSION_ROUTER_DEBUG") != ""
+	for {
+		ev, err := stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if debug {
+			// Diagnostic only (SESSION_ROUTER_DEBUG=1): what kagent actually streams for a turn.
+			log.Printf("sessionrouter: a2a event %T %s", ev.GetPayload(), protojson.Format(ev))
+		}
+		switch p := ev.GetPayload().(type) {
+		case *a2apb.StreamResponse_Message:
+			lastMessage = p.Message
+		case *a2apb.StreamResponse_Task:
+			task = p.Task
+			for _, a := range p.Task.GetArtifacts() {
+				if _, seen := artifacts[a.GetArtifactId()]; !seen {
+					order = append(order, a.GetArtifactId())
+				}
+				artifacts[a.GetArtifactId()] = a
+			}
+		case *a2apb.StreamResponse_StatusUpdate:
+			if task == nil {
+				task = &a2apb.Task{Id: p.StatusUpdate.GetTaskId(), ContextId: p.StatusUpdate.GetContextId()}
+			}
+			task.Status = p.StatusUpdate.GetStatus()
+		case *a2apb.StreamResponse_ArtifactUpdate:
+			if task == nil {
+				task = &a2apb.Task{Id: p.ArtifactUpdate.GetTaskId(), ContextId: p.ArtifactUpdate.GetContextId()}
+			}
+			a := p.ArtifactUpdate.GetArtifact()
+			if a == nil {
+				continue
+			}
+			if existing, seen := artifacts[a.GetArtifactId()]; seen && p.ArtifactUpdate.GetAppend() {
+				existing.Parts = appendParts(existing.Parts, a.GetParts())
+			} else {
+				if !seen {
+					order = append(order, a.GetArtifactId())
+				}
+				artifacts[a.GetArtifactId()] = a
+			}
+		}
+	}
+	if task == nil {
+		if lastMessage != nil {
+			return messageToV03(lastMessage), nil
+		}
+		return nil, nil
+	}
+	task.Artifacts = task.Artifacts[:0]
+	for _, id := range order {
+		task.Artifacts = append(task.Artifacts, artifacts[id])
+	}
+	if lastMessage != nil && lastMessage.GetRole() == a2apb.Role_ROLE_AGENT && (task.Status == nil || task.Status.GetMessage() == nil) {
+		if task.Status == nil {
+			task.Status = &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED}
+		}
+		task.Status.Message = lastMessage
+	}
+	return taskToV03(task), nil
+}
+
+// appendParts applies an append-mode artifact chunk: a text chunk following a text part is a
+// streaming delta and joins it (so a reply streamed as "mockllm-echo: " + "hi" reads as one
+// text part, the way every non-streaming client sees it); anything else is a new part.
+func appendParts(existing, incoming []*a2apb.Part) []*a2apb.Part {
+	for _, part := range incoming {
+		if n := len(existing); n > 0 {
+			if prev, ok := existing[n-1].GetContent().(*a2apb.Part_Text); ok {
+				if next, ok := part.GetContent().(*a2apb.Part_Text); ok {
+					existing[n-1] = &a2apb.Part{Content: &a2apb.Part_Text{Text: prev.Text + next.Text}}
+					continue
+				}
+			}
+		}
+		existing = append(existing, part)
+	}
+	return existing
+}
+
+// taskToV03 renders an A2A v1 Task as the v0.3 JSON shape: status (state, its message), the
+// artifacts, and the history — with the last agent message also surfaced as status.message when
+// kagent left status.message empty, so a client that reads only the status sees the answer.
+func taskToV03(task *a2apb.Task) map[string]any {
+	result := map[string]any{"kind": "task", "id": task.GetId(), "contextId": task.GetContextId()}
+	state := map[string]any{}
+	if st := task.GetStatus(); st != nil {
+		state["state"] = strings.ToLower(strings.TrimPrefix(st.GetState().String(), "TASK_STATE_"))
+		if st.GetMessage() != nil {
+			state["message"] = messageToV03(st.GetMessage())
+		}
+	}
+	if hist := task.GetHistory(); len(hist) > 0 {
+		out := make([]any, 0, len(hist))
+		for _, m := range hist {
+			out = append(out, messageToV03(m))
+		}
+		result["history"] = out
+		if _, has := state["message"]; !has {
+			for _, m := range slices.Backward(hist) {
+				if m.GetRole() == a2apb.Role_ROLE_AGENT {
+					state["message"] = messageToV03(m)
+					break
+				}
+			}
+		}
+	}
+	if arts := task.GetArtifacts(); len(arts) > 0 {
+		out := make([]any, 0, len(arts))
+		var parts []*a2apb.Part
+		for _, a := range arts {
+			out = append(out, map[string]any{"artifactId": a.GetArtifactId(), "name": a.GetName(), "parts": partsToV03(a.GetParts())})
+			parts = append(parts, a.GetParts()...)
+		}
+		result["artifacts"] = out
+		if _, has := state["message"]; !has && len(parts) > 0 {
+			// The ADK runtime's reply IS its artifacts; give status.message the same text so a
+			// v0.3 client that only reads the status sees the answer.
+			state["message"] = messageToV03(&a2apb.Message{MessageId: task.GetId() + "-reply", Role: a2apb.Role_ROLE_AGENT, Parts: parts})
+		}
+	}
+	result["status"] = state
+	return result
 }
 
 func messageToV03(m *a2apb.Message) map[string]any {

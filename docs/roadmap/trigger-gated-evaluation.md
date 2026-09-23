@@ -272,10 +272,41 @@ The original plan for the spike, kept for the record:
   (a) preserves the contract as ours; (b) reduces surface but makes kagent's API ours by proxy.
 - Output: `docs/roadmap/kagent-v1-mapping.md`. Cost: a day.
 
-**At v1.0.0 GA — the migration (two slices)**
-- Re-vendor CRDs, bump `KAGENT_VERSION`, update `pkg/kagent` GVKs and builders per the
-  mapping, and re-run M4/M13/M20 plus any gate the mapping identifies.
-- Do not skip GA for an RC; the spike above tells us how much moves between alphas.
+**Built 2026-09-23, ahead of GA by the user's decision — as an opt-in path, default unchanged.**
+Reading the alpha2 controller (not just its CRDs) changed the premise: kagent 1.0 has no per-agent
+Deployment or Service at all — agents are Agent Substrate actors in a gVisor worker pool, and a
+client invokes one over A2A **gRPC** on the kagent controller after creating an `AgentInstance`
+that *is* the conversation. So the migration was never a builder rewrite. What shipped:
+
+- `KAGENT_API_VERSION=v1alpha2|v1alpha3` (chart `kagent.apiVersion`); every kagent GVK and builder
+  is version-parameterised and v1alpha2 stays byte-identical. Also wires `KAGENT_NAMESPACE`, a
+  field declared for two milestones and never set.
+- v1alpha3 rendering per decision (a): one `Harness` (kagent's digest-pinned ADK image, the
+  Substrate worker pool, the snapshot location — all operator settings a ManagedAgent cannot
+  supply) admitting exactly one `AgentTemplate`. Readiness is the template's status entry for that
+  harness. A Custom harness is refused as `KagentBYOContractIncompatible` — their byo runtime
+  (gRPC :80, `/readyz` :8081, no env credentials) cannot run an Agent Runtime Contract image.
+- **One `AgentInstance` per `AgentSession`**, brokered by the operator over gRPC and deleted under
+  a finalizer, and the **session router bridges** the v0.3 `message/send` JSON-RPC to A2A v1.0
+  gRPC against it — the same router item 2 built, which is why item 2 came first. Through our
+  gateway a kagent-1.0 agent looks exactly like every other agent (gateway URL, AgentCard, ARC-3).
+- Vendoring: envtest keeps the last CRD of a given name, so the two names both charts ship are
+  generated as merged multi-version test CRDs (`hack/vendor-kagent-crds.sh`).
+- Lane: `CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh`
+  (Substrate + kagent 1.0.0-alpha2 via `hack/kind/install-kagent-v1.sh`), gate
+  `test/e2e/m4b_kagent_v1_test.go` (`make e2e-kagent-v1`). **Ran 2026-09-23, 4/4:** the template is
+  Ready in ~40 s; a Custom harness is refused; through our gateway `message/send` on two contextIds
+  gets two `AgentInstance`s and the mockllm echo back, and ending a session deletes its instance
+  (410 afterwards); the Agent Runtime Contract checker passes every MUST (ARC-1..6) against the
+  kagent-1.0 agent, and after a router fix the two SHOULDs too. What the lane found — Substrate's
+  beta certificate APIs, a WorkerPool per agent namespace, the instance owning the contextId, unary
+  `SendMessage` returning an empty Task, credential injection working over plain HTTP, and mockllm
+  needing real SSE because the Go ADK streams — is in [kagent-v1.md](../lanes/kagent-v1.md).
+- Not done, deliberately: making v1alpha3 the default (Substrate on every cluster and M23 spoke,
+  per-namespace credential policies, and an ARC decision on a gRPC binding without env
+  credentials), streaming through the bridge, and per-session metering attribution for
+  Substrate actors — see the mapping doc's recorded gaps. Do not skip GA for an RC still holds
+  for the *default*; the opt-in path re-vendors at each alpha with one script.
 
 ---
 

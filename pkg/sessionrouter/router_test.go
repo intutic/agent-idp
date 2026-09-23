@@ -120,12 +120,30 @@ func TestRouter_EndedSessionIs410(t *testing.T) {
 func TestRouter_MissingHeadersIs400(t *testing.T) {
 	r := &Router{Resolver: &fakeResolver{targets: []Target{{Endpoint: "http://unused"}}}}
 	for _, drop := range []string{SessionHeader, AgentHeader} {
-		req := sessionRequest("{}")
+		req := sessionRequest(`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{}}`)
 		req.Header.Del(drop)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("without %s: status %d, want 400", drop, rec.Code)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":-32600`) {
+			t.Errorf("without %s: status %d body %s, want 400/-32600", drop, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// ARC-7/ARC-8: the ext-proc stamps no session on a request that is not a parseable
+// message/send, so the router must give the answer the agent would have.
+func TestRouter_UnroutedNonMessageSendGetsJSONRPCErrors(t *testing.T) {
+	r := &Router{Resolver: &fakeResolver{targets: []Target{{Endpoint: "http://unused"}}}}
+	for body, wantCode := range map[string]string{
+		`{"jsonrpc":"2.0","id":"u1","method":"tasks/fly","params":{}}`: `"code":-32601`,
+		`{"jsonrpc":"2.0",`: `"code":-32700`,
+	} {
+		req := sessionRequest(body)
+		req.Header.Del(SessionHeader)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), wantCode) {
+			t.Errorf("%s: status %d body %s, want 200 with %s", body, rec.Code, rec.Body.String(), wantCode)
 		}
 	}
 }

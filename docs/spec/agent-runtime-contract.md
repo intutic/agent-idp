@@ -63,6 +63,13 @@ The platform configures the harness only through environment variables. A harnes
 
 Credentials for the model are never in the environment: the model base URL is a platform-controlled proxy that holds them.
 
+> **kagent 1.0 note (2026-09-23).** kagent's own `byo` Harness is a different contract: A2A **gRPC** on
+> port 80, readiness `GET /readyz` on 8081, a digest-pinned image with an explicit command, configuration in
+> `KAGENT_CONFIG_JSON`, and **no credentials in the environment** (an egress gateway injects them). An image
+> written to this contract cannot run there, and vice versa. Agent-IDP therefore keeps this contract for
+> sandboxed and 0.10.x-routed agents, refuses Custom harnesses on kagent 1.0 rather than mis-running them, and
+> tracks the gap upstream. The next revision of this contract will state its position on a gRPC binding.
+
 ## 5. Sessions and attribution
 
 - A platform MAY set the `x-agentidp-session` header on inbound `POST /` requests, identifying the session the call belongs to.

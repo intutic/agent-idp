@@ -1,7 +1,7 @@
 // Command mockllm is a deterministic, OpenAI-compatible chat-completions server used only
 // in kind/CI e2e tests, so ManagedAgent adapters (kagent, LiteLLM/guardian, ...) can be
 // exercised end-to-end without real provider keys. It implements just enough of the API
-// surface for that: POST /v1/chat/completions (non-streaming) and GET /v1/models.
+// surface for that: POST /v1/chat/completions (JSON, or SSE when stream=true) and GET /v1/models.
 //
 // Response content is derived deterministically from the request (last user message,
 // echoed back with a fixed prefix) so e2e assertions can check for known substrings without
@@ -25,6 +25,12 @@ type chatMessage struct {
 type chatCompletionRequest struct {
 	Model    string        `json:"model"`
 	Messages []chatMessage `json:"messages"`
+	// Stream selects server-sent-event chunks (OpenAI's streaming shape). kagent 1.0's Go ADK
+	// always streams its chat completions; found live (2026-09-23) that LiteLLM fronting a
+	// non-streaming upstream re-emits the reply as a single chunk with an EMPTY delta, so the
+	// agent completed every turn with no text at all. Honouring stream=true here is what makes
+	// the kagent-v1 lane's echo visible; every non-streaming client is unaffected.
+	Stream bool `json:"stream"`
 }
 
 type chatCompletionChoice struct {
@@ -94,9 +100,45 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	if req.Stream {
+		writeStream(w, resp)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		log.Printf("encode response: %v", err)
+	}
+}
+
+// writeStream emits resp as OpenAI-style SSE: a role chunk, one content chunk with the whole
+// reply, a finish chunk carrying usage, then [DONE].
+func writeStream(w http.ResponseWriter, resp chatCompletionResponse) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	flusher, _ := w.(http.Flusher)
+	chunk := func(delta map[string]any, finish string, withUsage bool) {
+		choice := map[string]any{"index": 0, "delta": delta}
+		if finish != "" {
+			choice["finish_reason"] = finish
+		} else {
+			choice["finish_reason"] = nil
+		}
+		body := map[string]any{"id": resp.ID, "object": "chat.completion.chunk", "created": resp.Created, "model": resp.Model, "choices": []any{choice}}
+		if withUsage {
+			body["usage"] = resp.Usage
+		}
+		b, _ := json.Marshal(body)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	chunk(map[string]any{"role": "assistant", "content": ""}, "", false)
+	chunk(map[string]any{"content": resp.Choices[0].Message.Content}, "", false)
+	chunk(map[string]any{}, resp.Choices[0].FinishReason, true)
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	if flusher != nil {
+		flusher.Flush()
 	}
 }
 
