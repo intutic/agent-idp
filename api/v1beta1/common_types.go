@@ -91,6 +91,8 @@ const (
 	LabelManaged = "platform.agentidp.io/managed"
 	// LabelAgent carries the owning ManagedAgent's name.
 	LabelAgent = "platform.agentidp.io/agent"
+	// LabelSession names the AgentSession an object belongs to (a per-session SandboxClaim).
+	LabelSession = "platform.agentidp.io/session"
 	// LabelTenant carries the owning Tenant's identifier.
 	LabelTenant = "platform.agentidp.io/tenant"
 	// LabelInjectGuardian opts a pod in/out of guardian sidecar injection. A label (not

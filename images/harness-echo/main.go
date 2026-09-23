@@ -109,6 +109,10 @@ type a2aMessageResult struct {
 	MessageID string    `json:"messageId"`
 	Role      string    `json:"role"`
 	Parts     []a2aPart `json:"parts"`
+	// Metadata is A2A's free-form message metadata. This harness records which pod served
+	// the turn ("servedBy": the hostname), which is how the M5b per-session sandbox gate
+	// proves two sessions landed on two different pods without touching pod labels.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 type jsonrpcResponse struct {
@@ -187,6 +191,7 @@ func handleA2A(w http.ResponseWriter, r *http.Request) {
 		MessageID: newID(),
 		Role:      "agent",
 		Parts:     []a2aPart{{Kind: "text", Text: reply}},
+		Metadata:  map[string]string{"servedBy": hostname()},
 	})
 }
 
@@ -268,4 +273,13 @@ func main() {
 	if err := http.ListenAndServe(":8080", mux); err != nil { //nolint:gosec // dev/e2e reference harness, no timeouts needed
 		log.Fatal(err)
 	}
+}
+
+// hostname is the pod name under Kubernetes (the kernel hostname); "unknown" when unreadable.
+func hostname() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		return "unknown"
+	}
+	return h
 }

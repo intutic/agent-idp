@@ -18,15 +18,21 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
 // fakeUsageStore is a UsageStore test double keyed by AgentSession name — real Postgres
@@ -144,5 +150,154 @@ var _ = Describe("AgentSessionReconciler", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sessionB.Name, Namespace: testDefaultNamespace}, &gotB)).To(Succeed())
 		Expect(gotA.Status.Usage.TokensIn).To(Equal(int64(10)))
 		Expect(gotB.Status.Usage.TokensIn).To(Equal(int64(20)), "must not equal session A's total or the whole agent's sum")
+	})
+})
+
+var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func() {
+	sessionScopedAgent := func(name string, warmPool string) *platformv1beta1.ManagedAgent {
+		ma := newSandboxTestAgent(name)
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{
+			Enabled: true, Scope: platformv1beta1.SandboxScopeSession, WarmPool: warmPool, TTLSeconds: 600,
+		}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		return ma
+	}
+	newSession := func(name string, ma *platformv1beta1.ManagedAgent) *platformv1beta1.AgentSession {
+		s := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-" + name},
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, s) })
+		return s
+	}
+	getClaim := func(s *platformv1beta1.AgentSession) (*unstructured.Unstructured, error) {
+		claim := &unstructured.Unstructured{}
+		claim.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: sandbox.SessionClaimName(s)}, claim)
+		return claim, err
+	}
+
+	It("claims one sandbox per session from the agent's pool, tracks TTL and endpoint, and releases on session end", func() {
+		ma := sessionScopedAgent("sess-scoped-"+randSuffix(), "")
+		s := newSession("sess-a-"+randSuffix(), ma)
+		store := &fakeUsageStore{bySession: map[string]metering.AgentUsage{}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), UsageStore: store,
+			Applier: NewApplier(k8sClient, k8sClient.Scheme())}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		reconcile := func() (*platformv1beta1.AgentSession, ctrl.Result) {
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			got := &platformv1beta1.AgentSession{}
+			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+			return got, res
+		}
+
+		By("the claim exists, against the per-agent pool, owned by the session, not ready yet")
+		got, res := reconcile()
+		Expect(res.RequeueAfter).To(Equal(sessionClaimRequeueInterval), "poll fast while the claim is not ready")
+		claim, err := getClaim(s)
+		Expect(err).NotTo(HaveOccurred())
+		pool, _, _ := unstructured.NestedString(claim.Object, "spec", "warmPoolRef", "name")
+		Expect(pool).To(Equal(sandbox.WarmPoolName(ma)))
+		Expect(claim.GetLabels()).To(HaveKeyWithValue(platformv1beta1.LabelAgent, ma.Name))
+		Expect(claim.GetLabels()).To(HaveKeyWithValue(platformv1beta1.LabelSession, s.Name))
+		Expect(claim.GetOwnerReferences()).To(HaveLen(1))
+		Expect(claim.GetOwnerReferences()[0].Name).To(Equal(s.Name))
+		shutdown, found, err := sandbox.ClaimShutdownTime(claim)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(BeTrue())
+		Expect(shutdown).To(BeTemporally("~", s.CreationTimestamp.Add(600*time.Second), 5*time.Second))
+		Expect(got.Status.SandboxClaimRef).To(Equal(sandbox.SessionClaimName(s)))
+		Expect(got.Status.StartedAt).NotTo(BeNil())
+		cond := findCondition(got.Status.Conditions, platformv1beta1.ConditionSandboxReady)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("SandboxClaimNotReady"))
+
+		By("agent-sandbox adopts a sandbox: endpoint and sandboxID land on the session")
+		simulateSandboxAdoption(claim, "sess-a.default.svc.cluster.local")
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
+		got, res = reconcile()
+		Expect(res.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
+		Expect(got.Status.Endpoint).To(Equal("http://sess-a.default.svc.cluster.local:8080"))
+		Expect(got.Status.SandboxID).To(HavePrefix(sandbox.SessionClaimName(s)))
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionSandboxReady).Reason).To(Equal("SandboxClaimReady"))
+
+		By("metered activity moves the deadline forward; stale activity does not")
+		later := metav1.NewTime(time.Now().Add(2 * time.Minute))
+		store.bySession[s.Name] = metering.AgentUsage{TokensIn: 1, LastEventTime: later.Time}
+		reconcile() // rolls usage.lastEventTime onto status
+		reconcile() // refreshes the claim's TTL from it
+		claim, err = getClaim(s)
+		Expect(err).NotTo(HaveOccurred())
+		shutdown2, _, _ := sandbox.ClaimShutdownTime(claim)
+		Expect(shutdown2).To(BeTemporally("~", later.Add(600*time.Second), 5*time.Second))
+		store.bySession[s.Name] = metering.AgentUsage{TokensIn: 2, LastEventTime: later.Add(-time.Minute)}
+		reconcile()
+		reconcile()
+		claim, _ = getClaim(s)
+		shutdown3, _, _ := sandbox.ClaimShutdownTime(claim)
+		Expect(shutdown3).To(Equal(shutdown2), "a deadline never moves backwards")
+
+		By("ending the session releases the claim and clears the endpoint, keeping the history")
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		now := metav1.Now()
+		got.Status.EndedAt = &now
+		Expect(k8sClient.Status().Update(ctx, got)).To(Succeed())
+		got, res = reconcile()
+		Expect(res.RequeueAfter).To(BeZero())
+		_, err = getClaim(s)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the claim must be deleted")
+		Expect(got.Status.Endpoint).To(BeEmpty())
+		Expect(got.Status.SandboxClaimRef).To(Equal(sandbox.SessionClaimName(s)))
+		cond = findCondition(got.Status.Conditions, platformv1beta1.ConditionSandboxReady)
+		Expect(cond.Reason).To(Equal("SandboxReleased"))
+		Expect(cond.Message).To(ContainSubstring("session ended"))
+	})
+
+	It("ends the session when its claim's deadline has passed", func() {
+		ma := sessionScopedAgent("sess-expire-"+randSuffix(), testWarmPoolName)
+		s := newSession("sess-x-"+randSuffix(), ma)
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: NewApplier(k8sClient, k8sClient.Scheme())}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		claim, err := getClaim(s)
+		Expect(err).NotTo(HaveOccurred())
+		pool, _, _ := unstructured.NestedString(claim.Object, "spec", "warmPoolRef", "name")
+		Expect(pool).To(Equal(testWarmPoolName), "an explicit shared pool is used as-is")
+
+		past, err := sandbox.BuildNamedTTLPatch(testDefaultNamespace, sandbox.SessionClaimName(s), time.Now().Add(-time.Minute))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Patch(ctx, past, client.Apply, //nolint:staticcheck // same rationale as the reconciler's TTL patch
+			client.FieldOwner(ttlFieldManager), client.ForceOwnership)).To(Succeed())
+
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.EndedAt).NotTo(BeNil())
+		_, err = getClaim(s)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionSandboxReady).Message).To(ContainSubstring("TTL expired"))
+	})
+
+	It("leaves agent-scoped sessions exactly as before: no claim, no condition", func() {
+		ma := newSandboxTestAgent("sess-agentscope-" + randSuffix())
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		s := newSession("sess-plain-"+randSuffix(), ma)
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: NewApplier(k8sClient, k8sClient.Scheme())}
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
+		_, err = getClaim(s)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}, got)).To(Succeed())
+		Expect(got.Status.Conditions).To(BeEmpty())
+		Expect(got.Status.SandboxClaimRef).To(BeEmpty())
 	})
 })

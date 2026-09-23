@@ -28,7 +28,8 @@ rules:
   verbs: [get]
 # agentsessions write access is for the M15 session broker (see
 # internal/controller/gateway_extproc_session.go) — a plain get-or-create, never update
-# an existing session's spec (contextId is immutable, see api/v1alpha1's doc).
+# an existing session's spec (contextId is immutable, see api/v1beta1's doc). The M5b
+# session router in the same pod reads sessions (status.endpoint) through the same `get`.
 - apiGroups: [platform.agentidp.io]
   resources: [agentsessions]
   verbs: [get, create]
@@ -68,7 +69,9 @@ spec:
       - name: gateway-extproc
         image: "{{ .Values.agentgateway.extProc.image.repository }}:{{ .Values.agentgateway.extProc.image.tag }}"
         imagePullPolicy: {{ .Values.image.pullPolicy }}
-        ports: [{containerPort: 50051}]
+        # 50051: the ext_proc gRPC hook. 8080: the M5b session router (pkg/sessionrouter),
+        # the upstream every sandbox.scope=session agent's backend points at.
+        ports: [{containerPort: 50051, name: extproc}, {containerPort: 8080, name: session-router}]
         env:
         # M18/D15: always set — ApprovalsAPIServer is unconditionally part of the operator
         # Deployment (see internal/controller/approvalsapi.go), unlike Presidio/Nemo below,
@@ -93,7 +96,9 @@ metadata:
     {{- include "agent-idp.labels" . | nindent 4 }}
 spec:
   selector: {app: agentidp-gateway-extproc}
-  ports: [{port: 50051, targetPort: 50051}]
+  ports:
+  - {name: extproc, port: 50051, targetPort: 50051}
+  - {name: session-router, port: 8080, targetPort: 8080}
 ---
 {{- if .Values.networkPolicy.enabled }}
 # Found live (kind, Aug 2026): unlike the operator's own controller-manager pod (exempted
@@ -120,6 +125,22 @@ spec:
     matchLabels: {app: agentidp-gateway-extproc}
   egress:
   - toEntities: [kube-apiserver]
+---
+# M5b: the session router in this pod proxies to per-session sandbox pods on the harness
+# port, in any namespace — the same egress shape as the gateway's own backend-egress policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-gateway-extproc-sandbox-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: agentidp-gateway-extproc}
+  policyTypes: [Egress]
+  egress:
+  - ports: [{protocol: TCP, port: 8080}]
 {{- end }}
 ---
 # Wires every request through the shared Gateway to this hook — see pkg/gatewayextproc's

@@ -18,17 +18,22 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
 // sessionMeteringRequeueInterval is the M9 plan's "60s heartbeat": how often a live
@@ -37,6 +42,18 @@ import (
 // rather than any push-based trigger — there is no watch on usage_events, since it isn't a
 // Kubernetes object.
 const sessionMeteringRequeueInterval = 60 * time.Second
+
+// sessionClaimRequeueInterval is how often a session-scoped claim that is not Ready yet is
+// re-read (M5b). This controller has no watch on SandboxClaims — the same no-Owns-on-third-
+// party-CRDs posture as ManagedAgentReconciler — so a claim adopting a warm sandbox in
+// seconds needs a faster poll than the metering heartbeat, and 3s is the cold-start floor
+// anyway (a pod does not start faster).
+const sessionClaimRequeueInterval = 3 * time.Second
+
+// ttlRefreshSlack is how far a session claim's deadline must move forward before the TTL
+// patch is re-issued: one metering heartbeat, so the deadline is refreshed about once per
+// heartbeat while the session is active and never on a no-op pass.
+const ttlRefreshSlack = 60 * time.Second
 
 // UsageStore is the subset of *metering.Store the session-metering reconciler needs —
 // narrowed to an interface so tests can inject a fake instead of a real Postgres instance.
@@ -64,12 +81,21 @@ type AgentSessionReconciler struct {
 	// degraded, not crashed, on missing upstreams" convention used for third-party CRDs
 	// elsewhere in this codebase (see ManagedAgentReconciler's discovery-gated watches).
 	UsageStore UsageStore
+
+	// Applier issues the SSA patches for per-session SandboxClaims (M5b: the owning
+	// ManagedAgent has sandbox.scope=session). Nil disables per-session sandboxes entirely —
+	// the reconciler is then the metering heartbeat it always was.
+	Applier *Applier
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions/finalizers,verbs=update
 
+// Reconcile rolls metered usage onto status (the M9 heartbeat) and, for sessions of a
+// sandbox.scope=session agent (M5b), owns the session's SandboxClaim: created against the
+// agent's pool, its TTL anchored to the session's last metered activity, released when the
+// session ends or its deadline passes.
 func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var session platformv1beta1.AgentSession
 	if err := r.Get(ctx, req.NamespacedName, &session); err != nil {
@@ -77,36 +103,255 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	if !session.DeletionTimestamp.IsZero() {
-		// No finalizer: this reconciler owns no external resources, only a status rollup
-		// derived from Postgres — nothing to tear down.
+		// No finalizer: the only external resource this reconciler owns is the session's
+		// SandboxClaim, and that carries a controller ownerRef to the session — garbage
+		// collection releases it. The status rollup itself is derived from Postgres.
 		return ctrl.Result{}, nil
+	}
+
+	before := session.Status.DeepCopy()
+	requeue := time.Duration(0)
+	if r.Applier != nil {
+		ma := &platformv1beta1.ManagedAgent{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: session.Spec.AgentRef}, ma)
+		switch {
+		case apierrors.IsNotFound(err):
+			if session.Status.SandboxClaimRef != "" {
+				setCondition(&session.Status.Conditions, session.Generation, platformv1beta1.ConditionSandboxReady,
+					metav1.ConditionFalse, "ManagedAgentNotFound", "owning ManagedAgent "+session.Spec.AgentRef+" is gone")
+			}
+		case err != nil:
+			return ctrl.Result{}, err
+		case ma.Spec.Sandbox.SessionScoped():
+			requeue, err = r.reconcileSessionSandbox(ctx, &session, ma)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+
+	finish := func(after time.Duration) (ctrl.Result, error) {
+		if !equalSessionStatus(before, &session.Status) {
+			if err := r.Status().Update(ctx, &session); err != nil {
+				if apierrors.IsConflict(err) {
+					return ctrl.Result{Requeue: true}, nil
+				}
+				return ctrl.Result{}, err
+			}
+		}
+		if requeue > 0 && (after == 0 || requeue < after) {
+			after = requeue
+		}
+		return ctrl.Result{RequeueAfter: after}, nil
 	}
 
 	if session.Status.EndedAt != nil {
 		// Terminal: one last rollup already happened on the reconcile that observed
-		// EndedAt being set (by whatever future component ends sessions — out of scope
-		// here); don't keep heartbeating a session that's already over.
-		return ctrl.Result{}, nil
+		// EndedAt being set; don't keep heartbeating a session that's already over. The
+		// claim release above (if any) is written by finish.
+		return finish(0)
 	}
 
 	if r.UsageStore == nil {
-		return ctrl.Result{RequeueAfter: sessionMeteringRequeueInterval}, nil
+		return finish(sessionMeteringRequeueInterval)
 	}
 
 	usage, err := r.UsageStore.SumBySession(ctx, session.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-
 	session.Status.Usage = agentSessionUsageFrom(usage)
+	// The rollup is the heartbeat: write it even when the numbers did not move, exactly as
+	// before M5b, so the status resourceVersion keeps proving the heartbeat runs.
 	if err := r.Status().Update(ctx, &session); err != nil {
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{Requeue: true}, nil
 		}
 		return ctrl.Result{}, err
 	}
+	after := sessionMeteringRequeueInterval
+	if requeue > 0 && requeue < after {
+		after = requeue
+	}
+	return ctrl.Result{RequeueAfter: after}, nil
+}
 
-	return ctrl.Result{RequeueAfter: sessionMeteringRequeueInterval}, nil
+// equalSessionStatus is the "did the sandbox path change anything" check finish uses to avoid
+// an empty status write on the terminal path.
+func equalSessionStatus(a, b *platformv1beta1.AgentSessionStatus) bool {
+	if a.SandboxClaimRef != b.SandboxClaimRef || a.SandboxID != b.SandboxID || a.Endpoint != b.Endpoint ||
+		(a.EndedAt == nil) != (b.EndedAt == nil) || (a.StartedAt == nil) != (b.StartedAt == nil) ||
+		len(a.Conditions) != len(b.Conditions) {
+		return false
+	}
+	for i := range a.Conditions {
+		if a.Conditions[i].Type != b.Conditions[i].Type || a.Conditions[i].Status != b.Conditions[i].Status ||
+			a.Conditions[i].Reason != b.Conditions[i].Reason || a.Conditions[i].Message != b.Conditions[i].Message {
+			return false
+		}
+	}
+	return true
+}
+
+// reconcileSessionSandbox owns this session's SandboxClaim (M5b). It returns how soon to look
+// again: sessionClaimRequeueInterval while the claim is not Ready, 0 (heartbeat cadence) once
+// it is or once the session is over.
+func (r *AgentSessionReconciler) reconcileSessionSandbox(
+	ctx context.Context, s *platformv1beta1.AgentSession, ma *platformv1beta1.ManagedAgent,
+) (time.Duration, error) {
+	if s.Status.EndedAt != nil {
+		return 0, r.releaseSessionClaim(ctx, s, "session ended")
+	}
+	if s.Status.StartedAt == nil {
+		t := s.CreationTimestamp
+		s.Status.StartedAt = &t
+	}
+
+	warmPoolName := ma.Spec.Sandbox.WarmPool
+	if warmPoolName == "" {
+		// The agent-level SandboxReconciler owns the per-agent pool (template, guardian,
+		// tools env) and keeps it alive for exactly this: every session claims from it.
+		warmPoolName = sandbox.WarmPoolName(ma)
+	}
+	desired, err := sandbox.BuildSessionClaim(s, ma, warmPoolName)
+	if err != nil {
+		return 0, fmt.Errorf("building session SandboxClaim: %w", err)
+	}
+	if err := r.Applier.Apply(ctx, desired, s); err != nil {
+		return 0, fmt.Errorf("applying session SandboxClaim: %w", err)
+	}
+	s.Status.SandboxClaimRef = desired.GetName()
+
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
+		return 0, fmt.Errorf("reading back session SandboxClaim: %w", err)
+	}
+
+	expired, err := r.reconcileSessionTTL(ctx, s, ma, live)
+	if err != nil {
+		return 0, fmt.Errorf("reconciling session SandboxClaim TTL: %w", err)
+	}
+	if expired {
+		return 0, r.endSession(ctx, s, "claim TTL expired after "+sessionTTL(ma).String()+" without activity")
+	}
+
+	ready, msg := sandbox.ClaimReady(live)
+	if !ready {
+		setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionSandboxReady,
+			metav1.ConditionFalse, "SandboxClaimNotReady", msg)
+		return sessionClaimRequeueInterval, nil
+	}
+
+	resolved, err := r.resolveSessionEndpoint(ctx, s, live)
+	if err != nil {
+		return 0, err
+	}
+	if !resolved {
+		// Ready claim, no Sandbox behind it: agent-sandbox shut it down (TTL) and the claim
+		// has not caught up. The session is over either way.
+		return 0, r.endSession(ctx, s, "sandbox is gone")
+	}
+	setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionSandboxReady,
+		metav1.ConditionTrue, "SandboxClaimReady", "")
+	return 0, nil
+}
+
+// sessionTTL is the agent's configured idle window, defaulted like the agent-level claim's.
+func sessionTTL(ma *platformv1beta1.ManagedAgent) time.Duration {
+	ttl := time.Duration(ma.Spec.Sandbox.TTLSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = defaultSandboxTTL
+	}
+	return ttl
+}
+
+// sessionTTLAnchor is the moment the idle window counts from: the session's last metered
+// activity when there is any (status.usage.lastEventTime, the M9 heartbeat's rollup), else
+// its creation. The only per-session activity signal that exists; a session whose model
+// calls are not attributed (no guardian in the path) therefore ends ttl after creation.
+func sessionTTLAnchor(s *platformv1beta1.AgentSession) time.Time {
+	anchor := s.CreationTimestamp.Time
+	if t := s.Status.Usage.LastEventTime; t != nil && t.After(anchor) {
+		anchor = t.Time
+	}
+	return anchor
+}
+
+// reconcileSessionTTL bootstraps or refreshes the claim's shutdownTime under ttlFieldManager
+// (never through the main Apply — see SandboxReconciler.reconcileTTL) and reports whether
+// the existing deadline has already passed.
+func (r *AgentSessionReconciler) reconcileSessionTTL(
+	ctx context.Context, s *platformv1beta1.AgentSession, ma *platformv1beta1.ManagedAgent, live *unstructured.Unstructured,
+) (expired bool, err error) {
+	existing, found, err := sandbox.ClaimShutdownTime(live)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	if found && existing.Before(now) {
+		return true, nil
+	}
+	desired := sessionTTLAnchor(s).Add(sessionTTL(ma))
+	if found && !desired.After(existing.Add(ttlRefreshSlack)) {
+		return false, nil
+	}
+	patch, err := sandbox.BuildNamedTTLPatch(s.Namespace, sandbox.SessionClaimName(s), desired)
+	if err != nil {
+		return false, err
+	}
+	return false, r.Patch(ctx, patch, client.Apply, //nolint:staticcheck // see Applier.Apply's identical rationale
+		client.FieldOwner(ttlFieldManager), client.ForceOwnership)
+}
+
+// resolveSessionEndpoint records the adopted Sandbox and its per-session address on the
+// session. false (and no error) when the claim names a Sandbox that no longer exists.
+func (r *AgentSessionReconciler) resolveSessionEndpoint(
+	ctx context.Context, s *platformv1beta1.AgentSession, claim *unstructured.Unstructured,
+) (bool, error) {
+	sandboxName, ok := sandbox.ClaimSandboxName(claim)
+	if !ok {
+		return true, nil // Ready without a name yet: keep the previous endpoint, if any
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(sandbox.SandboxGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: sandboxName}, live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	fqdn, ok := sandbox.SandboxServiceFQDN(live)
+	if !ok {
+		return true, nil
+	}
+	s.Status.SandboxID = sandboxName
+	s.Status.Endpoint = fmt.Sprintf("http://%s:%d", fqdn, harness.Port)
+	return true, nil
+}
+
+// endSession marks the session terminal and releases its claim.
+func (r *AgentSessionReconciler) endSession(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
+	now := metav1.Now()
+	s.Status.EndedAt = &now
+	return r.releaseSessionClaim(ctx, s, why)
+}
+
+// releaseSessionClaim deletes the session's claim (agent-sandbox removes the Sandbox with
+// it), clears the endpoint so the router answers 410 instead of proxying into nothing, and
+// says why. sandboxClaimRef and sandboxID stay, as history.
+func (r *AgentSessionReconciler) releaseSessionClaim(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
+	claim := &unstructured.Unstructured{}
+	claim.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+	claim.SetName(sandbox.SessionClaimName(s))
+	claim.SetNamespace(s.Namespace)
+	if err := r.Delete(ctx, claim); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("releasing session SandboxClaim: %w", err)
+	}
+	s.Status.Endpoint = ""
+	setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionSandboxReady,
+		metav1.ConditionFalse, "SandboxReleased", why)
+	return nil
 }
 
 func agentSessionUsageFrom(u metering.AgentUsage) platformv1beta1.AgentSessionUsage {

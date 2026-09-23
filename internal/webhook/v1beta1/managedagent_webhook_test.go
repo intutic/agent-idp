@@ -263,6 +263,24 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 	})
 
+	Context("validation: sandbox scope (M5b)", func() {
+		It("refuses scope=session without sandbox.enabled, and admits it with", func() {
+			ma := minimalAgent(uniqueName("session-disabled"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/intutic/harness-echo:dev"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Scope: platformv1beta1.SandboxScopeSession}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("sandbox.scope=session requires sandbox.enabled=true"))
+
+			ma = minimalAgent(uniqueName("session-enabled"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/intutic/harness-echo:dev"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ma) })
+			Expect(ma.Spec.Sandbox.WarmPool).To(BeEmpty(), "a Custom harness keeps the per-agent pool: sessions inherit guardian and tools")
+		})
+	})
+
 	Context("validation: cluster isolation (M23b)", func() {
 		isolatedTenant := func() *platformv1beta1.Tenant {
 			name := uniqueName("acme")

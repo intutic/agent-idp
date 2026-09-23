@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -55,7 +56,18 @@ type GatewayReconciler struct {
 	// GatewayName means this facet is disabled — see Reconcile's NotRequested path.
 	GatewayName      string
 	GatewayNamespace string
+
+	// SessionRouterHost/SessionRouterPort address the gateway's session router (M5b), the
+	// upstream every sandbox.scope=session agent's backend points at instead of a pod: the
+	// router reads x-agentidp-session and forwards to that session's own sandbox. Empty host
+	// disables session-scoped routing (the facet reports SessionRouterNotConfigured).
+	SessionRouterHost string
+	SessionRouterPort int32
 }
+
+// errSessionRouterNotConfigured is backendTarget's answer for a session-scoped agent when no
+// router address was wired in.
+var errSessionRouterNotConfigured = errors.New("sandbox.scope=session agents need the session router (SESSION_ROUTER_ADDR), which is not configured")
 
 var _ subreconcilers.SubReconciler = (*GatewayReconciler)(nil)
 
@@ -67,14 +79,18 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	if r.GatewayName == "" {
 		return subreconcilers.NotRequested("GatewayDisabled"), nil
 	}
-	if ma.Status.Endpoint == "" {
+	if ma.Status.Endpoint == "" && !ma.Spec.Sandbox.SessionScoped() {
 		// facetHarness/facetSandbox haven't resolved their own direct endpoint yet (e.g.
 		// the sandbox isn't claimed, or the kagent Agent hasn't been created) — nothing
-		// for this facet to front. Not a failure: it converges once they do.
+		// for this facet to front. Not a failure: it converges once they do. A session-scoped
+		// agent never has an agent-level endpoint; its backend is the session router.
 		return subreconcilers.Outcome{Status: metav1.ConditionUnknown, Reason: "WaitingForHarnessEndpoint"}, nil
 	}
 
 	host, port, err := r.backendTarget(ma)
+	if errors.Is(err, errSessionRouterNotConfigured) {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SessionRouterNotConfigured", Message: err.Error()}, nil
+	}
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("resolving gateway backend target: %w", err)
 	}
@@ -123,6 +139,12 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 // Service, named after the agent (see kagent.AgentName's doc and pkg/gateway's package doc
 // for why this is the target, not kagent-controller's shared multi-tenant A2A gateway).
 func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent) (string, int32, error) {
+	if ma.Spec.Sandbox.SessionScoped() {
+		if r.SessionRouterHost == "" {
+			return "", 0, errSessionRouterNotConfigured
+		}
+		return r.SessionRouterHost, r.SessionRouterPort, nil
+	}
 	if ma.Spec.Sandbox.Enabled {
 		u, err := url.Parse(ma.Status.Endpoint)
 		if err != nil {

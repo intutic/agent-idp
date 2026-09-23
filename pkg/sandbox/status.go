@@ -70,6 +70,12 @@ func SandboxServiceFQDN(u *unstructured.Unstructured) (string, bool) {
 // this package's BuildClaim doc) so bootstrapping or refreshing the deadline never
 // conflicts with the main claim Apply's ownership of warmPoolRef/additionalPodMetadata.
 func BuildTTLPatch(ma *platformv1beta1.ManagedAgent, shutdownTime time.Time) (*unstructured.Unstructured, error) {
+	return BuildNamedTTLPatch(ma.Namespace, ClaimName(ma), shutdownTime)
+}
+
+// BuildNamedTTLPatch is BuildTTLPatch for any claim by name — the per-session claims of
+// sandbox.scope=session refresh their deadline through it.
+func BuildNamedTTLPatch(namespace, claimName string, shutdownTime time.Time) (*unstructured.Unstructured, error) {
 	spec := map[string]any{
 		"lifecycle": map[string]any{
 			"shutdownTime":   shutdownTime.UTC().Format(time.RFC3339),
@@ -79,10 +85,24 @@ func BuildTTLPatch(ma *platformv1beta1.ManagedAgent, shutdownTime time.Time) (*u
 
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(SandboxClaimGVK)
-	u.SetName(ClaimName(ma))
-	u.SetNamespace(ma.Namespace)
+	u.SetName(claimName)
+	u.SetNamespace(namespace)
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
 		return nil, fmt.Errorf("building SandboxClaim TTL patch: %w", err)
 	}
 	return u, nil
+}
+
+// ClaimShutdownTime reads spec.lifecycle.shutdownTime off a live SandboxClaim — the TTL
+// deadline the operator bootstrapped (and, for session claims, refreshes). false when unset.
+func ClaimShutdownTime(u *unstructured.Unstructured) (time.Time, bool, error) {
+	raw, found, _ := unstructured.NestedString(u.Object, "spec", "lifecycle", "shutdownTime")
+	if !found || raw == "" {
+		return time.Time{}, false, nil
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, true, fmt.Errorf("parsing shutdownTime %q: %w", raw, err)
+	}
+	return parsed, true, nil
 }

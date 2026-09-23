@@ -305,6 +305,7 @@ func main() {
 		GuardianImage:            os.Getenv("GUARDIAN_IMAGE"),
 		GatewayName:              os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:         os.Getenv("AGENTGATEWAY_NAMESPACE"),
+		SessionRouterAddr:        os.Getenv("SESSION_ROUTER_ADDR"),
 		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},
 		MaxConcurrentReconciles:  managedAgentMaxConcurrentReconciles,
 	}).SetupWithManager(mgr); err != nil {
@@ -364,6 +365,8 @@ func main() {
 		Client:     mgr.GetClient(),
 		Scheme:     mgr.GetScheme(),
 		UsageStore: usageStoreIface,
+		// M5b: per-session SandboxClaims for sandbox.scope=session agents.
+		Applier: controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentsession")
 		os.Exit(1)

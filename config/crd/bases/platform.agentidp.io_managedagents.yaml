@@ -368,10 +368,23 @@ spec:
                     - firecracker
                     - runc
                     type: string
+                  scope:
+                    default: agent
+                    description: |-
+                      scope selects what one SandboxClaim serves: the whole agent (every session shares a
+                      filesystem and process tree — fine for request-scoped harnesses) or one session
+                      (isolation between principals of a multi-user agent, at the cost of one sandbox
+                      start per new contextId; size warmReplicas accordingly). Only with enabled=true.
+                    enum:
+                    - agent
+                    - session
+                    type: string
                   ttlSeconds:
                     description: |-
-                      ttlSeconds is the idle duration after which the sandbox is shut down. Refreshed on
-                      harness activity; see the platform.agentidp.io/last-activity annotation.
+                      ttlSeconds is the idle duration after which the sandbox is shut down. For scope=agent
+                      the deadline is set once when the claim is created (status.sandboxTTLDeadline); for
+                      scope=session it is anchored to the session's last metered activity and refreshed as
+                      the session stays active. Empty means 30 minutes.
                     format: int32
                     minimum: 0
                     type: integer
@@ -380,7 +393,20 @@ spec:
                       warmPool names a shared SandboxWarmPool to claim from. When empty, the sandbox
                       sub-reconciler creates and owns a per-agent zero-replica pool (cold-start path).
                     type: string
+                  warmReplicas:
+                    description: |-
+                      warmReplicas sizes the per-agent warm pool the operator creates when warmPool is
+                      empty: how many sandboxes to keep pre-started so a new claim adopts one instead of
+                      cold-starting a pod. 0 (the default) is the cold-start path. Ignored with an explicit
+                      warmPool, whose replicas belong to whoever owns that pool.
+                    format: int32
+                    minimum: 0
+                    type: integer
                 type: object
+                x-kubernetes-validations:
+                - message: sandbox.scope=session requires sandbox.enabled=true
+                  rule: '!has(self.scope) || self.scope != ''session'' || (has(self.enabled)
+                    && self.enabled)'
               telemetry:
                 description: telemetry configures the telemetry policy applied to
                   this agent.

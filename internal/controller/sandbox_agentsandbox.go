@@ -93,6 +93,12 @@ type SandboxReconciler struct {
 	// KagentHarnessReconciler's field of the same name/purpose for the full doc.
 	GatewayName      string
 	GatewayNamespace string
+
+	// SessionRouterAddr is the host:port of the gateway's session router (M5b) — the HTTP
+	// reverse proxy next to the ext-proc that sends each request to its own session's
+	// sandbox. Required for sandbox.scope=session agents: without it there is no way to reach
+	// a per-session pod through the gateway, so the facet reports that instead of claiming.
+	SessionRouterAddr string
 }
 
 var _ subreconcilers.SubReconciler = (*SandboxReconciler)(nil)
@@ -126,6 +132,19 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		if err != nil {
 			return subreconcilers.Outcome{}, err
 		}
+	}
+
+	// M5b: with scope=session the agent owns the pool (and its template, guardian and tools
+	// env) but no claim — AgentSessionReconciler claims one per session, and the gateway's
+	// session router routes to it. No agent-level endpoint or TTL deadline exists either:
+	// the per-session deadline is the real hibernation for these agents.
+	if ma.Spec.Sandbox.SessionScoped() {
+		ma.Status.SandboxTTLDeadline = nil
+		if r.GatewayName == "" || r.SessionRouterAddr == "" {
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SessionScopeRequiresGateway",
+				Message: "sandbox.scope=session needs the agentgateway and its session router (SESSION_ROUTER_ADDR) to reach per-session pods"}, nil
+		}
+		return subreconcilers.Reconciled("SandboxClaimsPerSession"), nil
 	}
 
 	desired, err := sandbox.BuildClaim(ma, warmPoolName)
@@ -300,12 +319,11 @@ func approvalsAPIURL(systemNamespace string) string {
 // concern (ActivityProvider is a no-op until then — see phase.go — so there is no real
 // signal to refresh on yet).
 func (r *SandboxReconciler) reconcileTTL(ctx context.Context, ma *platformv1beta1.ManagedAgent, live *unstructured.Unstructured) (*metav1.Time, error) {
-	if existing, found, _ := unstructured.NestedString(live.Object, "spec", "lifecycle", "shutdownTime"); found {
-		parsed, err := time.Parse(time.RFC3339, existing)
+	if existing, found, err := sandbox.ClaimShutdownTime(live); found {
 		if err != nil {
-			return nil, fmt.Errorf("parsing existing shutdownTime %q: %w", existing, err)
+			return nil, err
 		}
-		t := metav1.NewTime(parsed)
+		t := metav1.NewTime(existing)
 		return &t, nil
 	}
 
@@ -363,6 +381,20 @@ func (r *SandboxReconciler) Teardown(ctx context.Context, ma *platformv1beta1.Ma
 	claim.SetNamespace(ma.Namespace)
 	if err := client.IgnoreNotFound(r.Client.Delete(ctx, claim)); err != nil {
 		return err
+	}
+	// M5b: per-session claims are owner-ref'd to their AgentSessions (themselves owned by
+	// ma), so GC would get them eventually — but the pool and template below must outlive
+	// every claim that adopted from them, or agent-sandbox wedges the claims' deletion.
+	// Delete them explicitly first, by the agent label every session claim carries.
+	claims := &unstructured.UnstructuredList{}
+	claims.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind("SandboxClaimList"))
+	if err := r.Client.List(ctx, claims, client.InNamespace(ma.Namespace), client.MatchingLabels{platformv1beta1.LabelAgent: ma.Name}); err != nil {
+		return fmt.Errorf("listing session SandboxClaims: %w", err)
+	}
+	for i := range claims.Items {
+		if err := client.IgnoreNotFound(r.Client.Delete(ctx, &claims.Items[i])); err != nil {
+			return err
+		}
 	}
 
 	if ma.Spec.Sandbox.WarmPool != "" {

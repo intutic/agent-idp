@@ -209,6 +209,14 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 
 	var warnings admission.Warnings
 
+	// M5b: per-session claims from a SHARED pool run the pool's fixed template, so they get
+	// neither the agent's guardian sidecar nor its TOOL_* env — the same pre-existing gap the
+	// sandbox facet documents for shared pools, now per session. Warn, do not deny: the
+	// isolation the author asked for is real; what they lose is the per-agent wiring.
+	if ma.Spec.Sandbox.SessionScoped() && ma.Spec.Sandbox.WarmPool != "" {
+		warnings = append(warnings, fmt.Sprintf("sandbox.scope=session with shared warmPool %q: every session runs the pool's fixed template (no guardian sidecar, no TOOL_* env); leave warmPool empty for the per-agent pool", ma.Spec.Sandbox.WarmPool))
+	}
+
 	var tenant *platformv1beta1.Tenant
 	if ma.Spec.TenantRef != "" {
 		tenant = &platformv1beta1.Tenant{}

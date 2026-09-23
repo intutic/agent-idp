@@ -394,3 +394,64 @@ func setCondition(u *unstructured.Unstructured, condType string, status metav1.C
 		},
 	}, "status", "conditions")
 }
+
+func TestBuildSessionClaimAndNamedTTLPatch(t *testing.T) {
+	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: "planner", Namespace: "team-a"},
+		Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession}}}
+	session := &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "planner-session-abc123", Namespace: "team-a"}}
+
+	claim, err := BuildSessionClaim(session, ma, WarmPoolName(ma))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.GetName() != "planner-session-abc123-sandbox" || claim.GetNamespace() != "team-a" {
+		t.Errorf("identity = %s/%s", claim.GetNamespace(), claim.GetName())
+	}
+	if claim.GetLabels()[platformv1beta1.LabelAgent] != "planner" || claim.GetLabels()[platformv1beta1.LabelSession] != "planner-session-abc123" {
+		t.Errorf("labels = %v, want both the agent and the session", claim.GetLabels())
+	}
+	pool, _, _ := unstructured.NestedString(claim.Object, "spec", "warmPoolRef", "name")
+	if pool != "planner-sandbox-pool" {
+		t.Errorf("warmPoolRef = %q", pool)
+	}
+	if _, found, _ := unstructured.NestedMap(claim.Object, "spec", "lifecycle"); found {
+		t.Error("BuildSessionClaim must not set lifecycle (TTL is patched under its own field manager)")
+	}
+
+	// BuildClaim is unchanged by the refactor: same name, same single label.
+	agentClaim, err := BuildClaim(ma, "pool-standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agentClaim.GetName() != "planner-sandbox" || len(agentClaim.GetLabels()) != 1 {
+		t.Errorf("BuildClaim = %s labels %v", agentClaim.GetName(), agentClaim.GetLabels())
+	}
+
+	at := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
+	patch, err := BuildNamedTTLPatch("team-a", SessionClaimName(session), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patch.GetName() != "planner-session-abc123-sandbox" {
+		t.Errorf("patch name = %q", patch.GetName())
+	}
+	got, found, err := ClaimShutdownTime(patch)
+	if err != nil || !found || !got.Equal(at) {
+		t.Errorf("ClaimShutdownTime = %v %v %v, want %v", got, found, err, at)
+	}
+	if _, found, _ := ClaimShutdownTime(claim); found {
+		t.Error("a claim without lifecycle must report no shutdownTime")
+	}
+}
+
+func TestBuildWarmPool_WarmReplicas(t *testing.T) {
+	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: "planner", Namespace: "team-a"},
+		Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: true, WarmReplicas: 3}}}
+	pool, err := BuildWarmPool(ma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replicas, _, _ := unstructured.NestedInt64(pool.Object, "spec", "replicas"); replicas != 3 {
+		t.Errorf("replicas = %d, want 3 from sandbox.warmReplicas", replicas)
+	}
+}

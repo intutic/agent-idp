@@ -66,6 +66,8 @@ Credentials for the model are never in the environment: the model base URL is a 
 ## 5. Sessions and attribution
 
 - A platform MAY set the `x-agentidp-session` header on inbound `POST /` requests, identifying the session the call belongs to.
+- A platform MAY also set `x-agentidp-agent` (`<namespace>/<agent name>`) alongside it. A harness MAY ignore both; it MUST NOT reject a request for carrying them.
+- A harness serving an agent whose sandbox is scoped per session MUST keep the inbound `params.message.contextId`: minting its own re-keys the conversation to a different session, and therefore to a different sandbox.
 - A harness MUST forward that header, unchanged, on the model calls made while handling the request. Without it the platform cannot attribute model spend to the session — only to the agent.
 
 ## 6. Security posture expected of a harness

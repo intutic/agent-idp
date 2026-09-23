@@ -30,9 +30,11 @@ import (
 	"flag"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc"
@@ -50,10 +52,16 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
+	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
 
 func main() {
 	addr := flag.String("addr", ":50051", "address to listen on")
+	// M5b: the session router — an HTTP reverse proxy for sandbox.scope=session agents —
+	// listens next to the ext_proc gRPC server, in the same pod, so it sits in the operator's
+	// namespace that every sandbox NetworkPolicy admits. Port 8080 = harness.Port, so the
+	// gateway's existing backend-egress policy already allows it. Empty disables it.
+	routerAddr := flag.String("router-addr", ":8080", "session router listen address (empty disables)")
 	flag.Parse()
 
 	// Without this, controller-runtime's default warning handler (invoked on every
@@ -106,9 +114,29 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	var routerServer *http.Server
+	if *routerAddr != "" {
+		router := &sessionrouter.Router{
+			Resolver:     &controller.GatewayExtProcSessionEndpointResolver{Client: k8sClient},
+			ReadyTimeout: envDuration("SESSION_ROUTER_READY_TIMEOUT", 20*time.Second),
+		}
+		routerServer = &http.Server{Addr: *routerAddr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			log.Printf("gateway-extproc: session router listening on %s", *routerAddr)
+			if err := routerServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Fatalf("gateway-extproc: session router: %v", err)
+			}
+		}()
+	}
+
 	go func() {
 		<-ctx.Done()
 		log.Print("gateway-extproc: shutting down")
+		if routerServer != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = routerServer.Shutdown(shutdownCtx)
+		}
 		grpcServer.GracefulStop()
 	}()
 
@@ -116,6 +144,21 @@ func main() {
 	if err := grpcServer.Serve(lis); err != nil {
 		log.Fatalf("gateway-extproc: Serve: %v", err)
 	}
+}
+
+// envDuration reads a Go duration from the environment, falling back to def when unset or
+// unparsable (logged, never fatal — a typo must not take the router down).
+func envDuration(name string, def time.Duration) time.Duration {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		log.Printf("gateway-extproc: ignoring %s=%q: %v", name, v, err)
+		return def
+	}
+	return d
 }
 
 // registerProviders mirrors cmd/main.go's registration exactly — see that file's own
