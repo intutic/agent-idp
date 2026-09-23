@@ -174,6 +174,28 @@ spiffe:
 # third-party upstream (hack/kind/bootstrap.sh step 6/14), not a Helm dependency of this
 # chart (D7) — so a CRD upgrade there can't silently break under `helm upgrade` here. This
 # stanza only gates the objects THIS chart/operator creates against an already-installed
+# kagent: which kagent API the operator renders kagent-routed agents against, and where kagent
+# runs. kagent itself is a prerequisite this chart does not install (hack/kind/bootstrap.sh
+# installs 0.10.1; hack/kind/bootstrap-kagent-v1.sh installs 1.0.0-alpha2 with Substrate).
+#   apiVersion: v1alpha2 — kagent 0.10.x, one Agent per ManagedAgent (the default, and what
+#                          every gate through M25 runs on);
+#               v1alpha3 — kagent 1.0.0-alpha2: AgentTemplate + Harness running as Substrate
+#                          actors. Opt-in; the three v1alpha3-only values below are then
+#                          required, and docs/roadmap/kagent-v1-mapping.md explains what is
+#                          and is not wired on that path.
+kagent:
+  apiVersion: v1alpha2
+  namespace: kagent
+  # v1alpha3 only: the Substrate WorkerPool every Harness runs its actors in (resolved in the
+  # agent's namespace), the snapshot location Substrate stores golden snapshots at, and
+  # kagent's golang-adk image, which the Harness CRD requires digest-pinned (<repo>@sha256:...).
+  workerPool: kagent-default
+  snapshotLocation: ""
+  adkImage: ""
+  # v1alpha3 only: the namespace of Substrate's egress gateway, which is what actually carries
+  # an actor's model and tool traffic — NetworkPolicies that admit "kagent" must admit it too.
+  substrateNamespace: ate-system
+
 # agentgateway: one shared Gateway (templates/agentgateway/gateway.yaml) plus the
 # operator's per-agent HTTPRoute/AgentgatewayBackend objects (internal/controller). Off by
 # default — a real install opts in once agentgateway is actually installed.

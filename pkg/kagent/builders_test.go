@@ -45,7 +45,7 @@ func testAgent(name string) *platformv1beta1.ManagedAgent {
 
 func TestBuildModelConfig_APIKeySecretOverride(t *testing.T) {
 	ma := testAgent("coding-helper")
-	u, err := BuildModelConfig(ma, "", "coding-helper-litellm-key")
+	u, err := BuildModelConfig(V1alpha2, ma, "", "coding-helper-litellm-key")
 	if err != nil {
 		t.Fatalf("BuildModelConfig: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestBuildModelConfig_APIKeySecretOverride(t *testing.T) {
 
 func TestBuildModelConfig_NativeProviderNoOverride(t *testing.T) {
 	ma := testAgent("coding-helper")
-	u, err := BuildModelConfig(ma, "", "")
+	u, err := BuildModelConfig(V1alpha2, ma, "", "")
 	if err != nil {
 		t.Fatalf("BuildModelConfig: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestBuildModelConfig_NativeProviderNoOverride(t *testing.T) {
 
 func TestBuildModelConfig_WithBaseURLOverride(t *testing.T) {
 	ma := testAgent("coding-helper")
-	u, err := BuildModelConfig(ma, "http://mockllm.agentidp-system.svc.cluster.local:8000/v1", "")
+	u, err := BuildModelConfig(V1alpha2, ma, "http://mockllm.agentidp-system.svc.cluster.local:8000/v1", "")
 	if err != nil {
 		t.Fatalf("BuildModelConfig: %v", err)
 	}
@@ -105,11 +105,11 @@ func TestBuildModelConfig_UnknownProviderRequiresBaseURL(t *testing.T) {
 	ma := testAgent("coding-helper")
 	ma.Spec.Model.Provider = "deepseek"
 
-	if _, err := BuildModelConfig(ma, "", ""); err == nil {
+	if _, err := BuildModelConfig(V1alpha2, ma, "", ""); err == nil {
 		t.Fatal("expected an error for an unmapped provider with no baseURL override")
 	}
 
-	u, err := BuildModelConfig(ma, "http://litellm.agentidp-system.svc.cluster.local:4000/v1", "")
+	u, err := BuildModelConfig(V1alpha2, ma, "http://litellm.agentidp-system.svc.cluster.local:4000/v1", "")
 	if err != nil {
 		t.Fatalf("BuildModelConfig with override: %v", err)
 	}

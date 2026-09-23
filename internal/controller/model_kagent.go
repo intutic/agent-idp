@@ -62,6 +62,10 @@ type KagentModelReconciler struct {
 	// "http://litellm.agentidp-system.svc.cluster.local:4000/v1"). Required when LiteLLM
 	// is non-nil; ignored otherwise.
 	LiteLLMBaseURL string
+
+	// KagentAPI is the kagent API version the ModelConfig is rendered at (zero = v1alpha2).
+	// The spec fields this adapter sets are identical across both, so only the apiVersion moves.
+	KagentAPI kagent.API
 }
 
 var _ subreconcilers.SubReconciler = (*KagentModelReconciler)(nil)
@@ -105,7 +109,7 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 		apiKeySecretOverride = secretName
 	}
 
-	desired, err := kagent.BuildModelConfig(ma, baseURL, apiKeySecretOverride)
+	desired, err := kagent.BuildModelConfig(r.KagentAPI, ma, baseURL, apiKeySecretOverride)
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building ModelConfig: %w", err)
 	}
@@ -114,7 +118,7 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 	}
 
 	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(kagent.ModelConfigGVK)
+	live.SetGroupVersionKind(r.KagentAPI.ModelConfigGVK())
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("reading back ModelConfig: %w", err)
 	}
@@ -136,7 +140,7 @@ func (r *KagentModelReconciler) Teardown(ctx context.Context, ma *platformv1beta
 		}
 	}
 	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(kagent.ModelConfigGVK)
+	obj.SetGroupVersionKind(r.KagentAPI.ModelConfigGVK())
 	obj.SetName(kagent.ModelConfigName(ma))
 	obj.SetNamespace(ma.Namespace)
 	return client.IgnoreNotFound(r.Client.Delete(ctx, obj))

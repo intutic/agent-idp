@@ -23,7 +23,7 @@ import (
 )
 
 func TestBuildRemoteMCPServerCredentialPatch(t *testing.T) {
-	u, err := BuildRemoteMCPServerCredentialPatch("default", "mock-mcp-tool", "tb-binding-cred")
+	u, err := BuildRemoteMCPServerCredentialPatch(V1alpha2, "default", "mock-mcp-tool", "tb-binding-cred")
 	if err != nil {
 		t.Fatalf("BuildRemoteMCPServerCredentialPatch: %v", err)
 	}
@@ -58,10 +58,10 @@ func TestBuildRemoteMCPServerCredentialPatch(t *testing.T) {
 }
 
 func TestBuildRemoteMCPServerCredentialPatch_RequiresArgs(t *testing.T) {
-	if _, err := BuildRemoteMCPServerCredentialPatch("default", "", "cred"); err == nil {
+	if _, err := BuildRemoteMCPServerCredentialPatch(V1alpha2, "default", "", "cred"); err == nil {
 		t.Error("expected an error for an empty name")
 	}
-	if _, err := BuildRemoteMCPServerCredentialPatch("default", "tool", ""); err == nil {
+	if _, err := BuildRemoteMCPServerCredentialPatch(V1alpha2, "default", "tool", ""); err == nil {
 		t.Error("expected an error for an empty credentialSecretName")
 	}
 }
@@ -101,7 +101,7 @@ func TestBuildMCPServerToolEntry_WithToolNames(t *testing.T) {
 
 func TestBuildRemoteMCPServerURLPatch(t *testing.T) {
 	const url = "http://agentidp-gateway.agentidp-system.svc.cluster.local/tools/default/b"
-	u, err := BuildRemoteMCPServerURLPatch("default", "tool", url)
+	u, err := BuildRemoteMCPServerURLPatch(V1alpha2, "default", "tool", url)
 	if err != nil {
 		t.Fatalf("BuildRemoteMCPServerURLPatch: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestBuildRemoteMCPServerURLPatch(t *testing.T) {
 	if len(spec) != 1 || spec["url"] != url {
 		t.Errorf("spec = %v, want exactly {url: %s}", spec, url)
 	}
-	if _, err := BuildRemoteMCPServerURLPatch("default", "tool", ""); err == nil {
+	if _, err := BuildRemoteMCPServerURLPatch(V1alpha2, "default", "tool", ""); err == nil {
 		t.Error("expected an error for an empty url")
 	}
 }

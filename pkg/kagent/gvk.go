@@ -28,23 +28,24 @@ limitations under the License.
 // a JSON-RPC 2.0 "message/send" body — not the per-agent Service directly.
 package kagent
 
-import "k8s.io/apimachinery/pkg/runtime/schema"
-
 // Group is the kagent CRD API group.
 const Group = "kagent.dev"
 
-// Version is the storage/served version this adapter targets (v0.9.12 pin).
+// Version is the default API version (kagent 0.10.x). The adapter is version-aware since
+// item 3 of docs/roadmap/trigger-gated-evaluation.md — see API and its GVK methods; these
+// package-level values are the v1alpha2 shape, kept for the call sites and tests that mean
+// exactly that version.
 const Version = "v1alpha2"
 
-// GVKs for the kinds this adapter builds.
+// GVKs for the kinds this adapter builds, at the default (v1alpha2) API.
 var (
-	AgentGVK       = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "Agent"}
-	AgentListGVK   = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "AgentList"}
-	ModelConfigGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "ModelConfig"}
+	AgentGVK       = V1alpha2.AgentGVK()
+	AgentListGVK   = V1alpha2.GVK("AgentList")
+	ModelConfigGVK = V1alpha2.ModelConfigGVK()
 	// RemoteMCPServerGVK is kagent's resource for registering an external MCP server as a
 	// tool source (M13) — ToolBindingReconciler SSA-applies these on behalf of
 	// ToolBinding.spec.toolRef.kind == "RemoteMCPServer".
-	RemoteMCPServerGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "RemoteMCPServer"}
+	RemoteMCPServerGVK = V1alpha2.RemoteMCPServerGVK()
 )
 
 // DefaultNamespace is where this adapter expects kagent's own control-plane components

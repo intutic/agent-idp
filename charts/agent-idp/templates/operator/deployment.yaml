@@ -79,6 +79,13 @@ spec:
         {{- if .Values.guardrails.nemo.enabled }}
         - {name: NEMO_SHIM_ENABLED, value: "true"}
         {{- end }}
+        - {name: KAGENT_API_VERSION, value: {{ .Values.kagent.apiVersion | quote }}}
+        - {name: KAGENT_NAMESPACE, value: {{ .Values.kagent.namespace | quote }}}
+        {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
+        - {name: KAGENT_WORKER_POOL, value: {{ .Values.kagent.workerPool | quote }}}
+        - {name: KAGENT_SNAPSHOT_LOCATION, value: {{ .Values.kagent.snapshotLocation | quote }}}
+        - {name: KAGENT_ADK_IMAGE, value: {{ .Values.kagent.adkImage | quote }}}
+        {{- end }}
         {{- if .Values.agentgateway.enabled }}
         - {name: AGENTGATEWAY_NAME, value: {{ .Values.agentgateway.gatewayName | quote }}}
         - {name: AGENTGATEWAY_NAMESPACE, value: {{ .Release.Namespace | quote }}}

@@ -94,6 +94,10 @@ type SandboxReconciler struct {
 	GatewayName      string
 	GatewayNamespace string
 
+	// KagentAPI is the kagent API version RemoteMCPServer tool objects are read at when
+	// resolving tools for the sandbox template's env (zero = v1alpha2).
+	KagentAPI kagent.API
+
 	// SessionRouterAddr is the host:port of the gateway's session router (M5b) — the HTTP
 	// reverse proxy next to the ext-proc that sends each request to its own session's
 	// sandbox. Required for sandbox.scope=session agents: without it there is no way to reach
@@ -195,7 +199,7 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 		modelBaseURL = fmt.Sprintf("http://localhost:%d/v1", intuticshim.SidecarPort)
 	}
 
-	resolvedTools, err := resolveAgentTools(ctx, r.Client, ma)
+	resolvedTools, err := resolveAgentTools(ctx, r.Client, r.KagentAPI, ma)
 	if err != nil {
 		return "", fmt.Errorf("resolving tools: %w", err)
 	}

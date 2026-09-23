@@ -44,6 +44,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
+	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/memory"
 	"github.com/intutic/agent-idp/pkg/memory/pgvector"
@@ -293,6 +294,23 @@ func main() {
 		}
 	}
 
+	// KAGENT_API_VERSION selects kagent 0.10.x (v1alpha2, default) or kagent 1.0's v1alpha3
+	// (item 3 of docs/roadmap/trigger-gated-evaluation.md). Unknown values are fatal: rendering
+	// against an API that does not exist is worse than not starting.
+	kagentAPI, err := kagent.ParseAPIVersion(os.Getenv("KAGENT_API_VERSION"))
+	if err != nil {
+		setupLog.Error(err, "invalid KAGENT_API_VERSION")
+		os.Exit(1)
+	}
+	kagentOptions := controller.KagentOptions{
+		API:              kagentAPI,
+		Namespace:        os.Getenv("KAGENT_NAMESPACE"),
+		WorkerPool:       os.Getenv("KAGENT_WORKER_POOL"),
+		SnapshotLocation: os.Getenv("KAGENT_SNAPSHOT_LOCATION"),
+		ADKImage:         os.Getenv("KAGENT_ADK_IMAGE"),
+	}
+	setupLog.Info("kagent adapter", "apiVersion", kagentAPI.Version, "namespace", kagentOptions.Namespace)
+
 	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
 	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
 	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.
@@ -306,6 +324,7 @@ func main() {
 		GatewayName:              os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:         os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		SessionRouterAddr:        os.Getenv("SESSION_ROUTER_ADDR"),
+		Kagent:                   kagentOptions,
 		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},
 		MaxConcurrentReconciles:  managedAgentMaxConcurrentReconciles,
 	}).SetupWithManager(mgr); err != nil {
@@ -425,6 +444,7 @@ func main() {
 		Scheme:           mgr.GetScheme(),
 		GatewayName:      os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace: os.Getenv("AGENTGATEWAY_NAMESPACE"),
+		KagentAPI:        kagentAPI,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "toolbinding")
 		os.Exit(1)
@@ -441,6 +461,7 @@ func main() {
 		Scheme:                    mgr.GetScheme(),
 		MemoryMCPServiceName:      os.Getenv("MEMORY_MCP_SERVICE_NAME"),
 		MemoryMCPServiceNamespace: os.Getenv("MEMORY_MCP_NAMESPACE"),
+		KagentAPI:                 kagentAPI,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "memorybinding")
 		os.Exit(1)

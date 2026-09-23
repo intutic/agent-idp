@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -26,6 +27,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 var _ = Describe("GatewayReconciler", func() {
@@ -102,6 +104,20 @@ var _ = Describe("GatewayReconciler", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend)).To(Succeed())
 		host, _, _ := unstructured.NestedString(backend.Object, "spec", "a2a", "host")
 		Expect(host).To(Equal("gateway-sandbox-headless.default.svc.cluster.local"))
+	})
+
+	It("reports KagentInstanceBrokerNotImplemented for a kagent v1alpha3 agent instead of fronting a Service that does not exist", func() {
+		ma := newTestManagedAgent("gateway-kagent-v1-" + randSuffix())
+		ma.Status.Endpoint = "grpc://kagent-controller.kagent.svc.cluster.local:8083"
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		r.Kagent = KagentOptions{API: kagent.V1alpha3}
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal("KagentInstanceBrokerNotImplemented"))
+		backend := &unstructured.Unstructured{}
+		backend.SetGroupVersionKind(gateway.AgentgatewayBackendGVK)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend))).To(BeTrue())
 	})
 
 	It("points a sandbox.scope=session agent's backend at the session router, or reports it missing (M5b)", func() {
