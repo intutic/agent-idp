@@ -19,9 +19,11 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -31,6 +33,7 @@ import (
 )
 
 // +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=kagent.dev,resources=agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
 // KagentHarnessReconciler implements the harness sub-reconciler for harness.type in
 // {Declarative, Custom} by applying a kagent Agent (Declarative or BYO, respectively).
@@ -46,9 +49,10 @@ type KagentHarnessReconciler struct {
 	// exists and its production lifetime (until M7's router).
 	BaseURLOverride string
 
-	// KagentNamespace is where kagent-controller (the A2A gateway every invocation goes
-	// through) is installed. Defaults to kagent.DefaultNamespace when empty.
-	KagentNamespace string
+	// Kagent selects the kagent API (v1alpha2 Agent, or v1alpha3 AgentTemplate + Harness) and
+	// carries the namespace kagent-controller runs in plus the v1alpha3 Harness inputs. It
+	// replaces a KagentNamespace field that was declared for two milestones and never set.
+	Kagent KagentOptions
 
 	// GatewayName/GatewayNamespace, when both set, are threaded into BuildBYOAgent as the
 	// harness's AGENTIDP_A2A_URL env var (see harness.BuildEnv's doc) — computed here via
@@ -78,9 +82,12 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 		return subreconcilers.NotRequested("SandboxOwnsHarness"), nil
 	}
 
-	resolvedTools, err := resolveAgentTools(ctx, r.Client, ma)
+	resolvedTools, err := resolveAgentTools(ctx, r.Client, r.Kagent.API, ma)
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("resolving tools: %w", err)
+	}
+	if r.Kagent.API.IsV1alpha3() {
+		return r.reconcileV1alpha3(ctx, ma, resolvedTools)
 	}
 
 	var desired *unstructured.Unstructured
@@ -102,7 +109,7 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	}
 
 	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(kagent.AgentGVK)
+	live.SetGroupVersionKind(r.Kagent.API.AgentGVK())
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("reading back Agent: %w", err)
 	}
@@ -118,25 +125,102 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "AgentNotReady", Message: msg}, nil
 }
 
+// reconcileV1alpha3 is the harness facet against kagent 1.0's API: one Harness (kagent's own
+// ADK runtime in a Substrate worker pool) admitting one AgentTemplate, both rendered from the
+// ManagedAgent (docs/roadmap/kagent-v1-mapping.md, decision (a)). Readiness is the template's
+// status entry for that harness. The endpoint is the kagent controller's gRPC port — under
+// v1alpha3 no per-agent Service exists; invocation goes through an AgentInstance, which the
+// gateway facet handles.
+func (r *KagentHarnessReconciler) reconcileV1alpha3(
+	ctx context.Context, ma *platformv1beta1.ManagedAgent, resolvedTools []resolvedAgentTool,
+) (subreconcilers.Outcome, error) {
+	switch ma.Spec.Harness.Type {
+	case platformv1beta1.HarnessTypeDeclarative:
+	case platformv1beta1.HarnessTypeCustom:
+		// kagent v1's byo harness speaks gRPC A2A on :80 with /readyz on :8081, wants a
+		// digest-pinned image with an explicit command, and never puts credentials in env.
+		// Images written to this platform's Agent Runtime Contract (HTTP JSON-RPC on 8080,
+		// env-configured — docs/spec/agent-runtime-contract.md) cannot run there, and rendering
+		// a Harness that can never become ready would be worse than saying so. Sandboxed
+		// Custom harnesses are unaffected (SandboxOwnsHarness above). Tracked on kagent#2884.
+		return subreconcilers.Outcome{Status: metav1.ConditionUnknown, Reason: "KagentBYOContractIncompatible",
+			Message: "kagent v1alpha3's byo Harness (gRPC A2A on :80, /readyz on :8081, digest-pinned image, no env credentials) cannot run an Agent Runtime Contract image; use sandbox.enabled=true for Custom harnesses on kagent v1"}, nil
+	default:
+		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
+	}
+
+	inputs := r.Kagent.harnessInputs()
+	if err := inputs.Validate(); err != nil {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
+	}
+	harnessObj, err := kagent.BuildKagentHarness(r.Kagent.API, ma, inputs)
+	if err != nil {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
+	}
+	tools, dropped := mcpToolsV1alpha3(resolvedTools)
+	template, err := kagent.BuildAgentTemplate(r.Kagent.API, ma, tools)
+	if err != nil {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
+	}
+	// Harness first: a template is only admitted by a harness that already selects it.
+	if err := r.Applier.Apply(ctx, harnessObj, ma); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("applying Harness: %w", err)
+	}
+	if err := r.Applier.Apply(ctx, template, ma); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("applying AgentTemplate: %w", err)
+	}
+
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(r.Kagent.API.AgentTemplateGVK())
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(template), live); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("reading back AgentTemplate: %w", err)
+	}
+	ma.Status.Endpoint = kagent.ControllerGRPCEndpoint(r.Kagent.namespace())
+
+	notes := ""
+	if len(dropped) > 0 {
+		notes += fmt.Sprintf("; tools %v dropped (kagent v1alpha3 admits only RemoteMCPServer tools)", dropped)
+	}
+	if ma.Spec.Replicas != nil {
+		notes += "; spec.replicas ignored (capacity is the Substrate WorkerPool's)"
+	}
+	ready, revision, msg := kagent.AgentTemplateReadyFor(live, kagent.HarnessName(ma))
+	if ready {
+		return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "AgentTemplateReady",
+			Message: strings.TrimPrefix("revision "+revision+notes, "revision ")}, nil
+	}
+	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "AgentTemplateNotReady", Message: msg + notes}, nil
+}
+
 func (r *KagentHarnessReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	switch ma.Spec.Harness.Type {
 	case platformv1beta1.HarnessTypeDeclarative, platformv1beta1.HarnessTypeCustom:
 	default:
 		return nil
 	}
+	if r.Kagent.API.IsV1alpha3() {
+		for _, obj := range []struct {
+			gvk  schema.GroupVersionKind
+			name string
+		}{{r.Kagent.API.AgentTemplateGVK(), kagent.AgentTemplateName(ma)}, {r.Kagent.API.HarnessGVK(), kagent.HarnessName(ma)}} {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(obj.gvk)
+			u.SetName(obj.name)
+			u.SetNamespace(ma.Namespace)
+			if err := client.IgnoreNotFound(r.Client.Delete(ctx, u)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(kagent.AgentGVK)
+	obj.SetGroupVersionKind(r.Kagent.API.AgentGVK())
 	obj.SetName(kagent.AgentName(ma))
 	obj.SetNamespace(ma.Namespace)
 	return client.IgnoreNotFound(r.Client.Delete(ctx, obj))
 }
 
-func (r *KagentHarnessReconciler) namespace() string {
-	if r.KagentNamespace != "" {
-		return r.KagentNamespace
-	}
-	return kagent.DefaultNamespace
-}
+func (r *KagentHarnessReconciler) namespace() string { return r.Kagent.namespace() }
 
 // a2aURL returns the AGENTIDP_A2A_URL value to inject into ma's harness container — see
 // this type's GatewayName field doc.

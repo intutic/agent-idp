@@ -63,6 +63,10 @@ type GatewayReconciler struct {
 	// disables session-scoped routing (the facet reports SessionRouterNotConfigured).
 	SessionRouterHost string
 	SessionRouterPort int32
+
+	// Kagent says which kagent API non-sandboxed agents run on. Under v1alpha3 there is no
+	// per-agent Service to front — see Reconcile's KagentInstanceBrokerNotImplemented path.
+	Kagent KagentOptions
 }
 
 // errSessionRouterNotConfigured is backendTarget's answer for a session-scoped agent when no
@@ -78,6 +82,16 @@ func (r *GatewayReconciler) ConditionType() string { return platformv1beta1.Cond
 func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	if r.GatewayName == "" {
 		return subreconcilers.NotRequested("GatewayDisabled"), nil
+	}
+	if r.Kagent.API.IsV1alpha3() && !ma.Spec.Sandbox.Enabled {
+		// kagent v1 runs the agent as a Substrate actor: no per-agent Service exists, and
+		// invocation is gRPC A2A on the kagent controller against an AgentInstance that has to
+		// be created first. Neither the a2a backend type nor this facet does that yet (item 3,
+		// S6–S8 of the plan build the broker and the JSON-RPC→gRPC bridge in the session
+		// router). Until then this is the honest state: the agent is Ready in kagent and not
+		// invokable through this plane.
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentInstanceBrokerNotImplemented",
+			Message: "kagent v1alpha3 agents are invoked by CreateAgentInstance + A2A v1.0 over gRPC on the kagent controller; this gateway speaks HTTP JSON-RPC to a per-agent Service that no longer exists"}, nil
 	}
 	if ma.Status.Endpoint == "" && !ma.Spec.Sandbox.SessionScoped() {
 		// facetHarness/facetSandbox haven't resolved their own direct endpoint yet (e.g.

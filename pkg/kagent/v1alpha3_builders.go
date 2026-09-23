@@ -1,0 +1,215 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package kagent
+
+import (
+	"fmt"
+	"regexp"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+)
+
+// kagent v1alpha3 (kagent 1.0.0-alpha2) renders a ManagedAgent as TWO objects, per decision
+// (a) in docs/roadmap/kagent-v1-mapping.md: an AgentTemplate (the behaviour — prompt, model,
+// tools) and one Harness per ManagedAgent (the runtime — kagent's own ADK image, the
+// Substrate worker pool it runs in, the snapshot location), bound to each other through a
+// label only this agent's template carries. Forfeiting kagent's template sharing is the
+// point: one runtime per agent is where this platform's isolation and metering attach.
+//
+// Verified against the alpha2 CRDs (scratch copies vendored under test/crds/external):
+//   - Harness.spec requires workload (image, DIGEST-PINNED by regex) and substrate
+//     (workerPoolRef.name, snapshotPolicy.location), and exactly one of kagent/claude/codex/byo;
+//   - allowedAgentTemplates.selector is a LabelSelector (omitted admits nothing);
+//   - AgentTemplate.spec.tools[].mcp.server must be kind RemoteMCPServer with no apiGroup —
+//     kmcp's MCPServer kind is not admissible here;
+//   - AgentTemplate.status.harnesses[] carries one entry per admitting Harness with
+//     conditions Accepted/ResolvedRefs/Compatible/Ready and latestSuccessfulRevision;
+//     Harness.status is never written by the alpha2 controller.
+
+// AgentLabelKey is the label an AgentTemplate carries so its Harness admits it and nothing
+// else. Its value is the ManagedAgent's name, which must therefore be a valid label value.
+const AgentLabelKey = "platform.agentidp.io/agent"
+
+// digestPinned is Harness.spec.workload.image's CRD pattern.
+var digestPinned = regexp.MustCompile(`^[^[:space:]@]+@sha256:[a-f0-9]{64}$`)
+
+// maxLabelValue is Kubernetes' label value length limit.
+const maxLabelValue = 63
+
+// AgentTemplateName and HarnessName are deterministic, derived from the ManagedAgent.
+func AgentTemplateName(ma *platformv1beta1.ManagedAgent) string { return ma.Name }
+func HarnessName(ma *platformv1beta1.ManagedAgent) string       { return ma.Name + "-harness" }
+
+// HarnessInputs is the platform configuration a v1alpha3 Harness needs and a ManagedAgent
+// cannot supply: kagent's digest-pinned ADK image, the Substrate WorkerPool (in the agent's
+// namespace) and the snapshot location. All three come from the operator's KAGENT_* settings.
+type HarnessInputs struct {
+	WorkloadImage    string
+	WorkerPool       string
+	SnapshotLocation string
+}
+
+// Validate reports the first missing or malformed input, in the words a condition message
+// should carry.
+func (in HarnessInputs) Validate() error {
+	switch {
+	case in.WorkloadImage == "":
+		return fmt.Errorf("KAGENT_ADK_IMAGE is unset: kagent v1alpha3 Harnesses need kagent's digest-pinned ADK image")
+	case !digestPinned.MatchString(in.WorkloadImage):
+		return fmt.Errorf("KAGENT_ADK_IMAGE %q is not digest-pinned (kagent v1alpha3 requires <repo>@sha256:<64 hex>)", in.WorkloadImage)
+	case in.WorkerPool == "":
+		return fmt.Errorf("KAGENT_WORKER_POOL is unset: a Harness must name the Substrate WorkerPool its actors run in")
+	case in.SnapshotLocation == "":
+		return fmt.Errorf("KAGENT_SNAPSHOT_LOCATION is unset: a Harness must name where Substrate stores golden snapshots")
+	}
+	return nil
+}
+
+// BuildAgentTemplate renders ma's v1alpha3 AgentTemplate: the system prompt, the ModelConfig
+// this adapter also renders (ModelConfigName), and the MCP tool bindings (BuildMCPToolBinding)
+// the caller resolved. It carries AgentLabelKey=ma.Name, the label its Harness selects on.
+func BuildAgentTemplate(api API, ma *platformv1beta1.ManagedAgent, mcpTools []map[string]any) (*unstructured.Unstructured, error) {
+	if len(ma.Name) > maxLabelValue {
+		return nil, fmt.Errorf("ManagedAgent name %q is %d characters; kagent v1alpha3 binds template to harness through a label, which caps names at %d",
+			ma.Name, len(ma.Name), maxLabelValue)
+	}
+	spec := map[string]any{
+		"modelConfig": map[string]any{"name": ModelConfigName(ma)},
+	}
+	if ma.Spec.Harness.SystemMessage != "" {
+		spec["systemPrompt"] = ma.Spec.Harness.SystemMessage
+	}
+	if len(mcpTools) > 0 {
+		tools := make([]any, len(mcpTools))
+		for i, t := range mcpTools {
+			tools[i] = t
+		}
+		spec["tools"] = tools
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(api.AgentTemplateGVK())
+	u.SetName(AgentTemplateName(ma))
+	u.SetNamespace(ma.Namespace)
+	u.SetLabels(map[string]string{AgentLabelKey: ma.Name})
+	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
+		return nil, fmt.Errorf("building AgentTemplate spec: %w", err)
+	}
+	return u, nil
+}
+
+// BuildMCPToolBinding renders one AgentTemplate.spec.tools[] entry for a RemoteMCPServer.
+// toolNames, when non-empty, restricts the tools exposed from that server. requireApproval is
+// left unset on purpose: approvals are this platform's ApprovalPolicy (M18), enforced at the
+// gateway, not a per-tool flag inside the runtime.
+func BuildMCPToolBinding(serverName string, toolNames []string) map[string]any {
+	mcp := map[string]any{
+		"server": map[string]any{"kind": "RemoteMCPServer", "name": serverName},
+	}
+	if len(toolNames) > 0 {
+		names := make([]any, len(toolNames))
+		for i, n := range toolNames {
+			names[i] = n
+		}
+		mcp["tools"] = names
+	}
+	return map[string]any{"mcp": mcp}
+}
+
+// BuildKagentHarness renders ma's own Harness running kagent's ADK runtime (`kagent: {}`):
+// one per ManagedAgent, admitting exactly the AgentTemplate BuildAgentTemplate labelled.
+// ManagedAgent.spec.replicas has no home here — capacity is the WorkerPool's — so callers
+// surface it as ignored rather than pretend.
+//
+// Custom (BYO) harnesses are deliberately NOT rendered for v1alpha3: kagent's byo harness is
+// gRPC A2A on port 80 with /readyz on 8081, a digest-pinned image with an explicit command,
+// and no credentials in env — this platform's Agent Runtime Contract (HTTP JSON-RPC on 8080,
+// env-configured) cannot run there. See KagentHarnessReconciler for the condition that says so.
+func BuildKagentHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs) (*unstructured.Unstructured, error) {
+	if err := in.Validate(); err != nil {
+		return nil, err
+	}
+	if len(ma.Name) > maxLabelValue {
+		return nil, fmt.Errorf("ManagedAgent name %q exceeds the %d-character label value the Harness selects on", ma.Name, maxLabelValue)
+	}
+	spec := map[string]any{
+		"kagent":   map[string]any{},
+		"workload": map[string]any{"image": in.WorkloadImage},
+		"substrate": map[string]any{
+			"workerPoolRef":  map[string]any{"name": in.WorkerPool},
+			"snapshotPolicy": map[string]any{"location": in.SnapshotLocation},
+		},
+		"allowedAgentTemplates": map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{AgentLabelKey: ma.Name}},
+		},
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(api.HarnessGVK())
+	u.SetName(HarnessName(ma))
+	u.SetNamespace(ma.Namespace)
+	u.SetLabels(map[string]string{AgentLabelKey: ma.Name})
+	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
+		return nil, fmt.Errorf("building Harness spec: %w", err)
+	}
+	return u, nil
+}
+
+// AgentTemplateReadyFor reads a live v1alpha3 AgentTemplate's status for the entry of
+// harnessName: ready when that entry's Ready condition is True, with the revision kagent
+// compiled. The message explains the wait otherwise — no entry at all means the Harness has
+// not admitted the template (a selector mismatch, or the controller has not run), and a False
+// Ready quotes kagent's own reason (ActorTemplatePending while the golden snapshot builds,
+// ResolvedRefs/Compatible failures before it).
+func AgentTemplateReadyFor(u *unstructured.Unstructured, harnessName string) (ready bool, revision string, message string) {
+	entries, _, _ := unstructured.NestedSlice(u.Object, "status", "harnesses")
+	for _, raw := range entries {
+		entry, ok := raw.(map[string]any)
+		if !ok || entry["harness"] != harnessName {
+			continue
+		}
+		revision, _ = entry["latestSuccessfulRevision"].(string)
+		conditions, _ := entry["conditions"].([]any)
+		var firstFalse string
+		for _, c := range conditions {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			status, _ := cm[jsonKeyStatus].(string)
+			reason, _ := cm["reason"].(string)
+			msg, _ := cm["message"].(string)
+			if cm[jsonKeyType] == conditionReady {
+				if status == "True" {
+					return true, revision, ""
+				}
+				if reason != "" {
+					return false, revision, reason + ": " + msg
+				}
+			}
+			if status == "False" && firstFalse == "" {
+				firstFalse = fmt.Sprintf("%v %s: %s", cm[jsonKeyType], reason, msg)
+			}
+		}
+		if firstFalse != "" {
+			return false, revision, firstFalse
+		}
+		return false, revision, "Harness " + harnessName + " admitted the template; waiting for its Ready condition"
+	}
+	return false, "", "Harness " + harnessName +
+		" has not admitted this AgentTemplate yet (allowedAgentTemplates selector, or the kagent controller has not reconciled it)"
+}

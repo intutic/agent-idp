@@ -27,7 +27,12 @@ spec:
   ingress:
   - from:
     - namespaceSelector:
-        matchLabels: {kubernetes.io/metadata.name: kagent}
+        matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.namespace }}}
+    {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
+    # kagent v1 actors call out through Substrate's egress gateway, not from the kagent namespace.
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.substrateNamespace }}}
+    {{- end }}
     - namespaceSelector: {}
       podSelector:
         matchLabels:
@@ -56,7 +61,12 @@ spec:
   ingress:
   - from:
     - namespaceSelector:
-        matchLabels: {kubernetes.io/metadata.name: kagent}
+        matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.namespace }}}
+    {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
+    # kagent v1 actors call out through Substrate's egress gateway, not from the kagent namespace.
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.substrateNamespace }}}
+    {{- end }}
     ports:
     - {protocol: TCP, port: 8080}
 {{- end }}

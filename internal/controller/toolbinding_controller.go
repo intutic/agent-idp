@@ -99,6 +99,10 @@ type ToolBindingReconciler struct {
 	// traffic plane is disabled, which leaves spiffe bindings CredentialReady=False.
 	GatewayName      string
 	GatewayNamespace string
+
+	// KagentAPI is the kagent API version RemoteMCPServer objects are read and patched at
+	// (zero = v1alpha2; the headersFrom and url fields are identical in v1alpha3).
+	KagentAPI kagent.API
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=toolbindings,verbs=get;list;watch;create;update;patch;delete
@@ -180,13 +184,13 @@ func (r *ToolBindingReconciler) reconcileBound(ctx context.Context, tb *platform
 			return fmt.Errorf("resolving Service toolRef %q: %w", tb.Spec.ToolRef.Name, err)
 		}
 	case toolRefKindRemoteMCPServer, toolRefKindMCPServer:
-		gvk := kagent.RemoteMCPServerGVK
+		gvk := r.KagentAPI.RemoteMCPServerGVK()
 		if tb.Spec.ToolRef.Kind == toolRefKindMCPServer {
 			// kmcp's MCPServer CRD is deliberately not vendored for envtest (see
 			// test/crds/external/README.md's M13 row) — an existence check against the
 			// real cluster API server still works fine outside envtest; only the local
 			// test lane is affected, and no M13 fixture exercises this kind.
-			gvk = kagent.RemoteMCPServerGVK.GroupVersion().WithKind(toolRefKindMCPServer)
+			gvk = r.KagentAPI.RemoteMCPServerGVK().GroupVersion().WithKind(toolRefKindMCPServer)
 		}
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(gvk)
@@ -346,7 +350,7 @@ func (r *ToolBindingReconciler) reconcileSpiffeCredential(ctx context.Context, t
 	}
 
 	if tb.Spec.ToolRef.Kind == toolRefKindRemoteMCPServer {
-		patch, err := kagent.BuildRemoteMCPServerURLPatch(tb.Namespace, tb.Spec.ToolRef.Name, endpoint)
+		patch, err := kagent.BuildRemoteMCPServerURLPatch(r.KagentAPI, tb.Namespace, tb.Spec.ToolRef.Name, endpoint)
 		if err == nil {
 			err = r.patchRemoteMCPServer(ctx, patch)
 		}
@@ -492,7 +496,7 @@ func (r *ToolBindingReconciler) finishCredential(ctx context.Context, tb *platfo
 	}
 
 	if tb.Spec.ToolRef.Kind == toolRefKindRemoteMCPServer {
-		patch, err := kagent.BuildRemoteMCPServerCredentialPatch(tb.Namespace, tb.Spec.ToolRef.Name, credName)
+		patch, err := kagent.BuildRemoteMCPServerCredentialPatch(r.KagentAPI, tb.Namespace, tb.Spec.ToolRef.Name, credName)
 		if err != nil {
 			setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingCredentialReady,
 				metav1.ConditionFalse, "ApplyFailed", fmt.Sprintf("building RemoteMCPServer patch: %v", err))

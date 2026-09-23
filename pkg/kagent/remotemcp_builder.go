@@ -49,7 +49,7 @@ const RemoteMCPServerCredentialKey = APIKeySecretKey
 // credentialSecretName names the operator-owned Secret (projected by ToolBindingReconciler
 // from the user's referenced credential Secret) carrying the value under
 // RemoteMCPServerCredentialKey.
-func BuildRemoteMCPServerCredentialPatch(ns, name, credentialSecretName string) (*unstructured.Unstructured, error) {
+func BuildRemoteMCPServerCredentialPatch(api API, ns, name, credentialSecretName string) (*unstructured.Unstructured, error) {
 	if name == "" {
 		return nil, fmt.Errorf("BuildRemoteMCPServerCredentialPatch: name must not be empty")
 	}
@@ -69,7 +69,7 @@ func BuildRemoteMCPServerCredentialPatch(ns, name, credentialSecretName string) 
 	}
 
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(RemoteMCPServerGVK)
+	u.SetGroupVersionKind(api.RemoteMCPServerGVK())
 	u.SetName(name)
 	u.SetNamespace(ns)
 	if err := unstructured.SetNestedSlice(u.Object, headersFrom, "spec", "headersFrom"); err != nil {
@@ -87,7 +87,7 @@ func BuildRemoteMCPServerCredentialPatch(ns, name, credentialSecretName string) 
 // identity (a URL path, not a shared credential — see cmd/memory-mcp's own doc on why this
 // integration needs no headersFrom at all), so there's a real object to build here, unlike
 // ToolBinding's credential-only case.
-func BuildRemoteMCPServer(ns, name, description, url string) (*unstructured.Unstructured, error) {
+func BuildRemoteMCPServer(api API, ns, name, description, url string) (*unstructured.Unstructured, error) {
 	if name == "" {
 		return nil, fmt.Errorf("BuildRemoteMCPServer: name must not be empty")
 	}
@@ -96,7 +96,7 @@ func BuildRemoteMCPServer(ns, name, description, url string) (*unstructured.Unst
 	}
 
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(RemoteMCPServerGVK)
+	u.SetGroupVersionKind(api.RemoteMCPServerGVK())
 	u.SetName(name)
 	u.SetNamespace(ns)
 	spec := map[string]any{
@@ -113,7 +113,7 @@ func BuildRemoteMCPServer(ns, name, description, url string) (*unstructured.Unst
 // ToolBinding (M21) applies against an EXISTING RemoteMCPServer: spec.url only, pointing it at
 // the gateway route that fronts the tool's SPIFFE mTLS upstream. Same "patch one field of an
 // object we don't create" shape as BuildRemoteMCPServerCredentialPatch.
-func BuildRemoteMCPServerURLPatch(ns, name, url string) (*unstructured.Unstructured, error) {
+func BuildRemoteMCPServerURLPatch(api API, ns, name, url string) (*unstructured.Unstructured, error) {
 	if name == "" {
 		return nil, fmt.Errorf("BuildRemoteMCPServerURLPatch: name must not be empty")
 	}
@@ -121,7 +121,7 @@ func BuildRemoteMCPServerURLPatch(ns, name, url string) (*unstructured.Unstructu
 		return nil, fmt.Errorf("BuildRemoteMCPServerURLPatch: url must not be empty")
 	}
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(RemoteMCPServerGVK)
+	u.SetGroupVersionKind(api.RemoteMCPServerGVK())
 	u.SetName(name)
 	u.SetNamespace(ns)
 	if err := unstructured.SetNestedField(u.Object, url, "spec", "url"); err != nil {

@@ -35,7 +35,8 @@ func ModelConfigName(ma *platformv1beta1.ManagedAgent) string {
 // kagent requirement.
 const APIKeySecretKey = "api-key"
 
-// BuildModelConfig renders a kagent ModelConfig (kagent.dev/v1alpha2) for ma's
+// BuildModelConfig renders a kagent ModelConfig (at api's version — the spec fields this
+// adapter sets are identical in v1alpha2 and v1alpha3) for ma's
 // ExternalAPI backend, as a minimal unstructured object — only the fields this adapter
 // manages (see the package doc's SSA-discipline note).
 //
@@ -57,7 +58,7 @@ const APIKeySecretKey = "api-key"
 // account for this: LiteLLM's provider-prefixed model naming convention (e.g.
 // "openai/<name>") sidesteps the ambiguity that a bare vendor-flavored name creates.
 func BuildModelConfig(
-	ma *platformv1beta1.ManagedAgent, baseURL, apiKeySecretOverride string,
+	api API, ma *platformv1beta1.ManagedAgent, baseURL, apiKeySecretOverride string,
 ) (*unstructured.Unstructured, error) {
 	provider, err := resolveProvider(ma.Spec.Model.Provider, baseURL)
 	if err != nil {
@@ -90,7 +91,7 @@ func BuildModelConfig(
 	}
 
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(ModelConfigGVK)
+	u.SetGroupVersionKind(api.ModelConfigGVK())
 	u.SetName(ModelConfigName(ma))
 	u.SetNamespace(ma.Namespace)
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {

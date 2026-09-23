@@ -51,7 +51,7 @@ type resolvedAgentTool struct {
 // path keeps only RemoteMCPServer/MCPServer (kagent-native tools[]); every other harness
 // path (BYO-via-kagent, every sandboxed harness) uses the full result as-is, since those
 // run their own process and can speak any tool's protocol via env-injected URL+credential.
-func resolveAgentTools(ctx context.Context, c client.Client, ma *platformv1beta1.ManagedAgent) ([]resolvedAgentTool, error) {
+func resolveAgentTools(ctx context.Context, c client.Client, api kagent.API, ma *platformv1beta1.ManagedAgent) ([]resolvedAgentTool, error) {
 	var resolved []resolvedAgentTool
 
 	for _, t := range ma.Spec.Tools {
@@ -86,9 +86,9 @@ func resolveAgentTools(ctx context.Context, c client.Client, ma *platformv1beta1
 				rt.URL = bindingEndpoint
 			}
 		case toolRefKindRemoteMCPServer, toolRefKindMCPServer:
-			gvk := kagent.RemoteMCPServerGVK
+			gvk := api.RemoteMCPServerGVK()
 			if t.Kind == toolRefKindMCPServer {
-				gvk = kagent.RemoteMCPServerGVK.GroupVersion().WithKind(toolRefKindMCPServer)
+				gvk = api.RemoteMCPServerGVK().GroupVersion().WithKind(toolRefKindMCPServer)
 			}
 			u := &unstructured.Unstructured{}
 			u.SetGroupVersionKind(gvk)
@@ -116,6 +116,21 @@ func mcpTools(resolved []resolvedAgentTool) []map[string]any {
 		out = append(out, kagent.BuildMCPServerToolEntry(rt.Name, rt.ToolNames))
 	}
 	return out
+}
+
+// mcpToolsV1alpha3 is mcpTools for an AgentTemplate: only RemoteMCPServer-kind tools are
+// admissible there (the CRD refuses any other kind), so kmcp MCPServer tools are dropped and
+// their names returned for the condition message.
+func mcpToolsV1alpha3(resolved []resolvedAgentTool) (tools []map[string]any, dropped []string) {
+	for _, rt := range resolved {
+		switch rt.Kind {
+		case toolRefKindRemoteMCPServer:
+			tools = append(tools, kagent.BuildMCPToolBinding(rt.Name, rt.ToolNames))
+		case toolRefKindMCPServer:
+			dropped = append(dropped, rt.Name)
+		}
+	}
+	return tools, dropped
 }
 
 // envTools projects resolved down to the plain harness.ResolvedTool slice BuildEnv expects.

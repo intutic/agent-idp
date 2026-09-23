@@ -77,6 +77,9 @@ type MemoryBindingReconciler struct {
 	// ModelArtifactReconciler.Runner being nil-able.
 	MemoryMCPServiceName      string
 	MemoryMCPServiceNamespace string
+
+	// KagentAPI is the kagent API version the memory-mcp RemoteMCPServer is rendered at.
+	KagentAPI kagent.API
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=memorybindings,verbs=get;list;watch;create;update;patch;delete
@@ -269,7 +272,7 @@ func (r *MemoryBindingReconciler) reconcileMCPTool(ctx context.Context, mb *plat
 
 	url := fmt.Sprintf("http://%s.%s.svc.cluster.local/mcp/%s/%s",
 		r.MemoryMCPServiceName, r.MemoryMCPServiceNamespace, mb.Namespace, mb.Name)
-	server, err := kagent.BuildRemoteMCPServer(mb.Namespace, mb.Name+memoryMCPServerSuffix,
+	server, err := kagent.BuildRemoteMCPServer(r.KagentAPI, mb.Namespace, mb.Name+memoryMCPServerSuffix,
 		fmt.Sprintf("Memory MCP tool for MemoryBinding %s/%s", mb.Namespace, mb.Name), url)
 	if err != nil {
 		return

@@ -148,6 +148,8 @@ rules:
   - kagent.dev
   resources:
   - agents
+  - agenttemplates
+  - harnesses
   - modelconfigs
   verbs:
   - create

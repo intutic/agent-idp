@@ -38,6 +38,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/harness"
+	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
@@ -120,6 +121,10 @@ type ManagedAgentReconciler struct {
 	// sandbox and gateway facets for sandbox.scope=session agents. Empty leaves those agents
 	// reporting SessionScopeRequiresGateway / SessionRouterNotConfigured.
 	SessionRouterAddr string
+
+	// Kagent selects and configures the kagent API the model/harness facets render against.
+	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
+	Kagent KagentOptions
 
 	// MaxConcurrentReconciles overrides defaultMaxConcurrentReconciles (0 = use the
 	// default). Found live during M12 load-test prep: the hardcoded value of 4 this field
@@ -300,6 +305,43 @@ func sandboxTTLDeadline(ma *platformv1beta1.ManagedAgent) *metav1.Time {
 // wiring); guardrail is the real M6 status reconciler; telemetry is the real M16 reconciler
 // (see TelemetryReconciler's doc), replacing the M2 stub. SetupWithManager uses this by
 // default; tests may substitute their own map.
+// KagentOptions is everything the kagent adapter needs beyond a ManagedAgent: which kagent
+// API to render (item 3 of docs/roadmap/trigger-gated-evaluation.md), where kagent lives, and
+// — for v1alpha3 only — the platform-level Harness inputs a ManagedAgent cannot supply.
+type KagentOptions struct {
+	// API is kagent.V1alpha2 (default) or kagent.V1alpha3; see kagent.API.
+	API kagent.API
+	// Namespace is where kagent-controller runs. Empty means kagent.DefaultNamespace. Before
+	// this struct existed KagentHarnessReconciler.KagentNamespace was declared but never set.
+	Namespace string
+	// WorkerPool names the Substrate WorkerPool every v1alpha3 Harness runs its actors in
+	// (resolved in the agent's namespace by kagent). Empty means "kagent-default".
+	WorkerPool string
+	// SnapshotLocation is Harness.spec.substrate.snapshotPolicy.location (v1alpha3, required).
+	SnapshotLocation string
+	// ADKImage is kagent's digest-pinned golang-adk image every v1alpha3 Harness runs
+	// (Harness.spec.workload.image; v1alpha3, required for Declarative agents).
+	ADKImage string
+}
+
+// defaultKagentWorkerPool matches kagent's own chart default (substrateWorkerPool name).
+const defaultKagentWorkerPool = "kagent-default"
+
+func (o KagentOptions) namespace() string {
+	if o.Namespace != "" {
+		return o.Namespace
+	}
+	return kagent.DefaultNamespace
+}
+
+func (o KagentOptions) harnessInputs() kagent.HarnessInputs {
+	pool := o.WorkerPool
+	if pool == "" {
+		pool = defaultKagentWorkerPool
+	}
+	return kagent.HarnessInputs{WorkloadImage: o.ADKImage, WorkerPool: pool, SnapshotLocation: o.SnapshotLocation}
+}
+
 // SubReconcilerOptions is the configuration defaultSubReconcilers threads into the facets —
 // a struct rather than the positional list it replaced (eight parameters and growing), so a
 // new facet knob is one field, not a signature change at every call site.
@@ -312,6 +354,7 @@ type SubReconcilerOptions struct {
 	GatewayNamespace string
 	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
 	SessionRouterAddr string
+	Kagent            KagentOptions
 }
 
 // sessionRouterHostPort splits addr into the host and port the gateway facet needs for an
@@ -338,22 +381,22 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 	return map[string]subreconcilers.SubReconciler{
 		facetModel: &KagentModelReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, KagentAPI: o.Kagent.API,
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent,
 		},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage,
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
-			SessionRouterAddr: o.SessionRouterAddr,
+			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c},
 		facetGateway: &GatewayReconciler{
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
-			SessionRouterHost: routerHost, SessionRouterPort: routerPort,
+			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent,
 		},
 		facetNetwork:   NetworkReconciler{},
 		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier},
@@ -366,7 +409,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
 			GuardianImage: r.GuardianImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
-			SessionRouterAddr: r.SessionRouterAddr,
+			SessionRouterAddr: r.SessionRouterAddr, Kagent: r.Kagent,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles
