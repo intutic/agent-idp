@@ -84,6 +84,11 @@ spec:
         {{- if .Values.guardrails.nemo.enabled }}
         - {name: NEMO_SHIM_ENABLED, value: "true"}
         {{- end }}
+        {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
+        # Item 3: the session router bridges kagent 1.0 sessions to A2A gRPC on kagent's controller.
+        - {name: KAGENT_GRPC_ENDPOINT, value: "grpc://kagent-controller.{{ .Values.kagent.namespace }}.svc.cluster.local:8083"}
+        - {name: KAGENT_PRINCIPAL, value: {{ .Values.kagent.principal | quote }}}
+        {{- end }}
         resources:
           {{- toYaml .Values.agentgateway.extProc.resources | nindent 10 }}
 ---
@@ -141,6 +146,13 @@ spec:
   policyTypes: [Egress]
   egress:
   - ports: [{protocol: TCP, port: 8080}]
+  {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
+  # Item 3: A2A gRPC to the kagent controller for kagent 1.0 sessions.
+  - to:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.namespace }}}
+    ports: [{protocol: TCP, port: 8083}]
+  {{- end }}
 {{- end }}
 ---
 # Wires every request through the shared Gateway to this hook — see pkg/gatewayextproc's

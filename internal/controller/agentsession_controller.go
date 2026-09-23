@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -32,9 +33,17 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/harness"
+	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/kagent/instance"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+// kagentInstanceFinalizer holds an AgentSession until its kagent 1.0 AgentInstance is deleted:
+// unlike a SandboxClaim, an instance is state in kagent's database, not a Kubernetes object an
+// ownerRef could collect.
+const kagentInstanceFinalizer = "platform.agentidp.io/kagent-instance"
 
 // sessionMeteringRequeueInterval is the M9 plan's "60s heartbeat": how often a live
 // AgentSession's status.usage is re-rolled-up from Postgres. Matches this codebase's
@@ -86,6 +95,14 @@ type AgentSessionReconciler struct {
 	// ManagedAgent has sandbox.scope=session). Nil disables per-session sandboxes entirely —
 	// the reconciler is then the metering heartbeat it always was.
 	Applier *Applier
+
+	// Instances brokers kagent 1.0 AgentInstances for sessions of agents rendered at
+	// kagent.dev/v1alpha3 (item 3, S6): one instance per session, created once the agent's
+	// AgentTemplate is Ready, deleted when the session ends or is deleted. Nil (the default,
+	// and always on the v1alpha2 path) disables it.
+	Instances instance.Broker
+	// Kagent carries the API selection and kagent's namespace; only read when Instances is set.
+	Kagent KagentOptions
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions,verbs=get;list;watch;create;update;patch;delete
@@ -103,31 +120,16 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	if !session.DeletionTimestamp.IsZero() {
-		// No finalizer: the only external resource this reconciler owns is the session's
-		// SandboxClaim, and that carries a controller ownerRef to the session — garbage
-		// collection releases it. The status rollup itself is derived from Postgres.
-		return ctrl.Result{}, nil
+		// The session's SandboxClaim carries a controller ownerRef and is garbage-collected;
+		// a kagent AgentInstance is not a Kubernetes object, so it is released here under
+		// kagentInstanceFinalizer. The status rollup itself is derived from Postgres.
+		return r.reconcileDelete(ctx, &session)
 	}
 
 	before := session.Status.DeepCopy()
-	requeue := time.Duration(0)
-	if r.Applier != nil {
-		ma := &platformv1beta1.ManagedAgent{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: session.Spec.AgentRef}, ma)
-		switch {
-		case apierrors.IsNotFound(err):
-			if session.Status.SandboxClaimRef != "" {
-				setCondition(&session.Status.Conditions, session.Generation, platformv1beta1.ConditionSandboxReady,
-					metav1.ConditionFalse, "ManagedAgentNotFound", "owning ManagedAgent "+session.Spec.AgentRef+" is gone")
-			}
-		case err != nil:
-			return ctrl.Result{}, err
-		case ma.Spec.Sandbox.SessionScoped():
-			requeue, err = r.reconcileSessionSandbox(ctx, &session, ma)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-		}
+	requeue, result, done, err := r.reconcileRuntime(ctx, &session)
+	if err != nil || done {
+		return result, err
 	}
 
 	finish := func(after time.Duration) (ctrl.Result, error) {
@@ -176,10 +178,149 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{RequeueAfter: after}, nil
 }
 
+// reconcileRuntime dispatches the per-session runtime a session may own: a SandboxClaim
+// (sandbox.scope=session, M5b) or a kagent 1.0 AgentInstance (item 3). done is true when the
+// caller must return result immediately (a finalizer write happened).
+func (r *AgentSessionReconciler) reconcileRuntime(
+	ctx context.Context, session *platformv1beta1.AgentSession,
+) (requeue time.Duration, result ctrl.Result, done bool, err error) {
+	if r.Applier == nil && r.Instances == nil {
+		return 0, ctrl.Result{}, false, nil
+	}
+	ma := &platformv1beta1.ManagedAgent{}
+	err = r.Get(ctx, client.ObjectKey{Namespace: session.Namespace, Name: session.Spec.AgentRef}, ma)
+	switch {
+	case apierrors.IsNotFound(err):
+		if session.Status.SandboxClaimRef != "" || session.Status.KagentInstanceID != "" {
+			setCondition(&session.Status.Conditions, session.Generation, platformv1beta1.ConditionSandboxReady,
+				metav1.ConditionFalse, "ManagedAgentNotFound", "owning ManagedAgent "+session.Spec.AgentRef+" is gone")
+		}
+		return 0, ctrl.Result{}, false, nil
+	case err != nil:
+		return 0, ctrl.Result{}, false, err
+	case r.Applier != nil && ma.Spec.Sandbox.SessionScoped():
+		requeue, err = r.reconcileSessionSandbox(ctx, session, ma)
+		return requeue, ctrl.Result{}, false, err
+	case r.Instances != nil && r.Kagent.API.IsV1alpha3() && !ma.Spec.Sandbox.Enabled && kagentRouted(ma):
+		if !controllerutil.ContainsFinalizer(session, kagentInstanceFinalizer) {
+			controllerutil.AddFinalizer(session, kagentInstanceFinalizer)
+			if err := r.Update(ctx, session); err != nil {
+				if apierrors.IsConflict(err) {
+					return 0, ctrl.Result{Requeue: true}, true, nil
+				}
+				return 0, ctrl.Result{}, true, err
+			}
+			return 0, ctrl.Result{Requeue: true}, true, nil
+		}
+		requeue, err = r.reconcileKagentInstance(ctx, session, ma)
+		return requeue, ctrl.Result{}, false, err
+	}
+	return 0, ctrl.Result{}, false, nil
+}
+
+// kagentRouted reports whether the harness facet renders ma through kagent at all (the
+// Declarative and Custom types; catalog types are NotImplemented there).
+func kagentRouted(ma *platformv1beta1.ManagedAgent) bool {
+	return ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative || ma.Spec.Harness.Type == platformv1beta1.HarnessTypeCustom
+}
+
+// reconcileDelete releases a session's kagent AgentInstance, if any, then clears the finalizer.
+func (r *AgentSessionReconciler) reconcileDelete(ctx context.Context, s *platformv1beta1.AgentSession) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(s, kagentInstanceFinalizer) {
+		return ctrl.Result{}, nil
+	}
+	if r.Instances != nil && s.Status.KagentInstanceID != "" {
+		if err := r.Instances.Delete(ctx, s.Status.KagentInstanceID); err != nil {
+			return ctrl.Result{}, fmt.Errorf("deleting kagent AgentInstance %s: %w", s.Status.KagentInstanceID, err)
+		}
+	}
+	controllerutil.RemoveFinalizer(s, kagentInstanceFinalizer)
+	if err := r.Update(ctx, s); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{Requeue: true}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, nil
+}
+
+// reconcileKagentInstance owns this session's kagent 1.0 AgentInstance (item 3, S6): created
+// against the agent's Harness + AgentTemplate with the session's UID as the idempotent
+// request id, polled to Ready, recorded on status (kagentInstanceID, endpoint = the kagent
+// controller's gRPC address the session router bridges to), deleted when the session ends.
+func (r *AgentSessionReconciler) reconcileKagentInstance(
+	ctx context.Context, s *platformv1beta1.AgentSession, ma *platformv1beta1.ManagedAgent,
+) (time.Duration, error) {
+	if s.Status.EndedAt != nil {
+		return 0, r.releaseKagentInstance(ctx, s, "session ended")
+	}
+	if s.Status.StartedAt == nil {
+		t := s.CreationTimestamp
+		s.Status.StartedAt = &t
+	}
+	set := func(status metav1.ConditionStatus, reason, msg string) {
+		setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionHarnessReady, status, reason, msg)
+	}
+
+	var inst instance.Instance
+	var err error
+	if s.Status.KagentInstanceID == "" {
+		inst, err = r.Instances.Create(ctx, s.Namespace, kagent.HarnessName(ma), kagent.AgentTemplateName(ma), string(s.UID))
+		if errors.Is(err, instance.ErrNotReady) {
+			set(metav1.ConditionFalse, "KagentTemplateNotReady", err.Error())
+			return sessionClaimRequeueInterval, nil
+		}
+		if err != nil {
+			set(metav1.ConditionFalse, "KagentInstanceCreateFailed", err.Error())
+			return sessionClaimRequeueInterval, nil
+		}
+		s.Status.KagentInstanceID = inst.ID
+	} else {
+		inst, err = r.Instances.Get(ctx, s.Status.KagentInstanceID)
+		if err != nil {
+			set(metav1.ConditionFalse, "KagentInstanceUnreachable", err.Error())
+			return sessionClaimRequeueInterval, nil
+		}
+	}
+	switch inst.State {
+	case instance.StateReady:
+		s.Status.Endpoint = r.Kagent.GRPCTarget()
+		set(metav1.ConditionTrue, "KagentInstanceReady", "instance "+inst.ID)
+		return 0, nil
+	case instance.StateFailed:
+		set(metav1.ConditionFalse, "KagentInstanceFailed", inst.Failure)
+		return 0, nil
+	case instance.StateGone:
+		return 0, r.endSessionKagent(ctx, s, "kagent instance "+inst.ID+" is gone")
+	default:
+		set(metav1.ConditionFalse, "KagentInstanceNotReady", "instance "+inst.ID+" is "+string(inst.State))
+		return sessionClaimRequeueInterval, nil
+	}
+}
+
+func (r *AgentSessionReconciler) endSessionKagent(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
+	now := metav1.Now()
+	s.Status.EndedAt = &now
+	return r.releaseKagentInstance(ctx, s, why)
+}
+
+// releaseKagentInstance deletes the session's instance and clears the endpoint so the router
+// answers 410; kagentInstanceID stays as history.
+func (r *AgentSessionReconciler) releaseKagentInstance(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
+	if s.Status.KagentInstanceID != "" && s.Status.Endpoint != "" {
+		if err := r.Instances.Delete(ctx, s.Status.KagentInstanceID); err != nil {
+			return fmt.Errorf("releasing kagent AgentInstance: %w", err)
+		}
+	}
+	s.Status.Endpoint = ""
+	setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionHarnessReady, metav1.ConditionFalse, "KagentInstanceReleased", why)
+	return nil
+}
+
 // equalSessionStatus is the "did the sandbox path change anything" check finish uses to avoid
 // an empty status write on the terminal path.
 func equalSessionStatus(a, b *platformv1beta1.AgentSessionStatus) bool {
-	if a.SandboxClaimRef != b.SandboxClaimRef || a.SandboxID != b.SandboxID || a.Endpoint != b.Endpoint ||
+	if a.SandboxClaimRef != b.SandboxClaimRef || a.SandboxID != b.SandboxID || a.Endpoint != b.Endpoint || a.KagentInstanceID != b.KagentInstanceID ||
 		(a.EndedAt == nil) != (b.EndedAt == nil) || (a.StartedAt == nil) != (b.StartedAt == nil) ||
 		len(a.Conditions) != len(b.Conditions) {
 		return false

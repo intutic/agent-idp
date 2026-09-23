@@ -195,6 +195,9 @@ kagent:
   # v1alpha3 only: the namespace of Substrate's egress gateway, which is what actually carries
   # an actor's model and tool traffic — NetworkPolicies that admit "kagent" must admit it too.
   substrateNamespace: ate-system
+  # v1alpha3 only: the identity (kagent's x-user-id, unsecure auth mode) the operator creates
+  # AgentInstances under and the session router invokes them as. Instances are creator-scoped.
+  principal: agentidp-operator
 
 # agentgateway: one shared Gateway (templates/agentgateway/gateway.yaml) plus the
 # operator's per-agent HTTPRoute/AgentgatewayBackend objects (internal/controller). Off by

@@ -45,6 +45,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
 	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/kagent/instance"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/memory"
 	"github.com/intutic/agent-idp/pkg/memory/pgvector"
@@ -308,6 +309,14 @@ func main() {
 		WorkerPool:       os.Getenv("KAGENT_WORKER_POOL"),
 		SnapshotLocation: os.Getenv("KAGENT_SNAPSHOT_LOCATION"),
 		ADKImage:         os.Getenv("KAGENT_ADK_IMAGE"),
+		GRPCEndpoint:     os.Getenv("KAGENT_GRPC_ENDPOINT"),
+		Principal:        os.Getenv("KAGENT_PRINCIPAL"),
+	}
+	// The AgentInstance broker exists only on the v1alpha3 path; it dials lazily, so an
+	// operator configured for kagent v1 without a reachable controller still starts.
+	var instanceBroker instance.Broker
+	if kagentAPI.IsV1alpha3() {
+		instanceBroker = &instance.GRPCBroker{Endpoint: kagentOptions.GRPCTarget(), Principal: kagentOptions.Principal}
 	}
 	setupLog.Info("kagent adapter", "apiVersion", kagentAPI.Version, "namespace", kagentOptions.Namespace)
 
@@ -386,6 +395,9 @@ func main() {
 		UsageStore: usageStoreIface,
 		// M5b: per-session SandboxClaims for sandbox.scope=session agents.
 		Applier: controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		// Item 3: one kagent 1.0 AgentInstance per session, on the v1alpha3 path only.
+		Instances: instanceBroker,
+		Kagent:    kagentOptions,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentsession")
 		os.Exit(1)

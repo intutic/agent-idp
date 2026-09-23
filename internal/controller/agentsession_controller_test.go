@@ -31,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/kagent/instance"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
@@ -299,5 +301,113 @@ var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}, got)).To(Succeed())
 		Expect(got.Status.Conditions).To(BeEmpty())
 		Expect(got.Status.SandboxClaimRef).To(BeEmpty())
+	})
+})
+
+// fakeInstanceBroker stands in for kagent's AgentInstanceService at the reconciler-wiring level.
+type fakeInstanceBroker struct {
+	ready     bool
+	instances map[string]instance.Instance
+	deleted   []string
+}
+
+func (f *fakeInstanceBroker) Create(_ context.Context, _, _, _, requestID string) (instance.Instance, error) {
+	if !f.ready {
+		return instance.Instance{}, instance.ErrNotReady
+	}
+	if in, ok := f.instances[requestID]; ok {
+		return in, nil
+	}
+	in := instance.Instance{ID: "inst-" + requestID[:8], ContextID: "ctx", State: instance.StateCreating}
+	f.instances[requestID] = in
+	return in, nil
+}
+
+func (f *fakeInstanceBroker) Get(_ context.Context, id string) (instance.Instance, error) {
+	for k, in := range f.instances {
+		if in.ID == id {
+			in.State = instance.StateReady
+			f.instances[k] = in
+			return in, nil
+		}
+	}
+	return instance.Instance{ID: id, State: instance.StateGone}, nil
+}
+
+func (f *fakeInstanceBroker) Delete(_ context.Context, id string) error {
+	f.deleted = append(f.deleted, id)
+	for k, in := range f.instances {
+		if in.ID == id {
+			delete(f.instances, k)
+		}
+	}
+	return nil
+}
+
+var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", func() {
+	It("creates one instance per session once the template is ready, reports it, and deletes it with the session", func() {
+		ma := newTestManagedAgent("v1-session-agent-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		s := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "v1-sess-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-v1"},
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		broker := &fakeInstanceBroker{instances: map[string]instance.Instance{}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker,
+			Kagent: KagentOptions{API: kagent.V1alpha3, Namespace: "kagent"}}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		run := func() (*platformv1beta1.AgentSession, ctrl.Result) {
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			got := &platformv1beta1.AgentSession{}
+			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+			return got, res
+		}
+
+		got, _ := run() // finalizer
+		Expect(got.Finalizers).To(ContainElement(kagentInstanceFinalizer))
+		got, res := run()
+		Expect(res.RequeueAfter).To(Equal(sessionClaimRequeueInterval))
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal("KagentTemplateNotReady"))
+		Expect(got.Status.KagentInstanceID).To(BeEmpty())
+
+		broker.ready = true
+		got, _ = run()
+		Expect(got.Status.KagentInstanceID).To(HavePrefix("inst-"))
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal("KagentInstanceNotReady"))
+		got, res = run()
+		Expect(res.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal("KagentInstanceReady"))
+		Expect(got.Status.Endpoint).To(Equal("grpc://kagent-controller.kagent.svc.cluster.local:8083"))
+		Expect(broker.instances).To(HaveLen(1), "the same session never creates a second instance")
+
+		By("deleting the session deletes the instance through the finalizer")
+		id := got.Status.KagentInstanceID
+		Expect(k8sClient.Delete(ctx, got)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(broker.deleted).To(ContainElement(id))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1beta1.AgentSession{}))).To(BeTrue())
+	})
+
+	It("does nothing on the v1alpha2 path or for sandboxed agents", func() {
+		ma := newTestManagedAgent("v2-session-agent-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		s := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "v2-sess-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name},
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, s) })
+		broker := &fakeInstanceBroker{ready: true, instances: map[string]instance.Instance{}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker, Kagent: KagentOptions{API: kagent.V1alpha2}}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Finalizers).To(BeEmpty())
+		Expect(broker.instances).To(BeEmpty())
 	})
 })

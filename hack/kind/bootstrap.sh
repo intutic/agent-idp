@@ -43,6 +43,14 @@ source "${ROOT_DIR}/hack/versions.env"
 
 CLUSTER_NAME="${CLUSTER_NAME:-agentidp}"
 KAGENT_NAMESPACE="kagent"
+# KAGENT_API_VERSION=v1alpha3 builds the kagent 1.0 lane instead: Substrate + kagent
+# ${KAGENT_V1_VERSION} (hack/kind/install-kagent-v1.sh) and the chart on its v1alpha3 path
+# (charts/agent-idp/dev-values-kagent-v1.yaml). Use a separate CLUSTER_NAME for it — the two
+# kagent releases cannot share a cluster (one CRD group, no conversion), and this lane is
+# heavy (gVisor worker pods, PostgreSQL). Example:
+#   CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh
+KAGENT_API_VERSION="${KAGENT_API_VERSION:-v1alpha2}"
+KAGENT_ADK_IMAGE=""
 AGENTIDP_NAMESPACE="agentidp-system"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
@@ -89,6 +97,12 @@ log "3/15: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kubectl -n cert-manager wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
+if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
+  log "4/15: kagent ${KAGENT_V1_VERSION} + Agent Substrate ${SUBSTRATE_VERSION} (hack/kind/install-kagent-v1.sh)"
+  KAGENT_ADK_IMAGE="$(KAGENT_NAMESPACE="${KAGENT_NAMESPACE}" READY_TIMEOUT="${READY_TIMEOUT}" \
+    "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
+  [[ -n "${KAGENT_ADK_IMAGE}" ]] || { echo "install-kagent-v1.sh did not print KAGENT_ADK_IMAGE" >&2; exit 1; }
+else
 log "4/15: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
 helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
   -n "${KAGENT_NAMESPACE}" --create-namespace --version "${KAGENT_VERSION}"
@@ -106,6 +120,7 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --set cilium-manager-agent.enabled=false \
   --set cilium-debug-agent.enabled=false \
   --wait --timeout 5m
+fi
 
 log "5/15: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
 kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
@@ -244,9 +259,13 @@ log "15/15: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering
 # limitation, not a bug) — this keeps every rerun picking up CRD schema changes made this
 # session, matching the old `make install`'s always-apply behavior.
 kubectl apply -f "${CHART_DIR}/crds/"
+chart_extra=()
+if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
+  chart_extra=(-f "${CHART_DIR}/dev-values-kagent-v1.yaml" --set-string "kagent.adkImage=${KAGENT_ADK_IMAGE}")
+fi
 helm upgrade --install agentidp "${CHART_DIR}" \
   -n "${AGENTIDP_NAMESPACE}" --create-namespace \
-  -f "${CHART_DIR}/dev-values.yaml" \
+  -f "${CHART_DIR}/dev-values.yaml" "${chart_extra[@]}" \
   --wait --timeout 5m
 # The image tags above are floating ":dev" tags reused on every rerun — `helm upgrade` sees
 # an unchanged Deployment spec and skips the rollout even though `kind load` just replaced

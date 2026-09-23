@@ -65,7 +65,7 @@ type GatewayReconciler struct {
 	SessionRouterPort int32
 
 	// Kagent says which kagent API non-sandboxed agents run on. Under v1alpha3 there is no
-	// per-agent Service to front — see Reconcile's KagentInstanceBrokerNotImplemented path.
+	// per-agent Service to front, so those agents route through the session router too.
 	Kagent KagentOptions
 }
 
@@ -83,17 +83,7 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	if r.GatewayName == "" {
 		return subreconcilers.NotRequested("GatewayDisabled"), nil
 	}
-	if r.Kagent.API.IsV1alpha3() && !ma.Spec.Sandbox.Enabled {
-		// kagent v1 runs the agent as a Substrate actor: no per-agent Service exists, and
-		// invocation is gRPC A2A on the kagent controller against an AgentInstance that has to
-		// be created first. Neither the a2a backend type nor this facet does that yet (item 3,
-		// S6–S8 of the plan build the broker and the JSON-RPC→gRPC bridge in the session
-		// router). Until then this is the honest state: the agent is Ready in kagent and not
-		// invokable through this plane.
-		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentInstanceBrokerNotImplemented",
-			Message: "kagent v1alpha3 agents are invoked by CreateAgentInstance + A2A v1.0 over gRPC on the kagent controller; this gateway speaks HTTP JSON-RPC to a per-agent Service that no longer exists"}, nil
-	}
-	if ma.Status.Endpoint == "" && !ma.Spec.Sandbox.SessionScoped() {
+	if ma.Status.Endpoint == "" && !r.viaSessionRouter(ma) {
 		// facetHarness/facetSandbox haven't resolved their own direct endpoint yet (e.g.
 		// the sandbox isn't claimed, or the kagent Agent hasn't been created) — nothing
 		// for this facet to front. Not a failure: it converges once they do. A session-scoped
@@ -152,8 +142,16 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 // source of truth for it. Non-sandboxed (kagent-routed) agents get their own per-agent
 // Service, named after the agent (see kagent.AgentName's doc and pkg/gateway's package doc
 // for why this is the target, not kagent-controller's shared multi-tenant A2A gateway).
+// viaSessionRouter reports whether ma's requests need the second hop the session router
+// provides: a per-session sandbox pod (sandbox.scope=session), or — on kagent 1.0 — an
+// AgentInstance reached over gRPC, which the router bridges to (item 3, S7/S8). kagent v1 runs
+// agents as Substrate actors, so there is no per-agent Service for this facet to front.
+func (r *GatewayReconciler) viaSessionRouter(ma *platformv1beta1.ManagedAgent) bool {
+	return ma.Spec.Sandbox.SessionScoped() || (r.Kagent.API.IsV1alpha3() && !ma.Spec.Sandbox.Enabled)
+}
+
 func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent) (string, int32, error) {
-	if ma.Spec.Sandbox.SessionScoped() {
+	if r.viaSessionRouter(ma) {
 		if r.SessionRouterHost == "" {
 			return "", 0, errSessionRouterNotConfigured
 		}

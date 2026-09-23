@@ -1,0 +1,9 @@
+# Layered over dev-values.yaml by hack/kind/bootstrap.sh when KAGENT_API_VERSION=v1alpha3: the
+# operator renders kagent 1.0's AgentTemplate + Harness instead of a 0.10.x Agent. The ADK image
+# digest is passed on the command line (kagent.adkImage) — install-kagent-v1.sh resolves it.
+kagent:
+  apiVersion: v1alpha3
+  namespace: kagent
+  workerPool: kagent-default
+  snapshotLocation: s3://ate-snapshots/kagent
+  substrateNamespace: ate-system

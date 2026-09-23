@@ -1,0 +1,159 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sessionrouter
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
+)
+
+// fakeA2A is the kagent-controller side of the bridge: it echoes the text it received, tagged
+// with the instance and principal metadata it saw, or refuses unknown instances.
+type fakeA2A struct {
+	a2apb.UnimplementedA2AServiceServer
+	knownInstance string
+	lastMD        metadata.MD
+	lastMsg       *a2apb.Message
+}
+
+func (f *fakeA2A) SendMessage(ctx context.Context, req *a2apb.SendMessageRequest) (*a2apb.SendMessageResponse, error) {
+	f.lastMD, _ = metadata.FromIncomingContext(ctx)
+	f.lastMsg = req.GetMessage()
+	if got := f.lastMD.Get(InstanceIDHeader); len(got) != 1 || got[0] != f.knownInstance {
+		return nil, status.Error(codes.NotFound, "no such agent instance")
+	}
+	var text strings.Builder
+	for _, p := range req.GetMessage().GetParts() {
+		if t, ok := p.GetContent().(*a2apb.Part_Text); ok {
+			text.WriteString(t.Text)
+		}
+	}
+	md, _ := structpb.NewStruct(map[string]any{"servedBy": "actor-1"})
+	return &a2apb.SendMessageResponse{Payload: &a2apb.SendMessageResponse_Message{Message: &a2apb.Message{
+		MessageId: "reply-1", ContextId: "kagent-ctx", Role: a2apb.Role_ROLE_AGENT,
+		Parts:    []*a2apb.Part{{Content: &a2apb.Part_Text{Text: "mockllm-echo: " + text.String()}}},
+		Metadata: md,
+	}}}, nil
+}
+
+func startFakeA2A(t *testing.T) (*fakeA2A, string) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &fakeA2A{knownInstance: "inst-1"}
+	srv := grpc.NewServer()
+	a2apb.RegisterA2AServiceServer(srv, svc)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return svc, lis.Addr().String()
+}
+
+func grpcRequest(body string) *http.Request {
+	req := sessionRequest(body)
+	return req
+}
+
+func TestBridge_TranslatesMessageSendBothWays(t *testing.T) {
+	svc, addr := startFakeA2A(t)
+	r := &Router{
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr, Principal: "agentidp-operator"},
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":"7","method":"message/send",`+
+		`"params":{"message":{"role":"user","messageId":"m1","contextId":"ctx-a","parts":[{"kind":"text","text":"hello"}]}}}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		JSONRPC string `json:"jsonrpc"`
+		ID      any    `json:"id"`
+		Result  struct {
+			Kind      string `json:"kind"`
+			Role      string `json:"role"`
+			ContextID string `json:"contextId"`
+			MessageID string `json:"messageId"`
+			Parts     []struct {
+				Kind, Text string
+			} `json:"parts"`
+			Metadata map[string]any `json:"metadata"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("%v: %s", err, rec.Body.String())
+	}
+	if resp.ID != "7" || resp.Result.Kind != "message" || resp.Result.Role != "agent" || resp.Result.MessageID != "reply-1" {
+		t.Errorf("envelope = %+v", resp)
+	}
+	if len(resp.Result.Parts) != 1 || resp.Result.Parts[0].Text != "mockllm-echo: hello" {
+		t.Errorf("parts = %+v", resp.Result.Parts)
+	}
+	if resp.Result.ContextID != "ctx-a" {
+		t.Errorf("contextId = %q, want the client's ctx-a kept (kagent's own id is per instance)", resp.Result.ContextID)
+	}
+	if resp.Result.Metadata["servedBy"] != "actor-1" {
+		t.Errorf("metadata = %v", resp.Result.Metadata)
+	}
+	if got := svc.lastMD.Get(PrincipalHeader); len(got) != 1 || got[0] != "agentidp-operator" {
+		t.Errorf("x-user-id = %v", got)
+	}
+	if svc.lastMsg.GetRole() != a2apb.Role_ROLE_USER || svc.lastMsg.GetMessageId() != "m1" || svc.lastMsg.GetContextId() != "ctx-a" {
+		t.Errorf("forwarded message = %+v", svc.lastMsg)
+	}
+}
+
+func TestBridge_UnknownInstanceIs503AndOtherMethodsAreMethodNotFound(t *testing.T) {
+	_, addr := startFakeA2A(t)
+	r := &Router{
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-unknown"}}},
+		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"parts":[{"kind":"text","text":"x"}]}}}`))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("unknown instance: status %d body %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":2,"method":"message/stream","params":{}}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32601`) {
+		t.Fatalf("message/stream: status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBridge_NoBridgeConfiguredIs502(t *testing.T) {
+	r := &Router{Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://x:1", InstanceID: "i"}}}}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{}}`))
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "KAGENT_GRPC_ENDPOINT") {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+}

@@ -290,6 +290,10 @@ ai-conformance: ## M25: run the e2e gates cited by docs/conformance/k8s-ai-confo
 agent-conformance: ## M25: check one agent against the Agent Runtime Contract, e.g. make agent-conformance URL=http://.../a2a/ns/name/
 	go run ./cmd/agent-conformance --url "$(URL)"
 
+.PHONY: e2e-kagent-v1
+e2e-kagent-v1: ## Item 3: the kagent 1.0 (v1alpha3) gate against a cluster built with CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh.
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp-kagent-v1 go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus="M4b:"
+
 .PHONY: fleet-up
 fleet-up: ## M23/M23b: add the OCM fleet lane (hub = the dev kind cluster, plus EU/US kind spokes and one tenant-reserved spoke). Run hack/kind/bootstrap.sh first.
 	hack/fleet/bootstrap-fleet.sh

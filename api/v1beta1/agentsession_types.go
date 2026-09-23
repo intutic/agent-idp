@@ -84,11 +84,19 @@ type AgentSessionStatus struct {
 	// +optional
 	SandboxID string `json:"sandboxID,omitempty"`
 
-	// endpoint is the base URL of this session's own sandbox pod (http://<serviceFQDN>:8080),
-	// where the gateway's session router sends this session's requests. Set once the claim
-	// is Ready; cleared when the claim is released.
+	// endpoint is where the gateway's session router sends this session's requests: the
+	// session's own sandbox pod (http://<serviceFQDN>:8080) for sandbox.scope=session agents,
+	// or the kagent controller's gRPC port (grpc://...:8083) for agents on kagent 1.0, where
+	// the router bridges A2A JSON-RPC to gRPC against kagentInstanceID. Set once the runtime
+	// is Ready; cleared when it is released.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// kagentInstanceID is the kagent 1.0 AgentInstance this session is a conversation of
+	// (agents rendered at kagent.dev/v1alpha3 only): an instance carries one A2A contextId,
+	// so the operator creates one per AgentSession and deletes it when the session ends.
+	// +optional
+	KagentInstanceID string `json:"kagentInstanceID,omitempty"`
 
 	// startedAt records when this session began.
 	// +optional
