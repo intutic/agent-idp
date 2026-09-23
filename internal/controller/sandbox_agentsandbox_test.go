@@ -23,8 +23,10 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -252,6 +254,46 @@ var _ = Describe("SandboxReconciler", func() {
 		// not by proxy_test.go, which always exercises NewProxy against a bare
 		// httptest.Server origin with no path suffix).
 		Expect(upstreamBaseURL).To(Equal(srv.URL), "must not carry the /v1 suffix LiteLLMBaseURL uses for kagent")
+	})
+
+	It("session scope: owns the pool but no claim, sizes the pool from warmReplicas, and requires the router (M5b)", func() {
+		ma := newSandboxTestAgent("sandbox-session-" + randSuffix())
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession, WarmReplicas: 2}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &SandboxReconciler{Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+			GatewayName: "agentidp-gateway", GatewayNamespace: testDefaultNamespace}
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal("SessionScopeRequiresGateway"), "no router address wired in")
+
+		r.SessionRouterAddr = "agentidp-gateway-extproc.agentidp-system.svc.cluster.local:8080"
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
+		Expect(outcome.Reason).To(Equal("SandboxClaimsPerSession"))
+		Expect(ma.Status.SandboxTTLDeadline).To(BeNil(), "no agent-level deadline: sessions carry their own")
+
+		pool := &unstructured.Unstructured{}
+		pool.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: sandbox.WarmPoolName(ma)}, pool)).To(Succeed())
+		replicas, _, _ := unstructured.NestedInt64(pool.Object, "spec", "replicas")
+		Expect(replicas).To(Equal(int64(2)))
+		claim := &unstructured.Unstructured{}
+		claim.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+		err = k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: sandbox.ClaimName(ma)}, claim)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the agent-level claim must not exist for scope=session")
+
+		By("teardown removes a session claim carrying the agent label before the pool and template")
+		session := &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "teardown-sess-" + randSuffix(), Namespace: testDefaultNamespace}}
+		sc, err := sandbox.BuildSessionClaim(session, ma, sandbox.WarmPoolName(ma))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Create(ctx, sc)).To(Succeed())
+		Expect(r.Teardown(ctx, ma)).To(Succeed())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(sc), sc))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool))).To(BeTrue())
 	})
 
 	It("errors when warmPool is empty and no harness image is set", func() {

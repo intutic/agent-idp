@@ -69,9 +69,10 @@ func continueHeaders() *extprocv3.ProcessingResponse {
 
 // continueBody is the request_body-phase allow response. newBody, when non-nil, replaces
 // the request body (an ENHANCE verdict's redacted payload); nil forwards the original body
-// unchanged. header/headerValue, when header is non-empty, additionally sets that request
-// header (the M15 session broker's "X-AgentIDP-Session" — see session.go) — header
-// mutations take effect on a buffered body response per CommonResponse's own doc.
+// unchanged. headers are key/value pairs (an odd trailing key is ignored); every pair with a
+// non-empty key additionally sets that request header (the M15 session broker's
+// x-agentidp-session and M5b's x-agentidp-agent — see session.go) — header mutations take
+// effect on a buffered body response per CommonResponse's own doc.
 //
 // Found live (Aug 2026): a body mutation alone isn't enough — agentgateway rejects it with
 // "content-length mismatch" unless content-length is explicitly overwritten to match
@@ -79,9 +80,13 @@ func continueHeaders() *extprocv3.ProcessingResponse {
 // size. The response-body phase (continueResponseBody) doesn't need this: harness-echo's
 // plain http.ResponseWriter never sets an explicit Content-Length, so nothing to reconcile
 // there — but any future response backend that does would hit the identical failure mode.
-func continueBody(newBody []byte, header, headerValue string) *extprocv3.ProcessingResponse {
+func continueBody(newBody []byte, headers ...string) *extprocv3.ProcessingResponse {
 	body := &extprocv3.BodyResponse{}
-	if newBody != nil || header != "" {
+	anyHeader := false
+	for i := 0; i+1 < len(headers); i += 2 {
+		anyHeader = anyHeader || headers[i] != ""
+	}
+	if newBody != nil || anyHeader {
 		common := &extprocv3.CommonResponse{Status: extprocv3.CommonResponse_CONTINUE_AND_REPLACE}
 		var setHeaders []*corev3.HeaderValueOption
 		if newBody != nil {
@@ -90,9 +95,12 @@ func continueBody(newBody []byte, header, headerValue string) *extprocv3.Process
 				Header: &corev3.HeaderValue{Key: "content-length", Value: strconv.Itoa(len(newBody))},
 			})
 		}
-		if header != "" {
+		for i := 0; i+1 < len(headers); i += 2 {
+			if headers[i] == "" {
+				continue
+			}
 			setHeaders = append(setHeaders, &corev3.HeaderValueOption{
-				Header: &corev3.HeaderValue{Key: header, Value: headerValue},
+				Header: &corev3.HeaderValue{Key: headers[i], Value: headers[i+1]},
 			})
 		}
 		if len(setHeaders) > 0 {

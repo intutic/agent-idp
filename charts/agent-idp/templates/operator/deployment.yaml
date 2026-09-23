@@ -87,6 +87,11 @@ spec:
         - {name: MEMORY_MCP_NAMESPACE, value: {{ .Release.Namespace | quote }}}
         {{- end }}
         {{- end }}
+        {{- if and .Values.agentgateway.enabled .Values.agentgateway.extProc.enabled }}
+        # M5b: the session router listens next to the ext-proc; sandbox.scope=session agents'
+        # gateway backends point here (see internal/controller/gateway_agentgateway.go).
+        - {name: SESSION_ROUTER_ADDR, value: "agentidp-gateway-extproc.{{ .Release.Namespace }}.svc.cluster.local:8080"}
+        {{- end }}
         {{- if .Values.operator.env.vllmStandaloneImage }}
         - {name: VLLM_STANDALONE_IMAGE, value: {{ .Values.operator.env.vllmStandaloneImage | quote }}}
         {{- end }}

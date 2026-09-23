@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"net"
+	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,6 +37,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
@@ -112,6 +115,11 @@ type ManagedAgentReconciler struct {
 	// only sets these env vars when agentgateway.enabled.
 	GatewayName      string
 	GatewayNamespace string
+
+	// SessionRouterAddr (host:port) is the gateway's session router (M5b), threaded into the
+	// sandbox and gateway facets for sandbox.scope=session agents. Empty leaves those agents
+	// reporting SessionScopeRequiresGateway / SessionRouterNotConfigured.
+	SessionRouterAddr string
 
 	// MaxConcurrentReconciles overrides defaultMaxConcurrentReconciles (0 = use the
 	// default). Found live during M12 load-test prep: the hardcoded value of 4 this field
@@ -292,29 +300,60 @@ func sandboxTTLDeadline(ma *platformv1beta1.ManagedAgent) *metav1.Time {
 // wiring); guardrail is the real M6 status reconciler; telemetry is the real M16 reconciler
 // (see TelemetryReconciler's doc), replacing the M2 stub. SetupWithManager uses this by
 // default; tests may substitute their own map.
-func defaultSubReconcilers(
-	c client.Client, scheme *runtime.Scheme, baseURLOverride string,
-	liteLLM *litellm.Client, liteLLMBaseURL, guardianImage string,
-	gatewayName, gatewayNamespace string,
-) map[string]subreconcilers.SubReconciler {
+// SubReconcilerOptions is the configuration defaultSubReconcilers threads into the facets —
+// a struct rather than the positional list it replaced (eight parameters and growing), so a
+// new facet knob is one field, not a signature change at every call site.
+type SubReconcilerOptions struct {
+	BaseURLOverride  string
+	LiteLLM          *litellm.Client
+	LiteLLMBaseURL   string
+	GuardianImage    string
+	GatewayName      string
+	GatewayNamespace string
+	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
+	SessionRouterAddr string
+}
+
+// sessionRouterHostPort splits addr into the host and port the gateway facet needs for an
+// AgentgatewayBackend; a missing or unparsable port falls back to harness.Port, which is what
+// the router listens on by convention (see cmd/gateway-extproc).
+func sessionRouterHostPort(addr string) (string, int32) {
+	if addr == "" {
+		return "", 0
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr, harness.Port
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n <= 0 || n > 65535 {
+		return host, harness.Port
+	}
+	return host, int32(n)
+}
+
+func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconcilerOptions) map[string]subreconcilers.SubReconciler {
 	applier := NewApplier(c, scheme)
+	routerHost, routerPort := sessionRouterHostPort(o.SessionRouterAddr)
 	return map[string]subreconcilers.SubReconciler{
 		facetModel: &KagentModelReconciler{
-			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
-			LiteLLM: liteLLM, LiteLLMBaseURL: liteLLMBaseURL,
+			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL,
 		},
 		facetHarness: &KagentHarnessReconciler{
-			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
-			GatewayName: gatewayName, GatewayNamespace: gatewayNamespace,
+			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 		},
 		facetSandbox: &SandboxReconciler{
-			Client: c, Applier: applier, BaseURLOverride: baseURLOverride,
-			LiteLLM: liteLLM, LiteLLMBaseURL: liteLLMBaseURL, GuardianImage: guardianImage,
-			GatewayName: gatewayName, GatewayNamespace: gatewayNamespace,
+			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage,
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
+			SessionRouterAddr: o.SessionRouterAddr,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c},
 		facetGateway: &GatewayReconciler{
-			Client: c, Applier: applier, GatewayName: gatewayName, GatewayNamespace: gatewayNamespace,
+			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
+			SessionRouterHost: routerHost, SessionRouterPort: routerPort,
 		},
 		facetNetwork:   NetworkReconciler{},
 		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier},
@@ -324,9 +363,11 @@ func defaultSubReconcilers(
 // SetupWithManager sets up the controller with the Manager.
 func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
-		r.SubReconcilers = defaultSubReconcilers(
-			mgr.GetClient(), mgr.GetScheme(), r.TestModelBaseURLOverride, r.LiteLLM, r.LiteLLMBaseURL, r.GuardianImage,
-			r.GatewayName, r.GatewayNamespace)
+		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
+			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
+			GuardianImage: r.GuardianImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
+			SessionRouterAddr: r.SessionRouterAddr,
+		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles
 	if maxConcurrent == 0 {

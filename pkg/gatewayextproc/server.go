@@ -185,39 +185,42 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 	// an empty value for every request with no session broker configured, a real bug this
 	// guard fixes (caught by TestServer_Process_AllowsOnBypass).
 	sessionHeaderValue := s.mintSession(ctx, state, body)
-	sessionHeaderKey := ""
+	sessionHeaderKey, agentHeaderKey, agentHeaderValue := "", "", ""
 	if sessionHeaderValue != "" {
 		sessionHeaderKey = SessionHeader
+		// M5b: the router reads both; the path that carried namespace/name is rewritten
+		// away by the HTTPRoute before the request leaves the gateway.
+		agentHeaderKey, agentHeaderValue = AgentHeader, state.namespace+"/"+state.name
 	}
 
 	if s.Resolver == nil {
-		return continueBody(nil, sessionHeaderKey, sessionHeaderValue)
+		return continueBody(nil, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	}
 	provider, cfg, ok, err := s.Resolver.Resolve(ctx, state.namespace, state.name)
 	if err != nil {
 		log.Printf("gatewayextproc: resolving policy for %s/%s failed, failing open: %v", state.namespace, state.name, err)
-		return continueBody(nil, sessionHeaderKey, sessionHeaderValue)
+		return continueBody(nil, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	}
 	if !ok {
-		return continueBody(nil, sessionHeaderKey, sessionHeaderValue)
+		return continueBody(nil, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	}
 
 	verdict, err := provider.Evaluate(ctx, guardrails.DirectionRequest, body, cfg)
 	if err != nil {
 		log.Printf("gatewayextproc: evaluating %s/%s failed, failing open: %v", state.namespace, state.name, err)
-		return continueBody(nil, sessionHeaderKey, sessionHeaderValue)
+		return continueBody(nil, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	}
 
 	switch {
 	case verdict.Allow():
-		return continueBody(verdict.Payload, sessionHeaderKey, sessionHeaderValue)
+		return continueBody(verdict.Payload, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	case verdict.Hold():
 		// M18/D15: create-or-check a durable ApprovalRequest and continue ONLY if it's
 		// already Approved right now — never wait for a decision (see ApprovalsAPIURL's
 		// doc for why ext_proc specifically can't stall a proxied stream). The session (if
 		// minted above) is NOT rolled back either way — the attempt genuinely happened.
 		if s.resolveHold(ctx, state, verdict) {
-			return continueBody(verdict.Payload, sessionHeaderKey, sessionHeaderValue)
+			return continueBody(verdict.Payload, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 		}
 		return blockResponse(verdict.Reason)
 	default: // ActionHijack, ActionKill

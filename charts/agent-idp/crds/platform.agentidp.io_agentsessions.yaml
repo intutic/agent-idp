@@ -135,8 +135,20 @@ spec:
                 description: endedAt records when this session ended, once terminal.
                 format: date-time
                 type: string
+              endpoint:
+                description: |-
+                  endpoint is the base URL of this session's own sandbox pod (http://<serviceFQDN>:8080),
+                  where the gateway's session router sends this session's requests. Set once the claim
+                  is Ready; cleared when the claim is released.
+                type: string
               phase:
                 description: phase is the coarse-grained session lifecycle phase.
+                type: string
+              sandboxClaimRef:
+                description: |-
+                  sandboxClaimRef names this session's own SandboxClaim, when the owning agent runs
+                  with sandbox.scope=session (M5b). Empty for agent-scoped sandboxes, whose one claim is
+                  the agent's. Kept after release, as history.
                 type: string
               sandboxID:
                 description: sandboxID is the bound Sandbox's name, once claimed.

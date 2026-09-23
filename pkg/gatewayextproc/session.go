@@ -29,6 +29,12 @@ import (
 // milestone's job is only minting the AgentSession object and propagating its identity.
 const SessionHeader = "x-agentidp-session"
 
+// AgentHeader is set alongside SessionHeader (M5b): "<namespace>/<agent name>", the identity
+// the HTTPRoute's path rewrite strips before the request reaches an upstream. The session
+// router next to this hook needs it to find the AgentSession named by SessionHeader — a
+// session name alone is only unique within its namespace.
+const AgentHeader = "x-agentidp-agent"
+
 // SessionBroker mints (or looks up) the AgentSession governing one (namespace, agentName,
 // contextID) triple — see api/v1beta1's AgentSession.spec.contextId doc for the identity
 // contract (exactly one AgentSession per first-seen pair). ok reports whether the

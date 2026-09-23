@@ -31,11 +31,9 @@ type AgentSessionSpec struct {
 
 	// There is deliberately no sandboxRef here. One existed from M0 to 2026-09-22, described
 	// as "the bound SandboxClaim, once one has been assigned", and no code path ever
-	// assigned it: every session of an agent runs in the agent's single SandboxClaim. A field
-	// that promises a binding that never happens is worse than no field. Per-session claims
-	// are planned as an opt-in (ManagedAgent.spec.sandbox.scope: session), and when they land
-	// the observed claim belongs in status, not spec — see
-	// docs/roadmap/trigger-gated-evaluation.md.
+	// assigned it. Per-session claims exist since M5b (ManagedAgent.spec.sandbox.scope:
+	// session), and the observed claim lives in status — status.sandboxClaimRef,
+	// status.sandboxID, status.endpoint — because the platform, not the author, decides it.
 
 	// contextId is the A2A protocol's context identifier (params.message.contextId) this
 	// session was minted for — M15's gateway session broker mints exactly one AgentSession
@@ -76,9 +74,21 @@ type AgentSessionStatus struct {
 	// +optional
 	Phase Phase `json:"phase,omitempty"`
 
+	// sandboxClaimRef names this session's own SandboxClaim, when the owning agent runs
+	// with sandbox.scope=session (M5b). Empty for agent-scoped sandboxes, whose one claim is
+	// the agent's. Kept after release, as history.
+	// +optional
+	SandboxClaimRef string `json:"sandboxClaimRef,omitempty"`
+
 	// sandboxID is the bound Sandbox's name, once claimed.
 	// +optional
 	SandboxID string `json:"sandboxID,omitempty"`
+
+	// endpoint is the base URL of this session's own sandbox pod (http://<serviceFQDN>:8080),
+	// where the gateway's session router sends this session's requests. Set once the claim
+	// is Ready; cleared when the claim is released.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
 
 	// startedAt records when this session began.
 	// +optional

@@ -104,6 +104,29 @@ var _ = Describe("GatewayReconciler", func() {
 		Expect(host).To(Equal("gateway-sandbox-headless.default.svc.cluster.local"))
 	})
 
+	It("points a sandbox.scope=session agent's backend at the session router, or reports it missing (M5b)", func() {
+		ma := newTestManagedAgent("gateway-session-" + randSuffix())
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession}
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal("SessionRouterNotConfigured"))
+
+		r.SessionRouterHost, r.SessionRouterPort = "agentidp-gateway-extproc.agentidp-system.svc.cluster.local", 8080
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		backend := &unstructured.Unstructured{}
+		backend.SetGroupVersionKind(gateway.AgentgatewayBackendGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend)).To(Succeed())
+		host, _, _ := unstructured.NestedString(backend.Object, "spec", "a2a", "host")
+		port, _, _ := unstructured.NestedInt64(backend.Object, "spec", "a2a", "port")
+		Expect(host).To(Equal("agentidp-gateway-extproc.agentidp-system.svc.cluster.local"))
+		Expect(port).To(Equal(int64(8080)))
+		Expect(ma.Status.Endpoint).To(Equal(gateway.Endpoint("agentidp-gateway", testDefaultNamespace, ma.Namespace, ma.Name)))
+	})
+
 	It("owns the AgentgatewayBackend/HTTPRoute it creates, so they're garbage-collected with the ManagedAgent", func() {
 		ma := newTestManagedAgent("gateway-owned-" + randSuffix())
 		ma.Status.Endpoint = "http://kagent-controller.kagent.svc.cluster.local:8083/api/a2a/default/" + ma.Name

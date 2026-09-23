@@ -23,10 +23,12 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
 
 // GatewayExtProcSessionBroker implements gatewayextproc.SessionBroker against live
@@ -89,4 +91,34 @@ func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespa
 func sessionName(agentName, contextID string) string {
 	sum := sha256.Sum256([]byte(contextID))
 	return fmt.Sprintf("%s-session-%s", agentName, hex.EncodeToString(sum[:])[:12])
+}
+
+// GatewayExtProcSessionEndpointResolver is the session router's (pkg/sessionrouter, M5b)
+// view of an AgentSession: where its own sandbox answers, whether it is over, and why not
+// yet otherwise. Read-only, uncached, one Get per request — the same posture as the broker.
+type GatewayExtProcSessionEndpointResolver struct {
+	Client client.Client
+}
+
+// Resolve reports the session's current target. A missing session is not an error: the
+// router turns it into a not-ready wait (the broker creates sessions milliseconds before
+// the first request reaches the router), bounded by its own budget.
+func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, namespace, sessionName string) (sessionrouter.Target, error) {
+	var session platformv1beta1.AgentSession
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sessionName}, &session); err != nil {
+		if apierrors.IsNotFound(err) {
+			return sessionrouter.Target{Reason: "AgentSession " + namespace + "/" + sessionName + " not found yet"}, nil
+		}
+		return sessionrouter.Target{}, err
+	}
+	target := sessionrouter.Target{Endpoint: session.Status.Endpoint, Ended: session.Status.EndedAt != nil}
+	if c := apimeta.FindStatusCondition(session.Status.Conditions, platformv1beta1.ConditionSandboxReady); c != nil {
+		target.Reason = c.Reason
+		if c.Message != "" {
+			target.Reason += ": " + c.Message
+		}
+	} else if target.Endpoint == "" {
+		target.Reason = "session has no sandbox yet (is the agent sandbox.scope=session?)"
+	}
+	return target, nil
 }

@@ -16,6 +16,6 @@ FROM gcr.io/distroless/static:nonroot
 WORKDIR /
 COPY --from=builder /workspace/gateway-extproc .
 USER 65532:65532
-EXPOSE 50051
+EXPOSE 50051 8080
 
 ENTRYPOINT ["/gateway-extproc"]

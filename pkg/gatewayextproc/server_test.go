@@ -320,8 +320,12 @@ func TestServer_Process_SessionHeaderSetOnAllow(t *testing.T) {
 		t.Fatalf("response = %+v, want a HeaderMutation setting %s", bodyResp.RequestBody.Response, SessionHeader)
 	}
 	set := bodyResp.RequestBody.Response.HeaderMutation.SetHeaders
-	if len(set) != 1 || set[0].Header.Key != SessionHeader || set[0].Header.Value != "my-agent-session-abc123" {
+	if len(set) != 2 || set[0].Header.Key != SessionHeader || set[0].Header.Value != "my-agent-session-abc123" {
 		t.Errorf("SetHeaders = %+v", set)
+	}
+	// M5b: the agent identity travels with the session so the session router can resolve it.
+	if set[1].Header.Key != AgentHeader || set[1].Header.Value != "default/my-agent" {
+		t.Errorf("SetHeaders[1] = %+v, want %s=default/my-agent", set[1], AgentHeader)
 	}
 	if len(broker.calls) != 1 || broker.calls[0] != [3]string{"default", "my-agent", "conv-1"} {
 		t.Errorf("EnsureSession calls = %v, want [[default my-agent conv-1]]", broker.calls)

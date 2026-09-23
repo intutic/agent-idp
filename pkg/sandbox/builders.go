@@ -25,10 +25,13 @@ import (
 	"github.com/intutic/agent-idp/pkg/harness"
 )
 
-// ClaimName is the deterministic name of the SandboxClaim generated for ma — every
-// ManagedAgent owns at most one claim (the implementation plan's "one claim per agent"
-// rule; per-session claims are a later, AgentSession-scoped concern).
+// ClaimName is the deterministic name of the agent-scoped SandboxClaim generated for ma —
+// with sandbox.scope=agent every ManagedAgent owns at most one claim. With scope=session
+// (M5b) the agent owns none and every AgentSession owns one, named by SessionClaimName.
 func ClaimName(ma *platformv1beta1.ManagedAgent) string { return ma.Name + "-sandbox" }
+
+// SessionClaimName is the deterministic name of an AgentSession's own SandboxClaim.
+func SessionClaimName(session *platformv1beta1.AgentSession) string { return session.Name + "-sandbox" }
 
 // TemplateName and WarmPoolName are the deterministic names of the per-agent
 // SandboxTemplate/SandboxWarmPool this adapter auto-creates when ma.Spec.Sandbox.WarmPool
@@ -62,6 +65,23 @@ const harnessContainerName = "harness"
 // below, which the Applier/GC sweeper read directly and which is unaffected by this
 // restriction (it only governs labels propagated onto the Pod).
 func BuildClaim(ma *platformv1beta1.ManagedAgent, warmPoolName string) (*unstructured.Unstructured, error) {
+	return BuildNamedClaim(ma.Namespace, ClaimName(ma), warmPoolName, map[string]string{platformv1beta1.LabelAgent: ma.Name})
+}
+
+// BuildSessionClaim renders session's own SandboxClaim (sandbox.scope=session, M5b) against
+// the same pool the agent would have claimed from, labelled with both the agent and the
+// session so teardown and the GC sweeper can find every claim of an agent. Everything
+// BuildClaim's doc says about env, lifecycle and additionalPodMetadata applies unchanged.
+func BuildSessionClaim(session *platformv1beta1.AgentSession, ma *platformv1beta1.ManagedAgent, warmPoolName string) (*unstructured.Unstructured, error) {
+	return BuildNamedClaim(session.Namespace, SessionClaimName(session), warmPoolName, map[string]string{
+		platformv1beta1.LabelAgent:   ma.Name,
+		platformv1beta1.LabelSession: session.Name,
+	})
+}
+
+// BuildNamedClaim is the one claim renderer both BuildClaim and BuildSessionClaim delegate to:
+// a warmPoolRef and labels, nothing else.
+func BuildNamedClaim(namespace, name, warmPoolName string, labels map[string]string) (*unstructured.Unstructured, error) {
 	if warmPoolName == "" {
 		return nil, fmt.Errorf("BuildClaim: warmPoolName must not be empty")
 	}
@@ -72,9 +92,9 @@ func BuildClaim(ma *platformv1beta1.ManagedAgent, warmPoolName string) (*unstruc
 
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(SandboxClaimGVK)
-	u.SetName(ClaimName(ma))
-	u.SetNamespace(ma.Namespace)
-	u.SetLabels(map[string]string{platformv1beta1.LabelAgent: ma.Name})
+	u.SetName(name)
+	u.SetNamespace(namespace)
+	u.SetLabels(labels)
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
 		return nil, fmt.Errorf("building SandboxClaim spec: %w", err)
 	}
@@ -174,7 +194,9 @@ const sandboxRuntimeRunc = "runc"
 // immediately rather than waiting for a replenish event that a zero-replica pool never has.
 func BuildWarmPool(ma *platformv1beta1.ManagedAgent) (*unstructured.Unstructured, error) {
 	spec := map[string]any{
-		"replicas":           int64(0),
+		// 0 is the cold-start path; sandbox.warmReplicas (M5b) keeps that many sandboxes
+		// pre-started so a per-session claim adopts one instead of starting a pod.
+		"replicas":           int64(ma.Spec.Sandbox.WarmReplicas),
 		"sandboxTemplateRef": map[string]any{jsonKeyName: TemplateName(ma)},
 		"updateStrategy":     map[string]any{jsonKeyType: "Recreate"},
 	}

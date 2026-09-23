@@ -151,13 +151,45 @@ type ToolSpec struct {
 	ToolNames []string `json:"toolNames,omitempty"`
 }
 
+// SandboxScope is SandboxSpec.scope's type.
+type SandboxScope string
+
+const (
+	// SandboxScopeAgent runs every session of the agent in one shared SandboxClaim — the
+	// default, and the only behaviour before M5b.
+	SandboxScopeAgent SandboxScope = "agent"
+	// SandboxScopeSession gives every AgentSession its own SandboxClaim (M5b): sessions of
+	// different principals never share a filesystem or a process tree. Requests reach the
+	// session's own pod through the gateway's session router, and the claim's lifetime
+	// follows the session's inactivity window.
+	SandboxScopeSession SandboxScope = "session"
+)
+
 // SandboxSpec configures isolated execution for the agent's harness process.
+// +kubebuilder:validation:XValidation:rule="!has(self.scope) || self.scope != 'session' || (has(self.enabled) && self.enabled)",message="sandbox.scope=session requires sandbox.enabled=true"
 type SandboxSpec struct {
 	// enabled requests an agent-sandbox Sandbox as the harness's execution environment,
 	// instead of running the harness directly inside a kagent-managed pod.
 	// +kubebuilder:default=false
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
+
+	// scope selects what one SandboxClaim serves: the whole agent (every session shares a
+	// filesystem and process tree — fine for request-scoped harnesses) or one session
+	// (isolation between principals of a multi-user agent, at the cost of one sandbox
+	// start per new contextId; size warmReplicas accordingly). Only with enabled=true.
+	// +kubebuilder:validation:Enum=agent;session
+	// +kubebuilder:default=agent
+	// +optional
+	Scope SandboxScope `json:"scope,omitempty"`
+
+	// warmReplicas sizes the per-agent warm pool the operator creates when warmPool is
+	// empty: how many sandboxes to keep pre-started so a new claim adopts one instead of
+	// cold-starting a pod. 0 (the default) is the cold-start path. Ignored with an explicit
+	// warmPool, whose replicas belong to whoever owns that pool.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	WarmReplicas int32 `json:"warmReplicas,omitempty"`
 
 	// runtime selects the sandbox pod's RuntimeClass.
 	// +kubebuilder:validation:Enum=gvisor;kata;firecracker;runc
@@ -170,11 +202,18 @@ type SandboxSpec struct {
 	// +optional
 	WarmPool string `json:"warmPool,omitempty"`
 
-	// ttlSeconds is the idle duration after which the sandbox is shut down. Refreshed on
-	// harness activity; see the platform.agentidp.io/last-activity annotation.
+	// ttlSeconds is the idle duration after which the sandbox is shut down. For scope=agent
+	// the deadline is set once when the claim is created (status.sandboxTTLDeadline); for
+	// scope=session it is anchored to the session's last metered activity and refreshed as
+	// the session stays active. Empty means 30 minutes.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	TTLSeconds int32 `json:"ttlSeconds,omitempty"`
+}
+
+// SessionScoped reports whether every AgentSession of this agent gets its own SandboxClaim.
+func (s SandboxSpec) SessionScoped() bool {
+	return s.Enabled && s.Scope == SandboxScopeSession
 }
 
 // GuardrailSpec configures (or overrides) the guardrail policy applied to this agent.

@@ -165,29 +165,52 @@ runtimes (working directories, tool output on disk) and for any BYO harness that
   says where the observed claim will go (status, not spec) when Phase 1 lands. Nothing read it,
   so nothing changed behaviour.
 
-**Phase 1 — opt-in per-session isolation (one to two slices)**
-- API: `ManagedAgent.spec.sandbox.scope: agent | session` (default `agent`, today's behaviour).
-  Only meaningful with `sandbox.enabled: true`; webhook rejects `session` otherwise.
-- Broker: the gateway session broker (`pkg/gatewayextproc`, M15/D14) already mints one
-  `AgentSession` per `(agentRef, contextId)`. For `scope: session` it additionally requests a
-  `SandboxClaim` from the agent's `SandboxWarmPool` and records it in `AgentSession.status`.
-- Routing: the ext_proc must route a request to *its session's* pod, not the agent's shared
-  Service. That is the hard part — it means per-session upstream selection in the gateway
-  (a headless Service plus host rewrite to the claim's pod, or one Service per claim). Design
-  this first; it is where the slice can fail.
-- Lifecycle: the claim's TTL follows the session's inactivity window; `AgentSession` deletion
-  releases the claim. The existing `ttlFieldManager` path in `sandbox_agentsandbox.go` is the
-  precedent for TTL ownership.
-- Warm pool sizing: `session` scope multiplies claim demand by concurrent sessions; the warm
-  pool's `replicas` becomes a capacity decision the docs must call out.
-- Gate (e2e): two contextIds against one `scope: session` agent land on two different pods; a
-  file written in session A is absent in session B; the claim is released when the session
-  expires; `scope: agent` behaviour is byte-identical to today.
-- Cost: one slice for broker + lifecycle, a second for gateway routing if the first design
-  does not hold.
+**Phase 1 — opt-in per-session isolation — BUILT 2026-09-23 (M5b), ahead of the trigger by the
+user's decision.** What shipped, and where it differs from the sketch below:
 
-**Trigger to start Phase 1:** a multi-principal agent with a stateful harness — or the first
-customer who asks the question. Do Phase 0 regardless (done).
+- **API.** `ManagedAgent.spec.sandbox.scope: agent | session` (default `agent`, byte-identical to
+  before), refused without `sandbox.enabled` by a CEL rule; `sandbox.warmReplicas` sizes the
+  per-agent pool (0 = cold start). `AgentSession.status` gains `sandboxClaimRef`, `endpoint` and
+  uses the long-empty `sandboxID`; a `SandboxReady` condition on the session says
+  `SandboxClaimNotReady` / `SandboxClaimReady` / `SandboxReleased`.
+- **Who claims.** The operator's `AgentSessionReconciler` — not the ext-proc broker — creates
+  `<session>-sandbox` against the agent's pool with a controller ownerRef to the session, so GC
+  releases it; the ext-proc stays a get-or-create broker with the RBAC it had. The agent-level
+  facet keeps the pool (template, guardian, tools env) but creates no claim
+  (`SandboxClaimsPerSession`) and no agent-level TTL deadline.
+- **TTL that actually refreshes.** The claim's `shutdownTime` is anchored to
+  `max(creation, status.usage.lastEventTime)` and re-patched under `ttlFieldManager` when it moves
+  forward by a heartbeat — the first place the operator refreshes a sandbox deadline on activity
+  (the agent-level claim still bootstraps once). A passed deadline ends the session.
+- **Routing: a session router, not per-session routes.** The sketch offered a headless Service
+  plus host rewrite or one Service per claim. Neither fits agentgateway: it picks the upstream at
+  the header phase and the contextId is in the body, and whether it honours `clear_route_cache`
+  is unverified. So the ext-proc stamps `x-agentidp-session` and (new) `x-agentidp-agent` at body
+  phase, and a **session router** — an HTTP reverse proxy in the ext-proc pod (`pkg/sessionrouter`,
+  `:8080`) — is the upstream for every session-scoped agent. It looks the session up, waits a
+  bounded 20 s for a cold claim, proxies to `status.endpoint` (each Sandbox already has its own
+  headless Service FQDN), answers 503 + `Retry-After` while starting, and **410 once the session
+  ended** — it never re-claims, so a client cannot silently continue an old conversation in a fresh,
+  empty sandbox. Sandbox NetworkPolicies already admitted the operator namespace, so no policy
+  change on the sandbox side.
+- **Not done, on purpose.** Shared-pool sessions inherit the pool's fixed template — no guardian,
+  no `TOOL_*` env — the pre-existing shared-pool gap, now warned at admission. Re-claiming an
+  expired contextId is a follow-up. The TTL anchor only advances through LiteLLM-attributed usage
+  (the auto-pool path), so an unattributed session ends `ttl` after creation.
+- **Gate** (`test/e2e/m5b_session_sandbox_test.go`): a Custom harness-echo agent with
+  `scope: session` reports `SandboxClaimsPerSession` and has no agent-level claim; two contextIds
+  through the gateway are answered by two different pods (harness-echo now reports its hostname in
+  `metadata.servedBy`); a second turn is sticky; ending a session releases its claim and the router
+  answers 410; deleting the agent takes every session, claim, pool and template with it.
+  **Kind lane, 2026-09-23: 4/4 in 13 s** — two contextIds, two pods, sticky second turn, 410 after
+  the end. Two things the first runs caught: the operator's AgentSession reconciler had no
+  `Applier` wired in `cmd/main.go` (the router reported "session has no sandbox yet" — honest,
+  and exactly the message a misconfigured install should see), and a sandbox pod without the
+  guardian sidecar cannot reach the dev cluster's mockllm at all (its NetworkPolicy admits
+  guardian-injected pods only) — the gate now provisions the default GuardrailPolicy like M15/M25.
+
+**Trigger to start Phase 1 (as originally set):** a multi-principal agent with a stateful harness
+— or the first customer who asks the question. Overridden by the user on 2026-09-23.
 
 *Correction, 2026-09-22 (later the same day):* the kagent spike had added "and kagent's
 `isolateSessions` (#2504) has landed" to this trigger, reading it as per-session runtime
