@@ -51,6 +51,10 @@ KAGENT_NAMESPACE="kagent"
 #   CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh
 KAGENT_API_VERSION="${KAGENT_API_VERSION:-v1alpha2}"
 KAGENT_ADK_IMAGE=""
+if [[ "${KAGENT_API_VERSION}" == "v1alpha3" && -z "${KIND_CONFIG:-}" ]]; then
+  # Substrate needs PodCertificateRequest + ClusterTrustBundle on the control plane.
+  KIND_CONFIG="${ROOT_DIR}/hack/kind/kind-kagent-v1.yaml"
+fi
 AGENTIDP_NAMESPACE="agentidp-system"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 

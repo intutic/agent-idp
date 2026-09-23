@@ -37,9 +37,52 @@ import (
 // with the instance and principal metadata it saw, or refuses unknown instances.
 type fakeA2A struct {
 	a2apb.UnimplementedA2AServiceServer
-	knownInstance string
-	lastMD        metadata.MD
-	lastMsg       *a2apb.Message
+	knownInstance  string
+	answerWithTask bool
+	lastMD         metadata.MD
+	lastMsg        *a2apb.Message
+}
+
+// SendStreamingMessage is what the bridge calls: either one Message event, or — as kagent's
+// ADK runtime does — a working status, the reply as an artifact update, and a completed status.
+func (f *fakeA2A) SendStreamingMessage(
+	req *a2apb.SendMessageRequest, stream grpc.ServerStreamingServer[a2apb.StreamResponse],
+) error {
+	f.lastMD, _ = metadata.FromIncomingContext(stream.Context())
+	f.lastMsg = req.GetMessage()
+	if got := f.lastMD.Get(InstanceIDHeader); len(got) != 1 || got[0] != f.knownInstance {
+		return status.Error(codes.NotFound, "no such agent instance")
+	}
+	var text strings.Builder
+	for _, p := range req.GetMessage().GetParts() {
+		if t, ok := p.GetContent().(*a2apb.Part_Text); ok {
+			text.WriteString(t.Text)
+		}
+	}
+	if f.answerWithTask {
+		for _, ev := range []*a2apb.StreamResponse{
+			{Payload: &a2apb.StreamResponse_StatusUpdate{StatusUpdate: &a2apb.TaskStatusUpdateEvent{TaskId: "task-1", ContextId: "kagent-ctx",
+				Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_WORKING}}}},
+			{Payload: &a2apb.StreamResponse_ArtifactUpdate{ArtifactUpdate: &a2apb.TaskArtifactUpdateEvent{TaskId: "task-1", ContextId: "kagent-ctx",
+				Artifact: &a2apb.Artifact{ArtifactId: "art-1", Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: "mockllm-echo: "}}}}}}},
+			{Payload: &a2apb.StreamResponse_ArtifactUpdate{ArtifactUpdate: &a2apb.TaskArtifactUpdateEvent{
+				TaskId: "task-1", ContextId: "kagent-ctx", Append: true, LastChunk: true,
+				Artifact: &a2apb.Artifact{ArtifactId: "art-1", Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: text.String()}}}}}}},
+			{Payload: &a2apb.StreamResponse_StatusUpdate{StatusUpdate: &a2apb.TaskStatusUpdateEvent{TaskId: "task-1", ContextId: "kagent-ctx",
+				Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED}}}},
+		} {
+			if err := stream.Send(ev); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	md, _ := structpb.NewStruct(map[string]any{"servedBy": "actor-1"})
+	return stream.Send(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Message{Message: &a2apb.Message{
+		MessageId: "reply-1", ContextId: "kagent-ctx", Role: a2apb.Role_ROLE_AGENT,
+		Parts:    []*a2apb.Part{{Content: &a2apb.Part_Text{Text: "mockllm-echo: " + text.String()}}},
+		Metadata: md,
+	}}})
 }
 
 func (f *fakeA2A) SendMessage(ctx context.Context, req *a2apb.SendMessageRequest) (*a2apb.SendMessageResponse, error) {
@@ -47,6 +90,10 @@ func (f *fakeA2A) SendMessage(ctx context.Context, req *a2apb.SendMessageRequest
 	f.lastMsg = req.GetMessage()
 	if got := f.lastMD.Get(InstanceIDHeader); len(got) != 1 || got[0] != f.knownInstance {
 		return nil, status.Error(codes.NotFound, "no such agent instance")
+	}
+	if f.answerWithTask {
+		return &a2apb.SendMessageResponse{Payload: &a2apb.SendMessageResponse_Task{Task: &a2apb.Task{Id: "task-1",
+			Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED}}}}, nil
 	}
 	var text strings.Builder
 	for _, p := range req.GetMessage().GetParts() {
@@ -60,6 +107,16 @@ func (f *fakeA2A) SendMessage(ctx context.Context, req *a2apb.SendMessageRequest
 		Parts:    []*a2apb.Part{{Content: &a2apb.Part_Text{Text: "mockllm-echo: " + text.String()}}},
 		Metadata: md,
 	}}}, nil
+}
+
+// GetTask returns a completed task whose reply is only in the history, as kagent does.
+func (f *fakeA2A) GetTask(_ context.Context, req *a2apb.GetTaskRequest) (*a2apb.Task, error) {
+	return &a2apb.Task{Id: req.GetId(), ContextId: "kagent-ctx",
+		Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED},
+		History: []*a2apb.Message{
+			{MessageId: "u1", Role: a2apb.Role_ROLE_USER, Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: "hi"}}}},
+			{MessageId: "a1", Role: a2apb.Role_ROLE_AGENT, Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: "mockllm-echo: hi"}}}},
+		}}, nil
 }
 
 func startFakeA2A(t *testing.T) (*fakeA2A, string) {
@@ -125,8 +182,8 @@ func TestBridge_TranslatesMessageSendBothWays(t *testing.T) {
 	if got := svc.lastMD.Get(PrincipalHeader); len(got) != 1 || got[0] != "agentidp-operator" {
 		t.Errorf("x-user-id = %v", got)
 	}
-	if svc.lastMsg.GetRole() != a2apb.Role_ROLE_USER || svc.lastMsg.GetMessageId() != "m1" || svc.lastMsg.GetContextId() != "ctx-a" {
-		t.Errorf("forwarded message = %+v", svc.lastMsg)
+	if svc.lastMsg.GetRole() != a2apb.Role_ROLE_USER || svc.lastMsg.GetMessageId() != "m1" || svc.lastMsg.GetContextId() != "" {
+		t.Errorf("forwarded message = %+v (the instance owns the context; the client's id must not be forwarded)", svc.lastMsg)
 	}
 }
 
@@ -155,5 +212,36 @@ func TestBridge_NoBridgeConfiguredIs502(t *testing.T) {
 	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{}}`))
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "KAGENT_GRPC_ENDPOINT") {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBridge_ArtifactStreamBecomesACompletedTask(t *testing.T) {
+	svc, addr := startFakeA2A(t)
+	svc.answerWithTask = true
+	r := &Router{
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"message/send",`+
+		`"params":{"message":{"contextId":"ctx-a","parts":[{"kind":"text","text":"hi"}]}}}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"kind":"task"`, `"id":"task-1"`, `"state":"completed"`, `mockllm-echo: hi`, `"contextId":"ctx-a"`, `"artifacts"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %s: %s", want, body)
+		}
+	}
+	var resp struct {
+		Result struct {
+			Status struct {
+				Message struct{ Role string } `json:"message"`
+			} `json:"status"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Result.Status.Message.Role != "agent" {
+		t.Errorf("status.message should be the last agent reply: %v %s", err, body)
 	}
 }

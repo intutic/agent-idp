@@ -115,13 +115,36 @@ func (r *Router) pollInterval() time.Duration {
 	return 500 * time.Millisecond
 }
 
+// rejectUnrouted answers a request the ext-proc stamped no session onto. It only does that for
+// bodies that are not a parseable message/send, so the JSON-RPC answer can be the one the
+// agent itself would give (Agent Runtime Contract ARC-7/ARC-8, found live on the kagent 1.0
+// lane where both came back -32600): parse error → -32700, another method → -32601, and
+// -32600 only for a message/send that somehow arrived without its headers.
+func (r *Router) rejectUnrouted(w http.ResponseWriter, req *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
+	if err != nil {
+		WriteJSONRPCError(w, http.StatusBadRequest, -32700, "session router: reading request body: "+err.Error())
+		return
+	}
+	var rpc jsonrpcRequest
+	if err := json.Unmarshal(body, &rpc); err != nil {
+		WriteJSONRPCError(w, http.StatusOK, -32700, "parse error: "+err.Error())
+		return
+	}
+	if rpc.Method != "message/send" {
+		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, -32601, "method not found: "+rpc.Method)
+		return
+	}
+	writeJSONRPCErrorID(w, http.StatusBadRequest, rpc.ID, -32600,
+		fmt.Sprintf("session router: request carries no %s/%s headers (is it a message/send through the gateway?)", SessionHeader, AgentHeader))
+}
+
 // ServeHTTP resolves the session named by the request's headers and proxies to its sandbox.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	session := req.Header.Get(SessionHeader)
 	namespace, _, ok := ParseAgentHeader(req.Header.Get(AgentHeader))
 	if session == "" || !ok {
-		WriteJSONRPCError(w, http.StatusBadRequest, -32600,
-			fmt.Sprintf("session router: request carries no %s/%s headers (is it a message/send through the gateway?)", SessionHeader, AgentHeader))
+		r.rejectUnrouted(w, req)
 		return
 	}
 
