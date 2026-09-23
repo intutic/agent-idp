@@ -85,6 +85,8 @@ spec:
         - {name: KAGENT_WORKER_POOL, value: {{ .Values.kagent.workerPool | quote }}}
         - {name: KAGENT_SNAPSHOT_LOCATION, value: {{ .Values.kagent.snapshotLocation | quote }}}
         - {name: KAGENT_ADK_IMAGE, value: {{ .Values.kagent.adkImage | quote }}}
+        - {name: KAGENT_GRPC_ENDPOINT, value: "grpc://kagent-controller.{{ .Values.kagent.namespace }}.svc.cluster.local:8083"}
+        - {name: KAGENT_PRINCIPAL, value: {{ .Values.kagent.principal | quote }}}
         {{- end }}
         {{- if .Values.agentgateway.enabled }}
         - {name: AGENTGATEWAY_NAME, value: {{ .Values.agentgateway.gatewayName | quote }}}

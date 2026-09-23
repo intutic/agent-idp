@@ -17,7 +17,6 @@ limitations under the License.
 package controller
 
 import (
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -106,18 +105,25 @@ var _ = Describe("GatewayReconciler", func() {
 		Expect(host).To(Equal("gateway-sandbox-headless.default.svc.cluster.local"))
 	})
 
-	It("reports KagentInstanceBrokerNotImplemented for a kagent v1alpha3 agent instead of fronting a Service that does not exist", func() {
+	It("routes a kagent v1alpha3 agent through the session router (no per-agent Service exists there)", func() {
 		ma := newTestManagedAgent("gateway-kagent-v1-" + randSuffix())
 		ma.Status.Endpoint = "grpc://kagent-controller.kagent.svc.cluster.local:8083"
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		r.Kagent = KagentOptions{API: kagent.V1alpha3}
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal("KagentInstanceBrokerNotImplemented"))
+		Expect(outcome.Reason).To(Equal("SessionRouterNotConfigured"))
+
+		r.SessionRouterHost, r.SessionRouterPort = "agentidp-gateway-extproc.agentidp-system.svc.cluster.local", 8080
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
 		backend := &unstructured.Unstructured{}
 		backend.SetGroupVersionKind(gateway.AgentgatewayBackendGVK)
-		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: gateway.BackendName(ma.Name)}, backend)).To(Succeed())
+		host, _, _ := unstructured.NestedString(backend.Object, "spec", "a2a", "host")
+		Expect(host).To(Equal("agentidp-gateway-extproc.agentidp-system.svc.cluster.local"))
+		Expect(ma.Status.Endpoint).To(Equal(gateway.Endpoint("agentidp-gateway", testDefaultNamespace, ma.Namespace, ma.Name)),
+			"the gateway URL again: AgentCard and ARC-3 keep working")
 	})
 
 	It("points a sandbox.scope=session agent's backend at the session router, or reports it missing (M5b)", func() {

@@ -55,10 +55,26 @@ const (
 	AgentHeader   = "x-agentidp-agent"
 )
 
+// TargetKind says how a session's upstream is spoken to.
+type TargetKind string
+
+const (
+	// TargetHTTP proxies the request as-is to Endpoint (a per-session sandbox pod).
+	TargetHTTP TargetKind = "http"
+	// TargetA2AGRPC bridges the JSON-RPC request to A2A gRPC on the kagent controller against
+	// InstanceID (a kagent 1.0 AgentInstance).
+	TargetA2AGRPC TargetKind = "a2a-grpc"
+)
+
 // Target is what the resolver knows about a session's upstream.
 type Target struct {
-	// Endpoint is the session's sandbox base URL (http://<fqdn>:8080). Empty while not Ready.
+	// Kind defaults to TargetHTTP.
+	Kind TargetKind
+	// Endpoint is the session's sandbox base URL (http://<fqdn>:8080), or for TargetA2AGRPC
+	// the kagent controller's gRPC address. Empty while not Ready.
 	Endpoint string
+	// InstanceID is the kagent AgentInstance for TargetA2AGRPC.
+	InstanceID string
 	// Ended reports a terminal session (status.endedAt set): nothing will ever serve it again.
 	Ended bool
 	// Reason is the human-readable state used in error bodies when Endpoint is empty.
@@ -80,6 +96,9 @@ type Router struct {
 	PollInterval time.Duration
 	// Transport is the upstream transport; nil uses http.DefaultTransport.
 	Transport http.RoundTripper
+	// Bridge speaks A2A gRPC to kagent 1.0 instances (TargetA2AGRPC). Nil means such targets
+	// are answered with 502.
+	Bridge *A2ABridge
 }
 
 func (r *Router) readyTimeout() time.Duration {
@@ -121,6 +140,10 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if target.Kind == TargetA2AGRPC {
+		r.serveGRPC(w, req, target)
+		return
+	}
 	upstream, err := url.Parse(target.Endpoint)
 	if err != nil || upstream.Host == "" {
 		WriteJSONRPCError(w, http.StatusBadGateway, -32000, fmt.Sprintf("session router: session %s has an unusable endpoint %q", session, target.Endpoint))

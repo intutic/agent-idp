@@ -120,6 +120,11 @@ func main() {
 			Resolver:     &controller.GatewayExtProcSessionEndpointResolver{Client: k8sClient},
 			ReadyTimeout: envDuration("SESSION_ROUTER_READY_TIMEOUT", 20*time.Second),
 		}
+		// Item 3: kagent 1.0 sessions are AgentInstances reached over A2A gRPC on the kagent
+		// controller; the bridge dials lazily and only matters on that path.
+		if ep := os.Getenv("KAGENT_GRPC_ENDPOINT"); ep != "" {
+			router.Bridge = &sessionrouter.A2ABridge{Endpoint: ep, Principal: os.Getenv("KAGENT_PRINCIPAL")}
+		}
 		routerServer = &http.Server{Addr: *routerAddr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			log.Printf("gateway-extproc: session router listening on %s", *routerAddr)

@@ -112,13 +112,19 @@ func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, nam
 		return sessionrouter.Target{}, err
 	}
 	target := sessionrouter.Target{Endpoint: session.Status.Endpoint, Ended: session.Status.EndedAt != nil}
-	if c := apimeta.FindStatusCondition(session.Status.Conditions, platformv1beta1.ConditionSandboxReady); c != nil {
+	condType := platformv1beta1.ConditionSandboxReady
+	if session.Status.KagentInstanceID != "" {
+		// A kagent 1.0 conversation: the router bridges JSON-RPC to gRPC against the instance.
+		target.Kind, target.InstanceID = sessionrouter.TargetA2AGRPC, session.Status.KagentInstanceID
+		condType = platformv1beta1.ConditionHarnessReady
+	}
+	if c := apimeta.FindStatusCondition(session.Status.Conditions, condType); c != nil {
 		target.Reason = c.Reason
 		if c.Message != "" {
 			target.Reason += ": " + c.Message
 		}
 	} else if target.Endpoint == "" {
-		target.Reason = "session has no sandbox yet (is the agent sandbox.scope=session?)"
+		target.Reason = "session has no runtime yet (is the agent sandbox.scope=session, or on kagent v1?)"
 	}
 	return target, nil
 }
