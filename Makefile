@@ -330,7 +330,12 @@ helm-sync: manifests ## Copy generated CRDs into the Helm chart.
 
 .PHONY: e2e-fast
 e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Run hack/kind/bootstrap.sh first.
-	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus="M[0-9]+[a-z]?:"
+	# -ginkgo.skip is what actually keeps the "[nightly]" specs out of this lane: -focus matches
+	# the whole spec text, and every nightly spec's text also contains its "M8:" prefix, so
+	# without the skip the fast lane ran the ~16m real-vLLM round-trip too (found 2026-09-22
+	# while parameterising that spec over serving engines; it had been silently running in CI).
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
+		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]'
 
 .PHONY: e2e-full
 e2e-full: ## Full nightly/local kind e2e lane: e2e-fast's scenarios plus the "[nightly]"-tagged

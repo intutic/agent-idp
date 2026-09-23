@@ -57,14 +57,35 @@ type ModelPoolAutoscaling struct {
 	TargetQueueDepth int32 `json:"targetQueueDepth,omitempty"`
 }
 
+// ModelPoolServing.engine values.
+const (
+	// ServingEngineVLLM runs vLLM's OpenAI-compatible server (the default; the only engine
+	// the RayService mode can run, since Ray Serve LLM is vLLM by construction).
+	ServingEngineVLLM = "vllm"
+	// ServingEngineSGLang runs SGLang's OpenAI-compatible server — RadixAttention prefix
+	// caching and structured-output performance for workloads where vLLM falls short.
+	// Standalone mode only.
+	ServingEngineSGLang = "sglang"
+)
+
 // ModelPoolServing selects the serving implementation backing this pool.
+// +kubebuilder:validation:XValidation:rule="!has(self.engine) || self.engine == 'vllm' || (has(self.mode) && self.mode == 'Standalone')",message="serving.engine is only selectable with mode=Standalone; RayService is Ray Serve LLM, which is vLLM by construction"
 type ModelPoolServing struct {
-	// mode selects between the production RayService/Ray-Serve-LLM path and a CPU-testable
-	// Standalone vLLM Deployment used for local/kind development.
+	// mode selects between the production RayService/Ray-Serve-LLM path and a Standalone
+	// Deployment+Service running the engine's own OpenAI-compatible server — CPU-testable on
+	// kind with vLLM, GPU-capable with either engine when spec.hardware names an accelerator.
 	// +kubebuilder:validation:Enum=RayService;Standalone
 	// +kubebuilder:default=RayService
 	// +optional
 	Mode string `json:"mode,omitempty"`
+
+	// engine selects the inference server for mode=Standalone: vllm (default) or sglang.
+	// Refused with mode=RayService. Switching the engine on a live pool replaces the
+	// Deployment's container in place; a pool never runs two engines at once.
+	// +kubebuilder:validation:Enum=vllm;sglang
+	// +kubebuilder:default=vllm
+	// +optional
+	Engine string `json:"engine,omitempty"`
 }
 
 // ModelPoolSpec defines the desired state of ModelPool — a shared base model + LoRA

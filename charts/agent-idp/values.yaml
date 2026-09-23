@@ -61,8 +61,10 @@ operator:
   kubeAPIQPS: 50
   kubeAPIBurst: 100
   managedAgentMaxConcurrentReconciles: 4
-  # env overrides RAY_SERVE_IMAGE/RAY_VERSION/VLLM_STANDALONE_IMAGE (empty = the operator's
-  # own compiled-in defaults, see internal/controller/modelpool_controller.go) and
+  # env overrides RAY_SERVE_IMAGE/RAY_VERSION/VLLM_STANDALONE_IMAGE/SGLANG_STANDALONE_IMAGE
+  # (empty = the operator's own compiled-in defaults, see
+  # internal/controller/modelpool_controller.go; the SGLang default is the CUDA build, so a
+  # CPU-only cluster must point sglangStandaloneImage at the amd64-only -xeon tag) and
   # PIPELINES_NAMESPACE (empty = pkg/pipelinerunner/argo's own default "agentidp-pipelines").
   # volcanoQueue/kueueEnabled/defaultKueueQueue (M12e) are empty/false unless the matching
   # volcano.enabled/kueue.enabled gate below is on — see this file's kueue/volcano blocks.
@@ -70,6 +72,7 @@ operator:
     rayServeImage: ""
     rayVersion: ""
     vllmStandaloneImage: ""
+    sglangStandaloneImage: ""
     pipelinesNamespace: ""
     volcanoQueue: ""
     kueueEnabled: false

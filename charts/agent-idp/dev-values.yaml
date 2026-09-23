@@ -23,6 +23,10 @@ operator:
   env:
     # Multi-arch on purpose — see defaultVLLMStandaloneImage in modelpool_controller.go.
     vllmStandaloneImage: vllm/vllm-openai-cpu:v0.29.0
+    # SGLang's CPU engine ships only as this amd64 tag (no arm64 CPU build exists), so on an
+    # Apple-silicon kind cluster an engine=sglang pool cannot start — M8's SGLang spec skips
+    # there and the real-token evidence comes from the GKE L4 lane (docs/lanes/live-gke-lanes.md).
+    sglangStandaloneImage: lmsysorg/sglang:v0.5.20-xeon
     kueueEnabled: true
 
 networkPolicy:

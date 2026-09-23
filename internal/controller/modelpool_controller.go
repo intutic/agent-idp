@@ -22,6 +22,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/sglangstandalone"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/ray"
 )
@@ -67,23 +69,31 @@ const (
 	// so it blocks for minutes AFTER /health already reports 200 — a 180s client timeout was
 	// not enough on 2 vCPUs, which matters for anything that probes this path.
 	defaultVLLMStandaloneImage = "vllm/vllm-openai-cpu:v0.29.0"
+	// The CUDA build (multi-arch; the arm64 half is CUDA for Grace, not a CPU build). SGLang
+	// publishes its CPU engine as the separate, amd64-only -xeon tag — dev-values.yaml points
+	// SGLANG_STANDALONE_IMAGE there for CPU clusters. Verified live on GKE g2-standard-4 + L4
+	// (M8b lane, docs/lanes/live-gke-lanes.md); the kind lane on Apple silicon cannot run
+	// either SGLang image, which is why M8's SGLang spec skips there.
+	defaultSGLangStandaloneImage = "lmsysorg/sglang:v0.5.20"
 )
 
 // ModelPoolReconciler reconciles a ModelPool object: gates on its referenced
 // ModelArtifact being Verified and LicenseApproved, then builds either a RayService
-// (production; pkg/ray) or a Standalone vLLM Deployment+Service (pkg/backends/
-// vllmstandalone; the CPU-testable, real-token path) per spec.serving.mode, surfacing
-// ArtifactReady and Serving.
+// (production; pkg/ray) or a Standalone Deployment+Service running the pool's engine —
+// vLLM (pkg/backends/vllmstandalone; the CPU-testable, real-token path on kind) or SGLang
+// (pkg/backends/sglangstandalone) — per spec.serving.mode/engine, surfacing ArtifactReady
+// and Serving.
 type ModelPoolReconciler struct {
 	client.Client
 	Scheme  *runtime.Scheme
 	Applier *Applier
 
-	// RayServeImage/RayVersion/VLLMStandaloneImage override the built-in defaults.
-	// Empty uses defaultRayServeImage/defaultRayVersion/defaultVLLMStandaloneImage.
-	RayServeImage       string
-	RayVersion          string
-	VLLMStandaloneImage string
+	// RayServeImage/RayVersion/VLLMStandaloneImage/SGLangStandaloneImage override the
+	// built-in defaults. Empty uses the matching default* constant above.
+	RayServeImage         string
+	RayVersion            string
+	VLLMStandaloneImage   string
+	SGLangStandaloneImage string
 
 	// VolcanoQueue names the Volcano Queue every RayService this reconciler builds gets
 	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
@@ -119,6 +129,13 @@ func (r *ModelPoolReconciler) vllmStandaloneImage() string {
 		return r.VLLMStandaloneImage
 	}
 	return defaultVLLMStandaloneImage
+}
+
+func (r *ModelPoolReconciler) sglangStandaloneImage() string {
+	if r.SGLangStandaloneImage != "" {
+		return r.SGLangStandaloneImage
+	}
+	return defaultSGLangStandaloneImage
 }
 
 // Reconcile drives pool toward Serving via the mode-selected backend.
@@ -195,14 +212,30 @@ func (r *ModelPoolReconciler) checkArtifact(
 	return artifact.Spec.Source.Ref, true, nil
 }
 
+// reconcileStandalone applies the engine's Deployment+Service (spec.serving.engine, M8b: vllm
+// or sglang — two builders with one shape, so this function never learns engine flags) and
+// polls the Deployment for readiness.
 func (r *ModelPoolReconciler) reconcileStandalone(
 	ctx context.Context, pool *platformv1beta1.ModelPool, modelSource string,
 ) (ctrl.Result, error) {
-	dep := vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), modelSource)
+	var (
+		dep      *appsv1.Deployment
+		svc      *corev1.Service
+		endpoint string
+	)
+	switch pool.Spec.Serving.Engine {
+	case platformv1beta1.ServingEngineSGLang:
+		dep = sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), modelSource)
+		svc = sglangstandalone.BuildService(pool)
+		endpoint = sglangstandalone.Endpoint(pool)
+	default: // "" (pre-M8b objects) and vllm
+		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), modelSource)
+		svc = vllmstandalone.BuildService(pool)
+		endpoint = vllmstandalone.Endpoint(pool)
+	}
 	if err := r.Applier.Apply(ctx, dep, pool); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying Standalone Deployment: %w", err)
 	}
-	svc := vllmstandalone.BuildService(pool)
 	if err := r.Applier.Apply(ctx, svc, pool); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying Standalone Service: %w", err)
 	}
@@ -216,7 +249,7 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		return ctrl.Result{}, getErr
 	}
 
-	pool.Status.ServingEndpoint = vllmstandalone.Endpoint(pool)
+	pool.Status.ServingEndpoint = endpoint
 	if !found || live.Status.ReadyReplicas == 0 {
 		pool.Status.Replicas = 0
 		pool.Status.HeadReady = false

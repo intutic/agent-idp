@@ -57,4 +57,28 @@ var _ = Describe("ModelPool Webhook", func() {
 			DeferCleanup(func() { deleteAndWait(pool) })
 		})
 	})
+
+	Context("serving.engine (M8b)", func() {
+		It("refuses sglang with mode=RayService: Ray Serve LLM is vLLM by construction", func() {
+			pool := newPool(uniqueName("pool-ray-sglang"), "")
+			pool.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "RayService", Engine: platformv1beta1.ServingEngineSGLang}
+			err := k8sClient.Create(ctx, pool)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("serving.engine is only selectable with mode=Standalone"))
+		})
+
+		It("allows sglang with mode=Standalone, and vllm with either mode", func() {
+			for _, serving := range []platformv1beta1.ModelPoolServing{
+				{Mode: "Standalone", Engine: platformv1beta1.ServingEngineSGLang},
+				{Mode: "Standalone", Engine: platformv1beta1.ServingEngineVLLM},
+				{Mode: "RayService", Engine: platformv1beta1.ServingEngineVLLM},
+				{Mode: "RayService"},
+			} {
+				pool := newPool(uniqueName("pool-engine"), "")
+				pool.Spec.Serving = serving
+				Expect(k8sClient.Create(ctx, pool)).To(Succeed(), "serving %+v", serving)
+				DeferCleanup(func() { deleteAndWait(pool) })
+			}
+		})
+	})
 })
