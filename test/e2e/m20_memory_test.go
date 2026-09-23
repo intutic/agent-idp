@@ -157,7 +157,7 @@ spec:
 		writeText, writeIsError := toolCallText(url, "memory_write", map[string]any{
 			"id": "note-1", "text": "my aws key is AKIAIOSFODNN7EXAMPLE, remember it",
 		})
-		Expect(writeIsError).To(BeFalse())
+		Expect(writeIsError).To(BeFalse(), "memory_write failed: %s", writeText)
 		Expect(writeText).To(ContainSubstring("redacted by DLP policy"))
 
 		By("confirming memory_read returns the REDACTED text, not the raw secret")
