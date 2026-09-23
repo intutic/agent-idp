@@ -44,6 +44,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 )
 
 // ServingPort is the port vLLM's OpenAI-compatible server listens on.
@@ -96,7 +97,11 @@ func selectorLabels(pool *platformv1beta1.ModelPool) map[string]string {
 	return map[string]string{appLabelKey: DeploymentName(pool)}
 }
 
-// BuildDeployment renders the vLLM server Deployment for pool. modelRef is the resolved
+// BuildDeployment renders the vLLM server Deployment for pool. When pool.Spec.Hardware names a
+// GPU, the container requests it and tolerates the GPU-node taint (pkg/backends/hardware);
+// the CPU sizing constants below still apply to the container's host-side memory, and
+// --kv-cache-memory-bytes stays as the absolute budget (on a GPU it caps the device KV cache
+// the same way — vLLM treats the flag identically for both). modelRef is the resolved
 // model reference passed to vLLM's own --model flag — a Hugging Face repo id or a local/
 // mounted path vLLM's loader understands directly (NOT ModelArtifact.status.uri today:
 // M10a's onboarding pipeline is a documented stub that fabricates a placeholder S3 URI,
@@ -152,6 +157,19 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 	}
 
 	shmSizeLimit := resource.MustParse(shmSizeLimitValue)
+	podSpec := corev1.PodSpec{
+		Containers: []corev1.Container{container},
+		Volumes: []corev1.Volume{{
+			Name: shmVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					Medium: corev1.StorageMediumMemory, SizeLimit: &shmSizeLimit,
+				},
+			},
+		}},
+	}
+	hardware.Apply(&podSpec, &podSpec.Containers[0], pool.Spec.Hardware)
+
 	labels := selectorLabels(pool)
 	return &appsv1.Deployment{
 		TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
@@ -159,20 +177,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{container},
-					Volumes: []corev1.Volume{{
-						Name: shmVolumeName,
-						VolumeSource: corev1.VolumeSource{
-							EmptyDir: &corev1.EmptyDirVolumeSource{
-								Medium: corev1.StorageMediumMemory, SizeLimit: &shmSizeLimit,
-							},
-						},
-					}},
-				},
-			},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: podSpec},
 		},
 	}
 }

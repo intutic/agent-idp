@@ -21,7 +21,9 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -257,7 +259,30 @@ spec:
 	// This is the plan's "nightly" e2e tier, not a PR-tier goldens check: a real ~1GiB
 	// Hugging Face download plus vLLM's CPU JIT compilation took 5-13 minutes across
 	// repeated live runs while building this adapter — hence the long timeout.
-	It("[nightly] serves real tokens from a Standalone vLLM Deployment on CPU", func() {
+	//
+	// M8b parameterised it over serving engines. E2E_SERVING_ENGINE (default vllm) picks the
+	// engine, E2E_SERVING_ACCELERATOR (default none) sets spec.hardware for a GPU lane. The
+	// SGLang engine has no arm64 CPU image, so on a kind cluster that is not amd64 the sglang
+	// run skips instead of failing on an unpullable image; the GKE L4 lane runs both engines
+	// (docs/lanes/live-gke-lanes.md).
+	It("[nightly] serves real tokens from a Standalone Deployment (engine from E2E_SERVING_ENGINE)", func() {
+		engine := os.Getenv("E2E_SERVING_ENGINE")
+		if engine == "" {
+			engine = "vllm"
+		}
+		accelerator := os.Getenv("E2E_SERVING_ACCELERATOR")
+		if engine == "sglang" && accelerator == "" && runtime.GOARCH != "amd64" {
+			Skip("SGLang's CPU engine ships as an amd64-only image (lmsysorg/sglang:*-xeon); this host is " + runtime.GOARCH)
+		}
+		port := "8000"
+		if engine == "sglang" {
+			port = "30000"
+		}
+		hardware := ""
+		if accelerator != "" {
+			hardware = fmt.Sprintf("  hardware: {accelerator: %s, count: 1}\n", accelerator)
+		}
+
 		artifactName := "standalone-artifact"
 		applyVerifiedArtifact(artifactName)
 
@@ -272,14 +297,14 @@ spec:
   baseModel: qwen-0.5b
   artifactRef: %s
   autoscaling: {minReplicas: 1, maxReplicas: 1, targetQueueDepth: 4}
-  serving: {mode: Standalone}
-`, poolName, testNamespace, artifactName)
+  serving: {mode: Standalone, engine: %s}
+%s`, poolName, testNamespace, artifactName, engine, hardware)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(manifest)
 		_, err := utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred())
 
-		By("waiting for the vLLM pod to download+load the real model and finish JIT warmup")
+		By("waiting for the " + engine + " pod to download+load the real model and finish warmup")
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pods",
 				"-l", "app="+poolName+"-standalone",
@@ -297,7 +322,7 @@ spec:
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 
 		By("round-tripping a real chat completion and getting real generated tokens back")
-		endpoint := fmt.Sprintf("http://%s-standalone.%s.svc.cluster.local:8000/v1/chat/completions", poolName, testNamespace)
+		endpoint := fmt.Sprintf("http://%s-standalone.%s.svc.cluster.local:%s/v1/chat/completions", poolName, testNamespace, port)
 		script := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
 			`-d '{"model":"qwen-0.5b","messages":[{"role":"user","content":"Say hello in exactly 3 words."}],"max_tokens":20}'`,
 			endpoint)

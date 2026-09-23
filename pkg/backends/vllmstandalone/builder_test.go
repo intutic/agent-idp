@@ -166,3 +166,22 @@ func TestEndpoint(t *testing.T) {
 		t.Fatalf("Endpoint() = %q, want %q", got, want)
 	}
 }
+
+// TestBuildDeployment_GPUFromHardware pins the M8b change that made the Standalone path read
+// spec.hardware at all: an accelerated pool requests the GPU and tolerates the GPU-node taint;
+// a pool without one is byte-identical to before (no GPU resource, no toleration).
+func TestBuildDeployment_GPUFromHardware(t *testing.T) {
+	plain := BuildDeployment(testPool(), "vllm/vllm-openai-cpu:v0.29.0", "Qwen/Qwen2.5-0.5B-Instruct")
+	if _, has := plain.Spec.Template.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]; has || len(plain.Spec.Template.Spec.Tolerations) != 0 {
+		t.Fatal("a pool without hardware must not request a GPU or carry a GPU toleration")
+	}
+	pool := testPool()
+	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+	gpu := BuildDeployment(pool, "vllm/vllm-openai:v0.30.0", "Qwen/Qwen2.5-0.5B-Instruct")
+	if got := gpu.Spec.Template.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]; got.Value() != 1 {
+		t.Errorf("nvidia.com/gpu limit = %v, want 1", got)
+	}
+	if len(gpu.Spec.Template.Spec.Tolerations) != 1 {
+		t.Errorf("tolerations = %+v, want the GPU-node toleration", gpu.Spec.Template.Spec.Tolerations)
+	}
+}

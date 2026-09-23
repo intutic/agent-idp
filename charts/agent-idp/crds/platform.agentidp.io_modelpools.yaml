@@ -160,16 +160,32 @@ spec:
                   serving selects the serving implementation (RayService in production; Standalone
                   for CPU-testable local/kind development).
                 properties:
+                  engine:
+                    default: vllm
+                    description: |-
+                      engine selects the inference server for mode=Standalone: vllm (default) or sglang.
+                      Refused with mode=RayService. Switching the engine on a live pool replaces the
+                      Deployment's container in place; a pool never runs two engines at once.
+                    enum:
+                    - vllm
+                    - sglang
+                    type: string
                   mode:
                     default: RayService
                     description: |-
-                      mode selects between the production RayService/Ray-Serve-LLM path and a CPU-testable
-                      Standalone vLLM Deployment used for local/kind development.
+                      mode selects between the production RayService/Ray-Serve-LLM path and a Standalone
+                      Deployment+Service running the engine's own OpenAI-compatible server — CPU-testable on
+                      kind with vLLM, GPU-capable with either engine when spec.hardware names an accelerator.
                     enum:
                     - RayService
                     - Standalone
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: serving.engine is only selectable with mode=Standalone;
+                    RayService is Ray Serve LLM, which is vLLM by construction
+                  rule: '!has(self.engine) || self.engine == ''vllm'' || (has(self.mode)
+                    && self.mode == ''Standalone'')'
             required:
             - artifactRef
             - baseModel

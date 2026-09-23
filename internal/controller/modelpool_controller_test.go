@@ -74,6 +74,14 @@ var _ = Describe("ModelPoolReconciler", func() {
 			},
 		}
 	}
+	reconcileTwice := func(name string) *ModelPoolReconciler {
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		return r
+	}
 
 	It("reports ArtifactNotFound when the referenced ModelArtifact doesn't exist", func() {
 		name := "no-artifact-" + randSuffix()
@@ -153,6 +161,39 @@ var _ = Describe("ModelPoolReconciler", func() {
 		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("DeploymentNotReady"))
+	})
+
+	It("builds an SGLang Standalone Deployment+Service for engine=sglang, and switches engines in place", func() {
+		artifact := newVerifiedArtifact("sglang-artifact-" + randSuffix())
+		name := "sglang-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Serving.Engine = platformv1beta1.ServingEngineSGLang
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		reconcileTwice(name)
+
+		key := types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		c := dep.Spec.Template.Spec.Containers[0]
+		Expect(c.Name).To(Equal("sglang"))
+		Expect(c.Args).To(ContainElements("--model-path", "Qwen/Qwen2.5-0.5B-Instruct", "--device", "cpu"))
+		Expect(c.ReadinessProbe.HTTPGet.Path).To(Equal("/ready"))
+		svc := &corev1.Service{}
+		Expect(k8sClient.Get(ctx, key, svc)).To(Succeed())
+		Expect(svc.Spec.Ports[0].Port).To(Equal(int32(30000)))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name}, pool)).To(Succeed())
+		Expect(pool.Status.ServingEndpoint).To(Equal("http://" + name + "-standalone." + testDefaultNamespace + ".svc.cluster.local:30000/v1"))
+
+		By("switching the engine back to vllm updates the one Deployment in place")
+		pool.Spec.Serving.Engine = platformv1beta1.ServingEngineVLLM
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		reconcileTwice(name)
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Spec.Containers).To(HaveLen(1))
+		Expect(dep.Spec.Template.Spec.Containers[0].Name).To(Equal("vllm"))
+		Expect(k8sClient.Get(ctx, key, svc)).To(Succeed())
+		Expect(svc.Spec.Ports[0].Port).To(Equal(int32(8000)))
 	})
 
 	It("builds a RayService once the artifact is verified", func() {

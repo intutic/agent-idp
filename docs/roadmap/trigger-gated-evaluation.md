@@ -276,17 +276,39 @@ JSON-constrained generation. Real, but workload-specific; nobody here has that w
 **Trigger, made concrete:** a `ModelPool` whose stated latency or throughput target the vLLM
 path cannot meet in a measured run. Not "SGLang exists", not a benchmark blog post.
 
-**When triggered (one slice):**
-- `serving.mode: Standalone` gains `serving.engine: vllm | sglang` (default `vllm`; the enum is
-  the honest place, since the flags are engine-specific).
-- `pkg/backends/sglangstandalone`: mirror `vllmstandalone`'s shape — Deployment + Service,
-  OpenAI-compatible port, engine-specific args and memory budget, the readiness-vs-compilation
-  trap documented the same way vLLM's is (SGLang also compiles on first request).
-- Gate: M8's nightly spec parameterised over engine, real tokens from both, on kind and once on
-  amd64 GKE — the vLLM lane showed why "runs on the Mac" is not evidence.
+**Built 2026-09-23 (M8b), ahead of the trigger by the user's decision.** What shipped, and
+where the sketch below was wrong:
 
-**Until then:** nothing. The enum makes the future change small, and a backend nobody has
-asked for is exactly the speculative surface the register exists to refuse.
+- `serving.engine: vllm | sglang` on `ModelPoolServing`, default `vllm`, **Standalone only** — a
+  CEL rule refuses it with `RayService` (Ray Serve LLM is vLLM by construction, so an engine
+  there would be a lie). `pkg/backends/sglangstandalone` mirrors the vLLM builder's shape and
+  keeps the `-standalone` names and `app=` label, so switching a live pool's engine replaces
+  the container in place instead of leaving two Deployments behind (envtest proves the switch
+  both ways).
+- **The "readiness-vs-compilation trap" does not exist for SGLang.** The sketch assumed SGLang
+  compiles on first request like vLLM's CPU path. It does not: CUDA graph capture and warmup run
+  before the server reports Up, and `GET /ready` answers 200 only then, without inference. So
+  the probe is `/ready`, not `/health` (which generates a token per probe by default), and the
+  traps are elsewhere: the CUDA build is the plain tag, the CPU engine is the separate amd64-only
+  `-xeon` tag, and **no arm64 CPU image exists** — the kind lane on Apple silicon cannot run this
+  engine's tokens at all. `--mem-fraction-static` is set explicitly (on CPU it would otherwise be
+  sized against the host, vLLM's `--gpu-memory-utilization` problem all over again).
+- Both Standalone builders now read `spec.hardware` (`pkg/backends/hardware`: the
+  `nvidia.com/gpu` request and the GPU-node toleration) — before this the Standalone path
+  ignored the field entirely and only the Ray path honoured it, which is what makes the GPU
+  lane possible without a third code path.
+- The real count of vLLM-coupled sites was eleven, not six, and three of them were outside the
+  builder (`cmd/main.go`, the chart, the ModelPool webhook's gguf message, which claimed every
+  mode was vLLM-backed).
+- **Found while parameterising the gate:** `make e2e-fast` never skipped the `[nightly]` specs —
+  `-ginkgo.focus` matches the whole spec text, which also contains `M8:`, so the 16-minute real
+  vLLM round-trip had been running in the fast lane (and in CI) all along. Fixed with
+  `-ginkgo.skip='\[nightly\]'`.
+- Gate: M8's nightly spec is parameterised by `E2E_SERVING_ENGINE` / `E2E_SERVING_ACCELERATOR`;
+  the SGLang variant self-skips off amd64. Live evidence is the GKE lane in
+  [live-gke-lanes.md](../lanes/live-gke-lanes.md) — `hack/serving/bootstrap-serving-gke.sh`, one
+  Spot L4 in `us-central1` (the only GPU shape the project's quota allows), both engines run
+  sequentially on it. GATE-RESULT-M8B
 
 ---
 

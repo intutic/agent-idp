@@ -44,10 +44,10 @@ func SetupModelPoolWebhookWithManager(mgr ctrl.Manager) error {
 
 // ModelPoolCustomValidator enforces the one cross-field rule the CRD schema's Enum markers
 // cannot express on their own: gguf is not a valid quantization for any ModelPool serving
-// mode this operator currently implements (RayService/Standalone are both vLLM-backed; GGUF
-// requires an Ollama/llama.cpp backend, tracked as FR-14 and not yet built). Once an
-// Ollama-backed serving mode lands, this becomes a mode-conditional check instead of an
-// unconditional one.
+// engine this operator implements (vLLM and SGLang both serve safetensors/AWQ/GPTQ/FP8; GGUF
+// requires an Ollama/llama.cpp backend, tracked as FR-14 and not yet built). Once such a
+// backend lands, this becomes an engine-conditional check instead of an unconditional one.
+// The engine-vs-mode rule (serving.engine only with mode=Standalone) is CEL on the CRD.
 //
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
@@ -82,7 +82,7 @@ func (v *ModelPoolCustomValidator) ValidateDelete(_ context.Context, obj *platfo
 
 func validateModelPool(pool *platformv1beta1.ModelPool) error {
 	if pool.Spec.Quantization == "gguf" {
-		return denyf("quantization=gguf is not supported by any current ModelPool serving mode (RayService/Standalone are vLLM-backed; GGUF requires an Ollama/llama.cpp backend, not yet implemented)")
+		return denyf("quantization=gguf is not supported by any current ModelPool serving engine (vLLM and SGLang serve safetensors/AWQ/GPTQ/FP8; GGUF requires an Ollama/llama.cpp backend, not yet implemented)")
 	}
 	return nil
 }

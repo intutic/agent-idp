@@ -1,0 +1,15 @@
+# M8b GKE serving lane profile: the operator with its webhooks (the engine-vs-mode rule is
+# admission), and nothing a ModelPool never touches. The two engine images are set on the
+# command line from hack/versions.env's GPU pins.
+litellm: {enabled: false}
+metering: {enabled: false}
+memory: {enabled: false}
+minio: {enabled: false}
+workflowTemplates: {enabled: false}
+sandboxPool: {enabled: false}
+testDoubles: {enabled: false}
+networkPolicy: {enabled: false}
+kueue: {enabled: false}
+volcano: {enabled: false}
+operator:
+  leaderElection: false
