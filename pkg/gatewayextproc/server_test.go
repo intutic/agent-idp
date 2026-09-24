@@ -22,9 +22,11 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"strings"
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocmodev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"google.golang.org/grpc/metadata"
 	corev1 "k8s.io/api/core/v1"
@@ -477,5 +479,109 @@ func TestParseAgentPath(t *testing.T) {
 		if ok != tt.wantOK || ns != tt.wantNS || name != tt.wantName {
 			t.Errorf("parseAgentPath(%q) = (%q, %q, %v), want (%q, %q, %v)", tt.path, ns, name, ok, tt.wantNS, tt.wantName, tt.wantOK)
 		}
+	}
+}
+
+// dirProvider answers a different verdict per direction, so a test can leave the request
+// alone and act on the reply.
+type dirProvider struct {
+	fakeProvider
+	byDir map[guardrails.Direction]guardrails.Verdict
+}
+
+func (p dirProvider) Evaluate(_ context.Context, dir guardrails.Direction, _ []byte, _ guardrails.GuardrailConfig) (guardrails.Verdict, error) {
+	return p.byDir[dir], nil
+}
+
+func headersRequestWith(path string, kv ...string) *extprocv3.ProcessingRequest {
+	req := headersRequest(path)
+	h := req.Request.(*extprocv3.ProcessingRequest_RequestHeaders).RequestHeaders.Headers
+	for i := 0; i+1 < len(kv); i += 2 {
+		h.Headers = append(h.Headers, &corev3.HeaderValue{Key: kv[i], Value: kv[i+1]})
+	}
+	return req
+}
+
+func responseBodyRequest(body string) *extprocv3.ProcessingRequest {
+	return &extprocv3.ProcessingRequest{
+		Request: &extprocv3.ProcessingRequest_ResponseBody{ResponseBody: &extprocv3.HttpBody{Body: []byte(body)}},
+	}
+}
+
+func TestServer_Process_AsksForABufferedReplyUnlessTheClientStreams(t *testing.T) {
+	s := &Server{}
+	cases := []struct {
+		name string
+		req  *extprocv3.ProcessingRequest
+		want bool
+	}{
+		{"POST message/send", headersRequestWith("/a2a/default/my-agent/", ":method", "POST", "accept", "application/json"), true},
+		{"POST without an Accept header", headersRequestWith("/a2a/default/my-agent/", ":method", "POST"), true},
+		{"POST message/stream client", headersRequestWith("/a2a/default/my-agent/", ":method", "POST", "accept", "text/event-stream"), false},
+		{"GET card", headersRequestWith("/a2a/default/my-agent/.well-known/agent-card.json", ":method", "GET"), false},
+		{"not an agent path", headersRequestWith("/mcp/tools", ":method", "POST"), false},
+	}
+	for _, tc := range cases {
+		stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{tc.req}}
+		if err := s.Process(stream); err != nil {
+			t.Fatalf("%s: Process: %v", tc.name, err)
+		}
+		got := stream.sent[0].ModeOverride != nil && stream.sent[0].ModeOverride.ResponseBodyMode == extprocmodev3.ProcessingMode_BUFFERED
+		if got != tc.want {
+			t.Errorf("%s: buffered response override = %v, want %v", tc.name, got, tc.want)
+		}
+		if got && stream.sent[0].ModeOverride.RequestBodyMode != extprocmodev3.ProcessingMode_BUFFERED {
+			t.Errorf("%s: the override must keep the request body phase on (NONE is the zero value)", tc.name)
+		}
+	}
+}
+
+func TestServer_Process_ScansTheReply(t *testing.T) {
+	redacted := []byte(`{"jsonrpc":"2.0","id":"7","result":{"kind":"message","parts":[{"kind":"text","text":"[REDACTED]"}]}}`)
+	s := &Server{Resolver: &fakeResolver{ok: true, provider: dirProvider{byDir: map[guardrails.Direction]guardrails.Verdict{
+		guardrails.DirectionRequest:  {Action: guardrails.ActionBypass},
+		guardrails.DirectionResponse: {Action: guardrails.ActionEnhance, Payload: redacted},
+	}}}}
+	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
+		headersRequestWith("/a2a/default/my-agent/", ":method", "POST"),
+		bodyRequest(`{"jsonrpc":"2.0","id":"7","method":"message/send","params":{"message":{"contextId":"c1"}}}`),
+		responseBodyRequest(`{"jsonrpc":"2.0","id":"7","result":{"kind":"message","parts":[{"kind":"text","text":"sk-SECRET"}]}}`),
+	}}
+	if err := s.Process(stream); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	reqBody := stream.sent[1].Response.(*extprocv3.ProcessingResponse_RequestBody).RequestBody
+	if reqBody.Response != nil && reqBody.Response.BodyMutation != nil {
+		t.Errorf("the request was BYPASS and must not be rewritten")
+	}
+	resp := stream.sent[2].Response.(*extprocv3.ProcessingResponse_ResponseBody).ResponseBody
+	if resp.Response == nil || resp.Response.Status != extprocv3.CommonResponse_CONTINUE_AND_REPLACE {
+		t.Fatalf("response body phase must replace the reply on ENHANCE: %+v", resp)
+	}
+	if got := resp.Response.BodyMutation.Mutation.(*extprocv3.BodyMutation_Body).Body; string(got) != string(redacted) {
+		t.Errorf("reply = %s, want the redacted payload", got)
+	}
+}
+
+func TestServer_Process_BlocksTheReplyWithAJSONRPCError(t *testing.T) {
+	s := &Server{Resolver: &fakeResolver{ok: true, provider: dirProvider{byDir: map[guardrails.Direction]guardrails.Verdict{
+		guardrails.DirectionRequest:  {Action: guardrails.ActionBypass},
+		guardrails.DirectionResponse: {Action: guardrails.ActionHijack, Rule: "dlp.secret", Reason: "secret detected in the reply"},
+	}}}}
+	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
+		headersRequestWith("/a2a/default/my-agent/", ":method", "POST"),
+		bodyRequest(`{"jsonrpc":"2.0","id":42,"method":"message/send","params":{"message":{"contextId":"c1"}}}`),
+		responseBodyRequest(`{"jsonrpc":"2.0","id":42,"result":{"kind":"message","parts":[{"kind":"text","text":"sk-SECRET"}]}}`),
+	}}
+	if err := s.Process(stream); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	resp := stream.sent[2].Response.(*extprocv3.ProcessingResponse_ResponseBody).ResponseBody
+	got := string(resp.Response.BodyMutation.Mutation.(*extprocv3.BodyMutation_Body).Body)
+	if !strings.Contains(got, `"id":42`) || !strings.Contains(got, `"code":-32000`) || !strings.Contains(got, "secret detected in the reply") {
+		t.Errorf("blocked reply must be a JSON-RPC error keeping the id: %s", got)
+	}
+	if strings.Contains(got, "sk-SECRET") {
+		t.Errorf("the blocked reply must not leak the original text: %s", got)
 	}
 }

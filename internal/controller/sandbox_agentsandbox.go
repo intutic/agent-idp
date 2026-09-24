@@ -85,6 +85,8 @@ type SandboxReconciler struct {
 	// GuardianImage is the guardian sidecar's image reference, passed to
 	// intuticshim.Intutic.RenderSidecar. Empty uses that method's own default.
 	GuardianImage string
+	// GuardianDefaults fill the Presidio/nemo-shim endpoints a policy leaves implicit.
+	GuardianDefaults intuticshim.Defaults
 
 	// GatewayName/GatewayNamespace, when both set, are threaded into the auto-created
 	// per-agent SandboxTemplate's harness env as AGENTIDP_A2A_URL — see
@@ -258,7 +260,8 @@ func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv
 		return nil, nil //nolint:nilerr // missing GuardrailPolicy is a warning, not a reconcile error — see the doc above
 	}
 	g := guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM,
-		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace}
+		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace,
+		Defaults: r.GuardianDefaults}
 	configMap, keySecret, err := g.renderConfig(ctx, ma, gp)
 	if err != nil {
 		return nil, err

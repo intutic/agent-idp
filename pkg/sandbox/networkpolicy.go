@@ -16,6 +16,11 @@ limitations under the License.
 
 package sandbox
 
+import (
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+)
+
 const dnsPort = int64(53)
 
 // namespaceMetadataNameLabel is the built-in label every namespace carries since
@@ -69,6 +74,23 @@ func BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace string,
 			dnsEgressRule(),
 			namespaceEgressRule(kagentNamespace),
 			namespaceEgressRule(systemNamespace),
+			// The agent's own guardian proxies in the namespace (model proxy and egress
+			// gateway, internal/controller/guardian.go) — the one in-namespace destination.
+			guardianEgressRule(),
+		},
+	}
+}
+
+// guardianEgressRule admits egress to guardian proxy pods in the policy's own namespace on
+// the model-proxy and egress-gateway ports.
+func guardianEgressRule() map[string]any {
+	return map[string]any{
+		"to": []any{map[string]any{
+			"podSelector": map[string]any{jsonKeyMatchLabels: map[string]any{platformv1beta1.LabelGuardian: "true"}},
+		}},
+		"ports": []any{
+			map[string]any{"protocol": "TCP", "port": int64(intuticshim.SidecarPort)},
+			map[string]any{"protocol": "TCP", "port": int64(intuticshim.EgressPort)},
 		},
 	}
 }

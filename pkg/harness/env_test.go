@@ -17,6 +17,7 @@ limitations under the License.
 package harness
 
 import (
+	"strings"
 	"testing"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -122,4 +123,34 @@ func TestBuildEnv_A2AURL(t *testing.T) {
 	if find(withoutURL, A2AURLEnvVar) != nil {
 		t.Error("AGENTIDP_A2A_URL should be omitted when a2aURL is empty (no gateway configured)")
 	}
+}
+
+func TestProxyEnv(t *testing.T) {
+	if got := ProxyEnv(""); got != nil {
+		t.Errorf("no proxy → no env, got %v", got)
+	}
+	env := ProxyEnv("http://planner-guardian.team-a.svc.cluster.local:4001")
+	if len(env) != 3 {
+		t.Fatalf("want HTTP_PROXY, HTTPS_PROXY, NO_PROXY, got %v", env)
+	}
+	byName := map[string]string{}
+	for _, e := range env {
+		m := e.(map[string]any)
+		byName[m["name"].(string)] = m["value"].(string)
+	}
+	if byName["HTTPS_PROXY"] != "http://planner-guardian.team-a.svc.cluster.local:4001" || byName["HTTP_PROXY"] != byName["HTTPS_PROXY"] {
+		t.Errorf("proxy vars: %v", byName)
+	}
+	if byName["NO_PROXY"] == "" || !containsAll(byName["NO_PROXY"], "localhost", ".svc", ".cluster.local") {
+		t.Errorf("NO_PROXY must keep in-cluster calls direct: %q", byName["NO_PROXY"])
+	}
+}
+
+func containsAll(s string, parts ...string) bool {
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			return false
+		}
+	}
+	return true
 }

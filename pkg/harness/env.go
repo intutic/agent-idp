@@ -125,3 +125,19 @@ func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL string, tools []Res
 // dependency would run the wrong direction: pkg/kagent already imports pkg/harness for this
 // exact function). Both must be changed together; see pkg/kagent/remotemcp_builder.go's doc.
 const credentialSecretKey = "api-key"
+
+// ProxyEnv routes a harness's outbound tool-call traffic through the guardian egress gateway
+// at proxyURL via the conventional HTTP(S)_PROXY variables, which every mainstream HTTP client
+// honours, while NO_PROXY keeps in-cluster calls (the model via the guardian, tools by their
+// Service names) direct. The pod's NetworkPolicy is what makes the proxy the only way out.
+func ProxyEnv(proxyURL string) []any {
+	if proxyURL == "" {
+		return nil
+	}
+	noProxy := "localhost,127.0.0.1,.svc,.svc.cluster.local,.cluster.local"
+	return []any{
+		map[string]any{"name": "HTTP_PROXY", "value": proxyURL},
+		map[string]any{"name": "HTTPS_PROXY", "value": proxyURL},
+		map[string]any{"name": "NO_PROXY", "value": noProxy},
+	}
+}

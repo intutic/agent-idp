@@ -68,6 +68,8 @@ type GuardrailReconciler struct {
 	// admits them. Empty means the platform defaults.
 	SubstrateNamespace string
 	KagentNamespace    string
+	// Defaults are the chart's Presidio and nemo-shim endpoints a policy may leave implicit.
+	Defaults intuticshim.Defaults
 }
 
 // guardrailDisabledValue is GuardrailSpec.DLP/PromptInjection's "off" enum value.
@@ -84,6 +86,7 @@ func (r *GuardrailReconciler) ConditionType() string {
 func (r *GuardrailReconciler) renderer() guardianRenderer {
 	return guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM,
 		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace,
+		Defaults: r.Defaults,
 		CallerNamespaces: []string{
 			SubstrateOptions{Namespace: r.SubstrateNamespace}.namespace(),
 			KagentOptions{Namespace: r.KagentNamespace}.namespace(),
@@ -120,26 +123,45 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 			Message: "guardrail provider " + gp.Spec.Provider + " is not registered in this operator build",
 		}, nil
 	}
-	if unsupported := unsupportedFields(gp); len(unsupported) > 0 {
+	cfg, err := r.renderer().config(ma, gp)
+	if err != nil {
+		return subreconcilers.Outcome{}, err
+	}
+	if unenforceable := unenforceableFields(cfg); len(unenforceable) > 0 {
 		return subreconcilers.Outcome{
 			Status: metav1.ConditionFalse, Reason: "UnsupportedField",
-			Message: "GuardrailPolicy " + g.PolicyRef + " requests fields this build cannot enforce: " + strings.Join(unsupported, "; "),
+			Message: "GuardrailPolicy " + g.PolicyRef + " requests fields this install cannot enforce: " + strings.Join(unenforceable, "; "),
 		}, nil
 	}
 
+	egress := intuticshim.EgressRequested(cfg)
 	switch guardianModeFor(ma, true, gp) {
 	case guardianSidecar:
-		if r.Applier != nil {
+		if r.Applier == nil {
+			return r.sidecarOutcome(ctx, ma)
+		}
+		if !egress {
 			if err := r.renderer().deleteDeployment(ctx, ma); err != nil {
 				return subreconcilers.Outcome{}, err
 			}
+			return r.sidecarOutcome(ctx, ma)
+		}
+		// The model leg is the sidecar; tool-call egress goes through a per-agent gateway
+		// pod, because a pod-level NetworkPolicy cannot tell the harness container from a
+		// sidecar — only a separate pod can be the namespace's one door out.
+		ready, msg, err := r.renderer().ensureDeployment(ctx, ma, gp, false, true)
+		if err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+		if !ready {
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "EgressGatewayNotReady", Message: msg}, nil
 		}
 		return r.sidecarOutcome(ctx, ma)
 	case guardianDeployment:
 		if r.Applier == nil {
 			return subreconcilers.Outcome{}, fmt.Errorf("GuardrailReconciler: Applier is required to run a guardian Deployment")
 		}
-		ready, msg, err := r.renderer().ensureDeployment(ctx, ma, gp)
+		ready, msg, err := r.renderer().ensureDeployment(ctx, ma, gp, true, egress)
 		if err != nil {
 			return subreconcilers.Outcome{}, err
 		}
@@ -177,36 +199,25 @@ func (r *GuardrailReconciler) sidecarOutcome(ctx context.Context, ma *platformv1
 		Message: "the agent's SandboxTemplate has no guardian container yet"}, nil
 }
 
-// unsupportedFields reports which requested GuardrailPolicy fields this operator build
-// genuinely cannot enforce — as opposed to fields MapPolicy simply forgot to translate
-// (that silent-drop gap is what M14 closed; see intuticshim.MapPolicy's doc). Each entry
-// here is a real, documented capability boundary:
-//   - dlp.pii requires the presidio provider (PII detection is out of scope for the
-//     intutic shim's own secret-pattern scanner — see GuardrailDLPSpec.PII's doc).
-//   - promptInjection requires the nemo provider (intutic implements no such scanning).
-//   - egress.allow has no live enforcement path at all yet, regardless of provider:
-//     guardian only ever runs in "-mode=sidecar" today (see cmd/guardian/main.go);
-//     nothing in this operator launches "-mode=egress-gateway", so an egress allowlist is
-//     now correctly *mapped* into Config (MapPolicy no longer drops it) but nothing reads
-//     that mapped config to actually gate tool-call egress.
-func unsupportedFields(gp *platformv1beta1.GuardrailPolicy) []string {
-	var unsupported []string
-	if gp.Spec.DLP.PII && gp.Spec.Provider != "presidio" {
-		unsupported = append(unsupported, "dlp.pii (requires provider=presidio)")
+// unenforceableFields reports what in cfg (the policy after platform defaults and the
+// agent's inline overrides) this guardian cannot enforce, each a real capability boundary:
+//   - dlp.pii needs a Presidio analyzer+anonymizer (the guardian delegates PII detection to
+//     them): set providerConfig["presidio.analyzerUrl"/"presidio.anonymizerUrl"] or turn on
+//     guardrails.presidio in the chart, which hands the operator PRESIDIO_*_URL defaults.
+//   - promptInjection needs the nemo-shim detector the same way (guardrails.nemo / NEMO_SHIM_URL).
+//
+// Egress used to be listed here; since Slice A3 the guardian's egress gateway runs for every
+// agent whose config asks for one (see guardian.go).
+func unenforceableFields(cfg intuticshim.Config) []string {
+	var unenforceable []string
+	if cfg.DLP.PII && (cfg.Presidio.AnalyzerURL == "" || cfg.Presidio.AnonymizerURL == "") {
+		unenforceable = append(unenforceable, "dlp.pii (no Presidio analyzer/anonymizer configured: set providerConfig presidio.analyzerUrl and presidio.anonymizerUrl, or enable guardrails.presidio in the chart)")
 	}
-	if gp.Spec.PromptInjection.Enabled && gp.Spec.Provider != "nemo" {
-		unsupported = append(unsupported, "promptInjection.enabled (requires provider=nemo)")
+	if cfg.PromptInjection.Enabled && cfg.Nemo.ShimURL == "" {
+		unenforceable = append(unenforceable, "promptInjection.enabled (no nemo-shim configured: set providerConfig nemo.shimUrl, or enable guardrails.nemo in the chart)")
 	}
-	if len(gp.Spec.Egress.Allow) > 0 || gp.Spec.Egress.DefaultPolicy == "allow" {
-		unsupported = append(unsupported, "egress (no live enforcement path yet — guardian never runs in -mode="+egressGatewayMode+")")
-	}
-	return unsupported
+	return unenforceable
 }
-
-// egressGatewayMode names cmd/guardian's unwired egress-gateway mode — referenced only in
-// the diagnostic message above; not exported anywhere as a shared constant since it's a
-// cmd/guardian flag value, not a package API.
-const egressGatewayMode = "egress-gateway"
 
 func (r *GuardrailReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	// The sidecar-shape objects (ConfigMap, key Secret) are owned by the ManagedAgent and

@@ -17,6 +17,7 @@ limitations under the License.
 package intuticshim
 
 import (
+	"strconv"
 	"sync"
 	"time"
 )
@@ -44,15 +45,20 @@ const (
 // until the process restarts, matching the plan's "loop-burn KILL latch" scenario — a
 // killed agent does not get better on its own next request.
 type CircuitBreaker struct {
-	maxCallsPerMin int32
-	maxUSD         float64
-	action         BreakerAction
+	maxCallsPerMin     int32
+	maxUSD             float64
+	maxCallsPerSession int32
+	action             BreakerAction
 
 	mu            sync.Mutex
 	windowStart   time.Time
 	callsInWindow int32
 	spentUSD      float64
 	killed        bool
+	// sessionCalls counts calls per x-agentidp-session for MaxCallsPerSession. Sessions are
+	// short-lived (their sandboxes end on an idle TTL) and few per agent, so the map is
+	// bounded in practice; a session over its cap trips the breaker's action.
+	sessionCalls map[string]int32
 }
 
 // NewCircuitBreaker builds a breaker from a GuardrailLoopBurnSpec-shaped configuration. A
@@ -96,6 +102,37 @@ func (b *CircuitBreaker) Allow(now time.Time) (bool, string) {
 // breaker immediately if it crosses maxUSD — called after a response is observed, so a
 // single expensive call can trip the breaker before Allow would have caught it on the next
 // request.
+// SetSessionCap sets MaxCallsPerSession (Config.LoopBurn.MaxCallsPerSession); zero disables.
+func (b *CircuitBreaker) SetSessionCap(n int32) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.maxCallsPerSession = n
+}
+
+// AllowSession counts one call for session and reports whether it is still within the
+// per-session cap. A call with no session is not counted (see Config.LoopBurn.MaxCallsPerSession).
+func (b *CircuitBreaker) AllowSession(session string) (bool, string) {
+	if session == "" {
+		return true, ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.killed {
+		return false, "circuit breaker latched: session killed"
+	}
+	if b.maxCallsPerSession <= 0 {
+		return true, ""
+	}
+	if b.sessionCalls == nil {
+		b.sessionCalls = map[string]int32{}
+	}
+	if b.sessionCalls[session] >= b.maxCallsPerSession {
+		return b.tripLocked("session call cap exceeded (" + strconv.Itoa(int(b.maxCallsPerSession)) + " calls)")
+	}
+	b.sessionCalls[session]++
+	return true, ""
+}
+
 func (b *CircuitBreaker) RecordSpend(cost float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

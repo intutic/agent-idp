@@ -44,6 +44,21 @@ type EgressGateway struct {
 	DialTimeout time.Duration
 
 	deniedCount atomic.Int64
+	// policy, when set (SetConfig), takes precedence over Allow/DefaultPolicy — the live,
+	// hot-reloaded allowlist from guardian.yaml.
+	policy atomic.Pointer[egressPolicy]
+}
+
+type egressPolicy struct {
+	allow         []string
+	defaultPolicy string
+}
+
+// SetConfig swaps the live allowlist to cfg.Egress — called by cmd/guardian's config watcher
+// so a GuardrailPolicy edit reaches a running gateway without a rollout. Safe to call
+// concurrently with ServeHTTP.
+func (g *EgressGateway) SetConfig(cfg Config) {
+	g.policy.Store(&egressPolicy{allow: append([]string(nil), cfg.Egress.Allow...), defaultPolicy: cfg.Egress.DefaultPolicy})
 }
 
 // ServeHTTP implements http.Handler, handling only CONNECT — any other method is rejected,
@@ -98,12 +113,16 @@ func (g *EgressGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // entry) — falling back to g.DefaultPolicy ("deny" unless explicitly set to "allow") when
 // nothing matches.
 func (g *EgressGateway) allowed(host string) bool {
-	for _, pattern := range g.Allow {
+	allow, defaultPolicy := g.Allow, g.DefaultPolicy
+	if p := g.policy.Load(); p != nil {
+		allow, defaultPolicy = p.allow, p.defaultPolicy
+	}
+	for _, pattern := range allow {
 		if matchesFQDN(pattern, host) {
 			return true
 		}
 	}
-	return g.DefaultPolicy == "allow"
+	return defaultPolicy == "allow"
 }
 
 func matchesFQDN(pattern, host string) bool {

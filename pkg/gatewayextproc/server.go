@@ -27,10 +27,10 @@ limitations under the License.
 // injection. A shared warm pool's fixed template carries no guardian; admission refuses
 // guardrails with one.
 //
-// Scope boundary (deliberate, not an oversight): this hook inspects the INBOUND
-// message/send request body (the prompt/task text arriving at an agent), not an agent's
-// own outbound model calls the way guardian's sidecar does — a different, complementary
-// protection point, not a replacement. Response-side scanning is not implemented.
+// Scope boundary (deliberate, not an oversight): this hook inspects the INBOUND message/send
+// request body (the prompt/task text arriving at an agent) and, since Slice A3, the OUTBOUND
+// reply (handleResponseBody) — not an agent's own model calls, which guardian fronts. A
+// different, complementary protection point, not a replacement.
 //
 // Fail-open, unlike guardian: an unresolvable ManagedAgent/GuardrailPolicy, an
 // unregistered provider, or a transient provider error (e.g. Presidio unreachable) all
@@ -49,6 +49,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -148,6 +149,12 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			path := headerValue(r.RequestHeaders, ":path")
 			state.namespace, state.name, state.agentPath = parseAgentPath(path)
 			resp = continueHeaders()
+			if state.agentPath && headerValue(r.RequestHeaders, ":method") == "POST" && !acceptsEventStream(headerValue(r.RequestHeaders, "accept")) {
+				// A JSON-RPC call whose reply is one document: have the gateway buffer it so
+				// the response phase can scan it. A client asking for text/event-stream keeps
+				// the chart's default (unbuffered) so message/stream flows event by event.
+				resp = continueHeadersBufferingResponse()
+			}
 			if s.Cards != nil && state.agentPath && isCardRequest(headerValue(r.RequestHeaders, ":method"), path) {
 				doc, ok, err := s.Cards.Card(stream.Context(), state.namespace, state.name)
 				switch {
@@ -204,18 +211,8 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 	if s.Resolver == nil {
 		return continueBody(mutated, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	}
-	provider, cfg, ok, err := s.Resolver.Resolve(ctx, state.namespace, state.name)
-	if err != nil {
-		log.Printf("gatewayextproc: resolving policy for %s/%s failed, failing open: %v", state.namespace, state.name, err)
-		return continueBody(mutated, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
-	}
-	if !ok {
-		return continueBody(mutated, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
-	}
-
-	verdict, err := provider.Evaluate(ctx, guardrails.DirectionRequest, body, cfg)
-	if err != nil {
-		log.Printf("gatewayextproc: evaluating %s/%s failed, failing open: %v", state.namespace, state.name, err)
+	verdict, evaluated := s.evaluate(ctx, state, guardrails.DirectionRequest, body)
+	if !evaluated {
 		return continueBody(mutated, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	}
 	payload := verdict.Payload
@@ -357,29 +354,94 @@ func (s *Server) mintSession(ctx context.Context, state *streamState, body []byt
 	return sessionName
 }
 
-// handleResponseBody injects state's pending server-generated contextId into the A2A
-// response, when one was minted for this request and the response doesn't already carry
-// its own — see session.go's injectContextID doc for the best-effort, never-block-on-
-// failure contract.
+// evaluate runs the agent's resolved GuardrailPolicy against body in direction dir. false
+// means "no verdict, continue unchanged" — no Resolver, no policy for this agent, or a
+// resolve/evaluate error — per this package's fail-open doc.
+func (s *Server) evaluate(ctx context.Context, state *streamState, dir guardrails.Direction, body []byte) (guardrails.Verdict, bool) {
+	if s.Resolver == nil {
+		return guardrails.Verdict{}, false
+	}
+	provider, cfg, ok, err := s.Resolver.Resolve(ctx, state.namespace, state.name)
+	if err != nil {
+		log.Printf("gatewayextproc: resolving policy for %s/%s failed, failing open: %v", state.namespace, state.name, err)
+		return guardrails.Verdict{}, false
+	}
+	if !ok {
+		return guardrails.Verdict{}, false
+	}
+	verdict, err := provider.Evaluate(ctx, dir, body, cfg)
+	if err != nil {
+		log.Printf("gatewayextproc: evaluating %s/%s (%s) failed, failing open: %v", state.namespace, state.name, dir, err)
+		return guardrails.Verdict{}, false
+	}
+	return verdict, true
+}
+
+// handleResponseBody is the outbound leg of the gateway's guardrail enforcement, plus the
+// session broker's contextId bookkeeping. It runs when the gateway buffered the reply — the
+// chart's Buffered default on kagent 0.10.x, or the per-request mode override this hook asks
+// for on kagent 1.0 for any client not reading server-sent events.
 //
-// Found live (Aug 2026): some upstream agents (kagent's ADK backend, confirmed against a
-// live Declarative agent) mint their OWN contextId into the response independently of
-// whether the request supplied one — unlike images/harness-echo/harness-claudecode, which
-// only ever carry whatever this hook itself injects. When that happens, the AgentSession
-// already minted under this hook's own guessed ID (in handleRequestBody) is the WRONG key:
-// the client will echo back the upstream's real ID on the next turn, not ours, orphaning
-// the guessed session and breaking continuity. reconcileSessionContextID re-mints under the
-// upstream's real ID when the two diverge — best-effort, matching this package's fail-open
-// doc: minting is a pure observability side effect, never worth blocking the response over.
+// contextId first (found live, Aug 2026): some upstream agents (kagent's ADK backend) mint
+// their OWN contextId into the response independently of what the request carried. When the
+// reply's id differs from the one this hook minted, the AgentSession is re-minted under the
+// upstream's id (reconcileSessionContextID) so the client's next turn finds its session;
+// otherwise the minted id is injected if the reply lacks one. Best-effort, never blocking.
+//
+// Then the policy: the reply is evaluated in DirectionResponse. ENHANCE replaces it with the
+// redacted payload; HIJACK, KILL and HOLD replace it with a JSON-RPC error carrying the
+// request id — a reply cannot wait for an approval, so a hold is a block here — and say why.
 func (s *Server) handleResponseBody(ctx context.Context, state *streamState, body []byte) *extprocv3.ProcessingResponse {
-	if state.pendingContextID == "" {
-		return continueResponseBody(nil)
+	var mutated []byte
+	if state.pendingContextID != "" {
+		if upstreamID, ok := responseContextID(body); ok && upstreamID != state.pendingContextID {
+			s.reconcileSessionContextID(ctx, state, upstreamID)
+		} else if injected := injectContextID(body, state.pendingContextID); injected != nil {
+			mutated = injected
+		}
 	}
-	if upstreamID, ok := responseContextID(body); ok && upstreamID != state.pendingContextID {
-		s.reconcileSessionContextID(ctx, state, upstreamID)
-		return continueResponseBody(nil)
+	current := body
+	if mutated != nil {
+		current = mutated
 	}
-	return continueResponseBody(injectContextID(body, state.pendingContextID))
+	verdict, evaluated := s.evaluate(ctx, state, guardrails.DirectionResponse, current)
+	if !evaluated {
+		return continueResponseBody(mutated)
+	}
+	switch {
+	case verdict.Allow():
+		if verdict.Payload != nil {
+			mutated = verdict.Payload
+		}
+		return continueResponseBody(mutated)
+	default: // ActionHijack, ActionKill, or a hold a reply cannot wait for
+		log.Printf("gatewayextproc: response from %s/%s blocked by %s: %s", state.namespace, state.name, verdict.Rule, verdict.Reason)
+		return continueResponseBody(jsonRPCErrorBody(body, "response blocked by guardrail policy: "+verdict.Reason))
+	}
+}
+
+// jsonRPCErrorBody is the JSON-RPC 2.0 error envelope that replaces a blocked reply, keeping
+// the original response's id so the client can correlate it.
+func jsonRPCErrorBody(original []byte, message string) []byte {
+	var envelope struct {
+		ID json.RawMessage `json:"id"`
+	}
+	_ = json.Unmarshal(original, &envelope)
+	id := envelope.ID
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	out, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"error":   map[string]any{"code": -32000, "message": message},
+	})
+	return out
+}
+
+// acceptsEventStream reports whether an Accept header asks for server-sent events.
+func acceptsEventStream(accept string) bool {
+	return strings.Contains(strings.ToLower(accept), "text/event-stream")
 }
 
 // reconcileSessionContextID re-mints the AgentSession under upstreamID when handleRequestBody

@@ -90,6 +90,43 @@ func (p *Intutic) RenderSidecar(_ platformv1beta1.GuardrailPolicy) corev1.Contai
 
 func boolPtr(b bool) *bool { return &b }
 
+// EgressPort is the guardian egress gateway's CONNECT proxy port (cmd/guardian
+// -mode=egress-gateway), next to the model proxy on SidecarPort.
+const EgressPort = 4001
+
+// EgressContainerName is the egress gateway container in the per-agent guardian Deployment.
+const EgressContainerName = "guardian-egress"
+
+// EgressRequested reports whether cfg asks for tool-call egress through the gateway: an
+// allowlist, or a default-allow policy (which still routes through the gateway so egress is
+// observed and, later, denied by a policy edit).
+func EgressRequested(cfg Config) bool {
+	return len(cfg.Egress.Allow) > 0 || cfg.Egress.DefaultPolicy == "allow"
+}
+
+// RenderEgressContainer is the egress gateway container: the same image and config mount as
+// the model proxy, in -mode=egress-gateway on EgressPort, reading its allowlist from the
+// mounted guardian.yaml (hot-reloaded).
+func (p *Intutic) RenderEgressContainer() corev1.Container {
+	image := p.Image
+	if image == "" {
+		image = "ghcr.io/intutic/guardian:dev"
+	}
+	return corev1.Container{
+		Name:  EgressContainerName,
+		Image: image,
+		Args:  []string{"-mode=egress-gateway", fmt.Sprintf("-addr=:%d", EgressPort), "-config=" + ConfigMountPath + "/" + ConfigFileName},
+		Ports: []corev1.ContainerPort{{Name: "egress", ContainerPort: EgressPort}},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: ConfigVolumeName, MountPath: ConfigMountPath, ReadOnly: true},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		},
+	}
+}
+
 // MapPolicy renders gp into guardian's native Config (see config.go) and wraps it as the
 // Provider interface's opaque GuardrailConfig.Raw payload.
 func (p *Intutic) MapPolicy(gp platformv1beta1.GuardrailPolicy) (guardrails.GuardrailConfig, error) {

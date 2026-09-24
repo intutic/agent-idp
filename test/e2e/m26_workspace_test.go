@@ -142,7 +142,9 @@ spec:
 		outsider := testNamespace + "-outsider"
 		_, err = utils.Run(exec.Command("kubectl", "create", "ns", outsider))
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() { _, _ = utils.Run(exec.Command("kubectl", "delete", "ns", outsider, "--ignore-not-found", "--wait=false")) })
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", outsider, "--ignore-not-found", "--wait=false"))
+		})
 		// Positive control first: the outsider pod has network (the gateway answers), so a
 		// failure against the worker is the policy, not a broken probe.
 		// Not `kubectl run --rm -i`: on a call this short it returns only the attach banner

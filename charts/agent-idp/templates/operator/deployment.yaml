@@ -85,6 +85,7 @@ spec:
         {{- end }}
         {{- if .Values.guardrails.nemo.enabled }}
         - {name: NEMO_SHIM_ENABLED, value: "true"}
+        - {name: NEMO_SHIM_URL, value: "http://nemo-shim.{{ .Release.Namespace }}.svc.cluster.local:8090"}
         {{- end }}
         - {name: KAGENT_API_VERSION, value: {{ .Values.kagent.apiVersion | quote }}}
         {{- if eq .Values.kagent.apiVersion "v1alpha3" }}

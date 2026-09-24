@@ -52,7 +52,7 @@ func TestBuildWorkerPoolNetworkPolicy(t *testing.T) {
 }
 
 func TestBuildGuardianNetworkPolicy(t *testing.T) {
-	np := BuildGuardianNetworkPolicy("team-a", "planner", "agentidp-system", "ate-system", "kagent", "team-a", "")
+	np := BuildGuardianNetworkPolicy("team-a", "planner", "agentidp-system", false, "ate-system", "kagent", "team-a", "")
 	if np.Name != "agentidp-guardian-planner" || np.Spec.PodSelector.MatchLabels["platform.agentidp.io/agent"] != "planner" {
 		t.Errorf("identity/selector wrong: %s %v", np.Name, np.Spec.PodSelector.MatchLabels)
 	}
@@ -68,6 +68,14 @@ func TestBuildGuardianNetworkPolicy(t *testing.T) {
 	}
 	if len(np.Spec.Egress) != 2 || np.Spec.Egress[1].To[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "agentidp-system" {
 		t.Errorf("egress must be DNS plus the system namespace: %+v", np.Spec.Egress)
+	}
+	if len(np.Spec.Ingress[0].Ports) != 2 {
+		t.Errorf("ingress must cover the model proxy and the egress gateway ports: %+v", np.Spec.Ingress[0].Ports)
+	}
+	withInternet := BuildGuardianNetworkPolicy("team-a", "planner", "agentidp-system", true)
+	last := withInternet.Spec.Egress[len(withInternet.Spec.Egress)-1]
+	if len(withInternet.Spec.Egress) != 3 || last.To[0].IPBlock == nil || last.To[0].IPBlock.CIDR != "0.0.0.0/0" || len(last.To[0].IPBlock.Except) != 4 {
+		t.Errorf("with egress requested the gateway may reach the internet minus private and link-local ranges: %+v", last)
 	}
 }
 

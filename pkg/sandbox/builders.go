@@ -127,7 +127,11 @@ func BuildSandboxTemplate(
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
 	}
-	if env := harness.BuildEnv(ma, modelBaseURL, tools, a2aURL); len(env) > 0 {
+	env := harness.BuildEnv(ma, modelBaseURL, tools, a2aURL)
+	if guardian != nil {
+		env = append(env, harness.ProxyEnv(guardian.EgressProxyURL)...)
+	}
+	if len(env) > 0 {
 		container["env"] = env
 	}
 
