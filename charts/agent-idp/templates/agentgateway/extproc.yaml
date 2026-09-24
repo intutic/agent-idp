@@ -185,10 +185,15 @@ spec:
       processingOptions:
         requestBodyMode: Buffered
         responseHeaderMode: Skip
+        # The ext-proc asks for a Buffered response body per request (mode_override) when the
+        # client did not ask for server-sent events, so message/send replies are scanned on the
+        # way out while message/stream stays unbuffered — see pkg/gatewayextproc.
+        allowModeOverride: true
         {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
         # Streamed replies (A2A message/stream, SSE) must not be buffered; on kagent 1.0 the
         # ext-proc injects a minted contextId into the REQUEST body instead, and upstreams echo it
-        # (ARC §3), so the response phase has nothing left to do here.
+        # (ARC §3). The default is None; the ext-proc overrides it to Buffered per non-SSE request
+        # (allowModeOverride above) for the response-side guardrail scan.
         responseBodyMode: None
         {{- else }}
         responseBodyMode: Buffered

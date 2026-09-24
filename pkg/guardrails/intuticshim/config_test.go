@@ -153,3 +153,42 @@ func TestMapPolicy_CircuitBreakerDefaults(t *testing.T) {
 		t.Errorf("Intercept.Mode default = %q, want sidecar", cfg.Intercept.Mode)
 	}
 }
+
+func TestMapPolicyWithDefaults_FillsBackingServicesThePolicyLeftEmpty(t *testing.T) {
+	gp := platformv1beta1.GuardrailPolicy{Spec: platformv1beta1.GuardrailPolicySpec{
+		DLP:             platformv1beta1.GuardrailDLPSpec{PII: true},
+		PromptInjection: platformv1beta1.GuardrailPromptInjectionSpec{Enabled: true},
+		ProviderConfig:  map[string]string{"presidio.analyzerUrl": "http://mine:3000"},
+	}}
+	cfg, err := MapPolicyWithDefaults(gp, Defaults{PresidioAnalyzerURL: "http://chart-analyzer:3000",
+		PresidioAnonymizerURL: "http://chart-anonymizer:3000", NemoShimURL: "http://chart-nemo:8090"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Presidio.AnalyzerURL != "http://mine:3000" {
+		t.Errorf("the policy's own providerConfig must win: %q", cfg.Presidio.AnalyzerURL)
+	}
+	if cfg.Presidio.AnonymizerURL != "http://chart-anonymizer:3000" || cfg.Nemo.ShimURL != "http://chart-nemo:8090" {
+		t.Errorf("defaults must fill what the policy left empty: %+v %+v", cfg.Presidio, cfg.Nemo)
+	}
+}
+
+func TestConfig_ApplyAgentOverrides(t *testing.T) {
+	base, _ := MapPolicy(platformv1beta1.GuardrailPolicy{Spec: platformv1beta1.GuardrailPolicySpec{
+		Egress: platformv1beta1.GuardrailEgressSpec{Allow: []string{"policy.example.com"}},
+	}})
+	ceiling := resource.MustParse("2.5")
+	got := base.ApplyAgentOverrides(platformv1beta1.GuardrailSpec{
+		EgressAllowlist: []string{"agent.example.com"}, CostCeilingUSD: &ceiling, MaxLoopIterations: 7,
+	})
+	if len(got.Egress.Allow) != 1 || got.Egress.Allow[0] != "agent.example.com" {
+		t.Errorf("inline egressAllowlist must replace the policy's: %v", got.Egress.Allow)
+	}
+	if got.LoopBurn.MaxUSDPerRun != 2.5 || got.LoopBurn.MaxCallsPerSession != 7 {
+		t.Errorf("cost ceiling / loop cap: %+v", got.LoopBurn)
+	}
+	untouched := base.ApplyAgentOverrides(platformv1beta1.GuardrailSpec{})
+	if untouched.Egress.Allow[0] != "policy.example.com" || untouched.LoopBurn.MaxCallsPerSession != 0 {
+		t.Errorf("unset inline fields keep the policy's values: %+v", untouched)
+	}
+}

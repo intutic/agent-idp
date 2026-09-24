@@ -54,7 +54,7 @@ func main() {
 	case "sidecar":
 		runSidecar(*addr, *configPath)
 	case "egress-gateway":
-		runEgressGateway(*addr, *egressAllow, *egressDefaultPolicy)
+		runEgressGateway(*addr, *egressAllow, *egressDefaultPolicy, *configPath)
 	default:
 		log.Fatalf("unknown -mode %q: want sidecar or egress-gateway", *mode)
 	}
@@ -87,7 +87,7 @@ func runSidecar(addr, configPath string) {
 	if proxy.ApprovalsAPIURL != "" {
 		log.Printf("guardian: durable-approval path enabled via %s", proxy.ApprovalsAPIURL)
 	}
-	watchConfig(configPath, proxy)
+	watchConfig(configPath, proxy.SetConfig)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", healthzHandler)
@@ -103,7 +103,7 @@ func runSidecar(addr, configPath string) {
 // cluster-wide Deployment (one process serving every tenant) rather than a per-agent
 // sidecar; re-rendering its allowlist is a rollout, not a live reload, until a real
 // multi-tenant config story lands.
-func runEgressGateway(addr, allowCSV, defaultPolicy string) {
+func runEgressGateway(addr, allowCSV, defaultPolicy, configPath string) {
 	var allow []string
 	for h := range strings.SplitSeq(allowCSV, ",") {
 		if h = strings.TrimSpace(h); h != "" {
@@ -112,13 +112,34 @@ func runEgressGateway(addr, allowCSV, defaultPolicy string) {
 	}
 
 	gw := &intuticshim.EgressGateway{Allow: allow, DefaultPolicy: defaultPolicy}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler)
-	mux.Handle("/", gw)
+	// The per-agent guardian Deployment runs this mode against the same mounted guardian.yaml
+	// the model proxy reads (Config.Egress), hot-reloaded on edit; the flags remain for a
+	// standalone gateway with no config file.
+	if cfg, err := loadConfig(configPath); err == nil {
+		gw.SetConfig(cfg)
+		allow, defaultPolicy = cfg.Egress.Allow, cfg.Egress.DefaultPolicy
+		watchConfig(configPath, gw.SetConfig)
+	} else {
+		log.Printf("guardian egress-gateway: no config at %s (%v); using -egress-allow/-egress-default-policy", configPath, err)
+	}
+	// Not a ServeMux: Go's mux matches CONNECT requests on a path they do not have (the
+	// request-target is host:port), so "/" never matched and every tunnel got the mux's 404 —
+	// found live in the first A3 lane. CONNECT goes to the gateway, /healthz to the probe,
+	// anything else is refused as the gateway itself would.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodConnect:
+			gw.ServeHTTP(w, r)
+		case r.URL.Path == "/healthz":
+			healthzHandler(w, r)
+		default:
+			http.Error(w, "egress gateway only handles CONNECT", http.StatusMethodNotAllowed)
+		}
+	})
 
 	log.Printf("guardian egress-gateway listening on %s, %d allowlisted FQDN pattern(s), default=%s",
 		addr, len(allow), defaultPolicy)
-	serve(addr, mux)
+	serve(addr, handler)
 }
 
 func healthzHandler(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +164,7 @@ func loadConfig(path string) (intuticshim.Config, error) {
 // watching the containing directory, not the file itself) and hot-swaps proxy's config on
 // every write/create event. Logs and continues past a transient parse error (e.g. a
 // half-written file mid-swap) rather than crashing the sidecar over a config typo.
-func watchConfig(configPath string, proxy *intuticshim.Proxy) {
+func watchConfig(configPath string, apply func(intuticshim.Config)) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		log.Printf("guardian: config hot-reload disabled, fsnotify watcher failed: %v", err)
@@ -167,7 +188,7 @@ func watchConfig(configPath string, proxy *intuticshim.Proxy) {
 				log.Printf("guardian: config reload from %s failed, keeping previous config: %v", configPath, err)
 				continue
 			}
-			proxy.SetConfig(cfg)
+			apply(cfg)
 			log.Printf("guardian: reloaded config from %s", configPath)
 		}
 	}()

@@ -17,6 +17,7 @@ limitations under the License.
 package sandbox
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 )
 
 func testAgent() *platformv1beta1.ManagedAgent {
@@ -453,5 +455,37 @@ func TestBuildWarmPool_WarmReplicas(t *testing.T) {
 	}
 	if replicas, _, _ := unstructured.NestedInt64(pool.Object, "spec", "replicas"); replicas != 3 {
 		t.Errorf("replicas = %d, want 3 from sandbox.warmReplicas", replicas)
+	}
+}
+
+func TestBuildSandboxTemplate_GuardianEgressProxyEnv(t *testing.T) {
+	ma := testAgent()
+	guardian := &GuardianOptions{
+		Container:                (&intuticshim.Intutic{}).RenderSidecar(platformv1beta1.GuardrailPolicy{}),
+		UpstreamBaseURL:          "http://litellm:4000",
+		UpstreamAPIKeySecretName: "key",
+		ConfigMapName:            "cfg",
+		EgressProxyURL:           "http://" + ma.Name + "-guardian.default.svc.cluster.local:4001",
+	}
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1", "default", "kagent", "agentidp-system", guardian, nil, "", nil)
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	env, _, _ := unstructured.NestedSlice(containers[0].(map[string]any), "env")
+	names := make([]string, 0, len(env))
+	for _, e := range env {
+		names = append(names, e.(map[string]any)["name"].(string))
+	}
+	for _, want := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("harness env must carry %s when the policy asks for egress: %v", want, names)
+		}
+	}
+	egress, _, _ := unstructured.NestedSlice(u.Object, "spec", "networkPolicy", "egress")
+	last := egress[len(egress)-1].(map[string]any)
+	to := last["to"].([]any)[0].(map[string]any)
+	if to["podSelector"] == nil {
+		t.Errorf("the embedded policy must admit egress to the namespace's guardian pods: %+v", last)
 	}
 }

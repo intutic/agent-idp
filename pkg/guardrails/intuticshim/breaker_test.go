@@ -175,3 +175,32 @@ func TestNewErrorRateBreaker_DefaultsZeroWindowAndCooldown(t *testing.T) {
 		t.Errorf("action default = %q, want block", b.action)
 	}
 }
+
+func TestCircuitBreaker_SessionCallCap(t *testing.T) {
+	b := NewCircuitBreaker(0, 0, BreakerActionBlock)
+	b.SetSessionCap(2)
+	for i := range 2 {
+		if ok, reason := b.AllowSession("s1"); !ok {
+			t.Fatalf("call %d for s1 must be allowed: %s", i+1, reason)
+		}
+	}
+	if ok, reason := b.AllowSession("s1"); ok || reason == "" {
+		t.Errorf("third call for s1 must trip the cap")
+	}
+	if ok, _ := b.AllowSession("s2"); !ok {
+		t.Errorf("another session has its own budget")
+	}
+	if ok, _ := b.AllowSession(""); !ok {
+		t.Errorf("a call with no session is never counted")
+	}
+	if b.Killed() {
+		t.Errorf("block, not kill: the breaker must not latch")
+	}
+	k := NewCircuitBreaker(0, 0, BreakerActionKill)
+	k.SetSessionCap(1)
+	_, _ = k.AllowSession("s")
+	_, _ = k.AllowSession("s")
+	if !k.Killed() {
+		t.Errorf("kill latches once a session exceeds its cap")
+	}
+}

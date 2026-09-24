@@ -74,8 +74,12 @@ func BuildWorkerPoolNetworkPolicy(
 // GuardianPolicyName is the name of the policy over an agent's guardian proxy pods.
 func GuardianPolicyName(agent string) string { return "agentidp-guardian-" + agent }
 
-// guardianPort is the guardian proxy's listen port (pkg/guardrails/intuticshim.SidecarPort).
-const guardianPort = 4000
+// guardianPort and guardianEgressPort are the guardian's model-proxy and egress-gateway ports
+// (pkg/guardrails/intuticshim.SidecarPort / EgressPort).
+const (
+	guardianPort       = 4000
+	guardianEgressPort = 4001
+)
 
 // BuildGuardianNetworkPolicy covers an agent's guardian proxy pods (GuardianPodLabels):
 // ingress on the proxy port from any pod in the namespace (kagent 0.10.x agent pods) and from
@@ -84,14 +88,33 @@ const guardianPort = 4000
 // source a policy sees (found live: a same-namespace-only rule made every Substrate actor's call
 // time out with a 503 from the egress gateway); egress to DNS and to systemNamespace only —
 // LiteLLM and the approvals API live there, and a guardian never needs anything else.
-func BuildGuardianNetworkPolicy(namespace, agent, systemNamespace string, callerNamespaces ...string) *networkingv1.NetworkPolicy {
+//
+// internet, set when the agent's policy asks for tool-call egress, adds egress to the public
+// internet (everything but RFC 1918 and the link-local/metadata range) for the egress gateway
+// container: the pod is the tenant's one door out, and the allowlist inside it decides per host.
+func BuildGuardianNetworkPolicy(namespace, agent, systemNamespace string, internet bool, callerNamespaces ...string) *networkingv1.NetworkPolicy {
 	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
-	dns, proxy := intstr.FromInt32(dnsPort), intstr.FromInt32(guardianPort)
+	dns, proxy, egress := intstr.FromInt32(dnsPort), intstr.FromInt32(guardianPort), intstr.FromInt32(guardianEgressPort)
 	from := []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}
 	for _, ns := range callerNamespaces {
 		if ns != "" && ns != namespace {
 			from = append(from, namespacePeer(ns))
 		}
+	}
+	egressRules := []networkingv1.NetworkPolicyEgressRule{
+		{
+			To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
+		},
+		{To: []networkingv1.NetworkPolicyPeer{namespacePeer(systemNamespace)}},
+	}
+	if internet {
+		egressRules = append(egressRules, networkingv1.NetworkPolicyEgressRule{
+			To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{
+				CIDR:   "0.0.0.0/0",
+				Except: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
+			}}},
+		})
 	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1"},
@@ -101,15 +124,9 @@ func BuildGuardianNetworkPolicy(namespace, agent, systemNamespace string, caller
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From:  from,
-				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &proxy}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &proxy}, {Protocol: &tcp, Port: &egress}},
 			}},
-			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
-					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-				},
-				{To: []networkingv1.NetworkPolicyPeer{namespacePeer(systemNamespace)}},
-			},
+			Egress: egressRules,
 		},
 	}
 }
@@ -126,13 +143,14 @@ const (
 	labelAgent    = "platform.agentidp.io/agent"
 )
 
-// guardianEgressRule admits egress to any guardian proxy pod in the policy's own namespace.
+// guardianEgressRule admits egress to any guardian proxy pod in the policy's own namespace,
+// on the model-proxy and egress-gateway ports.
 func guardianEgressRule() networkingv1.NetworkPolicyEgressRule {
 	tcp := corev1.ProtocolTCP
-	proxy := intstr.FromInt32(guardianPort)
+	proxy, egress := intstr.FromInt32(guardianPort), intstr.FromInt32(guardianEgressPort)
 	return networkingv1.NetworkPolicyEgressRule{
 		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{labelGuardian: "true"}}}},
-		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &proxy}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &proxy}, {Protocol: &tcp, Port: &egress}},
 	}
 }
 

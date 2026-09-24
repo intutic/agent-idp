@@ -26,9 +26,11 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/sandbox"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -247,27 +249,86 @@ var _ = Describe("GuardrailReconciler", func() {
 		Expect(outcome.Message).To(ContainSubstring("promptInjection"))
 	})
 
-	It("reports False/UnsupportedField when an egress allowlist is requested (no live enforcement path yet)", func() {
-		policyName := "egress-unsupported-" + randSuffix()
-		gp := &platformv1beta1.GuardrailPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
-			Spec: platformv1beta1.GuardrailPolicySpec{
-				DLP:    platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)},
-				Egress: platformv1beta1.GuardrailEgressSpec{Allow: []string{"api.example.com"}},
-			},
-		}
-		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
-
+	It("runs an egress gateway pod for a sandboxed agent whose policy asks for egress, and routes the harness through it", func() {
+		gp := newPolicy()
+		gp.Spec.Egress = platformv1beta1.GuardrailEgressSpec{Allow: []string{"api.example.com"}}
+		Expect(k8sClient.Update(ctx, gp)).To(Succeed())
 		ma := newTestAgent("guardrail-egress-" + randSuffix())
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
-		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: testGuardrailsRequestedDLP}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal("UnsupportedField"))
-		Expect(outcome.Message).To(ContainSubstring("egress"))
+		Expect(outcome.Reason).To(Equal("EgressGatewayNotReady"), "not UnsupportedField any more; the gateway pod has no replica in envtest")
+
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ma.Name + "-guardian"}, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Spec.Containers).To(HaveLen(1), "the model leg is the sidecar; only the egress gateway runs here")
+		Expect(dep.Spec.Template.Spec.Containers[0].Name).To(Equal(intuticshim.EgressContainerName))
+		Expect(dep.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-mode=egress-gateway"))
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: "agentidp-guardian-" + ma.Name}, np)).To(Succeed())
+		Expect(np.Spec.Egress[len(np.Spec.Egress)-1].To[0].IPBlock).NotTo(BeNil(), "the gateway pod is the one door to the internet")
+
+		By("the sandbox facet gives the harness HTTPS_PROXY pointing at the gateway")
+		sb := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+			LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL}
+		_, err = sb.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		template := &unstructured.Unstructured{}
+		template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.TemplateName(ma)}, template)).To(Succeed())
+		containers, _, _ := unstructured.NestedSlice(template.Object, "spec", "podTemplate", "spec", "containers")
+		env, _, _ := unstructured.NestedSlice(containers[0].(map[string]any), "env")
+		Expect(env).To(ContainElement(HaveKeyWithValue("name", "HTTPS_PROXY")))
+		Expect(env).To(ContainElement(HaveKeyWithValue("value", GuardianEgressURL(ma))))
+
+		By("once the gateway has a replica the condition reports the sidecar")
+		dep.Status.AvailableReplicas, dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1, 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SidecarInjected"))
+	})
+
+	It("adds the egress gateway container to a kagent-routed agent's guardian Deployment when its policy asks for egress", func() {
+		gp := newPolicy()
+		gp.Spec.Egress = platformv1beta1.GuardrailEgressSpec{DefaultPolicy: "allow"}
+		Expect(k8sClient.Update(ctx, gp)).To(Succeed())
+		ma := newTestAgent("guardrail-routed-egress-" + randSuffix())
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: testGuardrailsRequestedDLP}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ma.Name + "-guardian"}, dep)).To(Succeed())
+		names := make([]string, 0, len(dep.Spec.Template.Spec.Containers))
+		for _, c := range dep.Spec.Template.Spec.Containers {
+			names = append(names, c.Name)
+		}
+		Expect(names).To(ConsistOf(intuticshim.SidecarContainerName, intuticshim.EgressContainerName))
+	})
+
+	It("enforces dlp.pii once the chart hands the operator Presidio endpoints", func() {
+		gp := newPolicy()
+		gp.Spec.DLP.PII = true
+		Expect(k8sClient.Update(ctx, gp)).To(Succeed())
+		ma := newTestAgent("guardrail-pii-defaults-" + randSuffix())
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: testGuardrailsRequestedDLP}
+
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("UnsupportedField"), "no Presidio anywhere")
+
+		r.Defaults = intuticshim.Defaults{PresidioAnalyzerURL: "http://analyzer:3000", PresidioAnonymizerURL: "http://anonymizer:3000"}
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SidecarMissing"), "enforceable through the chart's Presidio")
 	})
 
 	It("reports the sidecar's presence in the agent's own SandboxTemplate, never a resolved policy alone", func() {

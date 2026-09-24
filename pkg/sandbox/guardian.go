@@ -65,6 +65,10 @@ type GuardianOptions struct {
 	// "http://agentidp-approvals-api.agentidp-system.svc.cluster.local:8090") — empty
 	// disables the durable-approval path entirely.
 	ApprovalsAPIURL string
+	// EgressProxyURL, when set, is the agent's guardian egress gateway
+	// (http://<agent>-guardian.<ns>.svc.cluster.local:4001); the harness container gets it as
+	// HTTP(S)_PROXY (harness.ProxyEnv). Empty when the policy asks for no egress.
+	EgressProxyURL string
 }
 
 // GuardianEnv is the guardian process's environment contract (cmd/guardian runSidecar): the

@@ -53,7 +53,7 @@ import (
 // this suite asserts THAT honest behavior instead. Real egress enforcement is deferred to
 // a future milestone that actually builds the traffic-plane wiring (M15's agentgateway is
 // the likely real home for it).
-var _ = Describe("M14: guardrails v2 (error-rate breaker, presidio redaction, approve-hold, honest egress gap)", Ordered, func() {
+var _ = Describe("M14: guardrails v2 (error-rate breaker, presidio redaction, approve-hold, egress allowlist enforced)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m14"
 		apiKeySecret  = "guardian-key"
@@ -355,10 +355,10 @@ spec:
 			"expected the request to be held for guardian's ~30s default HoldTimeout before failing closed, got %v", elapsed)
 	})
 
-	It("reports GuardrailReady=False/UnsupportedField for an egress allowlist (no live enforcement path exists yet)", func() {
-		agentName := "egress-unsupported"
+	It("enforces an egress allowlist through the agent's guardian egress gateway: allowlisted host tunnels, any other is refused", func() {
+		agentName := "egress-gated"
 		policyName := "egress-guardrails"
-
+		const allowedHost = "mockllm.agentidp-system.svc.cluster.local"
 		applyManifest(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
@@ -369,9 +369,8 @@ spec:
   dlp:
     secrets: true
   egress:
-    allow: ["api.example.com"]
-`, policyName, testNamespace))
-
+    allow: ["%s"]
+`, policyName, testNamespace, allowedHost))
 		applyManifest(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
@@ -393,14 +392,44 @@ spec:
     policyRef: %s
 `, agentName, testNamespace, apiKeySecret, policyName))
 
-		By("confirming GuardrailReady reports False/UnsupportedField rather than silently claiming enforcement")
+		By("GuardrailReady becomes True once the sidecar is in and the egress gateway pod is available")
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
-				"-o", `jsonpath={.status.conditions[?(@.type=="GuardrailReady")].reason}{"\n"}{.status.conditions[?(@.type=="GuardrailReady")].status}`))
+				"-o", `jsonpath={.status.conditions[?(@.type=="GuardrailReady")].status}/{.status.conditions[?(@.type=="GuardrailReady")].reason}`))
 			g.Expect(err).NotTo(HaveOccurred())
-			lines := strings.SplitN(out, "\n", 2)
-			g.Expect(lines[0]).To(Equal("UnsupportedField"))
-			g.Expect(lines[1]).To(Equal("False"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+			g.Expect(out).To(Equal("True/SidecarInjected"))
+		}, 3*time.Minute, 3*time.Second).Should(Succeed())
+
+		By("the harness pod is told to use the gateway")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "sandboxtemplate", agentName+"-sandbox-template", "-o",
+				`jsonpath={.spec.podTemplate.spec.containers[0].env[?(@.name=="HTTPS_PROXY")].value}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("http://" + agentName + "-guardian." + testNamespace + ".svc.cluster.local:4001"))
+		}, time.Minute, 3*time.Second).Should(Succeed())
+
+		By("a CONNECT tunnel to the allowlisted host is spliced through; one to any other host is refused with 403")
+		proxy := "http://" + agentName + "-guardian." + testNamespace + ".svc.cluster.local:4001"
+		curlPod := "e2e-m14-egress-curl"
+		_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "run", curlPod, "--image=curlimages/curl:latest",
+			"--restart=Never", "--command", "--", "sleep", "600"))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "pod", curlPod, "--ignore-not-found", "--wait=false"))
+		})
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "wait", "--for=condition=Ready", "pod/"+curlPod, "--timeout=120s"))
+		Expect(err).NotTo(HaveOccurred())
+		tunnel := func(target string) string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "sh", "-c",
+				fmt.Sprintf("curl -sS -o /dev/null -w '%%{http_code}' -m 15 -p -x %s %s || echo ' curl-failed'", proxy, target)))
+			return strings.TrimSpace(out)
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(tunnel("http://"+allowedHost+":8000/v1/models")).To(Equal("200"), "the allowlisted host answers through the tunnel")
+		}, time.Minute, 3*time.Second).Should(Succeed())
+		// curl reports a refused CONNECT on stderr ("CONNECT tunnel failed, response 403") and
+		// never gets an HTTP status for the tunnelled request itself.
+		Expect(tunnel("http://litellm.agentidp-system.svc.cluster.local:4000/health/readiness")).To(ContainSubstring("response 403"),
+			"a host outside the allowlist is refused by the gateway before any byte is relayed")
 	})
 })

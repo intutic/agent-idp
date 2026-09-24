@@ -14,17 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package subreconcilers holds the SubReconciler interface and its model/harness/sandbox/
-// guardrail/network/telemetry implementations. The ManagedAgent top-level reconciler
+// Package subreconcilers holds the SubReconciler interface and the Outcome vocabulary the
+// ManagedAgent facets (model, harness, sandbox, guardrail, gateway, network, telemetry — all
+// in internal/controller) speak. The ManagedAgent top-level reconciler
 // (internal/controller/managedagent_controller.go) fans out to every registered
 // SubReconciler on each pass, in the fixed order defined there, and folds each one's
-// Outcome into the matching status condition.
-//
-// Every implementation here in M2 is a stub: it inspects whether its facet of
-// ManagedAgent.spec is requested and reports NotRequested (True) or NotImplemented
-// (Unknown) accordingly, never touching cluster state. Later milestones replace each stub
-// with a real implementation (M4: model/harness via kagent; M5: sandbox/network; M6:
-// guardrail) without changing this interface or the fan-out order.
+// Outcome into the matching status condition. The M2 stubs that once lived here are gone
+// (Slice A4, 2026-09-24): every facet has a real implementation.
 package subreconcilers
 
 import (
@@ -37,9 +33,10 @@ import (
 )
 
 // Outcome is the result of one SubReconciler pass, folded directly into the matching
-// status condition by the caller. Status is Unknown/NotImplemented for a stub, True once a
-// facet is either not requested or successfully reconciled, and False (with a non-nil
-// error) when reconciliation was attempted and failed.
+// status condition by the caller. Status is True once a facet is either not requested or
+// successfully reconciled, False when reconciliation was attempted and failed or the spec
+// asks for something this install cannot deliver (the Reason says which), and Unknown only
+// for NotImplemented.
 type Outcome struct {
 	Status  metav1.ConditionStatus
 	Reason  string
@@ -55,10 +52,11 @@ func NotRequested(reason string) Outcome {
 	return Outcome{Status: metav1.ConditionTrue, Reason: reason}
 }
 
-// NotImplemented is the Outcome reported by an M2 stub when its facet IS requested but no
-// real implementation exists yet. Unknown (not False) because this is a build gap, not a
-// reconcile failure — the aggregate Ready condition will not go True, but the ManagedAgent
-// will not be reported Failed either.
+// NotImplemented is the Outcome for a facet that IS requested but has no implementation in
+// this build. Unknown (not False) because this is a build gap, not a reconcile failure — the
+// aggregate Ready condition will not go True, but the ManagedAgent will not be reported
+// Failed either. Two callers remain: the harness catalog (Slice C) and self-hosted model
+// backends (Slice D); the helper goes with them.
 func NotImplemented(reason string) Outcome {
 	return Outcome{Status: metav1.ConditionUnknown, Reason: reason, Message: "not implemented yet"}
 }

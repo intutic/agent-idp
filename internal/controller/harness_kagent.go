@@ -63,9 +63,30 @@ type KagentHarnessReconciler struct {
 	// gateway configured for this install), matching GatewayReconciler's own gate.
 	GatewayName      string
 	GatewayNamespace string
+
+	// LiteLLMConfigured says whether guardians exist in this install at all (see guardian.go:
+	// no LiteLLM, no guardian); with it, a kagent 0.10.x Custom harness whose policy asks for
+	// tool-call egress gets HTTP(S)_PROXY pointing at its guardian egress gateway.
+	LiteLLMConfigured bool
 }
 
 var _ subreconcilers.SubReconciler = (*KagentHarnessReconciler)(nil)
+
+// egressProxyURL is the guardian egress gateway ma's harness must use, or "" when its policy
+// asks for no egress (or resolves to none).
+func (r *KagentHarnessReconciler) egressProxyURL(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, error) {
+	if !r.LiteLLMConfigured {
+		return "", nil
+	}
+	gp, err := resolveGuardianPolicy(ctx, r.Client, ma)
+	if err != nil {
+		return "", err
+	}
+	if !egressRequestedFor(ma, gp) {
+		return "", nil
+	}
+	return GuardianEgressURL(ma), nil
+}
 
 func (r *KagentHarnessReconciler) Name() string { return facetHarness }
 
@@ -98,7 +119,11 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	case platformv1beta1.HarnessTypeDeclarative:
 		desired, err = kagent.BuildDeclarativeAgent(ma, mcpTools(resolvedTools))
 	case platformv1beta1.HarnessTypeCustom:
-		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride, envTools(resolvedTools), r.a2aURL(ma))
+		proxyURL, perr := r.egressProxyURL(ctx, ma)
+		if perr != nil {
+			return subreconcilers.Outcome{}, perr
+		}
+		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
 	default:
 		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
 	}

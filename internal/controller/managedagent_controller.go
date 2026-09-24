@@ -38,6 +38,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
@@ -82,9 +83,8 @@ type ManagedAgentReconciler struct {
 	Scheme *runtime.Scheme
 
 	// SubReconcilers maps each facet name in reconcileOrder/teardownOrder to its
-	// implementation. Populated by SetupWithManager with the M2 stubs
-	// (subreconcilers.ModelStub, etc.); later milestones swap individual entries for
-	// real implementations without changing this reconciler or its ordering.
+	// implementation. Populated by SetupWithManager (defaultSubReconcilers); tests swap
+	// individual entries without changing this reconciler or its ordering.
 	SubReconcilers map[string]subreconcilers.SubReconciler
 
 	// Activity supplies the phase machine's Ready<->Idle<->Hibernated signal. Defaults
@@ -130,6 +130,10 @@ type ManagedAgentReconciler struct {
 
 	// SubstrateNamespace: see SubReconcilerOptions.SubstrateNamespace.
 	SubstrateNamespace string
+
+	// GuardianDefaults are the chart's Presidio and nemo-shim endpoints (PRESIDIO_ANALYZER_URL,
+	// PRESIDIO_ANONYMIZER_URL, NEMO_SHIM_URL) a GuardrailPolicy may leave implicit.
+	GuardianDefaults intuticshim.Defaults
 
 	// Kagent selects and configures the kagent API the model/harness facets render against.
 	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
@@ -382,10 +386,12 @@ func (o KagentOptions) harnessInputs() kagent.HarnessInputs {
 // a struct rather than the positional list it replaced (eight parameters and growing), so a
 // new facet knob is one field, not a signature change at every call site.
 type SubReconcilerOptions struct {
-	BaseURLOverride  string
-	LiteLLM          *litellm.Client
-	LiteLLMBaseURL   string
-	GuardianImage    string
+	BaseURLOverride string
+	LiteLLM         *litellm.Client
+	LiteLLMBaseURL  string
+	GuardianImage   string
+	// GuardianDefaults: see ManagedAgentReconciler.GuardianDefaults.
+	GuardianDefaults intuticshim.Defaults
 	GatewayName      string
 	GatewayNamespace string
 	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
@@ -443,17 +449,16 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent,
-		},
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent, LiteLLMConfigured: o.LiteLLM != nil},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, GuardianDefaults: o.GuardianDefaults,
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
 			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(),
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
-			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults,
 			SubstrateNamespace: o.SubstrateNamespace, KagentNamespace: o.Kagent.namespace()},
 		facetGateway: &GatewayReconciler{
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
@@ -469,7 +474,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
 		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
-			GuardianImage: r.GuardianImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
+			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
 			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Collector: r.Collector,
 		})

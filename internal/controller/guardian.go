@@ -114,6 +114,21 @@ func GuardianProxyURL(ma *platformv1beta1.ManagedAgent) string {
 	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/v1", guardianServiceName(ma), ma.Namespace, intuticshim.SidecarPort)
 }
 
+// GuardianEgressURL is the HTTP CONNECT proxy address of ma's guardian egress gateway.
+func GuardianEgressURL(ma *platformv1beta1.ManagedAgent) string {
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", guardianServiceName(ma), ma.Namespace, intuticshim.EgressPort)
+}
+
+// egressRequestedFor reports whether ma's policy or inline fields ask for tool-call egress
+// through the guardian gateway — a spec-only view of intuticshim.EgressRequested that every
+// facet can compute without the platform defaults.
+func egressRequestedFor(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) bool {
+	if gp == nil {
+		return false
+	}
+	return len(ma.Spec.Guardrails.EgressAllowlist) > 0 || len(gp.Spec.Egress.Allow) > 0 || gp.Spec.Egress.DefaultPolicy == "allow"
+}
+
 // guardianRenderer holds what both guardian shapes need: the config ConfigMap and the LiteLLM
 // virtual key Secret. Lifted out of SandboxReconciler.reconcileGuardian so the Deployment path
 // renders the identical config and key.
@@ -130,14 +145,26 @@ type guardianRenderer struct {
 	// CallerNamespaces are the namespaces a guardian's model calls arrive from besides the
 	// agent's own: Substrate's (its egress gateway carries every actor's call) and kagent's.
 	CallerNamespaces []string
+	// Defaults fill the Presidio/nemo-shim endpoints a policy leaves implicit.
+	Defaults intuticshim.Defaults
+}
+
+// config is the guardian.yaml an agent runs under: gp mapped, the platform defaults filled in,
+// the agent's inline guardrail fields layered on top.
+func (g guardianRenderer) config(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (intuticshim.Config, error) {
+	cfg, err := intuticshim.MapPolicyWithDefaults(*gp, g.Defaults)
+	if err != nil {
+		return cfg, fmt.Errorf("mapping GuardrailPolicy %q: %w", gp.Name, err)
+	}
+	return cfg.ApplyAgentOverrides(ma.Spec.Guardrails), nil
 }
 
 // renderConfig SSA-applies guardian.yaml for gp into ma's guardian ConfigMap and ensures ma's
 // LiteLLM virtual key exists in a Secret, returning both names.
 func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (configMap, keySecret string, err error) {
-	cfg, err := intuticshim.MapPolicy(*gp)
+	cfg, err := g.config(ma, gp)
 	if err != nil {
-		return "", "", fmt.Errorf("mapping GuardrailPolicy %q: %w", gp.Name, err)
+		return "", "", err
 	}
 	raw, err := cfg.MarshalYAML()
 	if err != nil {
@@ -165,7 +192,7 @@ func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.
 // options is the sidecar/Deployment-neutral part of the guardian's wiring.
 func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, configMap, keySecret string) *sandbox.GuardianOptions {
 	provider := &intuticshim.Intutic{Image: g.GuardianImage}
-	return &sandbox.GuardianOptions{
+	opts := &sandbox.GuardianOptions{
 		Container: provider.RenderSidecar(*gp),
 		// guardian forwards request paths verbatim and the callers already send "/v1/...", so
 		// its upstream is LiteLLM's bare origin — the "/v1" is LiteLLMBaseURL's kagent
@@ -177,6 +204,10 @@ func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platform
 		AgentName:                ma.Name,
 		ApprovalsAPIURL:          approvalsAPIURL(g.systemNamespace()),
 	}
+	if egressRequestedFor(ma, gp) {
+		opts.EgressProxyURL = GuardianEgressURL(ma)
+	}
+	return opts
 }
 
 func (g guardianRenderer) systemNamespace() string {
@@ -187,19 +218,20 @@ func (g guardianRenderer) systemNamespace() string {
 }
 
 // ensureDeployment renders the per-agent guardian Deployment, Service, NetworkPolicy and
-// placeholder Secret for a kagent-routed agent and reports whether the Deployment has an
-// available replica.
-func (g guardianRenderer) ensureDeployment(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (ready bool, message string, err error) {
+// placeholder Secret and reports whether the Deployment has an available replica. withProxy
+// puts the model proxy in the pod (the kagent-routed shape; a sandboxed agent has it as a
+// sidecar instead) and withEgress the egress gateway (whenever the policy asks for egress).
+func (g guardianRenderer) ensureDeployment(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, withProxy, withEgress bool) (ready bool, message string, err error) {
 	configMap, keySecret, err := g.renderConfig(ctx, ma, gp)
 	if err != nil {
 		return false, "", err
 	}
 	opts := g.options(ma, gp, configMap, keySecret)
 	objects := []client.Object{
-		buildGuardianDeployment(ma, opts),
+		buildGuardianDeployment(ma, opts, g.GuardianImage, withProxy, withEgress),
 		buildGuardianService(ma),
 		buildGuardianPlaceholderSecret(ma),
-		netpolicy.BuildGuardianNetworkPolicy(ma.Namespace, ma.Name, g.systemNamespace(), g.CallerNamespaces...),
+		netpolicy.BuildGuardianNetworkPolicy(ma.Namespace, ma.Name, g.systemNamespace(), withEgress, g.CallerNamespaces...),
 	}
 	for _, obj := range objects {
 		if err := g.Applier.Apply(ctx, obj, ma); err != nil {
@@ -224,7 +256,7 @@ func (g guardianRenderer) deleteDeployment(ctx context.Context, ma *platformv1be
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: guardianServiceName(ma), Namespace: ma.Namespace}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: guardianServiceName(ma), Namespace: ma.Namespace}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: guardianPlaceholderSecretName(ma), Namespace: ma.Namespace}},
-		netpolicy.BuildGuardianNetworkPolicy(ma.Namespace, ma.Name, g.systemNamespace(), g.CallerNamespaces...),
+		netpolicy.BuildGuardianNetworkPolicy(ma.Namespace, ma.Name, g.systemNamespace(), false, g.CallerNamespaces...),
 	}
 	for _, obj := range objects {
 		if err := g.Client.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
@@ -234,23 +266,38 @@ func (g guardianRenderer) deleteDeployment(ctx context.Context, ma *platformv1be
 	return nil
 }
 
-// buildGuardianDeployment is the per-agent guardian proxy: one replica of the same container
-// the sidecar path injects (pkg/guardrails/intuticshim.RenderSidecar + GuardianEnv), as a
-// plain pod. Labels: GuardianPodLabels for the Service and NetworkPolicy, inject-guardian
-// so the chart's approvals-API policy admits it like a sidecar.
-func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.GuardianOptions) *appsv1.Deployment {
-	container := opts.Container
-	container.RestartPolicy = nil // the Always restart policy is a sidecar (init container) construct
-	container.Env = append(container.Env, sandbox.GuardianEnv(opts)...)
-	container.ReadinessProbe = &corev1.Probe{
-		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(intuticshim.SidecarPort)}},
-		PeriodSeconds: 5,
-	}
-	// Modest and fixed: the guardian is a streaming reverse proxy with a regex scanner; a
-	// per-agent pod must stay cheap because there is one per kagent-routed agent.
-	container.Resources = corev1.ResourceRequirements{
+// buildGuardianDeployment is the per-agent guardian pod: one replica carrying the model proxy
+// (withProxy: the same container the sidecar path injects, RenderSidecar + GuardianEnv) and/or
+// the egress gateway (withEgress: RenderEgressContainer, reading the same mounted config).
+// Labels: GuardianPodLabels for the Service and NetworkPolicy, inject-guardian so the chart's
+// approvals-API policy admits it like a sidecar.
+func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.GuardianOptions, image string, withProxy, withEgress bool) *appsv1.Deployment {
+	// Modest and fixed: guardians are streaming proxies with a regex scanner; a per-agent pod
+	// must stay cheap because there is one per guarded agent.
+	resources := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+	}
+	var containers []corev1.Container
+	if withProxy {
+		c := opts.Container
+		c.RestartPolicy = nil // the Always restart policy is a sidecar (init container) construct
+		c.Env = append(c.Env, sandbox.GuardianEnv(opts)...)
+		c.ReadinessProbe = &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(intuticshim.SidecarPort)}},
+			PeriodSeconds: 5,
+		}
+		c.Resources = resources
+		containers = append(containers, c)
+	}
+	if withEgress {
+		c := (&intuticshim.Intutic{Image: image}).RenderEgressContainer()
+		c.ReadinessProbe = &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(intuticshim.EgressPort)}},
+			PeriodSeconds: 5,
+		}
+		c.Resources = resources
+		containers = append(containers, c)
 	}
 	labels := netpolicy.GuardianPodLabels(ma.Name)
 	labels[platformv1beta1.LabelInjectGuardian] = "true"
@@ -269,7 +316,7 @@ func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.Gua
 						RunAsNonRoot:   ptr.To(true),
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
-					Containers: []corev1.Container{container},
+					Containers: containers,
 					Volumes: []corev1.Volume{{
 						Name: intuticshim.ConfigVolumeName,
 						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
@@ -288,7 +335,10 @@ func buildGuardianService(ma *platformv1beta1.ManagedAgent) *corev1.Service {
 		ObjectMeta: metav1.ObjectMeta{Name: guardianServiceName(ma), Namespace: ma.Namespace, Labels: map[string]string{platformv1beta1.LabelAgent: ma.Name}},
 		Spec: corev1.ServiceSpec{
 			Selector: netpolicy.GuardianPodLabels(ma.Name),
-			Ports:    []corev1.ServicePort{{Name: "proxy", Port: intuticshim.SidecarPort, TargetPort: intstr.FromInt32(intuticshim.SidecarPort), Protocol: corev1.ProtocolTCP}},
+			Ports: []corev1.ServicePort{
+				{Name: "proxy", Port: intuticshim.SidecarPort, TargetPort: intstr.FromInt32(intuticshim.SidecarPort), Protocol: corev1.ProtocolTCP},
+				{Name: "egress", Port: intuticshim.EgressPort, TargetPort: intstr.FromInt32(intuticshim.EgressPort), Protocol: corev1.ProtocolTCP},
+			},
 		},
 	}
 }

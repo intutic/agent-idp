@@ -206,3 +206,22 @@ func connectRaw(t *testing.T, gatewayURL, target string) net.Conn {
 	}
 	return conn
 }
+
+func TestEgressGateway_SetConfigSwapsTheLiveAllowlist(t *testing.T) {
+	gw := &EgressGateway{Allow: []string{"flag.example.com"}}
+	if !gw.allowed("flag.example.com") || gw.allowed("other.example.com") {
+		t.Fatal("flag-configured allowlist must apply before any config")
+	}
+	var cfg Config
+	cfg.Egress.Allow = []string{"*.tools.example.com"}
+	cfg.Egress.DefaultPolicy = "deny"
+	gw.SetConfig(cfg)
+	if gw.allowed("flag.example.com") || !gw.allowed("api.tools.example.com") {
+		t.Error("the mounted config's allowlist replaces the flags once loaded")
+	}
+	cfg.Egress.DefaultPolicy = "allow"
+	gw.SetConfig(cfg)
+	if !gw.allowed("anything.example.org") {
+		t.Error("a default-allow policy reaches the gateway on reload")
+	}
+}

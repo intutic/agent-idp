@@ -57,9 +57,14 @@ type Config struct {
 	} `json:"dlp"`
 
 	LoopBurn struct {
-		MaxCallsPerMin int32         `json:"maxCallsPerMin"`
-		MaxUSDPerRun   float64       `json:"maxUSDPerRun"`
-		Action         BreakerAction `json:"action"`
+		MaxCallsPerMin int32   `json:"maxCallsPerMin"`
+		MaxUSDPerRun   float64 `json:"maxUSDPerRun"`
+		// MaxCallsPerSession caps the model calls one session (x-agentidp-session) may make
+		// through this guardian — ManagedAgent.spec.guardrails.maxLoopIterations. Only counted
+		// for calls that carry a session header (a call without one belongs to no session,
+		// and a per-process cap would end an agent's life at N calls); zero disables.
+		MaxCallsPerSession int32         `json:"maxCallsPerSession,omitempty"`
+		Action             BreakerAction `json:"action"`
 	} `json:"loopBurn"`
 
 	// CircuitBreaker configures the aggregate error-rate breaker — see
@@ -215,4 +220,45 @@ func orDefaultInt32(v, def int32) int32 {
 		return def
 	}
 	return v
+}
+
+// Defaults are the platform-provided backing services a GuardrailPolicy may leave implicit:
+// the chart's Presidio analyzer/anonymizer and nemo-shim endpoints, handed to the operator as
+// PRESIDIO_ANALYZER_URL / PRESIDIO_ANONYMIZER_URL / NEMO_SHIM_URL. A policy's own providerConfig
+// entries win; a policy that asks for dlp.pii or promptInjection without either is what the
+// guardrail facet reports as UnsupportedField.
+type Defaults struct {
+	PresidioAnalyzerURL   string
+	PresidioAnonymizerURL string
+	NemoShimURL           string
+}
+
+// MapPolicyWithDefaults is MapPolicy with d filling the backing-service URLs the policy left
+// empty.
+func MapPolicyWithDefaults(gp platformv1beta1.GuardrailPolicy, d Defaults) (Config, error) {
+	c, err := MapPolicy(gp)
+	if err != nil {
+		return c, err
+	}
+	c.Presidio.AnalyzerURL = orDefault(c.Presidio.AnalyzerURL, d.PresidioAnalyzerURL)
+	c.Presidio.AnonymizerURL = orDefault(c.Presidio.AnonymizerURL, d.PresidioAnonymizerURL)
+	c.Nemo.ShimURL = orDefault(c.Nemo.ShimURL, d.NemoShimURL)
+	return c, nil
+}
+
+// ApplyAgentOverrides layers a ManagedAgent's inline guardrail fields over the policy's
+// config ("inline fields below override it", GuardrailSpec's doc): egressAllowlist replaces
+// the egress allowlist, costCeilingUSD the per-run budget, maxLoopIterations the per-session
+// call cap. Fields the agent leaves unset keep the policy's values.
+func (c Config) ApplyAgentOverrides(g platformv1beta1.GuardrailSpec) Config {
+	if len(g.EgressAllowlist) > 0 {
+		c.Egress.Allow = append([]string(nil), g.EgressAllowlist...)
+	}
+	if g.CostCeilingUSD != nil {
+		c.LoopBurn.MaxUSDPerRun = g.CostCeilingUSD.AsApproximateFloat64()
+	}
+	if g.MaxLoopIterations > 0 {
+		c.LoopBurn.MaxCallsPerSession = g.MaxLoopIterations
+	}
+	return c
 }

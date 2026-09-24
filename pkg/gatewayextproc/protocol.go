@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocmodev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 )
@@ -64,6 +65,30 @@ func headerValue(h *extprocv3.HttpHeaders, name string) string {
 func continueHeaders() *extprocv3.ProcessingResponse {
 	return &extprocv3.ProcessingResponse{
 		Response: &extprocv3.ProcessingResponse_RequestHeaders{RequestHeaders: &extprocv3.HeadersResponse{}},
+	}
+}
+
+// continueHeadersBufferingResponse is continueHeaders plus a per-request mode override asking
+// the gateway to buffer the RESPONSE body and send it to this hook (the chart's default
+// response mode is None so server-sent events stream through; a client that did not ask for
+// SSE gets its reply scanned instead). Needs allowModeOverride on the AgentgatewayPolicy.
+//
+// The override is a whole ProcessingMode, not a delta: body modes have no "keep the
+// configured value" (NONE is 0), so leaving RequestBodyMode unset turned the request body
+// phase OFF — the session broker never ran and every session-routed call was answered 400 by
+// the router. Found live in the first A3 lane. Every field is therefore spelled out to match
+// the chart's processingOptions, with only the response body mode changed.
+func continueHeadersBufferingResponse() *extprocv3.ProcessingResponse {
+	return &extprocv3.ProcessingResponse{
+		Response: &extprocv3.ProcessingResponse_RequestHeaders{RequestHeaders: &extprocv3.HeadersResponse{}},
+		ModeOverride: &extprocmodev3.ProcessingMode{
+			RequestHeaderMode:   extprocmodev3.ProcessingMode_SEND,
+			ResponseHeaderMode:  extprocmodev3.ProcessingMode_SKIP,
+			RequestBodyMode:     extprocmodev3.ProcessingMode_BUFFERED,
+			ResponseBodyMode:    extprocmodev3.ProcessingMode_BUFFERED,
+			RequestTrailerMode:  extprocmodev3.ProcessingMode_SKIP,
+			ResponseTrailerMode: extprocmodev3.ProcessingMode_SKIP,
+		},
 	}
 }
 

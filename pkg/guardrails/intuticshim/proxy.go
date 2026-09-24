@@ -162,6 +162,7 @@ func NewProxy(upstreamBaseURL, upstreamAPIKey string, cfg Config) *Proxy {
 	p := &Proxy{UpstreamBaseURL: strings.TrimRight(upstreamBaseURL, "/"), UpstreamAPIKey: upstreamAPIKey}
 	p.config.Store(&cfg)
 	p.breaker = NewCircuitBreaker(cfg.LoopBurn.MaxCallsPerMin, cfg.LoopBurn.MaxUSDPerRun, cfg.LoopBurn.Action)
+	p.breaker.SetSessionCap(cfg.LoopBurn.MaxCallsPerSession)
 	p.errBreaker = NewErrorRateBreaker(
 		cfg.CircuitBreaker.ErrorRatePercent, cfg.CircuitBreaker.WindowSeconds, cfg.CircuitBreaker.CooldownSeconds, cfg.CircuitBreaker.Action)
 	return p
@@ -170,7 +171,10 @@ func NewProxy(upstreamBaseURL, upstreamAPIKey string, cfg Config) *Proxy {
 // SetConfig hot-swaps the live KillSwitch/DLP configuration — called by cmd/guardian's
 // fsnotify watcher when the mounted guardian.yaml changes. Safe to call concurrently with
 // ServeHTTP.
-func (p *Proxy) SetConfig(cfg Config) { p.config.Store(&cfg) }
+func (p *Proxy) SetConfig(cfg Config) {
+	p.config.Store(&cfg)
+	p.breaker.SetSessionCap(cfg.LoopBurn.MaxCallsPerSession)
+}
 
 func (p *Proxy) currentConfig() Config { return *p.config.Load() }
 
@@ -215,6 +219,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// there is no hold branch here, only the plain denial.
 		writeError(w, http.StatusTooManyRequests, "circuit breaker: "+reason)
 		return
+	}
+	// ManagedAgent.spec.guardrails.maxLoopIterations: one session's call budget, counted only
+	// for calls that name their session (see Config.LoopBurn.MaxCallsPerSession).
+	if ok, reason := p.breaker.AllowSession(r.Header.Get(sessionHeader)); !ok {
+		if cfg.LoopBurn.Action == BreakerActionApprove {
+			if !p.resolveHold(r.Context(), w, "loopburn", reason) {
+				return
+			}
+		} else {
+			writeError(w, http.StatusTooManyRequests, "circuit breaker: "+reason)
+			return
+		}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBufferedBody+1))
