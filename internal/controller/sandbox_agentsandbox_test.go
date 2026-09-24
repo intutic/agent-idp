@@ -32,6 +32,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/sandbox"
@@ -305,16 +306,27 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool))).To(BeTrue())
 	})
 
-	It("reports HarnessImageUnresolved when warmPool is empty and no harness image is set", func() {
-		ma := newSandboxTestAgent("sandbox-noimage-" + randSuffix())
-		ma.Spec.Harness.Image = ""
+	It("reports HarnessImageUnresolved for a catalog type the install has no image for, and builds the template from the catalog's image otherwise", func() {
+		ma := newSandboxTestAgent("sandbox-catalog-" + randSuffix())
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
 		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
 		Expect(outcome.Reason).To(Equal("HarnessImageUnresolved"))
+
+		r.Catalog = harness.Catalog{"LangGraph": "ghcr.io/intutic/harness-langgraph:dev"}
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		template := &unstructured.Unstructured{}
+		template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.TemplateName(ma)}, template)).To(Succeed())
+		containers, _, _ := unstructured.NestedSlice(template.Object, "spec", "podTemplate", "spec", "containers")
+		Expect(containers[0].(map[string]any)["image"]).To(Equal("ghcr.io/intutic/harness-langgraph:dev"))
 	})
 })
 
