@@ -201,6 +201,7 @@ func settingsFrom(tp *platformv1beta1.TelemetryPolicy) TelemetrySettings {
 // cluster and SSA-applies it as one full object — see this type's doc for why a full
 // recompute, not an incremental per-agent key-patch.
 func (r *TelemetryReconciler) render(ctx context.Context) error {
+	metricTelemetryRenders.Inc()
 	var agents platformv1beta1.ManagedAgentList
 	if err := r.Client.List(ctx, &agents); err != nil {
 		return fmt.Errorf("listing ManagedAgents: %w", err)

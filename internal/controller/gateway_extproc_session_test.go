@@ -23,7 +23,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"time"
+
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var _ = Describe("GatewayExtProcSessionBroker", func() {
@@ -88,5 +92,49 @@ var _ = Describe("GatewayExtProcSessionBroker", func() {
 	It("errors when the ManagedAgent doesn't exist", func() {
 		_, err := b.EnsureSession(ctx, testDefaultNamespace, "does-not-exist-"+randSuffix(), "conv-x")
 		Expect(err).To(HaveOccurred())
+	})
+})
+
+var _ = Describe("GatewayExtProcSessionActivityRecorder", func() {
+	It("stamps last-activity on the session, throttles repeat stamps, and stamps again once the window has passed", func() {
+		ns := "act-" + randSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		session := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "talker-session-1", Namespace: ns},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "talker", ContextID: "ctx-1"},
+		}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+
+		// A fake clock ahead of the API server's creationTimestamp, so the anchor can only come
+		// from the stamp (RFC 3339 carries whole seconds, hence the truncation).
+		now := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+		r := &GatewayExtProcSessionActivityRecorder{Client: k8sClient, Now: func() time.Time { return now }}
+		r.Touch(ctx, ns, session.Name)
+
+		live := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(session), live)).To(Succeed())
+		Expect(live.Annotations).To(HaveKeyWithValue(platformv1beta1.AnnotationLastActivity, now.Format(time.RFC3339)))
+		Expect(sessionLastActivity(live)).To(HaveValue(Equal(now)))
+		Expect(sessionTTLAnchor(live)).To(Equal(now), "the anchor follows the stamp, not the creation time")
+		rv := live.ResourceVersion
+
+		By("a second turn thirty seconds later is throttled: no write")
+		now = now.Add(30 * time.Second)
+		r.Touch(ctx, ns, session.Name)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(session), live)).To(Succeed())
+		Expect(live.ResourceVersion).To(Equal(rv))
+
+		By("a turn after the throttle window stamps again")
+		now = now.Add(activityStampThrottle)
+		r.Touch(ctx, ns, session.Name)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(session), live)).To(Succeed())
+		Expect(live.Annotations[platformv1beta1.AnnotationLastActivity]).To(Equal(now.Format(time.RFC3339)))
+
+		By("a metered call newer than the stamp wins, and a malformed stamp is ignored")
+		later := metav1.NewTime(now.Add(time.Minute))
+		live.Status.Usage.LastEventTime = &later
+		Expect(sessionLastActivity(live)).To(HaveValue(Equal(later.Time)))
+		live.Annotations[platformv1beta1.AnnotationLastActivity] = "not-a-time"
+		Expect(sessionLastActivity(live)).To(HaveValue(Equal(later.Time)))
 	})
 })

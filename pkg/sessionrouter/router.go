@@ -81,6 +81,14 @@ type Target struct {
 	Reason string
 }
 
+// ActivityRecorder is told that a session is serving a request right now. The platform
+// refreshes the session's idle TTL from it (the AgentSession's last-activity annotation), so
+// a conversation that keeps talking keeps its sandbox. Implementations throttle themselves
+// and never fail the request: a missed stamp only shortens an idle window, never a live one.
+type ActivityRecorder interface {
+	Touch(ctx context.Context, namespace, session string)
+}
+
 // EndpointResolver answers "where does session S of agent NS/NAME run right now?".
 type EndpointResolver interface {
 	Resolve(ctx context.Context, namespace, sessionName string) (Target, error)
@@ -99,6 +107,8 @@ type Router struct {
 	// Bridge speaks A2A gRPC to kagent 1.0 instances (TargetA2AGRPC). Nil means such targets
 	// are answered with 502.
 	Bridge *A2ABridge
+	// Activity, when set, is told about every routed request (see ActivityRecorder).
+	Activity ActivityRecorder
 }
 
 func (r *Router) readyTimeout() time.Duration {
@@ -163,6 +173,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if r.Activity != nil {
+		// The request is activity whether or not the upstream answers well; a failing turn
+		// still means someone is using the session.
+		r.Activity.Touch(context.WithoutCancel(req.Context()), namespace, session)
+	}
 	if target.Kind == TargetA2AGRPC {
 		r.serveGRPC(w, req, target)
 		return

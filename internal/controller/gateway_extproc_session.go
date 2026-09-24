@@ -21,9 +21,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
+	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -127,4 +131,60 @@ func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, nam
 		target.Reason = "session has no runtime yet (is the agent sandbox.scope=session, or on kagent v1?)"
 	}
 	return target, nil
+}
+
+// GatewayExtProcSessionActivityRecorder is the session router's sessionrouter.ActivityRecorder:
+// it stamps platform.agentidp.io/last-activity on the AgentSession a routed turn belongs to, and
+// AgentSessionReconciler anchors the claim's idle TTL on that stamp (sessionTTLAnchor). Stamps
+// are throttled per session (Throttle, default activityStampThrottle) — the TTL is minutes, so a
+// stamp a minute old is as good as a fresh one and a chatty session does not turn into a write
+// per turn. The patch is metadata-only under a merge patch; a failure is logged and never fails
+// the request.
+type GatewayExtProcSessionActivityRecorder struct {
+	Client   client.Client
+	Throttle time.Duration
+	// Now is overridable for tests.
+	Now func() time.Time
+
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+// activityStampThrottle is the default minimum gap between two stamps of one session.
+const activityStampThrottle = 60 * time.Second
+
+// Touch implements sessionrouter.ActivityRecorder.
+func (r *GatewayExtProcSessionActivityRecorder) Touch(ctx context.Context, namespace, session string) {
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	throttle := r.Throttle
+	if throttle <= 0 {
+		throttle = activityStampThrottle
+	}
+	key := namespace + "/" + session
+	r.mu.Lock()
+	if r.last == nil {
+		r.last = map[string]time.Time{}
+	}
+	if t, ok := r.last[key]; ok && now.Sub(t) < throttle {
+		r.mu.Unlock()
+		return
+	}
+	r.last[key] = now
+	r.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`,
+		platformv1beta1.AnnotationLastActivity, now.UTC().Format(time.RFC3339))
+	obj := &platformv1beta1.AgentSession{}
+	obj.Namespace, obj.Name = namespace, session
+	if err := r.Client.Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		log.Printf("sessionrouter: stamping last-activity on AgentSession %s: %v", key, err)
+		r.mu.Lock()
+		delete(r.last, key) // let the next turn retry rather than wait out the throttle
+		r.mu.Unlock()
+	}
 }
