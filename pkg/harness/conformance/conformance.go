@@ -20,12 +20,15 @@ limitations under the License.
 package conformance
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -132,7 +135,108 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 
 	malformed, err := postRaw(ctx, c, endpoint, []byte(`{"jsonrpc":"2.0",`))
 	add("ARC-8", Should, "a malformed request returns JSON-RPC error -32700", checkErrorCode(malformed, err, -32700))
+
+	add("ARC-9", Should, "POST / message/stream answers text/event-stream with JSON-RPC events ending in a final one",
+		checkStream(ctx, c, endpoint, opts.Prompt))
 	return rep
+}
+
+// checkStream sends message/stream and requires an SSE reply: each `data:` line a JSON-RPC 2.0
+// response echoing the request id with a result, at least one result carrying agent text, and
+// the last a final status update or a message.
+func checkStream(ctx context.Context, c *http.Client, endpoint, prompt string) error {
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": "arc-probe-9", "method": "message/stream",
+		"params": map[string]any{"message": map[string]any{
+			"role": "user", "messageId": "arc-probe-9",
+			"parts": []any{map[string]any{"kind": "text", "text": prompt}},
+		}},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("content-type %q, want text/event-stream (status %d, body %.200s)", ct, resp.StatusCode, raw)
+	}
+	var events []map[string]any
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &frame); err != nil {
+			return fmt.Errorf("event is not JSON: %w", err)
+		}
+		if frame["id"] != "arc-probe-9" {
+			return fmt.Errorf("event id %v does not echo the request id", frame["id"])
+		}
+		if e, has := frame["error"]; has {
+			return fmt.Errorf("stream carried a JSON-RPC error: %v", e)
+		}
+		result, _ := frame["result"].(map[string]any)
+		if result == nil {
+			return errors.New("event without a result object")
+		}
+		events = append(events, result)
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	if len(events) == 0 {
+		return errors.New("no events received")
+	}
+	last := events[len(events)-1]
+	kind, _ := last["kind"].(string)
+	if final, _ := last["final"].(bool); kind != "message" && (kind != "status-update" || !final) {
+		return fmt.Errorf("last event must be a final status-update or a message, got kind=%q final=%v", kind, last["final"])
+	}
+	if slices.ContainsFunc(events, hasAgentText) {
+		return nil
+	}
+	return errors.New("no event carried agent text")
+}
+
+// hasAgentText reports whether an event (message, task, status-update or artifact-update) carries
+// at least one non-empty text part.
+func hasAgentText(ev map[string]any) bool {
+	partsOf := func(m map[string]any) bool {
+		parts, _ := m["parts"].([]any)
+		return slices.ContainsFunc(parts, func(p any) bool {
+			pm, _ := p.(map[string]any)
+			t, _ := pm["text"].(string)
+			return strings.TrimSpace(t) != ""
+		})
+	}
+	if partsOf(ev) {
+		return true
+	}
+	if art, _ := ev["artifact"].(map[string]any); art != nil && partsOf(art) {
+		return true
+	}
+	if arts, _ := ev["artifacts"].([]any); slices.ContainsFunc(arts, func(a any) bool {
+		am, _ := a.(map[string]any)
+		return am != nil && partsOf(am)
+	}) {
+		return true
+	}
+	if st, _ := ev["status"].(map[string]any); st != nil {
+		if msg, _ := st["message"].(map[string]any); msg != nil && partsOf(msg) {
+			return true
+		}
+	}
+	return false
 }
 
 func getJSON(ctx context.Context, c *http.Client, url string) (map[string]any, error) {

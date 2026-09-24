@@ -43,8 +43,8 @@ import (
 // AgentInstance is reached over A2A v1.0 **gRPC** on the kagent controller, addressed by the
 // x-kagent-agent-instance-id metadata and scoped to the principal that created it. This
 // platform's clients, gateway and conformance suite speak A2A v0.3 JSON-RPC over HTTP. The
-// bridge translates one to the other for a single method — message/send, the one the Agent
-// Runtime Contract requires — and reports everything else as JSON-RPC "method not found"
+// bridge translates one to the other for message/send (aggregated into one response) and
+// message/stream (relayed as server-sent events), and reports everything else as JSON-RPC "method not found"
 // rather than pretending: streaming, task queries and cancellation are not bridged.
 
 // Metadata keys kagent's gateway reads.
@@ -115,8 +115,8 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 		WriteJSONRPCError(w, http.StatusBadRequest, -32700, "session router: parse error: "+err.Error())
 		return
 	}
-	if rpc.Method != "message/send" {
-		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, -32601, "method not found: "+rpc.Method+" (the kagent v1 bridge carries message/send only)")
+	if rpc.Method != "message/send" && rpc.Method != "message/stream" {
+		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, -32601, "method not found: "+rpc.Method+" (the kagent v1 bridge carries message/send and message/stream)")
 		return
 	}
 
@@ -162,6 +162,20 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	// the artifacts (found live, 2026-09-23: "completed", history = the user's message only).
 	// The stream carries every event of the turn, so aggregate it into one Task and answer.
 	stream, err := client.SendStreamingMessage(ctx, &a2apb.SendMessageRequest{Message: msg})
+	var first *a2apb.StreamResponse
+	if err == nil && rpc.Method == "message/stream" {
+		// A2A v0.3 message/stream: one JSON-RPC response per A2A event, as server-sent events.
+		// The first event is read before any header goes out, so "instance not ready" and the
+		// other gRPC failures below stay ordinary JSON-RPC errors with real status codes; once
+		// the stream is open the client only ever sees events.
+		first, err = stream.Recv()
+		if err == nil {
+			if streamErr := writeSSEStream(w, stream, first, rpc.ID, rpc.Params.Message.ContextID); streamErr != nil {
+				log.Printf("sessionrouter: message/stream for instance %s ended with %v", target.InstanceID, streamErr)
+			}
+			return
+		}
+	}
 	var result map[string]any
 	if err == nil {
 		result, err = aggregateStream(stream)
@@ -370,4 +384,123 @@ func writeJSONRPCErrorID(w http.ResponseWriter, httpStatus int, id json.RawMessa
 		id = json.RawMessage("null")
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": message}})
+}
+
+// writeSSEStream relays an A2A v1 event stream as A2A v0.3 server-sent events: each event is
+// one JSON-RPC 2.0 response (`data: {"jsonrpc":"2.0","id":…,"result":<event>}`) whose result is a
+// v0.3 Task, TaskStatusUpdateEvent (`kind: status-update`), TaskArtifactUpdateEvent
+// (`kind: artifact-update`) or Message, with the client's contextId restored on every event
+// (the AgentInstance owns kagent's own context id, exactly as in message/send). The stream ends
+// at EOF or after a final status update.
+func writeSSEStream(
+	w http.ResponseWriter, stream grpc.ServerStreamingClient[a2apb.StreamResponse], first *a2apb.StreamResponse, id json.RawMessage, contextID string,
+) error {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	emit := func(result map[string]any) error {
+		if contextID != "" {
+			result["contextId"] = contextID
+		}
+		frame, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", frame); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	}
+	ev := first
+	for {
+		if ev == nil {
+			var err error
+			ev, err = stream.Recv()
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				// The stream broke mid-way: tell the client as a JSON-RPC error event rather than
+				// closing silently, so it can distinguish "done" from "lost".
+				_ = emitError(w, flusher, id, -32000, "session router: kagent stream ended: "+err.Error())
+				return err
+			}
+		}
+		current := ev
+		ev = nil
+		var result map[string]any
+		final := false
+		switch p := current.GetPayload().(type) {
+		case *a2apb.StreamResponse_Task:
+			result = taskToV03(p.Task)
+		case *a2apb.StreamResponse_Message:
+			result = messageToV03(p.Message)
+		case *a2apb.StreamResponse_StatusUpdate:
+			result = statusUpdateToV03(p.StatusUpdate)
+			final = isFinalState(p.StatusUpdate.GetStatus().GetState())
+		case *a2apb.StreamResponse_ArtifactUpdate:
+			result = artifactUpdateToV03(p.ArtifactUpdate)
+		default:
+			continue
+		}
+		if err := emit(result); err != nil {
+			return err
+		}
+		if final {
+			return nil
+		}
+	}
+}
+
+func emitError(w http.ResponseWriter, flusher http.Flusher, id json.RawMessage, code int, msg string) error {
+	frame, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "data: %s\n\n", frame)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	return err
+}
+
+// isFinalState mirrors the A2A v0.3 rule for a TaskStatusUpdateEvent's `final` flag.
+func isFinalState(s a2apb.TaskState) bool {
+	switch s {
+	case a2apb.TaskState_TASK_STATE_COMPLETED, a2apb.TaskState_TASK_STATE_FAILED, a2apb.TaskState_TASK_STATE_CANCELED, a2apb.TaskState_TASK_STATE_REJECTED:
+		return true
+	}
+	return false
+}
+
+// statusUpdateToV03 renders a TaskStatusUpdateEvent in the v0.3 SSE shape.
+func statusUpdateToV03(u *a2apb.TaskStatusUpdateEvent) map[string]any {
+	state := map[string]any{}
+	if st := u.GetStatus(); st != nil {
+		state["state"] = strings.ToLower(strings.TrimPrefix(st.GetState().String(), "TASK_STATE_"))
+		if st.GetMessage() != nil {
+			state["message"] = messageToV03(st.GetMessage())
+		}
+	}
+	return map[string]any{
+		"kind": "status-update", "taskId": u.GetTaskId(), "contextId": u.GetContextId(),
+		"status": state, "final": isFinalState(u.GetStatus().GetState()),
+	}
+}
+
+// artifactUpdateToV03 renders a TaskArtifactUpdateEvent in the v0.3 SSE shape.
+func artifactUpdateToV03(u *a2apb.TaskArtifactUpdateEvent) map[string]any {
+	a := u.GetArtifact()
+	return map[string]any{
+		"kind": "artifact-update", "taskId": u.GetTaskId(), "contextId": u.GetContextId(),
+		"artifact":  map[string]any{"artifactId": a.GetArtifactId(), "name": a.GetName(), "parts": partsToV03(a.GetParts())},
+		"append":    u.GetAppend(),
+		"lastChunk": u.GetLastChunk(),
+	}
 }

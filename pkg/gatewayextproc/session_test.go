@@ -18,6 +18,7 @@ package gatewayextproc
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +113,30 @@ func TestNewContextID_LooksLikeAUUID(t *testing.T) {
 	}
 	if id == newContextID() {
 		t.Error("two calls to newContextID() produced the same value")
+	}
+}
+
+func TestExtractContextID_AcceptsMessageStream(t *testing.T) {
+	id, ok := extractContextID([]byte(`{"jsonrpc":"2.0","id":1,"method":"message/stream","params":{"message":{"contextId":"ctx-s"}}}`))
+	if !ok || id != "ctx-s" {
+		t.Errorf("message/stream: ok=%v id=%q, want the same keying as message/send", ok, id)
+	}
+	if _, ok := extractContextID([]byte(`{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{}}`)); ok {
+		t.Error("tasks/get must not mint a session")
+	}
+}
+
+func TestInjectRequestContextID(t *testing.T) {
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"parts":[{"kind":"text","text":"hi"}]}}}`)
+	out := injectRequestContextID(body, "minted-1")
+	if !strings.Contains(string(out), `"contextId":"minted-1"`) || !strings.Contains(string(out), `"text":"hi"`) {
+		t.Errorf("injected = %s", out)
+	}
+	kept := []byte(`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"contextId":"client-1"}}}`)
+	if got := injectRequestContextID(kept, "minted-1"); string(got) != string(kept) {
+		t.Errorf("a client-supplied contextId must be left alone: %s", got)
+	}
+	if got := injectRequestContextID([]byte(`{"jsonrpc":"2.0",`), "minted-1"); string(got) != `{"jsonrpc":"2.0",` {
+		t.Errorf("unparseable bodies pass through: %s", got)
 	}
 }

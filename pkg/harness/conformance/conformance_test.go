@@ -19,6 +19,7 @@ package conformance
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,6 +53,20 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+		return
+	}
+	if req.Method == "message/stream" {
+		// ARC-9: the smallest conformant stream — a submitted Task, the reply as an artifact,
+		// a final completed status — as JSON-RPC responses over SSE.
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, ev := range []map[string]any{
+			{"kind": "task", "id": "t", "status": map[string]any{"state": "submitted"}},
+			{"kind": "artifact-update", "taskId": "t", "artifact": map[string]any{"parts": []any{map[string]any{"kind": "text", "text": "hello"}}}},
+			{"kind": "status-update", "taskId": "t", "final": true, "status": map[string]any{"state": "completed"}},
+		} {
+			frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": ev})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+		}
 		return
 	}
 	if req.Method != "message/send" {

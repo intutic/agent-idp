@@ -68,10 +68,39 @@ func extractContextID(body []byte) (contextID string, isMessageSend bool) {
 	if err := json.Unmarshal(body, &req); err != nil {
 		return "", false
 	}
-	if req.Method != "message/send" {
+	// message/stream is the same conversation over SSE (A2A v0.3); it is keyed identically.
+	if req.Method != "message/send" && req.Method != "message/stream" {
 		return "", false
 	}
 	return req.Params.Message.ContextID, true
+}
+
+// injectRequestContextID sets params.message.contextId on a message/send or message/stream
+// request body that carried none, so the upstream sees (and echoes, per ARC §3) the id the
+// gateway minted — which is what lets the response phase stay out of the way of a streamed
+// reply. It returns body unchanged when it cannot be parsed or already carries an id.
+func injectRequestContextID(body []byte, contextID string) []byte {
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return body
+	}
+	params, _ := envelope["params"].(map[string]any)
+	if params == nil {
+		return body
+	}
+	message, _ := params["message"].(map[string]any)
+	if message == nil {
+		return body
+	}
+	if id, _ := message["contextId"].(string); id != "" {
+		return body
+	}
+	message["contextId"] = contextID
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // injectContextID sets result.contextId in an A2A JSON-RPC response body when the field
