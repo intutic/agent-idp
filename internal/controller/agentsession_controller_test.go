@@ -22,6 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,6 +34,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/kagent/instance"
+	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
@@ -389,6 +391,48 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", fu
 		Expect(err).NotTo(HaveOccurred())
 		Expect(broker.deleted).To(ContainElement(id))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1beta1.AgentSession{}))).To(BeTrue())
+	})
+
+	It("mints the session's LiteLLM key into an owned Secret before the instance, and deletes both with the session", func() {
+		srv, keys := fakeLiteLLMKeyServer()
+		defer srv.Close()
+		ma := newTestManagedAgent("v1-keyed-agent-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		s := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "v1-keyed-sess-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-k"},
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		broker := &fakeInstanceBroker{instances: map[string]instance.Instance{}, ready: true}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker,
+			Kagent:  KagentOptions{API: kagent.V1alpha3, Namespace: "kagent"},
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil)}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		for range 3 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.LiteLLMKeySecretRef).To(Equal(s.Name + "-litellm-key"))
+		alias := litellm.SessionKeyAlias(testDefaultNamespace, ma.Name, s.Name)
+		Expect(*keys).To(HaveKey(alias))
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: got.Status.LiteLLMKeySecretRef}, secret)).To(Succeed())
+		Expect(string(secret.Data[kagent.APIKeySecretKey])).To(Equal((*keys)[alias]))
+		Expect(secret.OwnerReferences).To(HaveLen(1))
+		Expect(got.Status.KagentInstanceID).To(HavePrefix("inst-"))
+		minted := len(*keys)
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*keys).To(HaveLen(minted), "a repeat reconcile mints nothing")
+
+		By("deleting the session deletes the key and its Secret")
+		Expect(k8sClient.Delete(ctx, got)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*keys).NotTo(HaveKey(alias))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: s.Name + "-litellm-key"}, secret))).To(BeTrue())
 	})
 
 	It("does nothing on the v1alpha2 path or for sandboxed agents", func() {

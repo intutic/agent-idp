@@ -147,6 +147,9 @@ type guardianRenderer struct {
 	CallerNamespaces []string
 	// Defaults fill the Presidio/nemo-shim endpoints a policy leaves implicit.
 	Defaults intuticshim.Defaults
+	// KagentAPI decides whether the Deployment-shape proxy passes a caller's own bearer through
+	// (kagent 1.0: the actor carries its session's LiteLLM key) or always swaps (0.10.x).
+	KagentAPI kagent.API
 }
 
 // config is the guardian.yaml an agent runs under: gp mapped, the platform defaults filled in,
@@ -156,7 +159,13 @@ func (g guardianRenderer) config(ma *platformv1beta1.ManagedAgent, gp *platformv
 	if err != nil {
 		return cfg, fmt.Errorf("mapping GuardrailPolicy %q: %w", gp.Name, err)
 	}
-	return cfg.ApplyAgentOverrides(ma.Spec.Guardrails), nil
+	cfg = cfg.ApplyAgentOverrides(ma.Spec.Guardrails)
+	// Both facets render this ConfigMap, so the rule is a pure function of the agent and the
+	// kagent API: a kagent-routed agent on kagent 1.0 talks to its guardian with its session's
+	// key as bearer (ModelConfig.apiKeyPassthrough), which the guardian must let through.
+	cfg.PassthroughBearer = g.KagentAPI.IsV1alpha3() && !ma.Spec.Sandbox.Enabled
+	cfg.PlaceholderBearer = guardianPlaceholderValue
+	return cfg, nil
 }
 
 // renderConfig SSA-applies guardian.yaml for gp into ma's guardian ConfigMap and ensures ma's

@@ -300,3 +300,33 @@ func TestBridge_ArtifactStreamBecomesACompletedTask(t *testing.T) {
 		t.Errorf("status.message should be the last agent reply: %v %s", err, body)
 	}
 }
+
+func TestBridge_SendsTheSessionKeyAsBearer(t *testing.T) {
+	svc, addr := startFakeA2A(t)
+	body := `{"jsonrpc":"2.0","id":"1","method":"message/send",` +
+		`"params":{"message":{"role":"user","messageId":"m1","contextId":"ctx-a","parts":[{"kind":"text","text":"hi"}]}}}`
+
+	r := &Router{
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1", BearerToken: "sk-session-key"}}},
+		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
+	}
+	req := grpcRequest(body)
+	req.Header.Set("Authorization", "Bearer client-token")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if got := svc.lastMD.Get("authorization"); len(got) != 1 || got[0] != "Bearer sk-session-key" {
+		t.Errorf("the session's own key wins over the client's header: authorization = %v", got)
+	}
+
+	r.Resolver = &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}}
+	req = grpcRequest(body)
+	req.Header.Set("Authorization", "Bearer client-token")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if got := svc.lastMD.Get("authorization"); len(got) != 1 || got[0] != "Bearer client-token" {
+		t.Errorf("without a session key the client's bearer passes through: %v", got)
+	}
+
+	r.ServeHTTP(httptest.NewRecorder(), grpcRequest(body))
+	if got := svc.lastMD.Get("authorization"); len(got) != 0 {
+		t.Errorf("no bearer anywhere → none sent: %v", got)
+	}
+}

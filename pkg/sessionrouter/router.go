@@ -77,6 +77,11 @@ type Target struct {
 	InstanceID string
 	// Ended reports a terminal session (status.endedAt set): nothing will ever serve it again.
 	Ended bool
+	// BearerToken, for TargetA2AGRPC, is the session's own model credential (its LiteLLM
+	// virtual key) sent as the call's authorization metadata; kagent's ADK forwards it to the
+	// model, which is how the call is attributed to the session. Empty falls back to the
+	// client's own Authorization header, if any.
+	BearerToken string
 	// Reason is the human-readable state used in error bodies when Endpoint is empty.
 	Reason string
 }

@@ -73,6 +73,9 @@ instance's A2A gRPC stream as A2A v0.3 server-sent events, one JSON-RPC response
 
 - Per-session metering attribution (M9): the model call leaves the actor through kagent's egress
   gateway, not our guardian, so LiteLLM sees the ModelConfig's key, never a session header.
+- Metering attribution is per session since Part 1 S4: the session router sends the session's own
+  LiteLLM key as the A2A bearer and the ModelConfig passes it through; the spike that decided it
+  (2026-09-24) sent a second LiteLLM key as the bearer and found its alias on the usage rows.
 - Network isolation is per WorkerPool and namespace (the Workspace-owned NetworkPolicy over the
   pool's workers), not per agent; no SPIFFE SVID attaches to an actor — Substrate runs its own PKI
   and identity toward tools flows through the gateway's SVID (M21).

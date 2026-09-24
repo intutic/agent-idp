@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
 
@@ -121,6 +123,16 @@ func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, nam
 		// A kagent 1.0 conversation: the router bridges JSON-RPC to gRPC against the instance.
 		target.Kind, target.InstanceID = sessionrouter.TargetA2AGRPC, session.Status.KagentInstanceID
 		condType = platformv1beta1.ConditionHarnessReady
+		if ref := session.Status.LiteLLMKeySecretRef; ref != "" {
+			// The session's own LiteLLM key rides along as the A2A bearer (see
+			// AgentSessionStatus.LiteLLMKeySecretRef). The ext-proc's ClusterRole grants
+			// `get` on Secrets for exactly this read — a documented widening.
+			secret := &corev1.Secret{}
+			if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref}, secret); err != nil {
+				return sessionrouter.Target{}, fmt.Errorf("reading session key Secret %s/%s: %w", namespace, ref, err)
+			}
+			target.BearerToken = string(secret.Data[kagent.APIKeySecretKey])
+		}
 	}
 	if c := apimeta.FindStatusCondition(session.Status.Conditions, condType); c != nil {
 		target.Reason = c.Reason

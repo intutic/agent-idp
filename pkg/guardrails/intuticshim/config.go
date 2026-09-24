@@ -119,6 +119,16 @@ type Config struct {
 		ShimURL string `json:"shimUrl,omitempty"`
 	} `json:"nemo,omitempty"`
 
+	// PassthroughBearer keeps a caller's own Authorization instead of swapping in
+	// UpstreamAPIKey when the caller presents a real one (anything but PlaceholderBearer).
+	// Set for the per-agent guardian Deployment on kagent 1.0, where the caller is a Substrate
+	// actor carrying its session's LiteLLM key (Part 1 S4); the sidecar keeps swapping, since
+	// a sandboxed harness holds no credential of its own.
+	PassthroughBearer bool `json:"passthroughBearer,omitempty"`
+	// PlaceholderBearer is the token the operator hands non-credentialed callers; a request
+	// carrying it (or none) always gets UpstreamAPIKey.
+	PlaceholderBearer string `json:"placeholderBearer,omitempty"`
+
 	// Audit mirrors GuardrailAuditSpec.
 	Audit struct {
 		OTel bool `json:"otel"`

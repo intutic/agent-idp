@@ -35,6 +35,13 @@ rules:
 - apiGroups: [platform.agentidp.io]
   resources: [agentsessions]
   verbs: [get, create, patch]
+# The session router reads one Secret per kagent 1.0 session: the session's own LiteLLM
+# virtual key (AgentSession.status.liteLLMKeySecretRef), sent as the A2A bearer so the model
+# call is attributed to the session. A deliberate widening of this pod's reach: it can read
+# any Secret it is told the name of, and it is only ever told a session's key Secret.
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

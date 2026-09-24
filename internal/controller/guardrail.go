@@ -31,6 +31,7 @@ import (
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
@@ -70,6 +71,8 @@ type GuardrailReconciler struct {
 	KagentNamespace    string
 	// Defaults are the chart's Presidio and nemo-shim endpoints a policy may leave implicit.
 	Defaults intuticshim.Defaults
+	// KagentAPI: see guardianRenderer.KagentAPI.
+	KagentAPI kagent.API
 }
 
 // guardrailDisabledValue is GuardrailSpec.DLP/PromptInjection's "off" enum value.
@@ -86,7 +89,7 @@ func (r *GuardrailReconciler) ConditionType() string {
 func (r *GuardrailReconciler) renderer() guardianRenderer {
 	return guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM,
 		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace,
-		Defaults: r.Defaults,
+		Defaults: r.Defaults, KagentAPI: r.KagentAPI,
 		CallerNamespaces: []string{
 			SubstrateOptions{Namespace: r.SubstrateNamespace}.namespace(),
 			KagentOptions{Namespace: r.KagentNamespace}.namespace(),

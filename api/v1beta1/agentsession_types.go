@@ -84,6 +84,14 @@ type AgentSessionStatus struct {
 	// +optional
 	SandboxID string `json:"sandboxID,omitempty"`
 
+	// liteLLMKeySecretRef names the Secret holding this session's own LiteLLM virtual key
+	// (alias: the agent's alias + "+" + this session's name), on the kagent 1.0 path. The
+	// gateway's session router sends it as the A2A bearer, kagent's ADK forwards it as the
+	// model API key (ModelConfig.apiKeyPassthrough), and LiteLLM's spans then carry the
+	// session in the key alias. Deleted, with the key, when the session ends.
+	// +optional
+	LiteLLMKeySecretRef string `json:"liteLLMKeySecretRef,omitempty"`
+
 	// endpoint is where the gateway's session router sends this session's requests: the
 	// session's own sandbox pod (http://<serviceFQDN>:8080) for sandbox.scope=session agents,
 	// or the kagent controller's gRPC port (grpc://...:8083) for agents on kagent 1.0, where

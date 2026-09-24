@@ -19,12 +19,29 @@ package litellm
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // KeyAlias is the deterministic LiteLLM key_alias routersync uses for ManagedAgent ma in
 // namespace ns — the identifier EnsureKey/DeleteKey use in place of ever storing or
 // re-reading the raw key value server-side (see this package's doc comment).
 func KeyAlias(namespace, name string) string { return fmt.Sprintf("ma-%s-%s", namespace, name) }
+
+// SessionKeyAlias is the alias of a per-session virtual key: the agent's alias plus the
+// AgentSession's name after a "+", which no namespace or object name can contain. LiteLLM
+// stamps the alias on every span it emits (metadata.user_api_key_alias), so a call made
+// with the session's key is attributed to both the agent and the session by that one
+// attribute — the way a Substrate actor's model call, which carries no header of ours,
+// still lands on its session (Part 1 S4).
+func SessionKeyAlias(namespace, agent, session string) string {
+	return KeyAlias(namespace, agent) + "+" + session
+}
+
+// SplitKeyAlias returns the agent alias and, for a SessionKeyAlias, the session name.
+func SplitKeyAlias(alias string) (agentAlias, session string) {
+	agentAlias, session, _ = strings.Cut(alias, "+")
+	return agentAlias, session
+}
 
 // KeyOptions is the subset of LiteLLM's key attributes routersync manages.
 type KeyOptions struct {
