@@ -35,9 +35,10 @@ limitations under the License.
 // reads its config from a mounted file tree, never talks to the API server directly, matching
 // its own long-standing "no direct K8s API dependency" design.
 //
-// SamplingPercent/DecisionLogs are read from the same config but NOT YET enforced here — see
-// telemetryConfig's doc for why applying sampling to usage_events specifically would be a
-// real billing-accuracy regression, not a scope gap to casually close.
+// SamplingPercent is deliberately NOT applied here — usage_events is billing-authoritative
+// (see telemetryConfig's doc). Since 2026-09-24 it is enforced upstream instead, by the
+// OpenTelemetry Collector on the EXPORT copy of an agent's spans (pkg/metering/otelconfig):
+// the copy this binary receives is always complete. DecisionLogs still has no consumer.
 package main
 
 import (
@@ -211,15 +212,14 @@ func requireEnv(name string) string {
 // from a mounted telemetry-policies ConfigMap volume and periodically reloaded — see this
 // file's own package doc for why a mounted directory, not a direct K8s API watch.
 //
-// SamplingPercent/DecisionLogs are carried through get() but have no consumer anywhere in
-// this binary yet — a deliberate, honest scope boundary, not an oversight: usage_events IS
-// this operator's one billing-authoritative table (SumByAgent/SumBySession read it for real
-// cost/quota attribution), so silently dropping rows here per samplingPercent would corrupt
-// billing, not just trim observability volume. Applying sampling safely needs a genuinely
-// separate, non-billing detail/trace table this milestone does not build — matching
-// GuardrailReconciler's own "UnsupportedField, not a silent no-op" convention for the
-// identical shape of gap. decisionLogs has the same story: no decision-log capture
-// mechanism exists anywhere in this codebase yet for this binary to gate.
+// SamplingPercent/DecisionLogs are carried through get() but have no consumer in this
+// binary — deliberately: usage_events IS this operator's one billing-authoritative table
+// (SumByAgent/SumBySession read it for real cost/quota attribution), so dropping rows here
+// per samplingPercent would corrupt billing, not just trim observability volume. Sampling
+// lives at the collector, on the separate export copy of the spans (TelemetryPolicy
+// export.target=OTLP; pkg/metering/otelconfig), which is the "genuinely separate,
+// non-billing" stream this comment once said would be needed. decisionLogs still has no
+// capture mechanism anywhere in this codebase for this binary to gate.
 type telemetryConfig struct {
 	mu       sync.RWMutex
 	settings map[string]metering.TelemetrySettings

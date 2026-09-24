@@ -125,6 +125,9 @@ type ManagedAgentReconciler struct {
 	// Kagent selects and configures the kagent API the model/harness facets render against.
 	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
 	Kagent KagentOptions
+	// Collector, when non-nil, has the telemetry facet render the OpenTelemetry Collector's
+	// configuration — see TelemetryReconciler.Collector.
+	Collector *CollectorOptions
 
 	// MaxConcurrentReconciles overrides defaultMaxConcurrentReconciles (0 = use the
 	// default). Found live during M12 load-test prep: the hardcoded value of 4 this field
@@ -370,6 +373,8 @@ type SubReconcilerOptions struct {
 	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
 	SessionRouterAddr string
 	Kagent            KagentOptions
+	// Collector configures the telemetry facet's collector rendering; nil turns it off.
+	Collector *CollectorOptions
 }
 
 // sessionRouterHostPort splits addr into the host and port the gateway facet needs for an
@@ -414,7 +419,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent,
 		},
 		facetNetwork:   NetworkReconciler{},
-		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier},
+		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier, Collector: o.Collector},
 	}
 }
 
@@ -424,7 +429,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
 			GuardianImage: r.GuardianImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
-			SessionRouterAddr: r.SessionRouterAddr, Kagent: r.Kagent,
+			SessionRouterAddr: r.SessionRouterAddr, Kagent: r.Kagent, Collector: r.Collector,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles

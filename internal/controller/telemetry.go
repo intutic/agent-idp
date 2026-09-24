@@ -20,16 +20,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/metering/otelconfig"
 )
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=telemetrypolicies,verbs=get;list;watch
@@ -87,6 +90,13 @@ var builtInTelemetrySettings = metering.BuiltInTelemetrySettings
 type TelemetryReconciler struct {
 	Client  client.Client
 	Applier *Applier
+
+	// Collector, when set, makes this reconciler also render the OpenTelemetry Collector's
+	// configuration (pkg/metering/otelconfig) into Collector.ConfigMapName next to
+	// telemetry-policies, and pin its hash on the collector Deployment's pod template so the
+	// collector restarts when an agent's export route or samplingPercent changes. Nil (envtest,
+	// metering disabled) renders the telemetry-policies ConfigMap only.
+	Collector *CollectorOptions
 
 	// ConfigMapNamespace is where telemetry-policies is rendered — defaults to
 	// defaultSystemNamespace (this operator's own install namespace, matching
@@ -197,8 +207,14 @@ func (r *TelemetryReconciler) render(ctx context.Context) error {
 	}
 
 	data := make(map[string]string, len(agents.Items))
+	var routes []otelconfig.Route
 	for i := range agents.Items {
 		agent := &agents.Items[i]
+		if agent.DeletionTimestamp != nil {
+			// Teardown renders for the agents that remain; the one on its way out must not
+			// keep its export route (or its telemetry-policies entry) alive.
+			continue
+		}
 		settings, _, _, err := r.resolve(ctx, agent)
 		if err != nil {
 			return fmt.Errorf("resolving telemetry settings for %s/%s: %w", agent.Namespace, agent.Name, err)
@@ -207,7 +223,17 @@ func (r *TelemetryReconciler) render(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("encoding telemetry settings for %s/%s: %w", agent.Namespace, agent.Name, err)
 		}
-		data[litellm.KeyAlias(agent.Namespace, agent.Name)] = string(encoded)
+		alias := litellm.KeyAlias(agent.Namespace, agent.Name)
+		data[alias] = string(encoded)
+		if settings.ExportTarget == exportTargetOTLP {
+			// CEL already holds the endpoint to an http(s) URL; a value that still fails here
+			// (pre-CEL object) must not take every other agent's export down with it.
+			if err := otelconfig.ValidateEndpoint(settings.ExportEndpoint); err != nil {
+				slog.Warn("TelemetryPolicy export endpoint skipped", "agent", agent.Namespace+"/"+agent.Name, "err", err)
+				continue
+			}
+			routes = append(routes, otelconfig.Route{Agent: alias, Endpoint: settings.ExportEndpoint, SamplingPercent: settings.SamplingPercent})
+		}
 	}
 
 	cm := &corev1.ConfigMap{
@@ -217,16 +243,96 @@ func (r *TelemetryReconciler) render(ctx context.Context) error {
 		ObjectMeta: metav1.ObjectMeta{Name: telemetryConfigMapName, Namespace: r.configMapNamespace()},
 		Data:       data,
 	}
-	return r.Applier.Apply(ctx, cm, nil)
+	if err := r.Applier.Apply(ctx, cm, nil); err != nil {
+		return err
+	}
+	return r.renderCollector(ctx, routes)
 }
 
-func (r *TelemetryReconciler) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
-	// Nothing owned per-agent: telemetry-policies is a cluster-wide ConfigMap (owner=nil,
-	// see render's doc) that outlives any single ManagedAgent — the next surviving agent's
-	// reconcile re-renders it without this one's entry. Garbage-collecting the whole
-	// ConfigMap when the LAST ManagedAgent is deleted is not implemented (a genuine, minor
-	// gap: it would need a cluster-wide "any ManagedAgents left?" check here) — an empty or
-	// stale-only ConfigMap left behind is harmless to usage-ingest, which just finds no
-	// matching key for future spans.
+// exportTargetOTLP is TelemetryExportSpec.Target's value for an external collector.
+const exportTargetOTLP = "OTLP"
+
+// CollectorOptions locates the OpenTelemetry Collector this operator configures — see
+// TelemetryReconciler.Collector.
+type CollectorOptions struct {
+	// ConfigMapName is the ConfigMap the collector Deployment mounts (key config.yaml); it
+	// lives in the same namespace as telemetry-policies.
+	ConfigMapName string
+	// DeploymentName is the collector Deployment whose pod template carries the config hash.
+	DeploymentName string
+	// UsageIngestEndpoint is cmd/usage-ingest's otlphttp base URL, the never-sampled pipeline.
+	UsageIngestEndpoint string
+	// QueueDir is the collector's file_storage directory (the chart mounts the queue volume there).
+	QueueDir string
+}
+
+const (
+	// collectorConfigKey is the file name inside the collector ConfigMap.
+	collectorConfigKey = "config.yaml"
+	// collectorHashAnnotation on the collector's pod template ties a running collector to the
+	// rendered configuration; changing it is what restarts the collector.
+	collectorHashAnnotation = "agentidp.io/otel-config-hash"
+	// collectorFieldManager owns exactly that annotation on the Helm-owned Deployment. Its own
+	// manager, because a partial apply under the shared manager would claim the whole object
+	// and strip what it omits (see ssa.go's doc and the ToolBinding precedent).
+	collectorFieldManager = "agent-idp-operator-otel"
+)
+
+// renderCollector writes the collector configuration for routes and pins its hash on the
+// collector Deployment. A missing Deployment (metering disabled, chart not yet upgraded) is
+// not an error: the ConfigMap is still rendered so the collector picks it up when it appears.
+func (r *TelemetryReconciler) renderCollector(ctx context.Context, routes []otelconfig.Route) error {
+	if r.Collector == nil {
+		return nil
+	}
+	rendered, err := otelconfig.Render(otelconfig.Static{
+		UsageIngestEndpoint: r.Collector.UsageIngestEndpoint, QueueDir: r.Collector.QueueDir,
+	}, routes)
+	if err != nil {
+		return fmt.Errorf("rendering collector config: %w", err)
+	}
+	cm := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: r.Collector.ConfigMapName, Namespace: r.configMapNamespace()},
+		Data:       map[string]string{collectorConfigKey: string(rendered)},
+	}
+	if err := r.Applier.Apply(ctx, cm, nil); err != nil {
+		return fmt.Errorf("applying %s: %w", r.Collector.ConfigMapName, err)
+	}
+
+	patch := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata":   map[string]any{"name": r.Collector.DeploymentName, "namespace": r.configMapNamespace()},
+		"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{
+			"annotations": map[string]any{collectorHashAnnotation: otelconfig.Hash(rendered)},
+		}}},
+	}}
+	err = r.Client.Patch(ctx, patch, client.Apply, //nolint:staticcheck // unstructured has no ApplyConfiguration; see Applier.Apply
+		client.FieldOwner(collectorFieldManager), client.ForceOwnership)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("pinning %s on Deployment %s: %w", collectorHashAnnotation, r.Collector.DeploymentName, err)
+	}
 	return nil
+}
+
+// Teardown owns nothing per agent (telemetry-policies and the collector config are cluster-wide,
+// owner=nil), but it does re-render both without the departing agent: until 2026-09-24 that was
+// left to "the next surviving agent's reconcile", which is fine for a usage-ingest lookup key
+// but not for an export route — a deleted agent's spans must stop leaving the cluster at once,
+// and with no other agent around nothing else would ever re-render. render skips agents that
+// carry a deletionTimestamp, which this one does by the time Teardown runs.
+func (r *TelemetryReconciler) Teardown(ctx context.Context, _ *platformv1beta1.ManagedAgent) error {
+	return r.render(ctx)
+}
+
+// RenderAll renders both ConfigMaps from every ManagedAgent in the cluster, outside any one
+// agent's reconcile. cmd/main.go runs it once at startup so the collector has a configuration
+// to mount before (or without) any agent existing — the collector Deployment's mount is not
+// optional, and a cluster with metering but no agents yet is the normal first state.
+func (r *TelemetryReconciler) RenderAll(ctx context.Context) error {
+	return r.render(ctx)
 }

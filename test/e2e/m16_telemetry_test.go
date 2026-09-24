@@ -47,12 +47,12 @@ const curlPodNameM16 = "e2e-m16-curl"
 //     now proven through the real OTel-span -> LiteLLM-metadata -> usage-ingest -> Postgres
 //     path this milestone actually built.
 //
-// Deliberately NOT covered here, despite the master plan's original "policy-driven sampling
-// ... visible in usage_events" wording: M16.3 made an explicit, documented decision NOT to
-// enforce samplingPercent/decisionLogs on usage_events (see cmd/usage-ingest/main.go's
-// package doc) because usage_events is the billing-authoritative table — dropping rows there
-// on a sampling roll would silently corrupt cost attribution, not just reduce observability
-// volume. What M16.3 actually enforces from TelemetryPolicy is retention (a periodic
+// samplingPercent is NOT applied to usage_events, by M16.3's explicit decision (see
+// cmd/usage-ingest/main.go's package doc): usage_events is the billing-authoritative table,
+// and dropping rows there on a sampling roll would silently corrupt cost attribution. Since
+// 2026-09-24 sampling is applied where it is safe — at the collector, to the export copy of
+// an agent's spans (TelemetryPolicy export.target=OTLP) — and the third spec below covers
+// that path live. What M16.3 enforces from TelemetryPolicy in usage-ingest is retention (a periodic
 // DeleteOlderThan sweep on an hourly ticker, see pkg/metering/store_test.go's
 // TestStore_DeleteOlderThan for that mechanism's own coverage) — not something provable in a
 // bounded-runtime e2e spec without waiting on that hour, so it stays covered at the store/
@@ -349,6 +349,129 @@ spec:
 		Expect(tokensTwo).To(BeNumerically(">", tokensOne),
 			"session with two turns must show strictly more usage than the session with one — "+
 				"equal values would mean status.usage is still reading the whole agent's sum, not this session's own")
+	})
+
+	It("exports a policy's agents' spans to an OTLP endpoint through the collector at samplingPercent, while usage_events stays complete (collector-level sampling)", func() {
+		const sink = "otlp-sink"
+		By("running an OTLP/HTTP sink in the tenant namespace that logs every span it receives, attributes included")
+		applyManifestM16(fmt.Sprintf(`
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          http: {endpoint: 0.0.0.0:4318}
+    exporters:
+      debug: {verbosity: detailed}
+    service:
+      pipelines:
+        traces: {receivers: [otlp], exporters: [debug]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+  labels: {app: %[1]s}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: collector
+    image: otel/opentelemetry-collector-contrib:0.158.0
+    args: ["--config=/etc/otelcol/config.yaml"]
+    ports: [{containerPort: 4318}]
+    volumeMounts: [{name: config, mountPath: /etc/otelcol}]
+  volumes:
+  - name: config
+    configMap: {name: %[1]s}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  selector: {app: %[1]s}
+  ports: [{port: 4318, targetPort: 4318}]
+`, sink, testNamespace))
+		_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "wait", "--for=condition=Ready", "pod/"+sink, "--timeout=120s"))
+		Expect(err).NotTo(HaveOccurred())
+
+		hashOf := func() string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", operatorNS, "get", "deployment", "otel-collector",
+				"-o", `jsonpath={.spec.template.metadata.annotations.agentidp\.io/otel-config-hash}`))
+			return strings.TrimSpace(out)
+		}
+		renderedConfig := func() string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", operatorNS, "get", "configmap", "otel-collector-rendered-config",
+				"-o", `jsonpath={.data.config\.yaml}`))
+			return out
+		}
+		agentAlias := fmt.Sprintf("ma-%s-%s", testNamespace, agentName)
+		endpoint := fmt.Sprintf("http://%s.%s.svc.cluster.local:4318", sink, testNamespace)
+
+		By("pointing this agent's (namespace-default) policy at the sink with samplingPercent 100")
+		before := hashOf()
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "patch", "telemetrypolicy", defaultPolicy, "--type=merge",
+			"-p", fmt.Sprintf(`{"spec":{"samplingPercent":100,"export":{"target":"OTLP","endpoint":"%s"}}}`, endpoint)))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			cfg := renderedConfig()
+			g.Expect(cfg).To(ContainSubstring(`span.attributes["metadata.user_api_key_alias"] == "`+agentAlias+`"`), cfg)
+			g.Expect(cfg).To(ContainSubstring("endpoint: "+endpoint), cfg)
+			g.Expect(cfg).To(ContainSubstring("traces/ingest"), "the billing pipeline must remain")
+			g.Expect(hashOf()).NotTo(Equal(before), "the collector's pod template must carry the new config hash")
+		}, 90*time.Second, 3*time.Second).Should(Succeed())
+		By("the collector restarts onto the rendered config")
+		_, err = utils.Run(exec.Command("kubectl", "-n", operatorNS, "rollout", "status", "deployment/otel-collector", "--timeout=180s"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("one turn through the gateway under a fresh contextId")
+		const ctxExport = "e2e-m16-export"
+		gw := waitForGatewayEndpointM16(testNamespace, agentName, gatewayEndpoint)
+		reply := curlGatewayM16(testNamespace, gw, fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":"9","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-export-probe"}],"messageId":"e2e-m16-m9"}}}`,
+			ctxExport))
+		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-export-probe"))
+
+		By("the sink receives this agent's span (the export copy)")
+		Eventually(func(g Gomega) {
+			logs, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "logs", sink))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(logs).To(ContainSubstring(agentAlias), "sink has not logged a span carrying %s yet", agentAlias)
+		}, 90*time.Second, 3*time.Second).Should(Succeed())
+
+		By("and usage_events still has the metering copy for that session — billing is never sampled")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession",
+				"-l", "platform.agentidp.io/agent="+agentName,
+				"-o", fmt.Sprintf(`jsonpath={range .items[?(@.spec.contextId=="%s")]}{.metadata.name}{end}`, ctxExport)))
+			g.Expect(err).NotTo(HaveOccurred())
+			session := strings.TrimSpace(out)
+			g.Expect(session).NotTo(BeEmpty())
+			rows, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "exec", "deployment/usage-postgres", "--",
+				"psql", "-U", "usage", "-d", "usage", "-t", "-A", "-c",
+				fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE agent = '%s' AND session = '%s' AND meter = 'tokens_in';`, agentAlias, session)))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(rows)).NotTo(Equal("0"))
+		}, 60*time.Second, 3*time.Second).Should(Succeed())
+
+		By("samplingPercent 0 renders a sampler that lets nothing through to the sink, and the collector is re-pinned")
+		before = hashOf()
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "patch", "telemetrypolicy", defaultPolicy, "--type=merge",
+			"-p", `{"spec":{"samplingPercent":0}}`))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			cfg := renderedConfig()
+			g.Expect(cfg).To(ContainSubstring("sampling_percentage: 0"), cfg)
+			g.Expect(cfg).To(ContainSubstring("endpoint: http://usage-ingest"), cfg)
+			g.Expect(hashOf()).NotTo(Equal(before))
+		}, 90*time.Second, 3*time.Second).Should(Succeed())
 	})
 })
 

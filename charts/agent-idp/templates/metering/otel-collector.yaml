@@ -1,36 +1,11 @@
 {{- if .Values.metering.enabled }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: otel-collector-config
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "agent-idp.labels" . | nindent 4 }}
-data:
-  config.yaml: |
-    receivers:
-      otlp:
-        protocols:
-          grpc: {endpoint: 0.0.0.0:4317}
-          http: {endpoint: 0.0.0.0:4318}
-    processors:
-      batch: {}
-    extensions:
-      health_check: {endpoint: 0.0.0.0:13133}
-      file_storage: {directory: /var/lib/otelcol/queue}
-    exporters:
-      otlphttp/usage_ingest:
-        endpoint: http://usage-ingest:4318
-        tls: {insecure: true}
-        retry_on_failure: {enabled: true}
-        sending_queue: {enabled: true, storage: file_storage}
-    service:
-      extensions: [health_check, file_storage]
-      pipelines:
-        traces:
-          receivers: [otlp]
-          processors: [batch]
-          exporters: [otlphttp/usage_ingest]
+# The collector's configuration is NOT rendered here: the operator owns it (ConfigMap
+# otel-collector-rendered-config, pkg/metering/otelconfig) because TelemetryPolicy decides
+# which agents' spans are also exported to an external OTLP endpoint and at what sampling
+# rate, and the operator pins the rendered hash on this Deployment's pod template so a
+# change restarts the collector. Before the operator's first pass the pod waits in
+# ContainerCreating for the ConfigMap — the mount is deliberately not optional, since a
+# collector started without a config would crash-loop instead.
 {{- if .Values.metering.otelCollector.persistence.enabled }}
 ---
 apiVersion: v1
@@ -68,6 +43,7 @@ spec:
   template:
     metadata:
       labels: {app: otel-collector}
+      # agentidp.io/otel-config-hash is added here by the operator (its own field manager).
     spec:
       containers:
       - name: otel-collector
@@ -85,7 +61,7 @@ spec:
         - {name: queue, mountPath: /var/lib/otelcol/queue}
       volumes:
       - name: config
-        configMap: {name: otel-collector-config}
+        configMap: {name: otel-collector-rendered-config}
       - name: queue
         {{- if .Values.metering.otelCollector.persistence.enabled }}
         persistentVolumeClaim: {claimName: otel-collector-queue}

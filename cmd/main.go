@@ -23,6 +23,8 @@ import (
 	"os"
 	"time"
 
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -320,6 +322,18 @@ func main() {
 	}
 	setupLog.Info("kagent adapter", "apiVersion", kagentAPI.Version, "namespace", kagentOptions.Namespace)
 
+	// D17 collector-level sampling: set by the chart whenever metering is enabled. Unset
+	// leaves the collector's configuration to whoever else owns it.
+	var collectorOptions *controller.CollectorOptions
+	if name := os.Getenv("OTEL_COLLECTOR_CONFIGMAP"); name != "" {
+		collectorOptions = &controller.CollectorOptions{
+			ConfigMapName:       name,
+			DeploymentName:      envOr("OTEL_COLLECTOR_DEPLOYMENT", "otel-collector"),
+			UsageIngestEndpoint: envOr("USAGE_INGEST_OTLP_ENDPOINT", "http://usage-ingest:4318"),
+			QueueDir:            envOr("OTEL_COLLECTOR_QUEUE_DIR", "/var/lib/otelcol/queue"),
+		}
+	}
+
 	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
 	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
 	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.
@@ -334,11 +348,33 @@ func main() {
 		GatewayNamespace:         os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		SessionRouterAddr:        os.Getenv("SESSION_ROUTER_ADDR"),
 		Kagent:                   kagentOptions,
+		Collector:                collectorOptions,
 		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},
 		MaxConcurrentReconciles:  managedAgentMaxConcurrentReconciles,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "managedagent")
 		os.Exit(1)
+	}
+	if collectorOptions != nil {
+		// The collector needs its configuration before any ManagedAgent exists (see
+		// TelemetryReconciler.RenderAll); render once as soon as this replica leads.
+		startupTelemetry := &controller.TelemetryReconciler{
+			Client: mgr.GetClient(), Applier: controller.NewApplier(mgr.GetClient(), mgr.GetScheme()), Collector: collectorOptions,
+		}
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			select {
+			case <-mgr.Elected():
+			case <-ctx.Done():
+				return nil
+			}
+			if err := startupTelemetry.RenderAll(ctx); err != nil {
+				setupLog.Error(err, "initial collector configuration render failed; the telemetry facet retries on the next agent reconcile")
+			}
+			return nil
+		})); err != nil {
+			setupLog.Error(err, "Failed to add the collector config renderer")
+			os.Exit(1)
+		}
 	}
 	if err := (&controller.ModelPoolReconciler{
 		Client:                mgr.GetClient(),
@@ -559,4 +595,12 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// envOr returns the environment variable name, or fallback when it is unset or empty.
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
 }

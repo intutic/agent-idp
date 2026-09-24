@@ -1,0 +1,23 @@
+{{- if and .Values.networkPolicy.enabled .Values.metering.enabled }}
+# D17 collector-level export: TelemetryPolicy.spec.export.target=OTLP makes the collector
+# forward an agent's (sampled) spans to an OTLP/HTTP endpoint that is, by definition, not one
+# of this namespace's services — a tenant's own collector in another namespace, or a vendor
+# outside the cluster. baseline.yaml allows the collector same-namespace egress only, so this
+# pinhole admits the two OTLP ports anywhere. The endpoints themselves are policy-authored
+# (and CEL-validated to http(s) URLs); which ones exist is the platform team's decision.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-otel-collector-export-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: otel-collector}
+  policyTypes: [Egress]
+  egress:
+  - ports:
+    - {protocol: TCP, port: 4318}
+    - {protocol: TCP, port: 4317}
+{{- end }}
