@@ -61,6 +61,16 @@ operator:
   kubeAPIQPS: 50
   kubeAPIBurst: 100
   managedAgentMaxConcurrentReconciles: 4
+  # metrics: the manager's Prometheus endpoint on :8443 (controller-runtime's metrics plus the
+  # operator's own agentidp_* series — sessions ended by reason, stale sandbox pools swept,
+  # wedged claims, telemetry renders). secure serves it over TLS behind a TokenReview +
+  # SubjectAccessReview filter (a scraper needs `get` on the nonResourceURL /metrics, see the
+  # agentidp-metrics-auth-role ClusterRole); false serves plain HTTP for a cluster-local
+  # scraper that cannot present a token. scrapeAnnotations stamps the prometheus.io/*
+  # annotations on the pod for annotation-driven scrape configs.
+  metrics:
+    secure: true
+    scrapeAnnotations: false
   # env overrides RAY_SERVE_IMAGE/RAY_VERSION/VLLM_STANDALONE_IMAGE/SGLANG_STANDALONE_IMAGE
   # (empty = the operator's own compiled-in defaults, see
   # internal/controller/modelpool_controller.go; the SGLang default is the CUDA build, so a

@@ -291,16 +291,17 @@ func (r *AgentSessionReconciler) reconcileKagentInstance(
 		set(metav1.ConditionFalse, "KagentInstanceFailed", inst.Failure)
 		return 0, nil
 	case instance.StateGone:
-		return 0, r.endSessionKagent(ctx, s, "kagent instance "+inst.ID+" is gone")
+		return 0, r.endSessionKagent(ctx, s, sessionEndReasonInstanceGone, "kagent instance "+inst.ID+" is gone")
 	default:
 		set(metav1.ConditionFalse, "KagentInstanceNotReady", "instance "+inst.ID+" is "+string(inst.State))
 		return sessionClaimRequeueInterval, nil
 	}
 }
 
-func (r *AgentSessionReconciler) endSessionKagent(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
+func (r *AgentSessionReconciler) endSessionKagent(ctx context.Context, s *platformv1beta1.AgentSession, reason, why string) error {
 	now := metav1.Now()
 	s.Status.EndedAt = &now
+	metricSessionsEnded.WithLabelValues(reason).Inc()
 	return r.releaseKagentInstance(ctx, s, why)
 }
 
@@ -374,7 +375,7 @@ func (r *AgentSessionReconciler) reconcileSessionSandbox(
 		return 0, fmt.Errorf("reconciling session SandboxClaim TTL: %w", err)
 	}
 	if expired {
-		return 0, r.endSession(ctx, s, "claim TTL expired after "+sessionTTL(ma).String()+" without activity")
+		return 0, r.endSession(ctx, s, sessionEndReasonTTLExpired, "claim TTL expired after "+sessionTTL(ma).String()+" without activity")
 	}
 
 	ready, msg := sandbox.ClaimReady(live)
@@ -391,7 +392,7 @@ func (r *AgentSessionReconciler) reconcileSessionSandbox(
 	if !resolved {
 		// Ready claim, no Sandbox behind it: agent-sandbox shut it down (TTL) and the claim
 		// has not caught up. The session is over either way.
-		return 0, r.endSession(ctx, s, "sandbox is gone")
+		return 0, r.endSession(ctx, s, sessionEndReasonSandboxGone, "sandbox is gone")
 	}
 	setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionSandboxReady,
 		metav1.ConditionTrue, "SandboxClaimReady", "")
@@ -407,14 +408,32 @@ func sessionTTL(ma *platformv1beta1.ManagedAgent) time.Duration {
 	return ttl
 }
 
-// sessionTTLAnchor is the moment the idle window counts from: the session's last metered
-// activity when there is any (status.usage.lastEventTime, the M9 heartbeat's rollup), else
-// its creation. The only per-session activity signal that exists; a session whose model
-// calls are not attributed (no guardian in the path) therefore ends ttl after creation.
+// sessionLastActivity is the session's most recent activity signal, or nil when nothing has
+// happened since creation: the later of its last metered model call
+// (status.usage.lastEventTime, the M9 heartbeat's rollup) and the last turn the session router
+// routed to it (the platform.agentidp.io/last-activity annotation, stamped by the ext-proc pod
+// — see GatewayExtProcSessionActivityRecorder). The annotation is what keeps a session alive
+// whose model calls are not attributed to it (no guardian in the path, or a turn that never
+// reached the model).
+func sessionLastActivity(s *platformv1beta1.AgentSession) *time.Time {
+	var latest *time.Time
+	if t := s.Status.Usage.LastEventTime; t != nil {
+		latest = &t.Time
+	}
+	if raw := s.Annotations[platformv1beta1.AnnotationLastActivity]; raw != "" {
+		if t, err := time.Parse(time.RFC3339, raw); err == nil && (latest == nil || t.After(*latest)) {
+			latest = &t
+		}
+	}
+	return latest
+}
+
+// sessionTTLAnchor is the moment the idle window counts from: the session's last activity
+// (sessionLastActivity) when there is any, else its creation.
 func sessionTTLAnchor(s *platformv1beta1.AgentSession) time.Time {
 	anchor := s.CreationTimestamp.Time
-	if t := s.Status.Usage.LastEventTime; t != nil && t.After(anchor) {
-		anchor = t.Time
+	if t := sessionLastActivity(s); t != nil && t.After(anchor) {
+		anchor = *t
 	}
 	return anchor
 }
@@ -471,10 +490,11 @@ func (r *AgentSessionReconciler) resolveSessionEndpoint(
 	return true, nil
 }
 
-// endSession marks the session terminal and releases its claim.
-func (r *AgentSessionReconciler) endSession(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
+// endSession marks the session terminal, counts why (metricSessionsEnded) and releases its claim.
+func (r *AgentSessionReconciler) endSession(ctx context.Context, s *platformv1beta1.AgentSession, reason, why string) error {
 	now := metav1.Now()
 	s.Status.EndedAt = &now
+	metricSessionsEnded.WithLabelValues(reason).Inc()
 	return r.releaseSessionClaim(ctx, s, why)
 }
 

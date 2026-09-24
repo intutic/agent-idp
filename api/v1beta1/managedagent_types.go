@@ -204,8 +204,10 @@ type SandboxSpec struct {
 
 	// ttlSeconds is the idle duration after which the sandbox is shut down. For scope=agent
 	// the deadline is set once when the claim is created (status.sandboxTTLDeadline); for
-	// scope=session it is anchored to the session's last metered activity and refreshed as
-	// the session stays active. Empty means 30 minutes.
+	// scope=session it is anchored to the session's last activity (its last routed turn or
+	// metered model call) and refreshed as the session stays active. Defaults to 1800 (30
+	// minutes); 0 also means the default, never "never expire".
+	// +kubebuilder:default=1800
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	TTLSeconds int32 `json:"ttlSeconds,omitempty"`

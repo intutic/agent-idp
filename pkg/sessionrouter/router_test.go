@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -198,5 +199,49 @@ func TestParseAgentHeader(t *testing.T) {
 		if _, _, got := ParseAgentHeader(v); got != ok {
 			t.Errorf("ParseAgentHeader(%q) ok = %v, want %v", v, got, ok)
 		}
+	}
+}
+
+type fakeActivity struct {
+	mu      sync.Mutex
+	touched []string
+}
+
+func (f *fakeActivity) Touch(_ context.Context, namespace, session string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.touched = append(f.touched, namespace+"/"+session)
+}
+
+func TestRouter_TouchesActivityForRoutedRequestsOnly(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+	}))
+	defer upstream.Close()
+	activity := &fakeActivity{}
+	r := &Router{Resolver: &fakeResolver{targets: []Target{{Endpoint: upstream.URL}}}, Activity: activity}
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, sessionRequest(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{}}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := activity.touched; len(got) != 1 || got[0] != "team-a/my-agent-session-abc123" {
+		t.Errorf("touched = %v, want exactly the routed session", got)
+	}
+
+	// A request without the routing headers never reaches a session, so it is nobody's activity.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"jsonrpc":"2.0","id":"1","method":"message/send"}`)))
+	if got := activity.touched; len(got) != 1 {
+		t.Errorf("an unrouted request must not touch any session; touched = %v", got)
+	}
+
+	// An ended session is answered 410 and is not activity either.
+	r.Resolver = &fakeResolver{targets: []Target{{Ended: true}}}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, sessionRequest(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{}}`))
+	if rec.Code != http.StatusGone || len(activity.touched) != 1 {
+		t.Errorf("ended session: status = %d, touched = %v", rec.Code, activity.touched)
 	}
 }

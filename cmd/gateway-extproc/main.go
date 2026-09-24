@@ -119,6 +119,9 @@ func main() {
 		router := &sessionrouter.Router{
 			Resolver:     &controller.GatewayExtProcSessionEndpointResolver{Client: k8sClient},
 			ReadyTimeout: envDuration("SESSION_ROUTER_READY_TIMEOUT", 20*time.Second),
+			// Every routed turn refreshes the session's idle TTL (the last-activity annotation
+			// the AgentSession reconciler anchors the claim's shutdownTime on).
+			Activity: &controller.GatewayExtProcSessionActivityRecorder{Client: k8sClient},
 		}
 		// Item 3: kagent 1.0 sessions are AgentInstances reached over A2A gRPC on the kagent
 		// controller; the bridge dials lazily and only matters on that path.

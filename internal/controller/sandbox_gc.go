@@ -21,6 +21,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,10 +48,11 @@ const defaultGCInterval = 5 * time.Minute
 //
 // Deliberately does NOT touch Sandbox/SandboxClaim objects: agent-sandbox's own controller
 // owns that lifecycle (claim expiry, cascade deletion), and racing it would risk
-// double-deleting a Pod mid-teardown. A "wedged expired Sandbox" detector (+ a Prometheus
-// metric) is a documented follow-up once this operator has a metrics registry wired up —
-// none of its controllers register custom metrics yet, so adding one just for this single
-// counter would be premature.
+// double-deleting a Pod mid-teardown. It does watch that lifecycle: every sweep counts this
+// operator's claims still present well past their shutdownTime (detectWedged →
+// agentidp_sandbox_wedged_claims) so an agent-sandbox controller that stopped tearing claims
+// down shows up on a dashboard instead of as sandboxes that never go away. Swept pools are
+// counted too (agentidp_sandbox_stale_pools_swept_total).
 type SandboxGCSweeper struct {
 	Client   client.Client
 	Interval time.Duration
@@ -111,6 +113,41 @@ func (s *SandboxGCSweeper) sweep(ctx context.Context) {
 
 		s.deleteAutoPool(ctx, pool.GetNamespace(), agentName)
 	}
+
+	s.detectWedged(ctx)
+}
+
+// wedgedClaimGrace is how long past its lifecycle shutdownTime a claim may linger before it
+// counts as wedged; agent-sandbox's own controller normally tears one down within seconds.
+const wedgedClaimGrace = 5 * time.Minute
+
+// detectWedged sets agentidp_sandbox_wedged_claims to the number of this operator's
+// SandboxClaims (labelled platform.agentidp.io/agent) whose shutdownTime passed more than
+// wedgedClaimGrace ago and that still exist, naming each in the log. Observation only — see
+// the type doc for why it never deletes them.
+func (s *SandboxGCSweeper) detectWedged(ctx context.Context) {
+	log := logf.FromContext(ctx).WithName("sandbox-gc")
+	var claims unstructured.UnstructuredList
+	claims.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind(sandbox.SandboxClaimGVK.Kind + "List"))
+	if err := s.Client.List(ctx, &claims, client.HasLabels{platformv1beta1.LabelAgent}); err != nil {
+		if !meta.IsNoMatchError(err) {
+			log.Error(err, "listing SandboxClaims")
+		}
+		return
+	}
+	now := time.Now()
+	wedged := 0
+	for i := range claims.Items {
+		c := &claims.Items[i]
+		shutdown, found, err := sandbox.ClaimShutdownTime(c)
+		if err != nil || !found || !now.After(shutdown.Add(wedgedClaimGrace)) {
+			continue
+		}
+		wedged++
+		log.Info("SandboxClaim is still present well past its shutdownTime",
+			"namespace", c.GetNamespace(), "claim", c.GetName(), "shutdownTime", shutdown.Format(time.RFC3339))
+	}
+	metricWedgedClaims.Set(float64(wedged))
 }
 
 // namedAgent builds a throwaway ManagedAgent carrying just enough identity
@@ -157,5 +194,6 @@ func (s *SandboxGCSweeper) deleteAutoPool(ctx context.Context, namespace, agentN
 		return
 	}
 
+	metricStalePoolsSwept.Inc()
 	log.Info("deleted stale auto-created sandbox pool", "namespace", namespace, "agent", agentName)
 }

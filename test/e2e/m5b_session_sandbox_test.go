@@ -186,6 +186,44 @@ spec:
 		}
 	})
 
+	It("refreshes a session's idle TTL from its routed turns: last-activity is stamped and the claim's shutdownTime follows it", func() {
+		var sessionB string
+		for _, n := range sessionNames() {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession", n, "-o", "jsonpath={.spec.contextId}"))
+			Expect(err).NotTo(HaveOccurred())
+			if out == "ctx-b" {
+				sessionB = n
+			}
+		}
+		Expect(sessionB).NotTo(BeEmpty())
+
+		// The turn that created the session was its first routed request: the router stamped
+		// it then. ttlSeconds is 600 on this agent, so the claim's shutdownTime must sit at the
+		// stamp plus ten minutes (the reconciler refreshes within its 60 s slack), which is
+		// strictly later than creation plus ten minutes would have been had nothing stamped it.
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession", sessionB, "-o",
+				`jsonpath={.metadata.creationTimestamp}|{.metadata.annotations.platform\.agentidp\.io/last-activity}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			parts := strings.Split(strings.TrimSpace(out), "|")
+			g.Expect(parts).To(HaveLen(2))
+			g.Expect(parts[1]).NotTo(BeEmpty(), "the router stamps last-activity on the session it routed to")
+			created, err := time.Parse(time.RFC3339, parts[0])
+			g.Expect(err).NotTo(HaveOccurred())
+			stamped, err := time.Parse(time.RFC3339, parts[1])
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(stamped).NotTo(BeTemporally("<", created.Add(-time.Second)))
+
+			raw, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "sandboxclaim", sessionB+"-sandbox", "-o",
+				`jsonpath={.spec.lifecycle.shutdownTime}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			shutdown, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
+			g.Expect(err).NotTo(HaveOccurred(), "shutdownTime: %q", raw)
+			g.Expect(shutdown).To(BeTemporally(">=", stamped.Add(10*time.Minute).Add(-90*time.Second)),
+				"the idle deadline is anchored on the last routed turn, not on creation")
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+	})
+
 	It("releases the claim when a session ends, and the router answers 410 for it", func() {
 		var sessionA string
 		for _, n := range sessionNames() {

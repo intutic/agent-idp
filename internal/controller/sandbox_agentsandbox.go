@@ -44,11 +44,11 @@ import (
 // additionalPodMetadata — see pkg/sandbox.BuildClaim's doc.
 const ttlFieldManager = "agentidp-ttl"
 
-// defaultSandboxTTL applies when ManagedAgent.spec.sandbox.ttlSeconds is 0. Its kubebuilder
-// marker carries no default (unlike most optional fields here), and Go's int32 zero value
-// makes "unset" and "explicitly 0" indistinguishable at this layer anyway, so both read as
-// "use the platform default" rather than "never expire." A CRD-level default matching this
-// constant is a reasonable follow-up once real usage data shows what operators actually want.
+// defaultSandboxTTL applies when ManagedAgent.spec.sandbox.ttlSeconds is 0. The CRD defaults
+// the field to 1800 (the same value), so this is reached only for objects admitted without
+// defaulting or with an explicit 0; Go's int32 zero value makes "unset" and "explicitly 0"
+// indistinguishable at this layer anyway, so both read as "use the platform default" rather
+// than "never expire."
 const defaultSandboxTTL = 30 * time.Minute
 
 // +kubebuilder:rbac:groups=extensions.agents.x-k8s.io,resources=sandboxtemplates;sandboxwarmpools;sandboxclaims,verbs=get;list;watch;create;update;patch;delete

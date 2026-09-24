@@ -58,12 +58,14 @@ func (p *MeteringActivityProvider) Activity(ma *platformv1beta1.ManagedAgent) Ac
 
 	var latest *metav1.Time
 	for i := range sessions.Items {
-		t := sessions.Items[i].Status.Usage.LastEventTime
+		// Metered model calls and routed turns alike (sessionLastActivity): a session that
+		// talks without reaching the model is still activity for the agent's phase machine.
+		t := sessionLastActivity(&sessions.Items[i])
 		if t == nil {
 			continue
 		}
 		if latest == nil || t.After(latest.Time) {
-			latest = t
+			latest = &metav1.Time{Time: *t}
 		}
 	}
 	return ActivityInfo{LastActivity: latest}

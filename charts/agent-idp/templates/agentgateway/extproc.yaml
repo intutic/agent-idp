@@ -29,10 +29,12 @@ rules:
 # agentsessions write access is for the M15 session broker (see
 # internal/controller/gateway_extproc_session.go) — a plain get-or-create, never update
 # an existing session's spec (contextId is immutable, see api/v1beta1's doc). The M5b
-# session router in the same pod reads sessions (status.endpoint) through the same `get`.
+# session router in the same pod reads sessions (status.endpoint) through the same `get`,
+# and `patch` is its one write: the platform.agentidp.io/last-activity annotation that
+# refreshes a session's idle TTL (metadata only, never spec or status).
 - apiGroups: [platform.agentidp.io]
   resources: [agentsessions]
-  verbs: [get, create]
+  verbs: [get, create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -123,8 +123,10 @@ const (
 
 // Well-known annotations.
 const (
-	// AnnotationLastActivity is refreshed by harness containers (or the operator's
-	// heartbeat endpoint) to drive sandbox TTL extension.
+	// AnnotationLastActivity, on an AgentSession, is the RFC 3339 time the gateway's session
+	// router last routed a turn to it (stamped by the ext-proc pod, throttled to about once a
+	// minute). Together with status.usage.lastEventTime it anchors the session sandbox's idle
+	// TTL (spec.sandbox.ttlSeconds) and the agent's activity signal.
 	AnnotationLastActivity = "platform.agentidp.io/last-activity"
 )
 

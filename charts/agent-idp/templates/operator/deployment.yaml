@@ -15,6 +15,11 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: manager
+        {{- if .Values.operator.metrics.scrapeAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8443"
+        prometheus.io/scheme: {{ ternary "https" "http" .Values.operator.metrics.secure | quote }}
+        {{- end }}
       labels:
         {{- include "agent-idp.operator.selectorLabels" . | nindent 8 }}
     spec:
@@ -31,6 +36,7 @@ spec:
         command: [/manager]
         args:
         - --metrics-bind-address=:8443
+        - --metrics-secure={{ .Values.operator.metrics.secure }}
         {{- if .Values.operator.leaderElection }}
         - --leader-elect
         {{- end }}
@@ -43,6 +49,7 @@ spec:
         - --managedagent-max-concurrent-reconciles={{ .Values.operator.managedAgentMaxConcurrentReconciles }}
         ports:
         - {containerPort: 8081, name: health, protocol: TCP}
+        - {containerPort: 8443, name: metrics, protocol: TCP}
         - {containerPort: 8090, name: approvals-api, protocol: TCP}
         {{- if .Values.webhooks.enabled }}
         - {containerPort: 9443, name: webhook-server, protocol: TCP}
