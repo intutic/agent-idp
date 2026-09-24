@@ -52,20 +52,22 @@ import (
 // BeforeSuite's manager rebuild/reload.
 var _ = Describe("M9: metering (OTel span -> UsageEvent -> Postgres -> operator rollup)", Ordered, func() {
 	const (
-		testNamespace  = "e2e-m9"
-		tenantName     = "e2e-m9-tenant"
-		agentName      = "metered-agent"
-		kagentEndpoint = "http://kagent-controller.kagent.svc.cluster.local:8083"
+		testNamespace   = "e2e-m9"
+		tenantName      = "e2e-m9-tenant"
+		agentName       = "metered-agent"
+		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	)
 
 	BeforeAll(func() {
 		By("creating the test namespace")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
+
+		onboardNamespaceForKagent(testNamespace, tenantName)
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "tenant", tenantName, "--ignore-not-found"))
 	})
 
@@ -134,7 +136,15 @@ spec:
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
 		By("invoking the agent so LiteLLM records a real request through this agent's virtual key")
-		endpoint := fmt.Sprintf("%s/api/a2a/%s/%s", kagentEndpoint, testNamespace, agentName)
+		// Through the platform gateway: kagent 1.0 serves no HTTP A2A endpoint, and the gateway is
+		// how every agent is invoked anyway (M15).
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
+				"-o", `jsonpath={.status.conditions[?(@.type=="GatewayReady")].status}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("True"))
+		}, 120*time.Second, 2*time.Second).Should(Succeed())
+		endpoint := fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agentName)
 		script := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
 			`-d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user",`+
 			`"parts":[{"kind":"text","text":"e2e-m9-probe"}],"messageId":"e2e-m9-1"}}}'`, endpoint)

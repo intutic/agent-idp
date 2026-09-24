@@ -63,24 +63,24 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: %s
-  namespace: kagent
+  namespace: %s
 spec:
   restartPolicy: Never
   containers:
   - name: curl
     image: curlimages/curl:8.11.1
     command: ["sleep", "600"]
-`, memoryMCPProbe))
+`, memoryMCPProbe, kagentCallerNamespace()))
 		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", "kagent", "get", "pod", memoryMCPProbe, "-o", `jsonpath={.status.phase}`))
+			out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "get", "pod", memoryMCPProbe, "-o", `jsonpath={.status.phase}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("Running"))
 		}, 60*time.Second, 2*time.Second).Should(Succeed())
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "-n", "kagent", "delete", "pod", memoryMCPProbe, "--ignore-not-found", "--force", "--grace-period=0"))
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "delete", "pod", memoryMCPProbe, "--ignore-not-found", "--force", "--grace-period=0"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 	})
 
 	AfterEach(func() {
@@ -94,7 +94,7 @@ spec:
 	mcpCall := func(url, method string, params any) map[string]any {
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
 		Expect(err).NotTo(HaveOccurred())
-		out, err := utils.Run(exec.Command("kubectl", "-n", "kagent", "exec", memoryMCPProbe, "--",
+		out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", memoryMCPProbe, "--",
 			"curl", "-sS", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)))
 		Expect(err).NotTo(HaveOccurred())
 		var resp map[string]any

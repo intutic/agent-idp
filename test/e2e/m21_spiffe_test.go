@@ -84,7 +84,7 @@ spec:
 	BeforeAll(func() {
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
-		startProbe("kagent", callerProbe)
+		startProbe(kagentCallerNamespace(), callerProbe)
 		startProbe("agentidp-system", noSVIDProbe)
 
 		By("provisioning a MemoryBinding for the tool to serve")
@@ -108,7 +108,7 @@ spec:
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "-n", "kagent", "delete", "pod", callerProbe, "--ignore-not-found", "--force", "--grace-period=0"))
+		_, _ = utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "delete", "pod", callerProbe, "--ignore-not-found", "--force", "--grace-period=0"))
 		_, _ = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "delete", "pod", noSVIDProbe, "--ignore-not-found", "--force", "--grace-period=0"))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
 	})
@@ -129,7 +129,7 @@ spec:
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "tools/call",
 			"params": map[string]any{"name": tool, "arguments": args}})
 		Expect(err).NotTo(HaveOccurred())
-		out, err := utils.Run(exec.Command("kubectl", "-n", "kagent", "exec", callerProbe, "--",
+		out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", callerProbe, "--",
 			"curl", "-sS", "-m", "15", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)))
 		if err != nil {
 			return "", false, err
@@ -166,7 +166,7 @@ spec:
 
 	It("routes a spiffe ToolBinding through the gateway with an SVID-authenticated backend leg and no Secret", func() {
 		applyManifestM21(fmt.Sprintf(`
-apiVersion: kagent.dev/v1alpha2
+apiVersion: kagent.dev/%[5]s
 kind: RemoteMCPServer
 metadata:
   name: %[1]s
@@ -187,7 +187,7 @@ spec:
   spiffe:
     url: %[3]s
     serverID: %[4]s
-`, spiffeBinding, testNamespace, mtlsURL, memoryMCPID))
+`, spiffeBinding, testNamespace, mtlsURL, memoryMCPID, kagentAPIVersion()))
 
 		By("waiting for CredentialReady=True/SpiffeRouted (route accepted AND SPIFFE TLS policy attached)")
 		Eventually(func(g Gomega) {

@@ -65,6 +65,7 @@ var _ = Describe("M25: conformance (Agent Runtime Contract holds for every harne
 	BeforeAll(func() {
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
+		onboardNamespaceForKagent(testNamespace, "")
 		_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", apiKeySecret,
 			"-n", testNamespace, "--from-literal=api-key=sk-dummy-mockllm-not-real"))
 		Expect(err).NotTo(HaveOccurred())

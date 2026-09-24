@@ -1,13 +1,15 @@
 # kagent 1.0 lane — what running the v1alpha3 path live taught us
 
-A second kind cluster, `agentidp-kagent-v1`, bootstrapped on 2026-09-23 with
+First run on 2026-09-23 as a second kind cluster, `agentidp-kagent-v1`; since 2026-09-24 this is
+the dev cluster's own shape (`hack/kind/bootstrap.sh` defaults to it). The original invocation:
 
 ```bash
 CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh
 ```
 
 runs Agent Substrate 0.2.0-beta5, kagent 1.0.0-alpha2 and this operator on its `v1alpha3` path.
-The gate is `make e2e-kagent-v1` (`test/e2e/m4b_kagent_v1_test.go`). The dev cluster stays on
+The gate is `make e2e-fast` (M4b) (`test/e2e/m4b_kagent_v1_test.go`). The kagent 0.10.x lane is
+now the opt-in one (`KAGENT_API_VERSION=v1alpha2`); it used to be the other way round: the dev cluster stayed on
 kagent 0.10.x; the two kagent versions cannot share a cluster (single served CRD version, no
 conversion), which is why this is a lane of its own.
 
@@ -30,8 +32,15 @@ conversion), which is why this is a lane of its own.
 2. **A WorkerPool per agent namespace.** kagent resolves a Harness's `substrate.workerPoolRef` in
    the *AgentTemplate's* namespace: `WorkerPool "e2e-m4b/kagent-default" not found` while
    kagent's own pool sat in `kagent/`. Every namespace that hosts kagent-1.0 agents needs its own
-   Substrate `WorkerPool` (and a credential-provider namespace policy). The gate creates one
-   gVisor worker by hand from kagent's pool spec; the platform does not automate this yet.
+   Substrate `WorkerPool` and its own entry in the credential-provider namespace policy. Since
+   2026-09-24 the **Workspace reconciler** provisions both when a namespace is bound to a Tenant
+   (`internal/controller/workspace_controller.go`): the pool copies kagent's own pool shape, and the
+   policy — verified live to be ConfigMap `ate-system/k8s-credential-provider-namespace-policy`,
+   key `namespace-policy.yaml`, `policies: [{"allowedNamespaces":["ns"],"atespace":"ns"}, …]` — is
+   merged under the operator's own field manager, with the provider Deployment re-pinned by a hash
+   annotation. The harness facet says `WorkerPoolMissing` (create a Workspace) instead of leaving
+   kagent's ResolvedRefs failure to be found. Substrate labels worker pods
+   `ate.dev/worker-pool=<pool>` and reports the same in `status.selector`.
 3. **The instance owns the context.** Forwarding the client's `contextId` in the A2A message is
    rejected (`message context does not match AgentInstance`). The bridge omits it on the way in
    and restores the client's value on the way out; the `AgentSession` is what ties the two.
@@ -59,10 +68,14 @@ conversion), which is why this is a lane of its own.
 
 ## Recorded gaps (unchanged by the lane)
 
+(`message/stream` was one of these until 2026-09-24: the session router now relays the
+instance's A2A gRPC stream as A2A v0.3 server-sent events, one JSON-RPC response per event.)
+
 - Per-session metering attribution (M9): the model call leaves the actor through kagent's egress
   gateway, not our guardian, so LiteLLM sees the ModelConfig's key, never a session header.
-- No per-agent NetworkPolicy or SPIFFE identity attaches to a Substrate actor.
-- Only `message/send` is bridged; `message/stream` returns JSON-RPC `-32601`.
+- Network isolation is per WorkerPool and namespace (the Workspace-owned NetworkPolicy over the
+  pool's workers), not per agent; no SPIFFE SVID attaches to an actor — Substrate runs its own PKI
+  and identity toward tools flows through the gateway's SVID (M21).
 - Making v1alpha3 the default still needs Substrate on every cluster and M23 spoke, per-namespace
   WorkerPools/credential policies, and an Agent Runtime Contract decision on a gRPC binding
   without env credentials. See [kagent-v1-mapping.md](../roadmap/kagent-v1-mapping.md).

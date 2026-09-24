@@ -48,20 +48,22 @@ const kubeSystemNamespace = "kube-system"
 // is the correct fail-closed default, not a gap.
 //
 // Ingress allows same-namespace traffic (the direct task-invocation pattern earlier e2e
-// tests exercise, a curl pod in the same namespace) plus traffic from systemNamespace —
-// found live in M15 verification: agentgateway deploys its per-Gateway proxy pod in the
-// Gateway object's own namespace (this chart's release namespace, i.e. systemNamespace),
-// and every sandboxed agent is now invoked through that shared proxy rather than
-// in-namespace, so ingress must allow it explicitly or every gateway-routed A2A call to a
-// sandboxed harness times out. kagentNamespace is deliberately NOT an ingress source: no
-// invocation path routes through kagent-controller to reach a sandboxed harness pod.
-// Production tightening (restrict to the gateway proxy's specific ServiceAccount/label) is
-// a follow-up once that identity is stable.
-func BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace string) map[string]any {
+// tests exercise, a curl pod in the same namespace) plus the callers in systemNamespace that
+// actually invoke a sandboxed harness: agentgateway deploys its per-Gateway proxy pod in the
+// Gateway object's own namespace (this chart's release namespace, i.e. systemNamespace) and
+// the session router runs in the ext-proc pod next to it, and every sandboxed agent is
+// invoked through those two — found live in M15 verification, where the missing rule made
+// every gateway-routed A2A call time out. systemIngress names those callers as pod label
+// selectors inside systemNamespace (the gateway proxy's `gateway.networking.k8s.io/gateway-name`
+// label, the ext-proc Deployment's `app` label); the rule admits exactly those pods. An empty
+// systemIngress means no gateway is configured and admits the whole namespace, which is the
+// only caller identity such a cluster has. kagentNamespace is deliberately NOT an ingress
+// source: no invocation path routes through kagent-controller to reach a sandboxed harness pod.
+func BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace string, systemIngress []map[string]string) map[string]any {
 	return map[string]any{
 		"ingress": []any{
 			namespaceIngressRule(agentNamespace),
-			namespaceIngressRule(systemNamespace),
+			systemIngressRule(systemNamespace, systemIngress),
 		},
 		"egress": []any{
 			dnsEgressRule(),
@@ -93,6 +95,27 @@ func namespaceIngressRule(namespace string) map[string]any {
 	peer := namespaceSelectorPeer(namespace)
 	peer["podSelector"] = map[string]any{}
 	return map[string]any{"from": []any{peer}}
+}
+
+// systemIngressRule admits only the pods in namespace that match one of selectors (each a
+// NetworkPolicyPeer with the namespaceSelector AND a podSelector, so the labels are matched in
+// that namespace only). No selectors falls back to namespaceIngressRule — see
+// BuildNetworkPolicy's doc.
+func systemIngressRule(namespace string, selectors []map[string]string) map[string]any {
+	if len(selectors) == 0 {
+		return namespaceIngressRule(namespace)
+	}
+	from := make([]any, 0, len(selectors))
+	for _, sel := range selectors {
+		labels := make(map[string]any, len(sel))
+		for k, v := range sel {
+			labels[k] = v
+		}
+		peer := namespaceSelectorPeer(namespace)
+		peer["podSelector"] = map[string]any{jsonKeyMatchLabels: labels}
+		from = append(from, peer)
+	}
+	return map[string]any{"from": from}
 }
 
 // namespaceSelectorPeer builds a NetworkPolicyPeer matching every pod in namespace via its

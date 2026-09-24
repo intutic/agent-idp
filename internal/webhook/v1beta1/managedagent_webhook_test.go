@@ -29,6 +29,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
+	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 var uniqueCounter int
@@ -96,6 +97,60 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
 			Expect(got.Spec.Sandbox.WarmPool).To(BeEmpty(),
 				"Custom harnesses fall back to the sandbox sub-reconciler's auto-created per-agent pool")
+		})
+
+		It("denies the agent that would exceed the tenant's quotas.maxAgents, counting through the tenant index", func() {
+			tenantName := uniqueName("capped")
+			tenant := &platformv1beta1.Tenant{
+				ObjectMeta: metav1.ObjectMeta{Name: tenantName},
+				Spec:       platformv1beta1.TenantSpec{Quotas: platformv1beta1.TenantQuotas{MaxAgents: 1}},
+			}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(tenant) })
+
+			first := minimalAgent(uniqueName("capped-a"), testNamespace)
+			first.Spec.TenantRef = tenantName
+			Expect(k8sClient.Create(ctx, first)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, first) })
+			// An update to the one agent that exists never trips the cap (it is not "another").
+			Eventually(func() error {
+				live := &platformv1beta1.ManagedAgent{}
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(first), live); err != nil {
+					return err
+				}
+				live.Spec.Harness.SystemMessage = "still one agent"
+				return k8sClient.Update(ctx, live)
+			}).Should(Succeed())
+
+			second := minimalAgent(uniqueName("capped-b"), testNamespace)
+			second.Spec.TenantRef = tenantName
+			Eventually(func() string {
+				err := k8sClient.Create(ctx, second)
+				if err == nil {
+					_ = k8sClient.Delete(ctx, second)
+					return "admitted"
+				}
+				return err.Error()
+			}).Should(ContainSubstring("quotas.maxAgents"), "the cached index needs a moment to see the first agent")
+		})
+
+		It("defaults a Custom harness into agent-sandbox on kagent 1.0, and leaves it alone on kagent 0.10.x", func() {
+			ma := minimalAgent(uniqueName("custom-v1"), testNamespace)
+			ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
+			ma.Spec.Harness.Image = "ghcr.io/intutic/harness-echo:dev"
+			ma.Spec.Sandbox.Enabled = false
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed()) // the suite's webhook runs with kagent.Default (v1alpha3)
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+			live := &platformv1beta1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
+			Expect(live.Spec.Sandbox.Enabled).To(BeTrue(), "Custom harnesses run in agent-sandbox on kagent 1.0")
+			Expect(live.Spec.Sandbox.WarmPool).To(BeEmpty(), "a Custom image needs the per-agent pool, never the shared one")
+
+			old := minimalAgent(uniqueName("custom-v0"), testNamespace)
+			old.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
+			old.Spec.Harness.Image = "ghcr.io/intutic/harness-echo:dev"
+			Expect((&ManagedAgentCustomDefaulter{Client: k8sClient, KagentAPI: kagent.V1alpha2}).Default(ctx, old)).To(Succeed())
+			Expect(old.Spec.Sandbox.Enabled).To(BeFalse(), "kagent 0.10.x runs Custom harnesses as byo Agents")
 		})
 
 		It("infers tenantRef from the Workspace bound to the object's namespace", func() {
@@ -265,8 +320,9 @@ var _ = Describe("ManagedAgent Webhook", func() {
 
 	Context("validation: sandbox scope (M5b)", func() {
 		It("refuses scope=session without sandbox.enabled, and admits it with", func() {
+			// A Declarative harness: on kagent 1.0 the defaulter turns sandbox.enabled on for Custom
+			// harnesses before validation runs, which would mask the rule this test is about.
 			ma := minimalAgent(uniqueName("session-disabled"), testNamespace)
-			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/intutic/harness-echo:dev"}
 			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Scope: platformv1beta1.SandboxScopeSession}
 			err := k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())

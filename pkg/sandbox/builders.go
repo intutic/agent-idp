@@ -113,7 +113,7 @@ func BuildNamedClaim(namespace, name, warmPoolName string, labels map[string]str
 // "http://localhost:<port>/v1" when guardian is set, not the real upstream).
 func BuildSandboxTemplate(
 	ma *platformv1beta1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
-	guardian *GuardianOptions, tools []harness.ResolvedTool, a2aURL string,
+	guardian *GuardianOptions, tools []harness.ResolvedTool, a2aURL string, systemIngress []map[string]string,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildSandboxTemplate: image must not be empty")
@@ -167,7 +167,7 @@ func BuildSandboxTemplate(
 	spec := map[string]any{
 		"podTemplate":   podTemplate,
 		"service":       true,
-		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace),
+		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace, systemIngress),
 	}
 
 	u := &unstructured.Unstructured{}

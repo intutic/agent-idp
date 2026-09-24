@@ -20,6 +20,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -55,7 +56,8 @@ const curlPodNameM15 = "e2e-m15-curl"
 // Assumes hack/kind/bootstrap.sh has already stood up the full dev cluster, including
 // agentgateway (bootstrap step 6/13) and this chart's own gateway-aware wiring
 // (agentgateway.enabled + agentgateway.extProc.enabled, both on in dev-values.yaml).
-var _ = Describe("M15: agentgateway (kagent-routed, sandboxed, and BYO agents all invoked via one gateway A2A URL; sessions minted; guardrail verdict enforced)", Ordered, func() {
+var _ = Describe("M15: agentgateway (kagent-routed, sandboxed, and BYO agents all invoked via one gateway A2A URL; "+
+	"sessions minted; guardrail verdict enforced)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m15"
 		apiKeySecret  = "gateway-key"
@@ -71,6 +73,7 @@ var _ = Describe("M15: agentgateway (kagent-routed, sandboxed, and BYO agents al
 		By("creating the test namespace")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
+		onboardNamespaceForKagent(testNamespace, "")
 
 		By("creating a dummy provider API key secret (mockllm never validates it)")
 		_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", apiKeySecret,
@@ -127,7 +130,7 @@ spec:
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 	})
 
 	AfterEach(func() {
@@ -138,7 +141,8 @@ spec:
 		}
 	})
 
-	It("invokes a kagent-routed agent via the gateway URL, discovers its card, mints a session, and redacts a secret the agent has no other guardrail for", func() {
+	It("invokes a kagent-routed agent via the gateway URL, discovers its card, mints a session, "+
+		"and redacts a secret the agent has no other guardrail for", func() {
 		agentName := "kagent-routed"
 		applyManifestM15(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
@@ -173,7 +177,8 @@ spec:
 
 		By("invoking the agent and confirming the gateway hook redacted the embedded secret before it ever reached kagent/mockllm")
 		reply := curlGatewayM15(testNamespace, endpoint,
-			`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"my key is sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijk"}],"messageId":"m1"}}}`)
+			`{"jsonrpc":"2.0","id":"1","method":"message/send",`+
+				`"params":{"message":{"role":"user","parts":[{"kind":"text","text":"my key is sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijk"}],"messageId":"m1"}}}`)
 		Expect(reply).To(ContainSubstring("[REDACTED:openai-api-key]"))
 		Expect(reply).NotTo(ContainSubstring("sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ"), "the raw secret must never reach kagent/mockllm")
 
@@ -216,7 +221,8 @@ spec:
 
 		By("invoking the agent through the gateway and confirming the reply came from mockllm")
 		reply := curlGatewayM15(testNamespace, endpoint,
-			`{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"e2e-m15-sandboxed-probe"}],"messageId":"m2"}}}`)
+			`{"jsonrpc":"2.0","id":"2","method":"message/send",`+
+				`"params":{"message":{"role":"user","parts":[{"kind":"text","text":"e2e-m15-sandboxed-probe"}],"messageId":"m2"}}}`)
 		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m15-sandboxed-probe"))
 
 		By("confirming a session was minted for this sandboxed invocation too")
@@ -226,6 +232,25 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(out)).NotTo(BeEmpty())
 		}, 20*time.Second, 2*time.Second).Should(Succeed())
+	})
+
+	It("streams message/stream to the sandboxed harness through the gateway: the harness's own server-sent events reach the client", func() {
+		endpoint := waitForGatewayEndpointM15(testNamespace, "sandboxed-echo", gatewayEndpoint)
+		body := `{"jsonrpc":"2.0","id":"s1","method":"message/stream","params":{"message":{"role":"user","messageId":"m-s1","contextId":"ctx-stream",` +
+			`"parts":[{"kind":"text","text":"e2e-m15-stream"}]}}}`
+		script := fmt.Sprintf(`curl -sS -N -m 60 -o /tmp/sse -w '%%{content_type}' -X POST %s -H "Content-Type: application/json" -H "Accept: text/event-stream" -d '%s'; echo; cat /tmp/sse`, endpoint, body)
+		var out string
+		Eventually(func(g Gomega) {
+			result, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c", script))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result).To(HavePrefix("text/event-stream"), "content-type line: %.80s", result)
+			g.Expect(result).To(ContainSubstring(`"kind":"status-update"`), result)
+			g.Expect(result).To(ContainSubstring(`"final":true`), result)
+			g.Expect(result).To(ContainSubstring("mockllm-echo: e2e-m15-stream"), result)
+			out = result
+		}, 2*time.Minute, 3*time.Second).Should(Succeed())
+		Expect(strings.Count(out, "data: ")).To(BeNumerically(">=", 3), "harness-echo streams three events: %s", out)
+		Expect(out).To(ContainSubstring(`"contextId":"ctx-stream"`))
 	})
 
 	It("invokes the BYO harness-claudecode agent via the gateway URL with multi-turn contextId continuity — exactly one session per contextId", func() {
@@ -260,14 +285,16 @@ spec:
 		firstReply := curlGatewayM15(testNamespace, endpoint,
 			`{"jsonrpc":"2.0","id":"3","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"turn one"}],"messageId":"m3"}}}`)
 		mintedContextID := extractContextIDM15(firstReply)
-		Expect(mintedContextID).NotTo(BeEmpty(), "the gateway must inject a contextId when the client supplies none")
+		Expect(mintedContextID).NotTo(BeEmpty(), "the gateway must inject a contextId when the client supplies none; reply=%s", firstReply)
 
 		By("sending a second turn reusing that contextId")
 		secondReply := curlGatewayM15(testNamespace, endpoint, fmt.Sprintf(
-			`{"jsonrpc":"2.0","id":"4","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"turn two"}],"messageId":"m4"}}}`,
+			`{"jsonrpc":"2.0","id":"4","method":"message/send",`+
+				`"params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"turn two"}],"messageId":"m4"}}}`,
 			mintedContextID))
 		Expect(secondReply).To(ContainSubstring("mockllm-echo: turn two"))
-		Expect(secondReply).NotTo(ContainSubstring(`"contextId"`), "the client already supplied one — the gateway must not re-inject")
+		Expect(extractContextIDM15(secondReply)).To(Equal(mintedContextID),
+			"the client already supplied one — the harness echoes it and the gateway must not re-mint")
 
 		By("confirming exactly one AgentSession exists for that contextId, not two")
 		Eventually(func(g Gomega) {
@@ -328,6 +355,16 @@ func waitForGatewayEndpointM15(namespace, agentName, gatewayEndpoint string) str
 // than the harness pod's own card, once that card has projected the agent's gateway endpoint;
 // until then the harness answers, so this waits for the AgentCard's document.
 func expectGatewayAgentCardM15(namespace, endpoint, agentName string) {
+	// The discovery document's url is the AgentCard's projected endpoint, and agentgateway
+	// refuses a card without one ("agent card missing URL") — so wait for the projection
+	// itself before fetching through the gateway. curlGatewayM15's own retry budget cannot
+	// cover that wait: its failure ends the spec rather than the enclosing Eventually.
+	By("waiting for the AgentCard to project the gateway endpoint")
+	Eventually(func(g Gomega) {
+		out, err := utils.Run(exec.Command("kubectl", "-n", namespace, "get", "agentcard", agentName, "-o", `jsonpath={.status.endpoint}`))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(strings.TrimSpace(out)).To(Equal(endpoint))
+	}, 150*time.Second, 3*time.Second).Should(Succeed())
 	Eventually(func(g Gomega) {
 		card := curlGatewayM15(namespace, endpoint+".well-known/agent-card.json", "")
 		g.Expect(card).To(ContainSubstring(fmt.Sprintf(`"name":"%s"`, agentName)))
@@ -359,19 +396,17 @@ func curlGatewayM15(namespace, url, body string) string {
 	return out
 }
 
-// extractContextIDM15 pulls result.contextId out of an A2A JSON-RPC response body via a
-// plain string search — this suite's assertions only need presence/equality, not full JSON
-// semantics, matching e2e_test.go's own convention of avoiding a JSON import for one field.
+// extractContextIDM15 pulls result.contextId out of an A2A JSON-RPC response body. Parsed,
+// not substring-matched: the field is now written by the harness that echoes it (ARC §3), so
+// its whitespace is whatever that harness's JSON encoder emits (Python's `": "`, Go's `":"`).
 func extractContextIDM15(body string) string {
-	const marker = `"contextId":"`
-	i := strings.Index(body, marker)
-	if i == -1 {
+	var envelope struct {
+		Result struct {
+			ContextID string `json:"contextId"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
 		return ""
 	}
-	rest := body[i+len(marker):]
-	j := strings.Index(rest, `"`)
-	if j == -1 {
-		return ""
-	}
-	return rest[:j]
+	return envelope.Result.ContextID
 }

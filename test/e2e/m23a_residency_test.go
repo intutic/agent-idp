@@ -110,6 +110,7 @@ metadata:
 spec:
   residency: eu
 `, tenantName))).To(Succeed())
+		onboardNamespaceForKagent(testNamespace, tenantName)
 		Eventually(func() error {
 			return apply(fmt.Sprintf(`
 apiVersion: v1

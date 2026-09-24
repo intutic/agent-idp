@@ -62,6 +62,7 @@ var _ = Describe("M22: agent card (card converges after tool/memory/policy mutat
 	BeforeAll(func() {
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
+		onboardNamespaceForKagent(testNamespace, "")
 		_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", apiKeySecret,
 			"-n", testNamespace, "--from-literal=api-key=sk-dummy-mockllm-not-real"))
 		Expect(err).NotTo(HaveOccurred())
@@ -92,7 +93,7 @@ spec:
 	AfterAll(func() {
 		_, _ = utils.Run(exec.Command("kubectl", "-n", operatorNS, "exec", "deployment/usage-postgres", "--",
 			"psql", "-U", "usage", "-d", "usage", "-c", fmt.Sprintf(`DELETE FROM usage_events WHERE agent = '%s';`, agentAlias)))
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 	})
 
 	AfterEach(func() {
@@ -158,7 +159,7 @@ metadata:
 stringData:
   api-key: not-a-real-token
 ---
-apiVersion: kagent.dev/v1alpha2
+apiVersion: kagent.dev/%[4]s
 kind: RemoteMCPServer
 metadata:
   name: tracker
@@ -209,7 +210,7 @@ spec:
     toolBindingRef: tracker-binding
   guardrails:
     policyRef: release-guardrails
-`, testNamespace, agentName, mockMCPURL))
+`, testNamespace, agentName, mockMCPURL, kagentAPIVersion()))
 
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentcard", agentName, "-o",

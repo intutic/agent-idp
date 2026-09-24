@@ -1,0 +1,181 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/substrate"
+)
+
+var _ = Describe("WorkspaceReconciler", func() {
+	const substrateNS = "ate-system-ws-test"
+	var (
+		r         *WorkspaceReconciler
+		kagentNS  string
+		tenant    *platformv1beta1.Tenant
+		agentNS   string
+		workspace *platformv1beta1.Workspace
+	)
+
+	reconcile := func() {
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(workspace)})
+		Expect(err).NotTo(HaveOccurred())
+	}
+	condition := func(t string) *metav1.Condition {
+		live := &platformv1beta1.Workspace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workspace), live)).To(Succeed())
+		for i := range live.Status.Conditions {
+			if live.Status.Conditions[i].Type == t {
+				return &live.Status.Conditions[i]
+			}
+		}
+		return nil
+	}
+
+	BeforeEach(func() {
+		suffix := randSuffix()
+		kagentNS, agentNS = "kagent-"+suffix, "team-"+suffix
+		for _, ns := range []string{kagentNS, agentNS, substrateNS} {
+			_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
+		}
+		// kagent's own pool, the shape every namespace pool copies.
+		source := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
+			"metadata": map[string]any{"name": "kagent-default", "namespace": kagentNS},
+			"spec":     map[string]any{"replicas": int64(2), "sandboxClass": "gvisor", "workerImage": "ghcr.io/kagent-dev/substrate/ateom-gvisor:v0.2.0-beta5"},
+		}}
+		Expect(k8sClient.Create(ctx, source)).To(Succeed())
+		// Substrate's credential policy as its chart renders it.
+		policy := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: substrate.CredentialPolicyConfigMap, Namespace: substrateNS},
+			Data:       map[string]string{substrate.CredentialPolicyKey: `policies: [{"allowedNamespaces":["kagent"],"atespace":"kagent"}]` + "\n"},
+		}
+		_ = k8sClient.Delete(ctx, policy)
+		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+
+		tenant = &platformv1beta1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: "acme-" + suffix},
+			Spec:       platformv1beta1.TenantSpec{Quotas: platformv1beta1.TenantQuotas{MaxAgents: 2, MaxGPUs: 1}},
+		}
+		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+		workspace = &platformv1beta1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: agentNS},
+			Spec:       platformv1beta1.WorkspaceSpec{TenantRef: tenant.Name},
+		}
+		Expect(k8sClient.Create(ctx, workspace)).To(Succeed())
+
+		r = &WorkspaceReconciler{
+			Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+			Kagent:    KagentOptions{API: kagent.V1alpha3, Namespace: kagentNS},
+			Substrate: SubstrateOptions{Namespace: substrateNS, WorkerReplicas: 1},
+		}
+	})
+
+	It("labels the namespace, renders the tenant quota, creates the Substrate pool and admits the namespace in the credential policy", func() {
+		reconcile() // adds the finalizer
+		reconcile()
+
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: agentNS}, ns)).To(Succeed())
+		Expect(ns.Labels).To(HaveKeyWithValue(platformv1beta1.LabelTenant, tenant.Name))
+
+		quota := &corev1.ResourceQuota{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceQuotaName, Namespace: agentNS}, quota)).To(Succeed())
+		Expect(quota.Spec.Hard).To(HaveKey(corev1.ResourceName("requests.nvidia.com/gpu")))
+		Expect(quota.Spec.Hard).To(HaveKey(corev1.ResourceName("count/managedagents.platform.agentidp.io")))
+		Expect(quota.OwnerReferences).To(HaveLen(1))
+
+		pool := &unstructured.Unstructured{}
+		pool.SetGroupVersionKind(substrate.WorkerPoolGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "kagent-default", Namespace: agentNS}, pool)).To(Succeed())
+		image, _, _ := unstructured.NestedString(pool.Object, "spec", "workerImage")
+		replicas, _, _ := unstructured.NestedInt64(pool.Object, "spec", "replicas")
+		Expect(image).To(HavePrefix("ghcr.io/kagent-dev/substrate/ateom-gvisor"))
+		Expect(replicas).To(Equal(int64(1)))
+		Expect(pool.GetOwnerReferences()).To(HaveLen(1))
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "agentidp-workerpool-kagent-default", Namespace: agentNS}, np)).To(Succeed())
+		Expect(np.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue("ate.dev/worker-pool", "kagent-default"))
+		Expect(np.OwnerReferences).To(HaveLen(1))
+		Expect((&NetworkReconciler{Client: k8sClient, Kagent: r.Kagent}).Reconcile(ctx, &platformv1beta1.ManagedAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: "any", Namespace: agentNS}})).To(HaveField("Reason", "WorkerPoolNetworkPolicy"))
+		Expect((&NetworkReconciler{Client: k8sClient, Kagent: r.Kagent}).Reconcile(ctx, &platformv1beta1.ManagedAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: "any", Namespace: kagentNS}})).To(HaveField("Reason", "WorkerPoolNetworkPolicyMissing"))
+
+		cm := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: substrate.CredentialPolicyConfigMap, Namespace: substrateNS}, cm)).To(Succeed())
+		Expect(cm.Data[substrate.CredentialPolicyKey]).To(ContainSubstring(`"atespace":"` + agentNS + `"`))
+		Expect(cm.Data[substrate.CredentialPolicyKey]).To(ContainSubstring(`"atespace":"kagent"`), "the chart's own entries survive the merge")
+
+		Expect(condition(conditionWorkspaceTenantResolved).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionWorkspaceQuotaReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionWorkspaceCredentialPolicy).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionWorkspaceWorkerPoolReady).Reason).To(Equal("WorkerPoolNotReady"), "envtest has no Substrate controller to bring the pool up")
+		Expect(condition(conditionWorkspaceReady).Status).To(Equal(metav1.ConditionFalse))
+
+		By("Substrate reports the pool ready → the Workspace is Ready")
+		Expect(unstructured.SetNestedField(pool.Object, int64(1), "status", "readyReplicas")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, pool)).To(Succeed())
+		reconcile()
+		Expect(condition(conditionWorkspaceReady).Status).To(Equal(metav1.ConditionTrue))
+
+		By("deleting the Workspace removes the policy entry and the tenant label")
+		Expect(k8sClient.Delete(ctx, workspace)).To(Succeed())
+		reconcile()
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: substrate.CredentialPolicyConfigMap, Namespace: substrateNS}, cm)).To(Succeed())
+		Expect(cm.Data[substrate.CredentialPolicyKey]).NotTo(ContainSubstring(agentNS))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: agentNS}, ns)).To(Succeed())
+		Expect(ns.Labels).NotTo(HaveKey(platformv1beta1.LabelTenant))
+	})
+
+	It("reports TenantNotFound for a dangling tenantRef and does nothing else", func() {
+		workspace.Spec.TenantRef = "nobody"
+		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
+		reconcile()
+		reconcile()
+		Expect(condition(conditionWorkspaceTenantResolved).Reason).To(Equal("TenantNotFound"))
+		quota := &corev1.ResourceQuota{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: workspaceQuotaName, Namespace: agentNS}, quota)).NotTo(Succeed())
+		_ = k8sClient.Delete(ctx, workspace)
+		reconcile()
+	})
+
+	It("skips the Substrate steps on kagent 0.10.x", func() {
+		r.Kagent = KagentOptions{API: kagent.V1alpha2}
+		reconcile()
+		reconcile()
+		Expect(condition(conditionWorkspaceWorkerPoolReady).Reason).To(Equal("NotRequired"))
+		Expect(condition(conditionWorkspaceReady).Status).To(Equal(metav1.ConditionTrue))
+		pool := &unstructured.Unstructured{}
+		pool.SetGroupVersionKind(substrate.WorkerPoolGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "kagent-default", Namespace: agentNS}, pool)).NotTo(Succeed())
+		_ = k8sClient.Delete(ctx, workspace)
+		reconcile()
+	})
+})

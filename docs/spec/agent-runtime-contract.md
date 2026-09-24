@@ -10,7 +10,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Requiremen
 
 ## 1. Transport
 
-The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with JSON-RPC 2.0, on one port (Agent-IDP uses `8080`). The wire format is A2A **v0.3** (`message/send`), what kagent 0.9.x and the reference harnesses implement; A2A v1.0 (March 2026, now v1.0.1) is accommodated in discovery (ARC-3/ARC-4) and is the target of the next revision of this contract. Platforms place a gateway in front of it; everything in this section holds whether a client reaches the harness directly or through the gateway.
+The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with JSON-RPC 2.0, on one port (Agent-IDP uses `8080`). The wire format is A2A **v0.3** (`message/send`), what the reference harnesses implement and what the platform's session router bridges to kagent 1.0's A2A gRPC; A2A v1.0 (March 2026, now v1.0.1) is accommodated in discovery (ARC-3/ARC-4) and is the target of the next revision of this contract. Platforms place a gateway in front of it; everything in this section holds whether a client reaches the harness directly or through the gateway.
 
 | Endpoint | Purpose |
 |---|---|
@@ -34,6 +34,7 @@ A platform MAY answer discovery itself instead of forwarding to the harness. Age
 - **ARC-6** — The `result` MUST be an A2A Message (`"kind": "message"`, `"role": "agent"`, with at least one `text` part) or an A2A Task (`"kind": "task"`) whose artifacts or history carry agent text.
 - **ARC-7** — An unknown method SHOULD return JSON-RPC error `-32601`.
 - **ARC-8** — A malformed request SHOULD return JSON-RPC error `-32700`.
+- **ARC-9** — A harness SHOULD support `message/stream`: the same request shape, answered as `text/event-stream` with one JSON-RPC 2.0 response per event (`data: {...}`), each echoing the request `id`, whose `result` is an A2A Task, TaskStatusUpdateEvent (`kind: status-update`), TaskArtifactUpdateEvent (`kind: artifact-update`) or Message; the last event is a status update with `final: true` (or a Message). A card that advertises `capabilities.streaming: true` MUST satisfy this.
 - Text input arrives as `params.message.parts[]` entries of kind `text`; a harness concatenates them as its prompt.
 - A harness MUST accept a `params.message.contextId` and SHOULD return it in its result. A platform MAY supply one when the client did not (Agent-IDP's gateway does, to key sessions).
 
@@ -63,12 +64,13 @@ The platform configures the harness only through environment variables. A harnes
 
 Credentials for the model are never in the environment: the model base URL is a platform-controlled proxy that holds them.
 
-> **kagent 1.0 note (2026-09-23).** kagent's own `byo` Harness is a different contract: A2A **gRPC** on
-> port 80, readiness `GET /readyz` on 8081, a digest-pinned image with an explicit command, configuration in
-> `KAGENT_CONFIG_JSON`, and **no credentials in the environment** (an egress gateway injects them). An image
-> written to this contract cannot run there, and vice versa. Agent-IDP therefore keeps this contract for
-> sandboxed and 0.10.x-routed agents, refuses Custom harnesses on kagent 1.0 rather than mis-running them, and
-> tracks the gap upstream. The next revision of this contract will state its position on a gRPC binding.
+> **kagent 1.0 note (2026-09-24).** kagent's own `byo` Harness is a different contract: A2A **gRPC** on
+> port 80, readiness HTTP `/readyz` on 8081, a digest-pinned image, and no credentials in env. No image
+> written to this contract satisfies it, so on kagent 1.0 — the platform's default path — **Custom
+> harnesses always run in agent-sandbox** (the admission webhook defaults `sandbox.enabled: true`) and kagent
+> serves Declarative agents only; those conform through the platform's session-router bridge, which is what
+> the gateway exposes. A gRPC binding of this contract is deferred to its next revision: an adapter inside a
+> byo Harness would need three upstream changes (a sidecar container, per-template env, credentials in env).
 
 ## 5. Sessions and attribution
 

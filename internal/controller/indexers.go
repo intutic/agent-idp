@@ -34,6 +34,7 @@ const (
 	IndexModelBuildByWorkflowRef = "status.workflowRef"
 	IndexAgentSessionByAgentRef  = "spec.agentRef"
 	IndexToolBindingByAgentRef   = "spec.agentRef"
+	IndexWorkspaceByTenantRef    = "spec.tenantRef"
 )
 
 // SetupIndexers registers every field indexer the operator's controllers rely on. Must be
@@ -90,6 +91,18 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 				return nil
 			}
 			return []string{tb.Spec.AgentRef}
+		}); err != nil {
+		return err
+	}
+
+	// WorkspaceReconciler re-enqueues a Tenant's Workspaces when the Tenant's quotas change.
+	if err := indexer.IndexField(ctx, &platformv1beta1.Workspace{}, IndexWorkspaceByTenantRef,
+		func(obj client.Object) []string {
+			ws := obj.(*platformv1beta1.Workspace)
+			if ws.Spec.TenantRef == "" {
+				return nil
+			}
+			return []string{ws.Spec.TenantRef}
 		}); err != nil {
 		return err
 	}

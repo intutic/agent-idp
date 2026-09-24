@@ -43,7 +43,7 @@ type API struct {
 var (
 	V1alpha2 = API{Version: "v1alpha2"}
 	V1alpha3 = API{Version: "v1alpha3"}
-	Default  = V1alpha2
+	Default  = V1alpha3
 )
 
 // ParseAPIVersion maps the KAGENT_API_VERSION setting to an API: "" is the default, anything

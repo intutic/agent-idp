@@ -23,7 +23,9 @@ KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 CONTEXT="${KUBE_CONTEXT:-$(kubectl config current-context)}"
 # Namespaces whose agents kagent may run: Substrate resolves an AgentTemplate's Secrets and
 # WorkerPool in the template's own namespace and refuses namespaces outside its policy.
-AGENT_NAMESPACES="${AGENT_NAMESPACES:-kagent e2e-m4b default}"
+# Only kagent's own namespace is admitted at install time: every agent namespace is onboarded
+# by the operator's Workspace reconciler (WorkerPool + credential-policy entry), not by hand.
+AGENT_NAMESPACES="${AGENT_NAMESPACES:-kagent}"
 READY_TIMEOUT="${READY_TIMEOUT:-300s}"
 
 log() { echo "==> kagent-v1: $*"; }
@@ -101,7 +103,7 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --set controller.substrate.atenetRouterURL=http://atenet-router.ate-system.svc:80 \
   --set controller.substrate.defaultWorkerPool.name=kagent-default \
   --set substrateWorkerPool.create=true \
-  --set substrateWorkerPool.replicas="${KAGENT_WORKER_REPLICAS:-2}" \
+  --set substrateWorkerPool.replicas="${KAGENT_WORKER_REPLICAS:-1}" \
   --set-string substrateWorkerPool.workerImage="ghcr.io/kagent-dev/substrate/ateom-gvisor:v${SUBSTRATE_VERSION}" \
   --set controller.grpc.reflection=true \
   --wait --timeout "${READY_TIMEOUT}"

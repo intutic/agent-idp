@@ -48,22 +48,30 @@ The paragraph above was written from the CRDs. The controller tells a stronger s
 
 ## What we built on it (item 3, 2026-09-23)
 
-The adapter is **version-aware, default v1alpha2**: `KAGENT_API_VERSION=v1alpha3` (chart
-`kagent.apiVersion`) selects the kagent 1.0 rendering; nothing changes for kagent 0.10.x installs.
+The adapter is **version-aware; since 2026-09-24 the default is v1alpha3** (kagent 1.0 on Agent
+Substrate). `KAGENT_API_VERSION=v1alpha2` (chart `kagent.apiVersion`) keeps the kagent 0.10.x
+rendering for installs that need it, until kagent 1.0.0 GA and no later than 2027-01-31.
 
 | ManagedAgent | kagent v1alpha3 objects and behaviour |
 |---|---|
 | Declarative harness | one `AgentTemplate` (`systemPrompt`, `modelConfig`, `tools[].mcp` for RemoteMCPServer tools) labelled `platform.agentidp.io/agent=<name>`, plus one `Harness` (`kagent: {}`, kagent's digest-pinned ADK image from `KAGENT_ADK_IMAGE`, `substrate.workerPoolRef`/`snapshotPolicy.location` from `KAGENT_WORKER_POOL`/`KAGENT_SNAPSHOT_LOCATION`) selecting exactly that label. `HarnessReady` follows the template's status entry for that harness. `spec.replicas` is ignored and said so; kmcp `MCPServer` tools are dropped and named. |
-| Custom harness, not sandboxed | `HarnessReady=Unknown/KagentBYOContractIncompatible`: our Agent Runtime Contract images (HTTP JSON-RPC on 8080, env-configured, `TOOL_*_TOKEN` secrets) cannot run as kagent's byo harness. |
+| Custom harness | always sandboxed on kagent 1.0: the webhook defaults `sandbox.enabled: true` (kagent's byo Harness — gRPC A2A on :80, `/readyz` on :8081, no env credentials — cannot run an Agent Runtime Contract image). An object admitted without the webhook reports `HarnessReady=False/SandboxRequiredOnKagentV1`. |
 | Custom harness, sandboxed | unchanged — agent-sandbox owns it, kagent has no role. |
 | Every session | the operator creates **one `AgentInstance` per `AgentSession`** (`pkg/kagent/instance`; request_id = session UID), records `status.kagentInstanceID`, deletes it when the session ends or is deleted (a finalizer — the instance is not a Kubernetes object). |
-| Every request | the gateway's **session router** (built for `sandbox.scope: session`) is the agent's backend; it bridges the v0.3 `message/send` JSON-RPC to A2A v1.0 `SendMessage` over gRPC against the session's instance and translates the reply, keeping the client's `contextId`. Only `message/send` is bridged. |
+| Every request | the gateway's **session router** (built for `sandbox.scope: session`) is the agent's backend; it bridges the v0.3 `message/send` JSON-RPC to A2A v1.0 `SendMessage` over gRPC against the session's instance and translates the reply, keeping the client's `contextId`. `message/send` is aggregated into one response; `message/stream` is relayed as server-sent events (ARC-9). |
 | Model, tools | `ModelConfig` and `RemoteMCPServer` render at v1alpha3 with identical spec fields. |
 
 **Recorded gaps on this path.** M9 metering attribution: the model call leaves the Substrate actor
 through kagent's egress gateway, not our guardian, so LiteLLM sees the ModelConfig's key rather than
-a per-session header. No per-agent NetworkPolicy or SPIFFE identity attaches to a Substrate actor.
-Streaming (`message/stream`) is not bridged. Whether Substrate's credential injection works over
+a per-session header. Network isolation on this path is **per pool and namespace**, not per agent:
+workers are shared by every actor on a WorkerPool, so the Workspace reconciler owns one NetworkPolicy
+over the pool's `ate.dev/worker-pool` pods (`pkg/netpolicy`: ingress from `ate-system` and `kagent`,
+egress to DNS, `ate-system` and `kagent` — an actor reaches a model or a tool only through Substrate's
+egress gateway) and `NetworkReady` says so (`WorkerPoolNetworkPolicy`). No SPIFFE SVID attaches to an
+actor: Substrate runs its own PKI (pod certificates, CA and JWT pools), not SPIRE, and identity toward
+tools already flows through the gateway's SVID (M21). Sandboxed harnesses admit ingress only from the
+gateway proxy and ext-proc pods (by pod label, in the release namespace) plus their own namespace.
+Streaming (`message/stream`) is bridged since 2026-09-24 (SSE, one JSON-RPC response per A2A event; ARC-9). Whether Substrate's credential injection works over
 plain `http://` (LiteLLM, mockllm) is what the live lane records.
 
 ## Field mapping: what `pkg/kagent` renders today → v1alpha3
@@ -159,13 +167,11 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
   v1alpha3.
 - **At each alpha/RC:** re-run the two schema dumps that produced the tables above (they are
   four `curl` + `yaml` calls) and update the *nowhere* rows. The asks change if they land.
-- **Done ahead of GA (2026-09-23, by the user's decision):** (a) is implemented as the opt-in
-  v1alpha3 path described above — `BuildAgentTemplate`/`BuildKagentHarness` next to the v1alpha2
-  builders, which stay the default. `hack/vendor-kagent-crds.sh` re-vendors both pins; the M4b gate
-  runs against `hack/kind/bootstrap.sh` with `KAGENT_API_VERSION=v1alpha3`. **Making v1alpha3 the
-  default** still means Substrate on every cluster and spoke, per-namespace credential policies,
-  and a decision on the Agent Runtime Contract (gRPC binding, no env credentials) — none of which
-  GA changes.
+- **Default since 2026-09-24 (by the user's decision):** (a) is implemented and is the default
+  path — `BuildAgentTemplate`/`BuildKagentHarness`; the v1alpha2 builders stay behind
+  `KAGENT_API_VERSION=v1alpha2` until kagent 1.0.0 GA (removal dated no later than 2027-01-31).
+  `hack/vendor-kagent-crds.sh` re-vendors both pins; the dev kind cluster, the fleet's Substrate
+  spoke and the GKE lanes all run Substrate; the M4b gate is part of `make e2e-fast`.
 - **Item 2 of the trigger-gated plan (per-session claims):** does *not* wait on kagent — see the
   corrected overlap row; `isolateSessions` is a different layer.
 - **v1.0.0-alpha2 (checked 2026-09-22):** `AgentTemplate` byte-identical to alpha1; `Harness`

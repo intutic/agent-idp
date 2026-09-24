@@ -43,18 +43,15 @@ source "${ROOT_DIR}/hack/versions.env"
 
 CLUSTER_NAME="${CLUSTER_NAME:-agentidp}"
 KAGENT_NAMESPACE="kagent"
-# KAGENT_API_VERSION=v1alpha3 builds the kagent 1.0 lane instead: Substrate + kagent
-# ${KAGENT_V1_VERSION} (hack/kind/install-kagent-v1.sh) and the chart on its v1alpha3 path
-# (charts/agent-idp/dev-values-kagent-v1.yaml). Use a separate CLUSTER_NAME for it — the two
-# kagent releases cannot share a cluster (one CRD group, no conversion), and this lane is
-# heavy (gVisor worker pods, PostgreSQL). Example:
-#   CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh
-KAGENT_API_VERSION="${KAGENT_API_VERSION:-v1alpha2}"
+# The default (since 2026-09-24) is kagent 1.0: Agent Substrate + kagent ${KAGENT_V1_VERSION}
+# (hack/kind/install-kagent-v1.sh) and the chart on its v1alpha3 path. KAGENT_API_VERSION=v1alpha2
+# builds the kagent 0.10.x (${KAGENT_VERSION}) lane instead, kept until kagent 1.0.0 GA. The two
+# kagent releases cannot share a cluster (one CRD group, no conversion): switching versions means
+# `kind delete cluster --name ${CLUSTER_NAME}` first, and the guard below refuses to continue on a
+# cluster that already serves the other one. hack/kind/kind-{dev,ci}.yaml carry the control-plane
+# feature gates Substrate needs.
+KAGENT_API_VERSION="${KAGENT_API_VERSION:-v1alpha3}"
 KAGENT_ADK_IMAGE=""
-if [[ "${KAGENT_API_VERSION}" == "v1alpha3" && -z "${KIND_CONFIG:-}" ]]; then
-  # Substrate needs PodCertificateRequest + ClusterTrustBundle on the control plane.
-  KIND_CONFIG="${ROOT_DIR}/hack/kind/kind-kagent-v1.yaml"
-fi
 AGENTIDP_NAMESPACE="agentidp-system"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
@@ -101,6 +98,17 @@ log "3/15: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kubectl -n cert-manager wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
+# Refuse to mix kagent releases on one cluster: kagent 0.10.x serves agents.kagent.dev, 1.0 does not.
+if kubectl get crd agents.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
+  echo "cluster ${CLUSTER_NAME} already runs kagent 0.10.x (agents.kagent.dev is served); kagent 1.0 cannot be installed next to it." >&2
+  echo "  kind delete cluster --name ${CLUSTER_NAME} && hack/kind/bootstrap.sh   # or KAGENT_API_VERSION=v1alpha2 to keep the 0.10.x lane" >&2
+  exit 1
+fi
+if kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API_VERSION}" == "v1alpha2" ]]; then
+  echo "cluster ${CLUSTER_NAME} already runs kagent 1.0 (agenttemplates.kagent.dev is served); kagent 0.10.x cannot be installed next to it." >&2
+  echo "  kind delete cluster --name ${CLUSTER_NAME} && KAGENT_API_VERSION=v1alpha2 hack/kind/bootstrap.sh" >&2
+  exit 1
+fi
 if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
   log "4/15: kagent ${KAGENT_V1_VERSION} + Agent Substrate ${SUBSTRATE_VERSION} (hack/kind/install-kagent-v1.sh)"
   KAGENT_ADK_IMAGE="$(KAGENT_NAMESPACE="${KAGENT_NAMESPACE}" READY_TIMEOUT="${READY_TIMEOUT}" \
@@ -188,6 +196,11 @@ kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f -
 # (broken — see the GOTCHA below) default, and a plain re-apply here would otherwise 409.
 kubectl apply --server-side --force-conflicts -n argo -f \
   "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml"
+# quick-start-minimal bundles its own MinIO (an old quay.io tag that no longer pulls — found live
+# 2026-09-24, 401 from quay.io) and an httpbin demo; neither is used: the artifact repository is
+# pointed at the chart's MinIO below. Drop them so the readiness wait is on Argo itself.
+kubectl -n argo delete deployment minio httpbin --ignore-not-found >/dev/null
+kubectl -n argo delete service minio httpbin --ignore-not-found >/dev/null
 kubectl -n argo wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 log "11/15: Kyverno ${KYVERNO_VERSION} (policy engine — M11's baseline ClusterPolicies need its CRDs live before our chart applies them)"
@@ -263,9 +276,11 @@ log "15/15: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering
 # limitation, not a bug) — this keeps every rerun picking up CRD schema changes made this
 # session, matching the old `make install`'s always-apply behavior.
 kubectl apply -f "${CHART_DIR}/crds/"
-chart_extra=()
+# The chart's defaults are the kagent 1.0 path; only the digest-pinned ADK image is resolved at
+# install time (install-kagent-v1.sh prints it). The 0.10.x lane flips the one value.
+chart_extra=(--set-string "kagent.apiVersion=${KAGENT_API_VERSION}")
 if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
-  chart_extra=(-f "${CHART_DIR}/dev-values-kagent-v1.yaml" --set-string "kagent.adkImage=${KAGENT_ADK_IMAGE}")
+  chart_extra+=(--set-string "kagent.adkImage=${KAGENT_ADK_IMAGE}")
 fi
 helm upgrade --install agentidp "${CHART_DIR}" \
   -n "${AGENTIDP_NAMESPACE}" --create-namespace \

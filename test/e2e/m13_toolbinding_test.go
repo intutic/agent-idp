@@ -61,6 +61,7 @@ var _ = Describe("M13: tool wiring (ToolBinding -> kagent RemoteMCPServer -> Age
 		By("creating the test namespace")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
+		onboardNamespaceForKagent(testNamespace, "")
 
 		By("creating a dummy provider API key secret (mockllm never validates it)")
 		_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", apiKeySecret,
@@ -78,7 +79,7 @@ var _ = Describe("M13: tool wiring (ToolBinding -> kagent RemoteMCPServer -> Age
 		// carries no url/description to build one from) — same posture as an admin or a
 		// future MCP-catalog controller provisioning it out of band.
 		rmcp := fmt.Sprintf(`
-apiVersion: kagent.dev/v1alpha2
+apiVersion: kagent.dev/%s
 kind: RemoteMCPServer
 metadata:
   name: %s
@@ -86,7 +87,7 @@ metadata:
 spec:
   description: "M13 e2e mock MCP tool"
   url: %s
-`, toolServerName, testNamespace, mockMCPURL)
+`, kagentAPIVersion(), toolServerName, testNamespace, mockMCPURL)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(rmcp)
 		_, err = utils.Run(cmd)
@@ -94,7 +95,7 @@ spec:
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 	})
 
 	AfterEach(func() {
@@ -203,10 +204,13 @@ spec:
 			g.Expect(out).To(Equal("True\nTrue"))
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
-		By("confirming the kagent Agent actually carries our RemoteMCPServer in declarative.tools[]")
+		By("confirming the kagent object actually carries our RemoteMCPServer in its tools")
+		kind, jsonPath := "agenttemplates.kagent.dev", "jsonpath={.spec.tools[0].mcp.server.name}"
+		if kagentIsV1alpha2() {
+			kind, jsonPath = "agents.kagent.dev", "jsonpath={.spec.declarative.tools[0].mcpServer.name}"
+		}
 		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agents.kagent.dev",
-				agentName, "-o", "jsonpath={.spec.declarative.tools[0].mcpServer.name}"))
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kind, agentName, "-o", jsonPath))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal(toolServerName))
 		}, 30*time.Second, 2*time.Second).Should(Succeed())

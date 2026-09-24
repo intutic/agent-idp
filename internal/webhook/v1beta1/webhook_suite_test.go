@@ -127,6 +127,17 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
+	// The ManagedAgent validator counts a tenant's agents through the spec.tenantRef index that
+	// cmd/main.go registers via controller.SetupIndexers; this suite cannot import that package.
+	Expect(mgr.GetFieldIndexer().IndexField(ctx, &platformv1beta1.ManagedAgent{}, "spec.tenantRef",
+		func(obj client.Object) []string {
+			ma := obj.(*platformv1beta1.ManagedAgent)
+			if ma.Spec.TenantRef == "" {
+				return nil
+			}
+			return []string{ma.Spec.TenantRef}
+		})).To(Succeed())
+
 	err = SetupManagedAgentWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 

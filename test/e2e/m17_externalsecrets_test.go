@@ -81,6 +81,7 @@ var _ = Describe("M17: External Secrets Operator (fake-provider SecretStore -> E
 		By("creating the test namespace")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
+		onboardNamespaceForKagent(testNamespace, "")
 
 		By("creating a test-scoped SecretStore against ESO's built-in fake provider")
 		applyManifestM17(fmt.Sprintf(`
@@ -103,7 +104,7 @@ spec:
 
 		By("creating the RemoteMCPServer object credentialSource=external will patch")
 		rmcp := fmt.Sprintf(`
-apiVersion: kagent.dev/v1alpha2
+apiVersion: kagent.dev/%s
 kind: RemoteMCPServer
 metadata:
   name: %s
@@ -111,12 +112,12 @@ metadata:
 spec:
   description: "M17 e2e mock MCP tool"
   url: %s
-`, toolServerName, testNamespace, mockMCPURL)
+`, kagentAPIVersion(), toolServerName, testNamespace, mockMCPURL)
 		applyManifestM17(rmcp)
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 	})
 
 	AfterEach(func() {

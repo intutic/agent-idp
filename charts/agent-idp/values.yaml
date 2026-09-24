@@ -184,13 +184,19 @@ spiffe:
 #                          required, and docs/roadmap/kagent-v1-mapping.md explains what is
 #                          and is not wired on that path.
 kagent:
-  apiVersion: v1alpha2
+  # v1alpha3 (kagent 1.0 on Agent Substrate) is the default since 2026-09-24; v1alpha2 (kagent
+  # 0.10.x) stays selectable until kagent 1.0.0 GA and is removed no later than 2027-01-31.
+  apiVersion: v1alpha3
   namespace: kagent
   # v1alpha3 only: the Substrate WorkerPool every Harness runs its actors in (resolved in the
   # agent's namespace), the snapshot location Substrate stores golden snapshots at, and
   # kagent's golang-adk image, which the Harness CRD requires digest-pinned (<repo>@sha256:...).
   workerPool: kagent-default
-  snapshotLocation: ""
+  # One gVisor worker per agent namespace (the Workspace reconciler creates the pool).
+  workerReplicas: 1
+  snapshotLocation: s3://ate-snapshots/kagent
+  # Must be digest-pinned; hack/kind/bootstrap.sh resolves it at install time. Empty makes the
+  # operator report HarnessReady=False/KagentV1alpha3Misconfigured for Declarative agents.
   adkImage: ""
   # v1alpha3 only: the namespace of Substrate's egress gateway, which is what actually carries
   # an actor's model and tool traffic — NetworkPolicies that admit "kagent" must admit it too.
@@ -356,12 +362,13 @@ memory:
 
 minio:
   enabled: true
-  # quay.io, not Docker Hub. The minio/minio and minio/mc repositories on Docker Hub stopped
-  # serving entirely ("repository does not exist or may require 'docker login'", even for
-  # :latest) — found 2026-09-22 when a from-scratch bootstrap could not pull them, having gone
-  # unnoticed while the old cluster had them cached. Same release tags, still published here.
-  image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
-  mcImage: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z
+  # Images: quay.io/minio stopped serving anonymous pulls on 2026-09-24 (401 on every tag, old and
+  # new), and minio/minio on Docker Hub is gone; Bitnami's legacy repository still publishes the
+  # upstream MinIO and mc binaries (multi-arch) and is what kind and CI can pull. The Deployment
+  # runs the `minio` binary directly (bitnami's entrypoint is bypassed), so the server flags and
+  # MINIO_ROOT_* env are the upstream ones.
+  image: docker.io/bitnamilegacy/minio:2025.7.23-debian-12-r5
+  mcImage: docker.io/bitnamilegacy/minio-client:2025.7.21-debian-12-r3
   rootUser: minioadmin
   rootPassword: minioadmin123
   bucket: models

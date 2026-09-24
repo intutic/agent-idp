@@ -78,6 +78,7 @@ var _ = Describe("M6: guardian shim (ManagedAgent -> sandboxed pod -> injected g
 		By("creating the test namespace")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
+		onboardNamespaceForKagent(testNamespace, "")
 
 		By("creating a dummy provider API key secret (mockllm never validates it)")
 		_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", apiKeySecret,
@@ -86,7 +87,7 @@ var _ = Describe("M6: guardian shim (ManagedAgent -> sandboxed pod -> injected g
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 	})
 
 	AfterEach(func() {

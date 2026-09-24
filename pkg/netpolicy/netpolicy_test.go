@@ -1,0 +1,52 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package netpolicy
+
+import (
+	"testing"
+
+	networkingv1 "k8s.io/api/networking/v1"
+)
+
+func TestBuildWorkerPoolNetworkPolicy(t *testing.T) {
+	np := BuildWorkerPoolNetworkPolicy("team-a", "kagent-default", map[string]string{"ate.dev/worker-pool": "kagent-default"}, "kagent", "ate-system")
+	if np.Name != "agentidp-workerpool-kagent-default" || np.Namespace != "team-a" || np.Kind != "NetworkPolicy" {
+		t.Errorf("identity = %s/%s %s", np.Namespace, np.Name, np.Kind)
+	}
+	if np.Spec.PodSelector.MatchLabels["ate.dev/worker-pool"] != "kagent-default" {
+		t.Errorf("podSelector = %v, want Substrate's own worker label", np.Spec.PodSelector.MatchLabels)
+	}
+	if len(np.Spec.PolicyTypes) != 2 {
+		t.Errorf("policyTypes = %v, want ingress and egress", np.Spec.PolicyTypes)
+	}
+	namespaces := func(peers []networkingv1.NetworkPolicyPeer) []string {
+		out := make([]string, 0, len(peers))
+		for _, p := range peers {
+			out = append(out, p.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"])
+		}
+		return out
+	}
+	if got := namespaces(np.Spec.Ingress[0].From); len(got) != 2 || got[0] != "ate-system" || got[1] != "kagent" {
+		t.Errorf("ingress from = %v", got)
+	}
+	if len(np.Spec.Egress) != 2 || namespaces(np.Spec.Egress[0].To)[0] != "kube-system" || len(np.Spec.Egress[0].Ports) != 2 {
+		t.Errorf("egress[0] must be DNS to kube-system: %+v", np.Spec.Egress[0])
+	}
+	if got := namespaces(np.Spec.Egress[1].To); len(got) != 2 || got[0] != "ate-system" || got[1] != "kagent" {
+		t.Errorf("egress to = %v — model and tool traffic leaves through Substrate's egress gateway, nothing else", got)
+	}
+}

@@ -294,7 +294,7 @@ that *is* the conversation. So the migration was never a builder rewrite. What s
   generated as merged multi-version test CRDs (`hack/vendor-kagent-crds.sh`).
 - Lane: `CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh`
   (Substrate + kagent 1.0.0-alpha2 via `hack/kind/install-kagent-v1.sh`), gate
-  `test/e2e/m4b_kagent_v1_test.go` (`make e2e-kagent-v1`). **Ran 2026-09-23, 4/4:** the template is
+  `test/e2e/m4b_kagent_v1_test.go` (`make e2e-fast` (M4b)). **Ran 2026-09-23, 4/4:** the template is
   Ready in ~40 s; a Custom harness is refused; through our gateway `message/send` on two contextIds
   gets two `AgentInstance`s and the mockllm echo back, and ending a session deletes its instance
   (410 afterwards); the Agent Runtime Contract checker passes every MUST (ARC-1..6) against the

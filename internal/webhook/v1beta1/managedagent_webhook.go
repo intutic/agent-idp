@@ -30,6 +30,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
 	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
 )
 
@@ -63,9 +64,15 @@ const sandboxRuntimeRunc = "runc"
 
 // SetupManagedAgentWebhookWithManager registers the webhook for ManagedAgent in the manager.
 func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
+	return SetupManagedAgentWebhookWithManagerForAPI(mgr, kagent.Default)
+}
+
+// SetupManagedAgentWebhookWithManagerForAPI registers the webhooks for an operator rendering the
+// given kagent API (cmd/main.go passes KAGENT_API_VERSION's value).
+func SetupManagedAgentWebhookWithManagerForAPI(mgr ctrl.Manager, api kagent.API) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.ManagedAgent{}).
-		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader()}).
-		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader()}).
+		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader(), Cache: mgr.GetClient()}).
+		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader(), KagentAPI: api}).
 		Complete()
 }
 
@@ -86,6 +93,11 @@ type ManagedAgentCustomDefaulter struct {
 	// locally, where the cache syncs faster than the next request arrives. Validators only Get
 	// and List, so the extra API round trip per admission is the whole cost.
 	Client client.Reader
+	// KagentAPI selects the kagent API the operator renders. On kagent 1.0 (v1alpha3) a Custom
+	// harness cannot run as a kagent byo Harness (gRPC A2A on :80, /readyz on :8081, no env
+	// credentials — nothing an Agent Runtime Contract image satisfies), so its home is
+	// agent-sandbox and Default turns sandbox.enabled on. The zero value is kagent.Default.
+	KagentAPI kagent.API
 }
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind ManagedAgent.
@@ -103,6 +115,11 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 	// would just fail with WarmPoolNotFound or, worse, launch the wrong image. Catalog
 	// harness types resolve to a platform-built image the shared pool is provisioned with,
 	// so they default to it normally.
+	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type == platformv1beta1.HarnessTypeCustom && !obj.Spec.Sandbox.Enabled {
+		// Decided 2026-09-24 (docs/spec/agent-runtime-contract.md §4): on kagent 1.0, Custom
+		// harnesses always run in agent-sandbox; kagent serves Declarative agents only.
+		obj.Spec.Sandbox.Enabled = true
+	}
 	if obj.Spec.Sandbox.Enabled && obj.Spec.Sandbox.WarmPool == "" && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeCustom {
 		obj.Spec.Sandbox.WarmPool = defaultWarmPoolName
 	}
@@ -172,7 +189,17 @@ type ManagedAgentCustomValidator struct {
 	// locally, where the cache syncs faster than the next request arrives. Validators only Get
 	// and List, so the extra API round trip per admission is the whole cost.
 	Client client.Reader
+	// Cache is the manager's CACHED client, used for one thing: counting a tenant's ManagedAgents
+	// against Tenant.spec.quotas.maxAgents through the spec.tenantRef field index. That count
+	// must not go to the API server on every admission (it is cluster-wide), and a cache that lags
+	// by one object only ever admits one agent too many for one reconcile — the Workspace
+	// reconciler's ResourceQuota (count/managedagents…) is the hard stop per namespace.
+	Cache client.Reader
 }
+
+// indexManagedAgentByTenant mirrors controller.IndexManagedAgentByTenant (internal/controller/
+// indexers.go) — the webhook package cannot import the controller package.
+const indexManagedAgentByTenant = "spec.tenantRef"
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ManagedAgent.
 func (v *ManagedAgentCustomValidator) ValidateCreate(ctx context.Context, obj *platformv1beta1.ManagedAgent) (admission.Warnings, error) {
@@ -223,7 +250,7 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		if err := v.Client.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
 			return nil, denyf("resolving tenantRef %q: %v", ma.Spec.TenantRef, err)
 		}
-		if err := checkTenantQuota(tenant); err != nil {
+		if err := v.checkTenantQuota(ctx, tenant, ma); err != nil {
 			return nil, err
 		}
 		if ma.Spec.Sandbox.Enabled && ma.Spec.Sandbox.Runtime == sandboxRuntimeRunc && requiresIsolation(tenant) {
@@ -282,15 +309,30 @@ func (v *ManagedAgentCustomValidator) validateToolBindingRefs(ctx context.Contex
 	return nil
 }
 
-// checkTenantQuota is a placeholder pending real usage accounting (arrives with M9
-// metering): today it only validates the quota values themselves are sane, so a
-// misconfigured Tenant is caught at Tenant-admission-adjacent time rather than silently
-// accepted. Real enforcement (count live ManagedAgents against maxAgents, etc.) needs a
-// cluster-wide read the validating webhook can perform once the byTenant index (M2) is
-// wired to a live count — tracked as follow-up, not blocking M3's fail-closed rules.
-func checkTenantQuota(tenant *platformv1beta1.Tenant) error {
+// checkTenantQuota validates the Tenant's quota values and enforces maxAgents: a ManagedAgent
+// is denied when the tenant already has maxAgents OTHER agents (an update to an existing agent
+// never trips it). The count comes from the cached spec.tenantRef index (see Cache's doc for the
+// lag it accepts); tenants with maxAgents 0 are unlimited, matching the Tenant CRD's doc.
+func (v *ManagedAgentCustomValidator) checkTenantQuota(ctx context.Context, tenant *platformv1beta1.Tenant, ma *platformv1beta1.ManagedAgent) error {
 	if tenant.Spec.Quotas.MaxAgents < 0 || tenant.Spec.Quotas.MaxGPUs < 0 {
 		return denyf("tenant %q has a negative quota configured", tenant.GetName())
+	}
+	if tenant.Spec.Quotas.MaxAgents == 0 || v.Cache == nil {
+		return nil
+	}
+	var list platformv1beta1.ManagedAgentList
+	if err := v.Cache.List(ctx, &list, client.MatchingFields{indexManagedAgentByTenant: tenant.Name}); err != nil {
+		return denyf("counting tenant %q's agents: %v", tenant.Name, err)
+	}
+	others := 0
+	for i := range list.Items {
+		if list.Items[i].Namespace == ma.Namespace && list.Items[i].Name == ma.Name {
+			continue
+		}
+		others++
+	}
+	if int32(others) >= tenant.Spec.Quotas.MaxAgents { //nolint:gosec // bounded by the tenant's object count
+		return denyf("tenant %q already has %d ManagedAgents, its quotas.maxAgents", tenant.Name, others)
 	}
 	return nil
 }

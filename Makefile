@@ -290,10 +290,6 @@ ai-conformance: ## M25: run the e2e gates cited by docs/conformance/k8s-ai-confo
 agent-conformance: ## M25: check one agent against the Agent Runtime Contract, e.g. make agent-conformance URL=http://.../a2a/ns/name/
 	go run ./cmd/agent-conformance --url "$(URL)"
 
-.PHONY: e2e-kagent-v1
-e2e-kagent-v1: ## Item 3: the kagent 1.0 (v1alpha3) gate against a cluster built with CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh.
-	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp-kagent-v1 go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus="M4b:"
-
 .PHONY: fleet-up
 fleet-up: ## M23/M23b: add the OCM fleet lane (hub = the dev kind cluster, plus EU/US kind spokes and one tenant-reserved spoke). Run hack/kind/bootstrap.sh first.
 	hack/fleet/bootstrap-fleet.sh
@@ -334,12 +330,13 @@ helm-sync: manifests ## Copy generated CRDs into the Helm chart.
 
 .PHONY: e2e-fast
 e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Run hack/kind/bootstrap.sh first.
+e2e-fast: ## Budget 105m: go test's own 10m default killed the lane mid-M14 once Substrate joined it; every onboarded namespace then added a Substrate pool start and a ~100s teardown, and 75m cut off M18 (2026-09-24).
 	# -ginkgo.skip is what actually keeps the "[nightly]" specs out of this lane: -focus matches
 	# the whole spec text, and every nightly spec's text also contains its "M8:" prefix, so
 	# without the skip the fast lane ran the ~16m real-vLLM round-trip too (found 2026-09-22
 	# while parameterising that spec over serving engines; it had been silently running in CI).
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
-		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]'
+		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]' -ginkgo.timeout=100m -timeout 105m
 
 .PHONY: e2e-full
 e2e-full: ## Full nightly/local kind e2e lane: e2e-fast's scenarios plus the "[nightly]"-tagged

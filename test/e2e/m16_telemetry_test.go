@@ -63,7 +63,8 @@ const curlPodNameM16 = "e2e-m16-curl"
 // Assumes hack/kind/bootstrap.sh already stood up the full dev cluster including
 // agentgateway (per m15_agentgateway_test.go's identical assumption — this suite reuses the
 // same one-gateway-URL invocation path so the AgentSession broker actually mints sessions).
-var _ = Describe("M16: telemetry (policy resolution reaches usage-ingest's live mount; two sessions on one agent attribute exact, independent totals)", Ordered, func() {
+var _ = Describe("M16: telemetry (policy resolution reaches usage-ingest's live mount; "+
+	"two sessions on one agent attribute exact, independent totals)", Ordered, func() {
 	const (
 		testNamespace   = "e2e-m16"
 		apiKeySecret    = "gateway-key"
@@ -266,22 +267,29 @@ spec:
 	})
 
 	It("attributes two sessions on the same agent to exact, independent totals — not the whole agent's sum", func() {
+		// usage_events outlives test namespaces (the dev cluster keeps usage-postgres across
+		// lanes), so the agent's alias carries every earlier run's sessions too; only rows from
+		// this spec count.
+		specStart := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 		By("waiting for the backing pod and gateway route to be ready")
 		endpoint := waitForGatewayEndpointM16(testNamespace, agentName, gatewayEndpoint)
 
 		By("sending one turn under the first contextId")
 		reply := curlGatewayM16(testNamespace, endpoint, fmt.Sprintf(
-			`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m1"}}}`,
+			`{"jsonrpc":"2.0","id":"1","method":"message/send",`+
+				`"params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m1"}}}`,
 			ctxOne))
 		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-probe"))
 
 		By("sending two turns under a second, distinct contextId on the SAME agent")
 		reply = curlGatewayM16(testNamespace, endpoint, fmt.Sprintf(
-			`{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m2"}}}`,
+			`{"jsonrpc":"2.0","id":"2","method":"message/send",`+
+				`"params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m2"}}}`,
 			ctxTwo))
 		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-probe"))
 		reply = curlGatewayM16(testNamespace, endpoint, fmt.Sprintf(
-			`{"jsonrpc":"2.0","id":"3","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m3"}}}`,
+			`{"jsonrpc":"2.0","id":"3","method":"message/send",`+
+				`"params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-probe"}],"messageId":"e2e-m16-m3"}}}`,
 			ctxTwo))
 		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-probe"))
 
@@ -314,7 +322,7 @@ spec:
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "exec", "deployment/usage-postgres", "--",
 				"psql", "-U", "usage", "-d", "usage", "-t", "-A", "-c",
-				fmt.Sprintf(`SELECT DISTINCT session FROM usage_events WHERE agent = '%s' AND meter = 'tokens_in' AND source = 'litellm' AND session != '';`, agentAlias)))
+				fmt.Sprintf(`SELECT DISTINCT session FROM usage_events WHERE agent = '%s' AND meter = 'tokens_in' AND source = 'litellm' AND session != '' AND ts >= '%s';`, agentAlias, specStart)))
 			g.Expect(err).NotTo(HaveOccurred())
 			sessions := strings.Fields(out)
 			g.Expect(sessions).To(ConsistOf(sessionOne, sessionTwo), "usage_events.session values, out=%q", out)
@@ -351,7 +359,8 @@ spec:
 				"equal values would mean status.usage is still reading the whole agent's sum, not this session's own")
 	})
 
-	It("exports a policy's agents' spans to an OTLP endpoint through the collector at samplingPercent, while usage_events stays complete (collector-level sampling)", func() {
+	It("exports a policy's agents' spans to an OTLP endpoint through the collector at samplingPercent, "+
+		"while usage_events stays complete (collector-level sampling)", func() {
 		const sink = "otlp-sink"
 		By("running an OTLP/HTTP sink in the tenant namespace that logs every span it receives, attributes included")
 		applyManifestM16(fmt.Sprintf(`
@@ -435,7 +444,8 @@ spec:
 		const ctxExport = "e2e-m16-export"
 		gw := waitForGatewayEndpointM16(testNamespace, agentName, gatewayEndpoint)
 		reply := curlGatewayM16(testNamespace, gw, fmt.Sprintf(
-			`{"jsonrpc":"2.0","id":"9","method":"message/send","params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-export-probe"}],"messageId":"e2e-m16-m9"}}}`,
+			`{"jsonrpc":"2.0","id":"9","method":"message/send",`+
+				`"params":{"message":{"role":"user","contextId":"%s","parts":[{"kind":"text","text":"e2e-m16-export-probe"}],"messageId":"e2e-m16-m9"}}}`,
 			ctxExport))
 		Expect(reply).To(ContainSubstring("mockllm-echo: e2e-m16-export-probe"))
 

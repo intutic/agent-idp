@@ -8,6 +8,7 @@ rules:
   - ""
   resources:
   - configmaps
+  - resourcequotas
   - secrets
   - services
   verbs:
@@ -25,6 +26,15 @@ rules:
   verbs:
   - create
   - patch
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - agentgateway.dev
   resources:
@@ -61,6 +71,18 @@ rules:
   - argoproj.io
   resources:
   - workflows
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ate.dev
+  resources:
+  - workerpools
   verbs:
   - create
   - delete
@@ -184,6 +206,18 @@ rules:
   - update
   - watch
 - apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - platform.agentidp.io
   resources:
   - agentcards
@@ -220,6 +254,7 @@ rules:
   - providerpolicies/status
   - tenants/status
   - toolbindings/status
+  - workspaces/status
   verbs:
   - get
   - patch
@@ -237,6 +272,7 @@ rules:
   - providerpolicies/finalizers
   - tenants/finalizers
   - toolbindings/finalizers
+  - workspaces/finalizers
   verbs:
   - update
 - apiGroups:
@@ -247,7 +283,6 @@ rules:
   - memoryclasses
   - modelroutes
   - telemetrypolicies
-  - workspaces
   verbs:
   - get
   - list
@@ -260,6 +295,16 @@ rules:
   - create
   - get
   - list
+  - watch
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - workspaces
+  verbs:
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - ray.io
