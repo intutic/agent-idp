@@ -114,6 +114,7 @@ spec:
 		if _, err := utils.Run(exec.Command("kubectl", "get", "managedclusterset", clusterSet)); err != nil {
 			Skip("fleet lane not bootstrapped (no ManagedClusterSet " + clusterSet + ")")
 		}
+		requireSpokesAvailable(spokeEU, spokeUS)
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apply(fmt.Sprintf(`
@@ -205,3 +206,18 @@ spec:
 		Expect(strings.TrimSpace(works)).To(BeEmpty())
 	})
 })
+
+// requireSpokesAvailable skips the fleet specs when the hub still lists a spoke that is no
+// longer reachable. Found 2026-09-24 running the whole suite: the spoke kind clusters had been
+// torn down but the hub kept their ManagedClusters (Available=Unknown) and the fleet kubeconfig
+// file was still on disk, so both fleet suites ran for six minutes and failed on placement
+// instead of skipping like an un-bootstrapped lane.
+func requireSpokesAvailable(spokes ...string) {
+	for _, name := range spokes {
+		out, err := utils.Run(exec.Command("kubectl", "get", "managedcluster", name, "-o",
+			`jsonpath={.status.conditions[?(@.type=="ManagedClusterConditionAvailable")].status}`))
+		if err != nil || strings.TrimSpace(out) != "True" {
+			Skip(fmt.Sprintf("fleet spoke %s is not Available on the hub (%q, %v) — re-run hack/fleet/bootstrap-fleet.sh", name, strings.TrimSpace(out), err))
+		}
+	}
+}
