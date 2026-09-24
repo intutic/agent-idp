@@ -108,9 +108,10 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
-	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type == platformv1beta1.HarnessTypeCustom && !obj.Spec.Sandbox.Enabled {
+	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative && !obj.Spec.Sandbox.Enabled {
 		// Decided 2026-09-24 (docs/spec/agent-runtime-contract.md §4): on kagent 1.0, Custom
-		// harnesses always run in agent-sandbox; kagent serves Declarative agents only.
+		// and catalog harnesses always run in agent-sandbox; kagent serves Declarative agents
+		// only.
 		obj.Spec.Sandbox.Enabled = true
 	}
 	// sandbox.warmPool is never defaulted (Slice A2, 2026-09-24): a shared pool's template is

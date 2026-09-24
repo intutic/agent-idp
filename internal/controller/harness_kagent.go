@@ -30,6 +30,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/substrate"
 )
@@ -63,6 +64,9 @@ type KagentHarnessReconciler struct {
 	// gateway configured for this install), matching GatewayReconciler's own gate.
 	GatewayName      string
 	GatewayNamespace string
+
+	// Catalog resolves a catalog harness type to its image for the kagent 0.10.x BYO path.
+	Catalog harness.Catalog
 
 	// LiteLLMConfigured says whether guardians exist in this install at all (see guardian.go:
 	// no LiteLLM, no guardian); with it, a kagent 0.10.x Custom harness whose policy asks for
@@ -118,14 +122,20 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	switch ma.Spec.Harness.Type {
 	case platformv1beta1.HarnessTypeDeclarative:
 		desired, err = kagent.BuildDeclarativeAgent(ma, mcpTools(resolvedTools))
-	case platformv1beta1.HarnessTypeCustom:
+	default:
+		// Custom or a catalog type: a BYO Agent on the harness's image (the catalog's for a
+		// catalog type). Every catalog image speaks the Agent Runtime Contract, which is what
+		// kagent 0.10.x's BYO Agent runs.
+		image, ok := r.Catalog.Image(ma.Spec.Harness)
+		if !ok {
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "HarnessImageUnresolved",
+				Message: "no image for harness type " + ma.Spec.Harness.Type + ": set harnessCatalog." + ma.Spec.Harness.Type + " in the chart (or harness.image for a Custom harness)"}, nil
+		}
 		proxyURL, perr := r.egressProxyURL(ctx, ma)
 		if perr != nil {
 			return subreconcilers.Outcome{}, perr
 		}
-		desired, err = kagent.BuildBYOAgent(ma, ma.Spec.Harness.Image, r.BaseURLOverride, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
-	default:
-		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
+		desired, err = kagent.BuildBYOAgent(ma, image, r.BaseURLOverride, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
 	}
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building Agent: %w", err)
@@ -161,19 +171,16 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	ctx context.Context, ma *platformv1beta1.ManagedAgent, resolvedTools []resolvedAgentTool,
 ) (subreconcilers.Outcome, error) {
-	switch ma.Spec.Harness.Type {
-	case platformv1beta1.HarnessTypeDeclarative:
-	case platformv1beta1.HarnessTypeCustom:
-		// On kagent 1.0 a Custom harness's home is agent-sandbox: kagent's byo Harness speaks gRPC
-		// A2A on :80 with /readyz on :8081 and never puts credentials in env, which no Agent
-		// Runtime Contract image satisfies (docs/spec/agent-runtime-contract.md §4). The webhook
-		// defaults sandbox.enabled=true for exactly this case, so this branch is reached only by an
-		// object admitted with webhooks disabled or written before that default existed — a state
-		// the user fixes with one field, hence False rather than Unknown.
+	if ma.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative {
+		// On kagent 1.0 every non-Declarative harness's home is agent-sandbox: kagent's byo
+		// Harness speaks gRPC A2A on :80 with /readyz on :8081 and never puts credentials in env,
+		// which no Agent Runtime Contract image (Custom or catalog) satisfies
+		// (docs/spec/agent-runtime-contract.md §4). The webhook defaults sandbox.enabled=true for
+		// exactly this case, so this branch is reached only by an object admitted with webhooks
+		// disabled or written before that default existed — a state the user fixes with one
+		// field, hence False rather than Unknown.
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxRequiredOnKagentV1",
-			Message: "Custom harnesses run in agent-sandbox on kagent 1.0: set spec.sandbox.enabled=true (the admission webhook defaults this; this object predates it or was admitted with webhooks disabled)"}, nil
-	default:
-		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
+			Message: ma.Spec.Harness.Type + " harnesses run in agent-sandbox on kagent 1.0: set spec.sandbox.enabled=true (the admission webhook defaults this; this object predates it or was admitted with webhooks disabled)"}, nil
 	}
 
 	inputs := r.Kagent.harnessInputs()

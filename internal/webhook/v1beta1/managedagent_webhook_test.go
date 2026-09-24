@@ -171,6 +171,13 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(live.Spec.Sandbox.Enabled).To(BeTrue(), "Custom harnesses run in agent-sandbox on kagent 1.0")
 			Expect(live.Spec.Sandbox.WarmPool).To(BeEmpty(), "a Custom image needs the per-agent pool, never the shared one")
 
+			catalog := minimalAgent(uniqueName("catalog-v1"), testNamespace)
+			catalog.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
+			Expect(k8sClient.Create(ctx, catalog)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, catalog) })
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(catalog), live)).To(Succeed())
+			Expect(live.Spec.Sandbox.Enabled).To(BeTrue(), "catalog harnesses run in agent-sandbox on kagent 1.0 too")
+
 			old := minimalAgent(uniqueName("custom-v0"), testNamespace)
 			old.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
 			old.Spec.Harness.Image = "ghcr.io/intutic/harness-echo:dev"

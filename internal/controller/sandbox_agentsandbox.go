@@ -87,6 +87,8 @@ type SandboxReconciler struct {
 	GuardianImage string
 	// GuardianDefaults fill the Presidio/nemo-shim endpoints a policy leaves implicit.
 	GuardianDefaults intuticshim.Defaults
+	// Catalog resolves a catalog harness type to its platform-built image (HARNESS_CATALOG).
+	Catalog harness.Catalog
 
 	// GatewayName/GatewayNamespace, when both set, are threaded into the auto-created
 	// per-agent SandboxTemplate's harness env as AGENTIDP_A2A_URL — see
@@ -137,12 +139,12 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	// config-fetch path — tracked, not solved, in M13.
 	warmPoolName := ma.Spec.Sandbox.WarmPool
 	if warmPoolName == "" {
-		if ma.Spec.Harness.Image == "" {
-			// A catalog harness type without an image mapping yet (the catalog lands in Slice
-			// C): nothing to build the per-agent template from, said as a condition rather
-			// than a reconcile error that retries forever.
+		if _, ok := r.Catalog.Image(ma.Spec.Harness); !ok {
+			// Nothing to build the per-agent template from: a catalog type this install's
+			// harnessCatalog leaves empty (or a Declarative harness, which is kagent's). Said as
+			// a condition rather than a reconcile error that retries forever.
 			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "HarnessImageUnresolved",
-				Message: "sandbox.warmPool is empty and harness.image is unset: harness type " + ma.Spec.Harness.Type + " has no image to build a per-agent sandbox from"}, nil
+				Message: "no image for harness type " + ma.Spec.Harness.Type + ": set harnessCatalog." + ma.Spec.Harness.Type + " in the chart (or harness.image for a Custom harness)"}, nil
 		}
 		var err error
 		warmPoolName, err = r.reconcileAutoPool(ctx, ma)
@@ -198,9 +200,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 // reconcileAutoPool applies the per-agent SandboxTemplate/SandboxWarmPool this ManagedAgent
 // owns outright and returns the pool's name for the caller's claim to reference.
 func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, error) {
-	image := ma.Spec.Harness.Image
-	if image == "" {
-		return "", fmt.Errorf("sandbox.warmPool is empty and harness.image is unset: nothing to build a per-agent SandboxTemplate from")
+	image, ok := r.Catalog.Image(ma.Spec.Harness)
+	if !ok {
+		return "", fmt.Errorf("sandbox.warmPool is empty and harness type %s resolves to no image: nothing to build a per-agent SandboxTemplate from", ma.Spec.Harness.Type)
 	}
 
 	modelBaseURL := r.BaseURLOverride

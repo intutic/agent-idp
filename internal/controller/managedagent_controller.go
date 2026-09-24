@@ -135,6 +135,9 @@ type ManagedAgentReconciler struct {
 	// PRESIDIO_ANONYMIZER_URL, NEMO_SHIM_URL) a GuardrailPolicy may leave implicit.
 	GuardianDefaults intuticshim.Defaults
 
+	// HarnessCatalog maps catalog harness types to the chart's images (HARNESS_CATALOG).
+	HarnessCatalog harness.Catalog
+
 	// Kagent selects and configures the kagent API the model/harness facets render against.
 	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
 	Kagent KagentOptions
@@ -392,6 +395,8 @@ type SubReconcilerOptions struct {
 	GuardianImage   string
 	// GuardianDefaults: see ManagedAgentReconciler.GuardianDefaults.
 	GuardianDefaults intuticshim.Defaults
+	// HarnessCatalog: see ManagedAgentReconciler.HarnessCatalog.
+	HarnessCatalog   harness.Catalog
 	GatewayName      string
 	GatewayNamespace string
 	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
@@ -449,13 +454,13 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent, LiteLLMConfigured: o.LiteLLM != nil},
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent, LiteLLMConfigured: o.LiteLLM != nil, Catalog: o.HarnessCatalog},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, GuardianDefaults: o.GuardianDefaults,
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
-			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(),
+			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Catalog: o.HarnessCatalog,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults,
@@ -474,7 +479,8 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
 		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
-			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
+			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, HarnessCatalog: r.HarnessCatalog,
+			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
 			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Collector: r.Collector,
 		})

@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -296,14 +297,27 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		applier.Scheme = k8sClient.Scheme()
 	})
 
-	It("reports NotImplemented for a catalog harness type", func() {
-		ma := newKagentTestAgent("harness-notimpl-" + randSuffix())
+	It("runs a catalog harness type as a BYO Agent on the catalog's image, and reports HarnessImageUnresolved without one", func() {
+		ma := newKagentTestAgent("harness-catalog-" + randSuffix())
 		ma.Spec.Harness.Type = "OpenHands"
+		ma.Spec.Harness.Image = ""
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Reason).To(Equal("HarnessCatalogNotImplemented"))
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal("HarnessImageUnresolved"))
+
+		r.Catalog = harness.Catalog{"OpenHands": "ghcr.io/intutic/harness-openhands:dev"}
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(kagent.AgentGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, live)).To(Succeed())
+		image, _, _ := unstructured.NestedString(live.Object, "spec", "byo", "deployment", "image")
+		Expect(image).To(Equal("ghcr.io/intutic/harness-openhands:dev"))
 	})
 
 	It("defers to the sandbox sub-reconciler entirely when sandbox.enabled is true", func() {
