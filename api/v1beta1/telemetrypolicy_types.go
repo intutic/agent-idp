@@ -28,6 +28,7 @@ import (
 // all.
 //
 // +kubebuilder:validation:XValidation:rule="self.target != 'OTLP' || has(self.endpoint)",message="endpoint is required when target is OTLP"
+// +kubebuilder:validation:XValidation:rule="self.target != 'OTLP' || !has(self.endpoint) || self.endpoint.startsWith('http://') || self.endpoint.startsWith('https://')",message="endpoint must be an http:// or https:// OTLP/HTTP base URL"
 type TelemetryExportSpec struct {
 	// target selects the export destination.
 	// +kubebuilder:validation:Enum=UsageIngest;OTLP
@@ -35,8 +36,11 @@ type TelemetryExportSpec struct {
 	// +optional
 	Target string `json:"target,omitempty"`
 
-	// endpoint is the external OTLP collector address. Required when target is OTLP;
-	// meaningless (and ignored) for UsageIngest.
+	// endpoint is the external OTLP/HTTP collector base URL (http:// or https://; the
+	// collector's otlphttp exporter appends /v1/traces). Required when target is OTLP;
+	// meaningless (and ignored) for UsageIngest. With OTLP the platform's own OpenTelemetry
+	// Collector forwards this policy's agents' spans there, sampled at samplingPercent, while
+	// the metering copy still flows to usage-ingest in full.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
 }
@@ -59,14 +63,18 @@ type TelemetryAnalyticsSpec struct {
 }
 
 // TelemetryPolicySpec defines the desired state of TelemetryPolicy — D17's enforcement
-// point for sampling, retention, and decision-log capture, applied at first-party ingest
-// (pkg/metering/cmd/usage-ingest) rather than the OTel collector, which stays static
-// batch-only (see the implementation plan's D17 rationale: per-tenant collector pipelines
-// on a shared singleton were rejected as fragile).
+// point for sampling, retention, and decision-log capture. Retention is applied at
+// first-party ingest (cmd/usage-ingest); sampling is applied at the platform's OpenTelemetry
+// Collector to the EXPORT copy of an agent's spans only (export.target=OTLP), because the
+// ingest copy feeds usage_events, the billing-authoritative table, which is never sampled.
+// The collector config is rendered by the operator (pkg/metering/otelconfig): one routing
+// row per exporting agent and one pipeline per distinct (endpoint, samplingPercent) — not the
+// per-tenant pipelines D17 rejected as fragile.
 type TelemetryPolicySpec struct {
-	// samplingPercent is the fraction of usage events sampled for export, 0-100. 100 (the
-	// default) exports everything — sampling is an opt-in cost/volume control, not a
-	// default-on behavior.
+	// samplingPercent is the fraction of this policy's agents' spans forwarded to
+	// export.endpoint when export.target is OTLP, 0-100. 100 (the default) exports everything;
+	// 0 exports nothing. It never affects metering: every span still reaches usage-ingest, so
+	// with the default export target the field has no effect (the webhook warns).
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	// +kubebuilder:default=100

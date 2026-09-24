@@ -324,6 +324,11 @@ metering:
       repository: ghcr.io/intutic/usage-ingest
       tag: dev
   otelCollector:
+    # The collector's configuration is rendered by the operator, not this chart (see
+    # templates/metering/otel-collector.yaml): TelemetryPolicy export.target=OTLP adds a
+    # per-agent sampled export route next to the always-complete usage-ingest pipeline.
+    # The image must be the contrib distribution — the routing connector and the
+    # probabilistic sampler are not in the core one.
     image: otel/opentelemetry-collector-contrib:0.158.0
     persistence:
       # emptyDir by default (dev-only — the queue is lost on pod reschedule, not just

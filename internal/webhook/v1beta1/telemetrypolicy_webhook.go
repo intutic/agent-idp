@@ -61,13 +61,13 @@ type TelemetryPolicyCustomValidator struct {
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type TelemetryPolicy.
 func (v *TelemetryPolicyCustomValidator) ValidateCreate(ctx context.Context, obj *platformv1beta1.TelemetryPolicy) (admission.Warnings, error) {
 	telemetrypolicylog.Info("Validation for TelemetryPolicy upon creation", "name", obj.GetName())
-	return nil, v.validateSingleDefault(ctx, obj)
+	return samplingWarnings(obj), v.validateSingleDefault(ctx, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type TelemetryPolicy.
 func (v *TelemetryPolicyCustomValidator) ValidateUpdate(ctx context.Context, _, newObj *platformv1beta1.TelemetryPolicy) (admission.Warnings, error) {
 	telemetrypolicylog.Info("Validation for TelemetryPolicy upon update", "name", newObj.GetName())
-	return nil, v.validateSingleDefault(ctx, newObj)
+	return samplingWarnings(newObj), v.validateSingleDefault(ctx, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type TelemetryPolicy.
@@ -97,4 +97,19 @@ func (v *TelemetryPolicyCustomValidator) validateSingleDefault(ctx context.Conte
 		}
 	}
 	return nil
+}
+
+// samplingWarnings tells the author when samplingPercent cannot do anything: sampling is
+// applied at the collector to the export copy of an agent's spans only (see
+// TelemetryPolicySpec's doc), so without export.target=OTLP the metering copy is unaffected
+// and the field is inert. A warning, not a denial — the policy is valid, just incomplete.
+func samplingWarnings(tp *platformv1beta1.TelemetryPolicy) admission.Warnings {
+	if tp.Spec.SamplingPercent == nil || *tp.Spec.SamplingPercent == 100 {
+		return nil
+	}
+	if tp.Spec.Export.Target == "OTLP" {
+		return nil
+	}
+	return admission.Warnings{"spec.samplingPercent applies only to spans exported to an OTLP endpoint (spec.export.target: OTLP); " +
+		"the metering copy that feeds usage_events is never sampled, so with export.target UsageIngest this value has no effect"}
 }

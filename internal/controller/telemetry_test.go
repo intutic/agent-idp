@@ -18,16 +18,20 @@ package controller
 
 import (
 	"encoding/json"
+	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering/otelconfig"
 )
 
 var _ = Describe("TelemetryReconciler", func() {
@@ -121,6 +125,71 @@ var _ = Describe("TelemetryReconciler", func() {
 		Eventually(func() TelemetrySettings {
 			return renderedSettings(ma.Namespace, ma.Name)
 		}).Should(Equal(builtInTelemetrySettings))
+	})
+
+	It("renders the collector config with a sampled export route per OTLP-exporting agent and pins its hash on the collector Deployment", func() {
+		r.Collector = &CollectorOptions{
+			ConfigMapName: "otel-collector-rendered-config-" + randSuffix(), DeploymentName: "otel-collector-" + randSuffix(),
+			UsageIngestEndpoint: "http://usage-ingest:4318", QueueDir: "/var/lib/otelcol/queue",
+		}
+		replicas := int32(0)
+		deploy := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: r.Collector.DeploymentName, Namespace: testDefaultNamespace},
+			Spec: appsv1.DeploymentSpec{
+				Replicas: &replicas,
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "otel-collector"}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "otel-collector"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "otel-collector", Image: "otel/opentelemetry-collector-contrib"}}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, deploy)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, deploy) })
+
+		tp := &platformv1beta1.TelemetryPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "telemetry-otlp-policy-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec: platformv1beta1.TelemetryPolicySpec{
+				SamplingPercent: int32Ptr(25),
+				Export:          platformv1beta1.TelemetryExportSpec{Target: "OTLP", Endpoint: "http://tenant-sink.team-a.svc.cluster.local:4318"},
+			},
+		}
+		Expect(k8sClient.Create(ctx, tp)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tp) })
+
+		ma := newTestManagedAgent("telemetry-otlp-agent-" + randSuffix())
+		ma.Spec.Telemetry.PolicyRef = tp.Name
+		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+
+		var cm corev1.ConfigMap
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: r.Collector.ConfigMapName, Namespace: testDefaultNamespace}, &cm)).To(Succeed())
+		rendered := cm.Data["config.yaml"]
+		alias := litellm.KeyAlias(ma.Namespace, ma.Name)
+		Expect(rendered).To(ContainSubstring(`span.attributes["metadata.user_api_key_alias"] == "`+alias+`"`), rendered)
+		Expect(rendered).To(ContainSubstring("sampling_percentage: 25"), rendered)
+		Expect(rendered).To(ContainSubstring("endpoint: http://tenant-sink.team-a.svc.cluster.local:4318"), rendered)
+		Expect(rendered).To(ContainSubstring("endpoint: http://usage-ingest:4318"), "the billing pipeline is always present")
+		Expect(strings.Count(rendered, "traces/ingest")).To(BeNumerically(">=", 2), "matched spans and default both reach billing")
+
+		var got appsv1.Deployment
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: r.Collector.DeploymentName, Namespace: testDefaultNamespace}, &got)).To(Succeed())
+		Expect(got.Spec.Template.Annotations).To(HaveKeyWithValue("agentidp.io/otel-config-hash", otelconfig.Hash([]byte(rendered))))
+		Expect(got.Spec.Template.Spec.Containers).To(HaveLen(1), "the annotation-only apply must leave the Helm-owned pod spec intact")
+
+		By("a policy back at the default target removes the route and changes the hash")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tp), tp)).To(Succeed())
+		tp.Spec.Export = platformv1beta1.TelemetryExportSpec{Target: "UsageIngest"}
+		Expect(k8sClient.Update(ctx, tp)).To(Succeed())
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: r.Collector.ConfigMapName, Namespace: testDefaultNamespace}, &cm)).To(Succeed())
+		Expect(cm.Data["config.yaml"]).NotTo(ContainSubstring("routing/agentidp"))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: r.Collector.DeploymentName, Namespace: testDefaultNamespace}, &got)).To(Succeed())
+		Expect(got.Spec.Template.Annotations["agentidp.io/otel-config-hash"]).To(Equal(otelconfig.Hash([]byte(cm.Data["config.yaml"]))))
 	})
 })
 
