@@ -362,7 +362,12 @@ where the sketch below was wrong:
   the SGLang variant self-skips off amd64. Live evidence is the GKE lane in
   [live-gke-lanes.md](../lanes/live-gke-lanes.md) — `hack/serving/bootstrap-serving-gke.sh`, one
   Spot L4 in `us-central1` (the only GPU shape the project's quota allows), both engines run
-  sequentially on it. GATE-RESULT-M8B
+  sequentially on it. **Ran 2026-09-24: both engines served real tokens from Qwen2.5-0.5B on the
+  L4** — vLLM Ready in 8 min, SGLang in 13 min (CUDA-graph capture before ready), each answering a
+  chat completion with `finish_reason: stop`. The lane also fixed SGLang's GPU container sizing
+  (4 CPU / 16Gi could never schedule on a g2-standard-4) and taught the lane profile that a
+  ModelPool's artifact onboarding needs Argo Workflows; detail and the quota walls in
+  [live-gke-lanes.md](../lanes/live-gke-lanes.md#m8b--both-standalone-serving-engines-on-one-l4-2026-09-24).
 
 ---
 

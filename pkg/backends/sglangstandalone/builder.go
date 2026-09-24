@@ -72,11 +72,15 @@ const (
 
 // Container sizing per device class. GPU: the model lives on the device; host memory holds
 // the Python runtime, the tokenizer and the weights while they stream in (Qwen2.5-0.5B..7B
-// bf16 is 1..14GiB). CPU: SGLang's CPU engine holds weights and KV cache in host memory, so
-// the limit is what --mem-fraction-static is sized against — see memFractionCPU.
+// bf16 is 1..14GiB). The GPU limits are sized for the smallest L4 shape, g2-standard-4
+// (4 vCPU, 16GiB, of which ~13GiB is allocatable after the kubelet and system pods): caught
+// on the M8b lane (2026-09-23) that the first cut asked for 4 CPU / 16Gi, which no such node
+// can ever schedule — sizing has to fit the node the accelerator ships with. CPU: SGLang's
+// CPU engine holds weights and KV cache in host memory, so the limit is what
+// --mem-fraction-static is sized against — see memFractionCPU.
 const (
-	gpuCPULimit    = "4"
-	gpuMemoryLimit = "16Gi"
+	gpuCPULimit    = "2"
+	gpuMemoryLimit = "10Gi"
 	cpuCPULimit    = "2"
 	cpuMemoryLimit = "8Gi"
 	// memFractionGPU leaves SGLang room for activations and CUDA graphs on a 24GiB device
