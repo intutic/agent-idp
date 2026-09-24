@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"strconv"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -29,6 +30,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -337,6 +339,13 @@ func main() {
 	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
 	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
 	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.
+	// GATEWAY_EXTPROC_POD_LABELS ("k=v,...") names the ext-proc pods a sandboxed harness admits
+	// ingress from; the chart sets it next to SESSION_ROUTER_ADDR.
+	extProcPodLabels, err := labels.ConvertSelectorToLabelsMap(os.Getenv("GATEWAY_EXTPROC_POD_LABELS"))
+	if err != nil {
+		setupLog.Error(err, "Invalid GATEWAY_EXTPROC_POD_LABELS")
+		os.Exit(1)
+	}
 	if err := (&controller.ManagedAgentReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
@@ -347,6 +356,7 @@ func main() {
 		GatewayName:              os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:         os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		SessionRouterAddr:        os.Getenv("SESSION_ROUTER_ADDR"),
+		GatewayExtProcPodLabels:  extProcPodLabels,
 		Kagent:                   kagentOptions,
 		Collector:                collectorOptions,
 		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},
@@ -475,6 +485,23 @@ func main() {
 	if pipelinesNamespace == "" {
 		pipelinesNamespace = argopipeline.DefaultNamespace
 	}
+	// Workspace onboarding: namespace label, ResourceQuota from the Tenant, and on kagent 1.0 the
+	// namespace's Substrate WorkerPool + credential-policy entry (see WorkspaceReconciler's doc).
+	workerReplicas, _ := strconv.ParseInt(envOr("KAGENT_WORKER_REPLICAS", "1"), 10, 64)
+	if err := (&controller.WorkspaceReconciler{
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		Applier: controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		Kagent:  kagentOptions,
+		Substrate: controller.SubstrateOptions{
+			Namespace:                 os.Getenv("SUBSTRATE_NAMESPACE"),
+			WorkerReplicas:            workerReplicas,
+			RestartCredentialProvider: os.Getenv("SUBSTRATE_RESTART_CREDENTIAL_PROVIDER") != "false",
+		},
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "workspace")
+		os.Exit(1)
+	}
 	if err := (&controller.TenantReconciler{
 		Client:             mgr.GetClient(),
 		Scheme:             mgr.GetScheme(),
@@ -528,7 +555,7 @@ func main() {
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1beta1.SetupManagedAgentWebhookWithManager(mgr); err != nil {
+		if err := webhookv1beta1.SetupManagedAgentWebhookWithManagerForAPI(mgr, kagentAPI); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ManagedAgent")
 			os.Exit(1)
 		}

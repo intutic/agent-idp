@@ -229,7 +229,7 @@ spec:
 })
 
 // jsonStringField pulls a top-level-ish string field out of a JSON body by plain search —
-// the same one-field convention as extractContextIDM15.
+// the substring convention harness-echo's Go encoder guarantees (`":"`, no space).
 func jsonStringField(body, field string) string {
 	marker := `"` + field + `":"`
 	i := strings.Index(body, marker)

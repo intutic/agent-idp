@@ -30,6 +30,9 @@ spec:
       containers:
       - name: minio
         image: {{ .Values.minio.image }}
+        # command bypasses the Bitnami entrypoint (see values.yaml's minio comment): plain upstream
+        # `minio server`, data on the mounted volume, root credentials from the Secret.
+        command: ["minio"]
         args: ["server", "/data", "--console-address", ":9001"]
         env:
         - name: MINIO_ROOT_USER

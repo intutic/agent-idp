@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -30,6 +31,7 @@ import (
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
 // +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete
@@ -137,14 +139,14 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	switch ma.Spec.Harness.Type {
 	case platformv1beta1.HarnessTypeDeclarative:
 	case platformv1beta1.HarnessTypeCustom:
-		// kagent v1's byo harness speaks gRPC A2A on :80 with /readyz on :8081, wants a
-		// digest-pinned image with an explicit command, and never puts credentials in env.
-		// Images written to this platform's Agent Runtime Contract (HTTP JSON-RPC on 8080,
-		// env-configured — docs/spec/agent-runtime-contract.md) cannot run there, and rendering
-		// a Harness that can never become ready would be worse than saying so. Sandboxed
-		// Custom harnesses are unaffected (SandboxOwnsHarness above). Tracked on kagent#2884.
-		return subreconcilers.Outcome{Status: metav1.ConditionUnknown, Reason: "KagentBYOContractIncompatible",
-			Message: "kagent v1alpha3's byo Harness (gRPC A2A on :80, /readyz on :8081, digest-pinned image, no env credentials) cannot run an Agent Runtime Contract image; use sandbox.enabled=true for Custom harnesses on kagent v1"}, nil
+		// On kagent 1.0 a Custom harness's home is agent-sandbox: kagent's byo Harness speaks gRPC
+		// A2A on :80 with /readyz on :8081 and never puts credentials in env, which no Agent
+		// Runtime Contract image satisfies (docs/spec/agent-runtime-contract.md §4). The webhook
+		// defaults sandbox.enabled=true for exactly this case, so this branch is reached only by an
+		// object admitted with webhooks disabled or written before that default existed — a state
+		// the user fixes with one field, hence False rather than Unknown.
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxRequiredOnKagentV1",
+			Message: "Custom harnesses run in agent-sandbox on kagent 1.0: set spec.sandbox.enabled=true (the admission webhook defaults this; this object predates it or was admitted with webhooks disabled)"}, nil
 	default:
 		return subreconcilers.NotImplemented("HarnessCatalogNotImplemented"), nil
 	}
@@ -152,6 +154,18 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	inputs := r.Kagent.harnessInputs()
 	if err := inputs.Validate(); err != nil {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
+	}
+	// kagent resolves the Harness's workerPoolRef in THIS namespace (found live 2026-09-23). The
+	// Workspace reconciler creates that pool when the namespace is bound to a Tenant; without it
+	// kagent's own ResolvedRefs failure is far less legible than saying so here.
+	pool := &unstructured.Unstructured{}
+	pool.SetGroupVersionKind(substrate.WorkerPoolGVK)
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: inputs.WorkerPool}, pool); err != nil {
+		if apierrors.IsNotFound(err) {
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "WorkerPoolMissing",
+				Message: fmt.Sprintf("no Substrate WorkerPool %q in namespace %s: create a Workspace (spec.tenantRef) for this namespace so the operator provisions it", inputs.WorkerPool, ma.Namespace)}, nil
+		}
+		return subreconcilers.Outcome{}, fmt.Errorf("reading WorkerPool %s/%s: %w", ma.Namespace, inputs.WorkerPool, err)
 	}
 	harnessObj, err := kagent.BuildKagentHarness(r.Kagent.API, ma, inputs)
 	if err != nil {

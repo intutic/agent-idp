@@ -31,6 +31,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/agentcard"
@@ -50,7 +52,12 @@ const (
 
 // agentCardRefreshInterval is the projection's polling period. Cards are read-side
 // aggregates of many object kinds plus metering; polling keeps that fan-out off the
-// ManagedAgent hot path and avoids watching every kind the projection reads.
+// ManagedAgent hot path and avoids watching every kind the projection reads. The one kind
+// that is watched is the ManagedAgent itself: its status carries the endpoint the discovery
+// document's `url` is (pkg/agentcard.ToA2A), and a card served without it is refused by
+// agentgateway ("agent card missing URL"), so the projection must follow GatewayReady
+// promptly rather than up to a minute later — found live in M15 once Substrate made the
+// cluster slower.
 const agentCardRefreshInterval = 60 * time.Second
 
 // riskVelocityWindow is the trailing spend window RiskScore compares against the ceiling.
@@ -433,5 +440,23 @@ func (r *AgentCardReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.AgentCard{}).
 		Named("agentcard").
+		Watches(&platformv1beta1.ManagedAgent{}, handler.EnqueueRequestsFromMapFunc(r.cardsForAgent)).
 		Complete(r)
+}
+
+// cardsForAgent enqueues every AgentCard in the agent's namespace that projects it, so a
+// status change on the agent (its endpoint above all) re-projects without waiting for the
+// polling period.
+func (r *AgentCardReconciler) cardsForAgent(ctx context.Context, obj client.Object) []reconcile.Request {
+	var cards platformv1beta1.AgentCardList
+	if err := r.List(ctx, &cards, client.InNamespace(obj.GetNamespace())); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range cards.Items {
+		if cards.Items[i].Spec.AgentRef == obj.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&cards.Items[i])})
+		}
+	}
+	return requests
 }

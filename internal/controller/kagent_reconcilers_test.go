@@ -126,7 +126,7 @@ var _ = Describe("KagentModelReconciler", func() {
 	It("reports NotImplemented for a non-ExternalAPI backend", func() {
 		ma := newKagentTestAgent("model-notimpl-" + randSuffix())
 		ma.Spec.Model.Backend = platformv1beta1.ModelBackendVLLM
-		r := &KagentModelReconciler{Client: k8sClient, Applier: applier}
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -138,7 +138,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentModelReconciler{Client: k8sClient, Applier: applier}
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -176,7 +176,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentModelReconciler{
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2,
 			Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
 		}
@@ -220,7 +220,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentModelReconciler{
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2,
 			Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
 		}
@@ -266,7 +266,7 @@ var _ = Describe("KagentHarnessReconciler", func() {
 	It("reports NotImplemented for a catalog harness type", func() {
 		ma := newKagentTestAgent("harness-notimpl-" + randSuffix())
 		ma.Spec.Harness.Type = "OpenHands"
-		r := &KagentHarnessReconciler{Client: k8sClient, Applier: applier}
+		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -278,7 +278,7 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
 		ma.Spec.Harness.Image = testHarnessEchoImage
 		ma.Spec.Sandbox.Enabled = true
-		r := &KagentHarnessReconciler{Client: k8sClient, Applier: applier}
+		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -296,7 +296,7 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentHarnessReconciler{Client: k8sClient, Applier: applier}
+		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -336,6 +336,31 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		u.SetGroupVersionKind(gvk)
 		return u, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, u)
 	}
+	// The namespace's Substrate WorkerPool, which the Workspace reconciler provisions live and
+	// the harness facet requires (kagent resolves workerPoolRef in the agent's namespace).
+	workerPool := func() *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
+			"metadata": map[string]any{"name": "kagent-default", "namespace": testDefaultNamespace},
+			"spec":     map[string]any{"replicas": int64(1), "sandboxClass": "gvisor", "workerImage": "ghcr.io/kagent-dev/substrate/ateom-gvisor:test"},
+		}}
+	}
+	BeforeEach(func() {
+		if err := k8sClient.Create(ctx, workerPool()); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+	})
+
+	It("reports WorkerPoolMissing, not a kagent error, when the namespace has no Substrate pool", func() {
+		Expect(k8sClient.Delete(ctx, workerPool())).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Create(ctx, workerPool()) })
+		ma := newTestManagedAgent("v1-nopool-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		outcome, err := newReconciler(v1Options()).Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("WorkerPoolMissing"))
+		Expect(outcome.Message).To(ContainSubstring("create a Workspace"))
+	})
 
 	It("renders one Harness admitting one AgentTemplate, reports readiness from the template's status, and tears both down", func() {
 		ma := newTestManagedAgent("v1-declarative-" + randSuffix())
@@ -391,7 +416,7 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		outcome, err := newReconciler(v1Options()).Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Reason).To(Equal("KagentBYOContractIncompatible"))
+		Expect(outcome.Reason).To(Equal("SandboxRequiredOnKagentV1"))
 
 		plain := newTestManagedAgent("v1-misconfigured-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, plain) })

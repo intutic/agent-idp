@@ -41,11 +41,12 @@ import (
 //
 //   - a Declarative ManagedAgent renders one AgentTemplate + one Harness (no Agent), the
 //     ModelConfig at v1alpha3, and HarnessReady follows the template's status entry for it;
-//   - a Custom harness is refused honestly (KagentBYOContractIncompatible);
+//   - a Custom harness is defaulted into agent-sandbox (kagent 1.0 serves Declarative only) and becomes Ready;
 //   - through OUR gateway, a message/send is answered by the mockllm echo: the ext-proc mints
 //     the session, the operator creates one kagent AgentInstance per session, and the session
 //     router bridges JSON-RPC to A2A gRPC against it;
 //   - a second contextId gets a second instance; deleting a session deletes its instance;
+//   - message/stream is bridged from the instance's A2A gRPC stream to A2A v0.3 server-sent events;
 //   - the Agent Runtime Contract (ARC-1..8) holds through the gateway for a kagent-1.0 agent,
 //     checked by the same pkg/harness/conformance code M25 runs for the other three shapes.
 //
@@ -90,32 +91,11 @@ var _ = Describe("M4b: kagent v1alpha3 (AgentTemplate + Harness rendered; instan
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
 
-		// kagent resolves a Harness's WorkerPool in the AgentTemplate's OWN namespace (found
-		// live: "WorkerPool e2e-m4b/kagent-default not found" while kagent's pool sat in
-		// kagent/). So every namespace that hosts kagent-1.0 agents needs its own Substrate
-		// WorkerPool — a tenant-onboarding step this platform does not automate yet, done here
-		// by hand from kagent's own pool spec, one gVisor worker.
-		poolSpec, err := utils.Run(exec.Command("kubectl", "-n", "kagent", "get", "workerpool", "kagent-default", "-o",
-			"jsonpath={.spec.sandboxClass}|{.spec.workerImage}"))
-		Expect(err).NotTo(HaveOccurred())
-		parts := strings.SplitN(strings.TrimSpace(poolSpec), "|", 2)
-		Expect(parts).To(HaveLen(2), "kagent's WorkerPool spec: %q", poolSpec)
-		applyManifestM15(fmt.Sprintf(`
-apiVersion: ate.dev/v1alpha1
-kind: WorkerPool
-metadata:
-  name: kagent-default
-  namespace: %s
-spec:
-  replicas: 1
-  sandboxClass: %s
-  workerImage: %s
-`, testNamespace, parts[0], parts[1]))
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "workerpool", "kagent-default", "-o", "jsonpath={.status.readyReplicas}"))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("1"))
-		}, 5*time.Minute, 5*time.Second).Should(Succeed(), "the namespace's Substrate worker must be ready")
+		// kagent resolves a Harness's WorkerPool in the AgentTemplate's OWN namespace, so every
+		// namespace that hosts kagent-1.0 agents needs its own Substrate WorkerPool and a
+		// credential-policy entry. The Workspace reconciler provisions both (S2); this is the
+		// onboarding step a tenant admin performs, not a test-only shortcut.
+		onboardNamespaceForKagent(testNamespace, "")
 
 		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "run", curlPod, "--image=curlimages/curl:latest",
 			"--restart=Never", "--command", "--", "sleep", "3600"))
@@ -186,7 +166,7 @@ spec:
 		Expect(endpoint).To(Equal(agentURL), "the gateway URL, as for every other agent")
 	})
 
-	It("refuses a Custom harness honestly on kagent v1", func() {
+	It("defaults a Custom harness into agent-sandbox on kagent 1.0, where it becomes Ready", func() {
 		applyManifestM15(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
@@ -202,12 +182,14 @@ spec:
     provider: openai
     model: mockllm
 `, testNamespace))
+		// The webhook flips sandbox.enabled on (kagent's byo Harness cannot run an Agent Runtime
+		// Contract image); the harness facet defers to the sandbox, which then comes up.
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", "byo-on-v1", "-o",
-				`jsonpath={.status.conditions[?(@.type=="HarnessReady")].reason}`))
+				`jsonpath={.spec.sandbox.enabled}|{.status.conditions[?(@.type=="HarnessReady")].reason}|{.status.conditions[?(@.type=="SandboxReady")].status}`))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("KagentBYOContractIncompatible"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+			g.Expect(out).To(Equal("true|SandboxOwnsHarness|True"), out)
+		}, 4*time.Minute, 5*time.Second).Should(Succeed())
 		_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", "byo-on-v1", "--wait=false"))
 	})
 
@@ -245,6 +227,26 @@ spec:
 			status, _ := send("ctx-a", "after the end")
 			g.Expect(status).To(Equal(410))
 		}, 90*time.Second, 3*time.Second).Should(Succeed())
+	})
+
+	It("streams message/stream through the gateway as server-sent events, bridged from the AgentInstance's A2A gRPC stream", func() {
+		body := `{"jsonrpc":"2.0","id":"s1","method":"message/stream","params":{"message":{"role":"user","messageId":"m-s1","contextId":"ctx-stream",` +
+			`"parts":[{"kind":"text","text":"e2e-m4b-stream"}]}}}`
+		script := fmt.Sprintf(`curl -sS -N -m 120 -o /tmp/sse -w '%%{content_type}' -X POST %s -H "Content-Type: application/json" -H "Accept: text/event-stream" -d '%s'; echo; cat /tmp/sse`, agentURL, body)
+		var out string
+		Eventually(func(g Gomega) {
+			result, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "sh", "-c", script))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result).To(HavePrefix("text/event-stream"), "content-type line: %.80s", result)
+			g.Expect(result).To(ContainSubstring(`"kind":"status-update"`), result)
+			g.Expect(result).To(ContainSubstring(`"final":true`), result)
+			g.Expect(result).To(ContainSubstring("mockllm-echo: e2e-m4b-stream"), result)
+			out = result
+		}, 5*time.Minute, 5*time.Second).Should(Succeed())
+		frames := strings.Count(out, "data: ")
+		Expect(frames).To(BeNumerically(">=", 2), "a stream is more than one event: %s", out)
+		Expect(out).To(ContainSubstring(`"contextId":"ctx-stream"`), "the client's contextId is restored on every event")
+		Expect(out).NotTo(ContainSubstring(`"error"`), out)
 	})
 
 	It("holds the Agent Runtime Contract through the gateway (ARC-1..8), as M25 checks the other shapes", func() {

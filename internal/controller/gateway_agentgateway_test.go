@@ -33,7 +33,7 @@ var _ = Describe("GatewayReconciler", func() {
 	var r *GatewayReconciler
 
 	BeforeEach(func() {
-		r = &GatewayReconciler{
+		r = &GatewayReconciler{Kagent: KagentOptions{API: kagent.V1alpha2},
 			Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
 			GatewayName: "agentidp-gateway", GatewayNamespace: testDefaultNamespace,
 		}

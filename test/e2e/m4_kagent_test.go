@@ -57,6 +57,9 @@ var _ = Describe("M4: kagent adapter (ManagedAgent -> kagent Agent/ModelConfig -
 	)
 
 	BeforeAll(func() {
+		if !kagentIsV1alpha2() {
+			Skip("kagent 0.10.x (v1alpha2) is not served here; kagent 1.0 is covered by M4b")
+		}
 		By("creating the test namespace")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())

@@ -31,6 +31,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"k8s.io/utils/ptr"
@@ -89,7 +90,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 	It("reports NotRequested when sandbox.enabled is false", func() {
 		ma := newSandboxTestAgent("sandbox-disabled-" + randSuffix())
-		r := &SandboxReconciler{Client: k8sClient, Applier: applier}
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -103,7 +104,7 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &SandboxReconciler{Client: k8sClient, Applier: applier}
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -147,7 +148,8 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &SandboxReconciler{Client: k8sClient, Applier: applier}
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+			SystemIngressPodSelectors: []map[string]string{{"gateway.networking.k8s.io/gateway-name": "agentidp-gateway"}}}
 
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -158,6 +160,12 @@ var _ = Describe("SandboxReconciler", func() {
 		containers, _, _ := unstructured.NestedSlice(template.Object, "spec", "podTemplate", "spec", "containers")
 		Expect(containers).To(HaveLen(1))
 		Expect(containers[0].(map[string]any)["image"]).To(Equal(ma.Spec.Harness.Image))
+		ingress, _, _ := unstructured.NestedSlice(template.Object, "spec", "networkPolicy", "ingress")
+		Expect(ingress).To(HaveLen(2), "same-namespace probes plus the gateway callers")
+		system := ingress[1].(map[string]any)["from"].([]any)[0].(map[string]any)
+		Expect(system["podSelector"]).To(HaveKeyWithValue("matchLabels",
+			HaveKeyWithValue("gateway.networking.k8s.io/gateway-name", "agentidp-gateway")),
+			"ingress from the system namespace is narrowed to the gateway proxy pods")
 
 		pool := &unstructured.Unstructured{}
 		pool.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
@@ -197,7 +205,7 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &SandboxReconciler{
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2,
 			Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
 		}
@@ -262,7 +270,7 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &SandboxReconciler{Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
 			GatewayName: "agentidp-gateway", GatewayNamespace: testDefaultNamespace}
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -301,7 +309,7 @@ var _ = Describe("SandboxReconciler", func() {
 		ma.Spec.Harness.Image = ""
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
 
-		r := &SandboxReconciler{Client: k8sClient, Applier: applier}
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).To(HaveOccurred())
 	})
@@ -335,7 +343,7 @@ var _ = Describe("SandboxGCSweeper", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
 		applier := NewApplier(k8sClient, k8sClient.Scheme())
-		r := &SandboxReconciler{Client: k8sClient, Applier: applier}
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -367,7 +375,7 @@ var _ = Describe("SandboxGCSweeper", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
 		applier := NewApplier(k8sClient, k8sClient.Scheme())
-		r := &SandboxReconciler{Client: k8sClient, Applier: applier}
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 

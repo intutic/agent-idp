@@ -21,6 +21,7 @@ rules:
   - ""
   resources:
   - configmaps
+  - resourcequotas
   - secrets
   - services
   verbs:
@@ -38,6 +39,15 @@ rules:
   verbs:
   - create
   - patch
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - agentgateway.dev
   resources:
@@ -83,9 +93,9 @@ rules:
   - update
   - watch
 - apiGroups:
-  - external-secrets.io
+  - ate.dev
   resources:
-  - externalsecrets
+  - workerpools
   verbs:
   - create
   - delete
@@ -93,6 +103,15 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - cluster.open-cluster-management.io
+  resources:
+  - clusterclaims
+  - placementdecisions
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - cluster.open-cluster-management.io
@@ -114,15 +133,6 @@ rules:
 - apiGroups:
   - cluster.open-cluster-management.io
   resources:
-  - clusterclaims
-  - placementdecisions
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - cluster.open-cluster-management.io
-  resources:
   - placements
   verbs:
   - create
@@ -138,6 +148,18 @@ rules:
   - sandboxclaims
   - sandboxtemplates
   - sandboxwarmpools
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - external-secrets.io
+  resources:
+  - externalsecrets
   verbs:
   - create
   - delete
@@ -197,6 +219,18 @@ rules:
   - update
   - watch
 - apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - platform.agentidp.io
   resources:
   - agentcards
@@ -221,21 +255,6 @@ rules:
 - apiGroups:
   - platform.agentidp.io
   resources:
-  - agentsessions/finalizers
-  - agentworkflows/finalizers
-  - managedagents/finalizers
-  - memorybindings/finalizers
-  - modelartifacts/finalizers
-  - modelbuilds/finalizers
-  - modelpools/finalizers
-  - providerpolicies/finalizers
-  - tenants/finalizers
-  - toolbindings/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - platform.agentidp.io
-  resources:
   - agentcards/status
   - agentsessions/status
   - agentworkflows/status
@@ -248,9 +267,26 @@ rules:
   - providerpolicies/status
   - tenants/status
   - toolbindings/status
+  - workspaces/status
   verbs:
   - get
   - patch
+  - update
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - agentsessions/finalizers
+  - agentworkflows/finalizers
+  - managedagents/finalizers
+  - memorybindings/finalizers
+  - modelartifacts/finalizers
+  - modelbuilds/finalizers
+  - modelpools/finalizers
+  - providerpolicies/finalizers
+  - tenants/finalizers
+  - toolbindings/finalizers
+  - workspaces/finalizers
+  verbs:
   - update
 - apiGroups:
   - platform.agentidp.io
@@ -260,7 +296,6 @@ rules:
   - memoryclasses
   - modelroutes
   - telemetrypolicies
-  - workspaces
   verbs:
   - get
   - list
@@ -273,6 +308,16 @@ rules:
   - create
   - get
   - list
+  - watch
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - workspaces
+  verbs:
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - ray.io

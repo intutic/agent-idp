@@ -40,6 +40,12 @@ import "k8s.io/apimachinery/pkg/runtime/schema"
 // Group is the agentgateway CRD API group.
 const Group = "agentgateway.dev"
 
+// PodLabelGatewayName is the Gateway API deployer label agentgateway stamps on the per-Gateway
+// proxy pods it runs in the Gateway's namespace (value: the Gateway's name). It is the pod
+// identity a sandboxed harness's NetworkPolicy admits ingress from — see
+// pkg/sandbox.BuildNetworkPolicy.
+const PodLabelGatewayName = "gateway.networking.k8s.io/gateway-name"
+
 // Version is the storage/served version this adapter targets (agentgateway v1.5.0 pin).
 const Version = "v1alpha1"
 

@@ -94,6 +94,12 @@ type SandboxReconciler struct {
 	GatewayName      string
 	GatewayNamespace string
 
+	// SystemIngressPodSelectors are the pod label selectors, inside SystemNamespace, that a
+	// sandboxed harness's NetworkPolicy admits ingress from: the gateway proxy and the ext-proc
+	// (session router) pods — see pkg/sandbox.BuildNetworkPolicy. Empty admits the whole
+	// system namespace (no gateway configured).
+	SystemIngressPodSelectors []map[string]string
+
 	// KagentAPI is the kagent API version RemoteMCPServer tool objects are read at when
 	// resolving tools for the sandbox template's env (zero = v1alpha2).
 	KagentAPI kagent.API
@@ -205,7 +211,8 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 	}
 
 	template, err := sandbox.BuildSandboxTemplate(
-		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma))
+		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma),
+		r.SystemIngressPodSelectors)
 	if err != nil {
 		return "", fmt.Errorf("building SandboxTemplate: %w", err)
 	}

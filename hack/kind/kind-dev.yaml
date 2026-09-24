@@ -6,6 +6,17 @@ kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 networking:
   disableDefaultCNI: true
+featureGates:
+  # Agent Substrate (kagent 1.0's compute backend, the default path since 2026-09-24) issues pod
+  # identities through PodCertificateRequest and projects ClusterTrustBundles into worker pods;
+  # both are still gated in the pinned node image. Without these every Substrate pod
+  # crash-loops on a missing credential bundle (found live 2026-09-23). Mirrors kagent's own
+  # scripts/kind/kind-config.yaml.
+  ClusterTrustBundle: true
+  ClusterTrustBundleProjection: true
+  PodCertificateRequest: true
+runtimeConfig:
+  "certificates.k8s.io/v1beta1": "true"
 nodes:
 - role: control-plane
 - role: worker

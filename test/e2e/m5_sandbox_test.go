@@ -113,10 +113,14 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("SandboxOwnsHarness"))
 		}, 30*time.Second, time.Second).Should(Succeed())
-		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agents.kagent.dev",
+		kagentKind := "agenttemplates.kagent.dev"
+		if kagentIsV1alpha2() {
+			kagentKind = "agents.kagent.dev"
+		}
+		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kagentKind,
 			"--no-headers", "--ignore-not-found"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(strings.TrimSpace(out)).To(BeEmpty(), "no kagent Agent should exist for a sandboxed harness")
+		Expect(strings.TrimSpace(out)).To(BeEmpty(), "no kagent object should exist for a sandboxed harness")
 
 		By("waiting for the auto-created SandboxTemplate/SandboxWarmPool/SandboxClaim")
 		Eventually(func(g Gomega) {

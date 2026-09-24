@@ -95,7 +95,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 
 		// First pass adds the finalizer and requeues; second pass does the real work —
@@ -164,7 +164,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -202,7 +202,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -258,7 +258,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(),
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme(),
 			GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system"}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		reconcileOnce := func() {
@@ -380,7 +380,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -409,7 +409,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())

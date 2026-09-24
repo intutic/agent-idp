@@ -32,10 +32,36 @@ spec:
           allowPrivilegeEscalation: false
           capabilities: {drop: ["ALL"]}
   service: true
-  # Managed (the default) with no explicit rules applies agent-sandbox's own strict secure
-  # default (ingress from the sandbox router only; egress to the public internet only,
-  # blocking RFC1918/metadata). Agents with the tighter, explicit D8 pinholes get them from
-  # their own auto-created per-agent SandboxTemplate instead (pkg/sandbox.BuildNetworkPolicy).
+  # The same rules pkg/sandbox.BuildNetworkPolicy embeds into every per-agent template, spelled
+  # out for the shared pool (a template with no rules gets agent-sandbox's own default, which is
+  # not these pinholes): ingress from this namespace and from the gateway proxy and ext-proc
+  # (session router) pods in the release namespace; egress to DNS, kagent and the release
+  # namespace only — a shared-pool harness reaches a model or a tool only through those.
+  networkPolicy:
+    ingress:
+    - from:
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.sandboxPool.namespace }}}}
+        podSelector: {}
+{{- if .Values.agentgateway.enabled }}
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+        podSelector: {matchLabels: {gateway.networking.k8s.io/gateway-name: {{ .Values.agentgateway.gatewayName }}}}
+{{- if .Values.agentgateway.extProc.enabled }}
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+        podSelector: {matchLabels: {app: agentidp-gateway-extproc}}
+{{- end }}
+{{- else }}
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
+        podSelector: {}
+{{- end }}
+    egress:
+    - to:
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports:
+      - {protocol: UDP, port: 53}
+      - {protocol: TCP, port: 53}
+    - to:
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.namespace }}}}
+      - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}}
 ---
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxWarmPool

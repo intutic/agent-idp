@@ -85,14 +85,29 @@ def main():
             "gate is not working, the range over providerKeys alone is not sufficient"
         )
 
+    # kagent.apiVersion gate: v1alpha3 (kagent 1.0 on Substrate, the default) renders the session
+    # router's gRPC bridge wiring and the Substrate-namespace pinholes; v1alpha2 (kagent 0.10.x,
+    # gated) renders none of it. Both must keep rendering — the fallback stays supported until GA.
+    gw = ("--set", "networkPolicy.enabled=true", "--set", "agentgateway.enabled=true", "--set", "agentgateway.extProc.enabled=true")
+    v3 = helm_template("--set", "kagent.apiVersion=v1alpha3", *gw)
+    v2 = helm_template("--set", "kagent.apiVersion=v1alpha2", *gw)
+    for marker in ("KAGENT_GRPC_ENDPOINT", "KAGENT_API_VERSION", "port: 8083"):
+        if marker not in v3:
+            problems.append(f"kagent.apiVersion=v1alpha3: expected {marker!r} in the render")
+    for marker in ("KAGENT_GRPC_ENDPOINT", "port: 8083"):
+        if marker in v2:
+            problems.append(f"kagent.apiVersion=v1alpha2: {marker!r} must not render on the 0.10.x path")
+    if 'value: "v1alpha2"' not in v2:
+        problems.append("kagent.apiVersion=v1alpha2: the operator must still receive KAGENT_API_VERSION=v1alpha2")
+
     if problems:
-        print("DRIFT: charts/agent-idp's externalSecrets.enabled gate is not behaving as documented")
+        print("DRIFT: charts/agent-idp's gates are not behaving as documented")
         print()
         for p in problems:
             print(f"  - {p}")
         return 1
 
-    print("OK: charts/agent-idp's externalSecrets.enabled gate renders store+N when on, nothing when off")
+    print("OK: charts/agent-idp's externalSecrets.enabled and kagent.apiVersion gates render as documented")
     return 0
 
 

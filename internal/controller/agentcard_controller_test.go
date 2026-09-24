@@ -118,6 +118,13 @@ var _ = Describe("AgentCard", func() {
 		Expect(card.OwnerReferences[0].UID).To(Equal(ma.UID))
 		Expect(*card.OwnerReferences[0].Controller).To(BeTrue())
 
+		// The card controller follows the agent's own changes (its endpoint is the discovery
+		// document's url), not only its polling period.
+		cardReconciler := &AgentCardReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		Expect(cardReconciler.cardsForAgent(ctx, ma)).To(ConsistOf(reconcile.Request{NamespacedName: key}))
+		Expect(cardReconciler.cardsForAgent(ctx, &platformv1beta1.ManagedAgent{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "nobody"}})).To(BeEmpty())
+
 		// A card for a different agent name is rejected by the API.
 		other := &platformv1beta1.AgentCard{
 			ObjectMeta: metav1.ObjectMeta{Name: "second-card", Namespace: ns},

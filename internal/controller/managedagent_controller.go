@@ -37,6 +37,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
+	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
@@ -121,6 +122,11 @@ type ManagedAgentReconciler struct {
 	// sandbox and gateway facets for sandbox.scope=session agents. Empty leaves those agents
 	// reporting SessionScopeRequiresGateway / SessionRouterNotConfigured.
 	SessionRouterAddr string
+
+	// GatewayExtProcPodLabels are the labels the chart puts on the gateway ext-proc pods (the
+	// session router runs there). With GatewayName they make up the two caller identities a
+	// sandboxed harness's NetworkPolicy admits ingress from; see sandboxIngressPodSelectors.
+	GatewayExtProcPodLabels map[string]string
 
 	// Kagent selects and configures the kagent API the model/harness facets render against.
 	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
@@ -337,6 +343,15 @@ type KagentOptions struct {
 // defaultKagentWorkerPool matches kagent's own chart default (substrateWorkerPool name).
 const defaultKagentWorkerPool = "kagent-default"
 
+// workerPool is the Substrate WorkerPool name every agent namespace must carry (kagent resolves
+// a Harness's workerPoolRef in the AgentTemplate's own namespace).
+func (o KagentOptions) workerPool() string {
+	if o.WorkerPool != "" {
+		return o.WorkerPool
+	}
+	return defaultKagentWorkerPool
+}
+
 func (o KagentOptions) namespace() string {
 	if o.Namespace != "" {
 		return o.Namespace
@@ -372,9 +387,26 @@ type SubReconcilerOptions struct {
 	GatewayNamespace string
 	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
 	SessionRouterAddr string
-	Kagent            KagentOptions
+	// GatewayExtProcPodLabels: see ManagedAgentReconciler.GatewayExtProcPodLabels.
+	GatewayExtProcPodLabels map[string]string
+	Kagent                  KagentOptions
 	// Collector configures the telemetry facet's collector rendering; nil turns it off.
 	Collector *CollectorOptions
+}
+
+// sandboxIngressPodSelectors names the pods in the gateway namespace that invoke a sandboxed
+// harness — the gateway proxy (by agentgateway's deployer label) and the ext-proc pod the
+// session router runs in — for pkg/sandbox.BuildNetworkPolicy. Nil when no gateway is
+// configured, which admits the whole system namespace instead.
+func (o SubReconcilerOptions) sandboxIngressPodSelectors() []map[string]string {
+	var selectors []map[string]string
+	if o.GatewayName != "" {
+		selectors = append(selectors, map[string]string{gateway.PodLabelGatewayName: o.GatewayName})
+	}
+	if len(o.GatewayExtProcPodLabels) > 0 {
+		selectors = append(selectors, o.GatewayExtProcPodLabels)
+	}
+	return selectors
 }
 
 // sessionRouterHostPort splits addr into the host and port the gateway facet needs for an
@@ -412,13 +444,14 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage,
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
+			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(),
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c},
 		facetGateway: &GatewayReconciler{
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent,
 		},
-		facetNetwork:   NetworkReconciler{},
+		facetNetwork:   &NetworkReconciler{Client: c, Kagent: o.Kagent},
 		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier, Collector: o.Collector},
 	}
 }
@@ -429,7 +462,8 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
 			GuardianImage: r.GuardianImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
-			SessionRouterAddr: r.SessionRouterAddr, Kagent: r.Kagent, Collector: r.Collector,
+			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
+			Kagent: r.Kagent, Collector: r.Collector,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles

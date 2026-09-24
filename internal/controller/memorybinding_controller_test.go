@@ -110,7 +110,7 @@ func init() {
 }
 
 var _ = Describe("MemoryBindingReconciler", func() {
-	reconciler := &MemoryBindingReconciler{}
+	reconciler := &MemoryBindingReconciler{KagentAPI: kagent.V1alpha2}
 
 	BeforeEach(func() {
 		reconciler.Client = k8sClient
