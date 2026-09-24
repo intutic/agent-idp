@@ -74,7 +74,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(got.Spec.Sandbox.WarmPool).To(BeEmpty(), "sandbox disabled: no warm pool default expected")
 		})
 
-		It("defaults sandbox.warmPool to the shared pool for a catalog harness", func() {
+		It("never defaults sandbox.warmPool: a catalog harness gets the per-agent pool too", func() {
 			ma := minimalAgent(uniqueName("warmpool"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "OpenHands"}
 			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
@@ -83,7 +83,32 @@ var _ = Describe("ManagedAgent Webhook", func() {
 
 			got := &platformv1beta1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), got)).To(Succeed())
-			Expect(got.Spec.Sandbox.WarmPool).To(Equal(defaultWarmPoolName))
+			Expect(got.Spec.Sandbox.WarmPool).To(BeEmpty())
+		})
+
+		It("refuses a shared warmPool when the spec needs per-agent wiring, and admits it with a warning otherwise", func() {
+			ma := minimalAgent(uniqueName("sharedpool-guarded"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName}
+			ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: "intutic"}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("cannot carry guardrails"))
+
+			ma = minimalAgent(uniqueName("sharedpool-session"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName, Scope: platformv1beta1.SandboxScopeSession}
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("sandbox.scope=session"))
+
+			// The CRD defaults guardrails on, so a shared pool takes an explicit opt-out.
+			ma = minimalAgent(uniqueName("sharedpool-plain"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName}
+			ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: "none", PromptInjection: "none"}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed(), "a plain echo agent with guardrails turned off may still use the shared pool")
+			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
 		It("leaves sandbox.warmPool empty for a Custom harness (its image can't share the shared pool)", func() {

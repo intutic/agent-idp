@@ -19,10 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -137,6 +135,13 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	// config-fetch path — tracked, not solved, in M13.
 	warmPoolName := ma.Spec.Sandbox.WarmPool
 	if warmPoolName == "" {
+		if ma.Spec.Harness.Image == "" {
+			// A catalog harness type without an image mapping yet (the catalog lands in Slice
+			// C): nothing to build the per-agent template from, said as a condition rather
+			// than a reconcile error that retries forever.
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "HarnessImageUnresolved",
+				Message: "sandbox.warmPool is empty and harness.image is unset: harness type " + ma.Spec.Harness.Type + " has no image to build a per-agent sandbox from"}, nil
+		}
 		var err error
 		warmPoolName, err = r.reconcileAutoPool(ctx, ma)
 		if err != nil {
@@ -248,67 +253,17 @@ func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv
 	if r.LiteLLM == nil {
 		return nil, nil
 	}
-
-	policyName := ma.Spec.Guardrails.PolicyRef
-	if policyName == "" {
-		return nil, nil
-	}
-	gp := &platformv1beta1.GuardrailPolicy{}
-	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: policyName}, gp); err != nil {
+	gp, err := resolveGuardianPolicy(ctx, r.Client, ma)
+	if err != nil || gp == nil {
 		return nil, nil //nolint:nilerr // missing GuardrailPolicy is a warning, not a reconcile error — see the doc above
 	}
-
-	cfg, err := intuticshim.MapPolicy(*gp)
-	if err != nil {
-		return nil, fmt.Errorf("mapping GuardrailPolicy %q: %w", policyName, err)
-	}
-	raw, err := cfg.MarshalYAML()
+	g := guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM,
+		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace}
+	configMap, keySecret, err := g.renderConfig(ctx, ma, gp)
 	if err != nil {
 		return nil, err
 	}
-
-	configMap := &corev1.ConfigMap{
-		// TypeMeta must be set explicitly: unlike Create (which resolves the GVK via the
-		// scheme's RESTMapper), an SSA Patch body IS the serialized object, so a typed
-		// object with an empty Kind/APIVersion sends an invalid patch ("invalid object
-		// type: /, Kind=", caught by envtest) — unstructured objects never hit this
-		// because SetGroupVersionKind is always called on them first.
-		TypeMeta:   metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
-		ObjectMeta: metav1.ObjectMeta{Name: guardianConfigMapName(ma), Namespace: ma.Namespace},
-		Data:       map[string]string{intuticshim.ConfigFileName: string(raw)},
-	}
-	// SSA (via Applier), not Get-then-Update: this converges the ConfigMap's data on every
-	// reconcile (so a GuardrailPolicy edit propagates without this reconciler needing to
-	// track a resourceVersion) and works without a prior read, unlike a plain Update.
-	if err := r.Applier.Apply(ctx, configMap, ma); err != nil {
-		return nil, fmt.Errorf("applying guardian config: %w", err)
-	}
-
-	secretName, err := ensureLiteLLMVirtualKeySecret(ctx, r.Client, r.Applier.Scheme, r.LiteLLM, ma)
-	if err != nil {
-		return nil, fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
-	}
-
-	provider := &intuticshim.Intutic{Image: r.GuardianImage}
-	return &sandbox.GuardianOptions{
-		Container: provider.RenderSidecar(*gp),
-		// guardian.Proxy.forward preserves the incoming request path verbatim (it's a
-		// path-preserving reverse proxy, not a path-joining HTTP client like kagent's) — and
-		// the harness already sends "/v1/..." (AGENTIDP_MODEL_BASE_URL is
-		// "http://localhost:4000/v1", see BuildSandboxTemplate). r.LiteLLMBaseURL carries its
-		// own "/v1" suffix for the *other* consumer of this field, KagentModelReconciler,
-		// which sets it as kagent's ModelConfig.baseUrl — a true join-base kagent's client
-		// appends a bare "/chat/completions" onto. Forwarding that same "/v1"-suffixed value
-		// here would double it ("/v1" + "/v1/chat/completions"), 404ing against LiteLLM — a
-		// real bug caught live against the kind cluster, not by unit tests (which always
-		// exercise NewProxy against a bare httptest.Server origin with no path suffix).
-		UpstreamBaseURL:          strings.TrimSuffix(r.LiteLLMBaseURL, "/v1"),
-		UpstreamAPIKeySecretName: secretName,
-		ConfigMapName:            guardianConfigMapName(ma),
-		Namespace:                ma.Namespace,
-		AgentName:                ma.Name,
-		ApprovalsAPIURL:          approvalsAPIURL(r.systemNamespace()),
-	}, nil
+	return g.options(ma, gp, configMap, keySecret), nil
 }
 
 // approvalsAPIURL is ApprovalsAPIServer's own in-cluster address (see that type's doc,

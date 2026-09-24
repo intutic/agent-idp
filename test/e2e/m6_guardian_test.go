@@ -197,7 +197,7 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			lines := strings.SplitN(out, "\n", 2)
 			g.Expect(lines[0]).To(Equal("Ready"))
-			g.Expect(lines[1]).To(Equal("PolicyResolved"))
+			g.Expect(lines[1]).To(Equal("SidecarInjected"))
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
 		By("confirming the pod has both the harness and the injected guardian container")
@@ -309,9 +309,8 @@ spec:
 		Expect(statusCode).To(Equal(http.StatusTooManyRequests))
 	})
 
-	It("does not claim GuardrailReady=True on the shared warm pool (no per-agent injection point)", func() {
+	It("refuses guardrails on the shared warm pool at admission (its fixed template carries no guardian)", func() {
 		agentName := "guardian-sharedpool"
-
 		manifest := fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
@@ -320,8 +319,8 @@ metadata:
   namespace: %s
 spec:
   harness:
-    type: Declarative
-    systemMessage: "e2e-m6 shared-pool agent"
+    type: Custom
+    image: ghcr.io/intutic/harness-echo:dev
   model:
     backend: ExternalAPI
     provider: openai
@@ -335,21 +334,15 @@ spec:
 `, agentName, testNamespace, apiKeySecret, policyName)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(manifest)
-		_, err := utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred())
+		out, err := utils.Run(cmd)
+		Expect(err).To(HaveOccurred(), "a shared pool with guardrails must be denied, not admitted unguarded: %s", out)
+		Expect(out).To(ContainSubstring("cannot carry guardrails"))
 
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
-				"-o", `jsonpath={.status.conditions[?(@.type=="GuardrailReady")].reason}`))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("SharedWarmPoolGuardrailNotImplemented"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
-
-		By("confirming no guardian container was actually injected into the shared pool's pod")
-		out, err := utils.Run(exec.Command("kubectl", "-n", "default", "get", "pods",
+		By("confirming no guardian container is in the shared pool's pod either way")
+		pods, err := utils.Run(exec.Command("kubectl", "-n", "default", "get", "pods",
 			"-l", "app.kubernetes.io/warm-pool=pool-standard", "--no-headers", "--ignore-not-found"))
-		if err == nil && strings.TrimSpace(out) != "" {
-			podName := strings.Fields(strings.Split(out, "\n")[0])[0]
+		if err == nil && strings.TrimSpace(pods) != "" {
+			podName := strings.Fields(strings.Split(pods, "\n")[0])[0]
 			containers, cerr := utils.Run(exec.Command("kubectl", "-n", "default", "get", "pod", podName,
 				"-o", `jsonpath={.spec.containers[*].name}`))
 			if cerr == nil {

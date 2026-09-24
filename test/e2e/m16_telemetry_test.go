@@ -149,15 +149,14 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 
 		// Found live building this test: a Declarative (kagent-routed) harness is the WRONG
-		// shape here. GuardrailReady=Unknown/KagentRoutedGuardrailNotImplemented (see
-		// m15_agentgateway_test.go's own doc) means such an agent has no guardian sidecar at
-		// all — kagent's ADK backend calls LiteLLM directly, with no code of ours in that
-		// call path to read X-AgentIDP-Session and inject spend_logs_metadata (see
-		// pkg/guardrails/intuticshim/proxy.go's injectSessionMetadata). Session attribution
-		// (M16.4/M16.5) was only ever wired through the guardian sidecar that fronts a
-		// sandboxed Custom-harness agent's own outbound model calls, so this suite uses the
-		// SAME sandboxed harness-echo shape m15_agentgateway_test.go's "sandboxed-echo" spec
-		// does — the one harness type this milestone's attribution chain actually covers.
+		// shape here. Its model calls leave the kagent/Substrate runtime without our
+		// X-AgentIDP-Session header, so even the per-agent guardian Deployment such an agent
+		// has since Slice A1 cannot inject spend_logs_metadata for a session (see
+		// pkg/guardrails/intuticshim/proxy.go's injectSessionMetadata; per-session attribution
+		// on that path is Part 1 S4's apiKeyPassthrough work). Session attribution
+		// (M16.4/M16.5) is wired through the guardian sidecar that fronts a sandboxed
+		// Custom-harness agent's own outbound model calls, so this suite uses the SAME
+		// sandboxed harness-echo shape m15_agentgateway_test.go's "sandboxed-echo" spec does.
 		// Session attribution for kagent-routed agents remains a real, undocumented-until-now
 		// gap; not in scope for this milestone to close.
 		By("applying the ManagedAgent (no telemetry.policyRef — must resolve to the namespace default above)")

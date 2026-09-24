@@ -51,7 +51,9 @@ func BuildDeclarativeAgent(ma *platformv1beta1.ManagedAgent, mcpTools []map[stri
 		declarative["systemMessage"] = ma.Spec.Harness.SystemMessage
 	}
 	if replicas := ma.Spec.Replicas; replicas != nil {
-		declarative["deployment"] = map[string]any{"replicas": int64(*replicas)}
+		declarative["deployment"] = map[string]any{"replicas": int64(*replicas), "labels": agentPodLabels(ma)}
+	} else {
+		declarative["deployment"] = map[string]any{"labels": agentPodLabels(ma)}
 	}
 	if len(mcpTools) > 0 {
 		tools := make([]any, len(mcpTools))
@@ -90,7 +92,8 @@ func BuildBYOAgent(
 	}
 
 	deployment := map[string]any{
-		"image": image,
+		"image":  image,
+		"labels": agentPodLabels(ma),
 	}
 	if replicas := ma.Spec.Replicas; replicas != nil {
 		deployment["replicas"] = int64(*replicas)
@@ -154,4 +157,11 @@ func AgentEndpoint(ma *platformv1beta1.ManagedAgent, kagentNamespace string) str
 	}
 	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/api/a2a/%s/%s",
 		ControllerServiceName, kagentNamespace, ControllerPort, ma.Namespace, AgentName(ma))
+}
+
+// agentPodLabels is stamped on the pods kagent 0.10.x runs for a ManagedAgent
+// (Agent.spec.*.deployment.labels): the operator's own agent label, so the pods have an
+// identity network policies and selectors can name — kagent's own labels are kagent's.
+func agentPodLabels(ma *platformv1beta1.ManagedAgent) map[string]any {
+	return map[string]any{platformv1beta1.LabelAgent: ma.Name}
 }

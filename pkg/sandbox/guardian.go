@@ -67,31 +67,40 @@ type GuardianOptions struct {
 	ApprovalsAPIURL string
 }
 
-// applyGuardian mutates podSpec (a map[string]any, the same shape BuildSandboxTemplate
-// builds everything else in) to add the guardian sidecar container and its config volume.
-func applyGuardian(podSpec map[string]any, opts *GuardianOptions) error {
-	container := opts.Container
-	container.Env = append(container.Env,
-		corev1.EnvVar{Name: "GUARDIAN_UPSTREAM_BASE_URL", Value: opts.UpstreamBaseURL},
-		corev1.EnvVar{Name: "GUARDIAN_UPSTREAM_API_KEY", ValueFrom: &corev1.EnvVarSource{
+// GuardianEnv is the guardian process's environment contract (cmd/guardian runSidecar): the
+// upstream it forwards to, the real credential it swaps in (from a Secret, never inline) and,
+// when configured, the durable-approval path. Shared by the sidecar (applyGuardian) and the
+// per-agent guardian Deployment (internal/controller/guardian.go) so the two never drift.
+func GuardianEnv(opts *GuardianOptions) []corev1.EnvVar {
+	env := []corev1.EnvVar{
+		{Name: "GUARDIAN_UPSTREAM_BASE_URL", Value: opts.UpstreamBaseURL},
+		{Name: "GUARDIAN_UPSTREAM_API_KEY", ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: opts.UpstreamAPIKeySecretName},
 				Key:                  kagent.APIKeySecretKey,
 			},
 		}},
-	)
+	}
 	// Optional: the M18/D15 durable-approval path. Omitted entirely (not just set empty)
 	// when ApprovalsAPIURL is unset, so cmd/guardian's own os.Getenv-based (not
 	// requireEnv-based) reads see a genuinely absent var, not an empty-string one — both
 	// read the same way in Go, but omitting keeps kubectl describe's env list honest about
 	// what's actually configured.
 	if opts.ApprovalsAPIURL != "" {
-		container.Env = append(container.Env,
+		env = append(env,
 			corev1.EnvVar{Name: "GUARDIAN_APPROVALS_API_URL", Value: opts.ApprovalsAPIURL},
 			corev1.EnvVar{Name: "GUARDIAN_NAMESPACE", Value: opts.Namespace},
 			corev1.EnvVar{Name: "GUARDIAN_AGENT_NAME", Value: opts.AgentName},
 		)
 	}
+	return env
+}
+
+// applyGuardian mutates podSpec (a map[string]any, the same shape BuildSandboxTemplate
+// builds everything else in) to add the guardian sidecar container and its config volume.
+func applyGuardian(podSpec map[string]any, opts *GuardianOptions) error {
+	container := opts.Container
+	container.Env = append(container.Env, GuardianEnv(opts)...)
 
 	containerMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&container)
 	if err != nil {

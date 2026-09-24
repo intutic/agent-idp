@@ -108,21 +108,16 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
-	// Custom harnesses bring their own image (HarnessSpec.Image), which a shared warm pool's
-	// fixed podTemplate cannot serve — leave WarmPool empty so the sandbox sub-reconciler
-	// takes SandboxSpec.WarmPool's documented cold-start fallback (an auto-created,
-	// per-agent SandboxTemplate/WarmPool built from that image) instead of a claim that
-	// would just fail with WarmPoolNotFound or, worse, launch the wrong image. Catalog
-	// harness types resolve to a platform-built image the shared pool is provisioned with,
-	// so they default to it normally.
 	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type == platformv1beta1.HarnessTypeCustom && !obj.Spec.Sandbox.Enabled {
 		// Decided 2026-09-24 (docs/spec/agent-runtime-contract.md §4): on kagent 1.0, Custom
 		// harnesses always run in agent-sandbox; kagent serves Declarative agents only.
 		obj.Spec.Sandbox.Enabled = true
 	}
-	if obj.Spec.Sandbox.Enabled && obj.Spec.Sandbox.WarmPool == "" && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeCustom {
-		obj.Spec.Sandbox.WarmPool = defaultWarmPoolName
-	}
+	// sandbox.warmPool is never defaulted (Slice A2, 2026-09-24): a shared pool's template is
+	// fixed, so an agent on it gets no guardian, no TOOL_* env and no model wiring of its own
+	// — only an author who wants exactly that asks for it, and validation refuses it when the
+	// spec also asks for guardrails, tools or per-session sandboxes. An empty warmPool means
+	// the per-agent pool the sandbox facet builds from the harness image.
 
 	// Stamp the label the guardian pod-injection webhook (M6) selects on. Stamped here
 	// (not only as a structural default) so it also lands on objects that predate the
@@ -236,12 +231,15 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 
 	var warnings admission.Warnings
 
-	// M5b: per-session claims from a SHARED pool run the pool's fixed template, so they get
-	// neither the agent's guardian sidecar nor its TOOL_* env — the same pre-existing gap the
-	// sandbox facet documents for shared pools, now per session. Warn, do not deny: the
-	// isolation the author asked for is real; what they lose is the per-agent wiring.
-	if ma.Spec.Sandbox.SessionScoped() && ma.Spec.Sandbox.WarmPool != "" {
-		warnings = append(warnings, fmt.Sprintf("sandbox.scope=session with shared warmPool %q: every session runs the pool's fixed template (no guardian sidecar, no TOOL_* env); leave warmPool empty for the per-agent pool", ma.Spec.Sandbox.WarmPool))
+	// A shared warm pool runs a fixed template: no guardian, no TOOL_* env, no per-session
+	// wiring. Anything in the spec that needs per-agent wiring is therefore refused with a
+	// shared pool rather than admitted unguarded (Slice A2; before, sessions only warned).
+	if ma.Spec.Sandbox.Enabled && ma.Spec.Sandbox.WarmPool != "" {
+		if reason := sharedPoolConflict(ma); reason != "" {
+			return nil, denyf("sandbox.warmPool %q is a shared pool with a fixed template and cannot carry %s; leave warmPool empty for the per-agent pool",
+				ma.Spec.Sandbox.WarmPool, reason)
+		}
+		warnings = append(warnings, fmt.Sprintf("sandbox.warmPool %q: the pool's fixed template runs; spec.model is not delivered to it", ma.Spec.Sandbox.WarmPool))
 	}
 
 	var tenant *platformv1beta1.Tenant
@@ -444,4 +442,23 @@ func (v *ManagedAgentCustomValidator) checkGuardrailAvailability(ctx context.Con
 		return admission.Warnings{fmt.Sprintf("guardrail provider %q is not installed on this cluster", gp.Spec.Provider)}
 	}
 	return nil
+}
+
+// sharedPoolConflict names what in ma's spec a shared warm pool cannot provide, or "" when
+// nothing does: guardrails (the guardian is injected into the per-agent template only), tool
+// bindings (TOOL_* env is rendered into that template too) and per-session sandboxes (each
+// session would run the bare pool template).
+func sharedPoolConflict(ma *platformv1beta1.ManagedAgent) string {
+	var conflicts []string
+	g := ma.Spec.Guardrails
+	if (g.DLP != "" && g.DLP != "none") || (g.PromptInjection != "" && g.PromptInjection != "none") {
+		conflicts = append(conflicts, "guardrails (no guardian in a shared template)")
+	}
+	if len(ma.Spec.Tools) > 0 {
+		conflicts = append(conflicts, "tools (no TOOL_* env in a shared template)")
+	}
+	if ma.Spec.Sandbox.SessionScoped() {
+		conflicts = append(conflicts, "sandbox.scope=session (every session would run the bare pool template)")
+	}
+	return strings.Join(conflicts, ", ")
 }

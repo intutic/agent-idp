@@ -1,0 +1,302 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
+	"github.com/intutic/agent-idp/pkg/sandbox"
+)
+
+// The guardian is the one process that holds an agent's model credential (its LiteLLM
+// virtual key) and enforces its GuardrailPolicy on every model call: DLP redaction, the
+// loop-burn and error-rate breakers, holds for approval. Where it runs depends on where the
+// agent runs:
+//
+//   - sandboxed on the per-agent pool: a sidecar in the sandbox pod (pkg/sandbox.applyGuardian,
+//     rendered by SandboxReconciler.reconcileGuardian). The harness talks to localhost:4000.
+//   - kagent-routed (Declarative, or Custom on kagent 0.10.x): a per-agent Deployment
+//     `<agent>-guardian` plus Service in the agent's namespace (this file). The ModelConfig's
+//     baseUrl is the Service and its apiKeySecret a placeholder, so neither kagent's pod nor a
+//     Substrate actor ever holds the real key — the guardian swaps it in.
+//   - sandboxed on a shared warm pool: nowhere. The pool's template is fixed; admission denies
+//     guardrails with a shared pool (Slice A2), and a legacy object reports SharedPoolUnguarded.
+//
+// guardianModeFor decides among these from the spec alone, so the model facet (which points the
+// ModelConfig at the guardian) and the guardrail facet (which runs it) always agree.
+type guardianMode int
+
+const (
+	guardianNone guardianMode = iota
+	guardianSidecar
+	guardianDeployment
+)
+
+// guardianModeFor is the pure part of the decision: liteLLMConfigured is whether the operator
+// has a LiteLLM to hold a key for (nil client → no guardian anywhere, the pre-M7 shape), gp is
+// the resolved GuardrailPolicy or nil when it does not exist (no policy → nothing to enforce
+// → no guardian; the guardrail facet reports PolicyNotFound).
+func guardianModeFor(ma *platformv1beta1.ManagedAgent, liteLLMConfigured bool, gp *platformv1beta1.GuardrailPolicy) guardianMode {
+	if !liteLLMConfigured || gp == nil || ma.Spec.Guardrails.PolicyRef == "" {
+		return guardianNone
+	}
+	switch {
+	case ma.Spec.Sandbox.Enabled && ma.Spec.Sandbox.WarmPool == "":
+		return guardianSidecar
+	case ma.Spec.Sandbox.Enabled:
+		return guardianNone
+	default:
+		return guardianDeployment
+	}
+}
+
+// resolveGuardianPolicy reads ma's GuardrailPolicy; nil, nil when it does not exist.
+func resolveGuardianPolicy(ctx context.Context, c client.Client, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.GuardrailPolicy, error) {
+	if ma.Spec.Guardrails.PolicyRef == "" {
+		return nil, nil
+	}
+	gp := &platformv1beta1.GuardrailPolicy{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ma.Spec.Guardrails.PolicyRef}, gp); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return gp, nil
+}
+
+// guardianServiceName is the per-agent guardian Deployment's and Service's name.
+func guardianServiceName(ma *platformv1beta1.ManagedAgent) string { return ma.Name + "-guardian" }
+
+// guardianPlaceholderSecretName names the Secret a guardian-fronted ModelConfig references
+// instead of a real key. Its value is not a credential: the guardian overwrites the
+// Authorization header of every forwarded request with the LiteLLM virtual key it holds.
+func guardianPlaceholderSecretName(ma *platformv1beta1.ManagedAgent) string {
+	return ma.Name + "-guardian-placeholder"
+}
+
+// guardianPlaceholderValue is what a kagent pod or Substrate actor presents to the guardian.
+const guardianPlaceholderValue = "guardian-holds-the-credential"
+
+// GuardianProxyURL is the OpenAI-compatible base URL of ma's guardian Service, in the shape
+// kagent's ModelConfig.baseUrl wants (a join base with the /v1 suffix).
+func GuardianProxyURL(ma *platformv1beta1.ManagedAgent) string {
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/v1", guardianServiceName(ma), ma.Namespace, intuticshim.SidecarPort)
+}
+
+// guardianRenderer holds what both guardian shapes need: the config ConfigMap and the LiteLLM
+// virtual key Secret. Lifted out of SandboxReconciler.reconcileGuardian so the Deployment path
+// renders the identical config and key.
+type guardianRenderer struct {
+	Client  client.Client
+	Applier *Applier
+	LiteLLM *litellm.Client
+	// LiteLLMBaseURL is LiteLLM's /v1-suffixed endpoint (the kagent convention); the guardian's
+	// own upstream drops the suffix because it forwards paths verbatim.
+	LiteLLMBaseURL string
+	GuardianImage  string
+	// SystemNamespace is where the approvals API runs.
+	SystemNamespace string
+	// CallerNamespaces are the namespaces a guardian's model calls arrive from besides the
+	// agent's own: Substrate's (its egress gateway carries every actor's call) and kagent's.
+	CallerNamespaces []string
+}
+
+// renderConfig SSA-applies guardian.yaml for gp into ma's guardian ConfigMap and ensures ma's
+// LiteLLM virtual key exists in a Secret, returning both names.
+func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (configMap, keySecret string, err error) {
+	cfg, err := intuticshim.MapPolicy(*gp)
+	if err != nil {
+		return "", "", fmt.Errorf("mapping GuardrailPolicy %q: %w", gp.Name, err)
+	}
+	raw, err := cfg.MarshalYAML()
+	if err != nil {
+		return "", "", err
+	}
+	cm := &corev1.ConfigMap{
+		// TypeMeta must be set explicitly: an SSA Patch body IS the serialized object, so a
+		// typed object with an empty Kind/APIVersion sends an invalid patch.
+		TypeMeta:   metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: guardianConfigMapName(ma), Namespace: ma.Namespace},
+		Data:       map[string]string{intuticshim.ConfigFileName: string(raw)},
+	}
+	// SSA converges the data on every reconcile, so a GuardrailPolicy edit propagates without
+	// tracking a resourceVersion, and guardian hot-reloads the mounted file.
+	if err := g.Applier.Apply(ctx, cm, ma); err != nil {
+		return "", "", fmt.Errorf("applying guardian config: %w", err)
+	}
+	secret, err := ensureLiteLLMVirtualKeySecret(ctx, g.Client, g.Applier.Scheme, g.LiteLLM, ma)
+	if err != nil {
+		return "", "", fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
+	}
+	return cm.Name, secret, nil
+}
+
+// options is the sidecar/Deployment-neutral part of the guardian's wiring.
+func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, configMap, keySecret string) *sandbox.GuardianOptions {
+	provider := &intuticshim.Intutic{Image: g.GuardianImage}
+	return &sandbox.GuardianOptions{
+		Container: provider.RenderSidecar(*gp),
+		// guardian forwards request paths verbatim and the callers already send "/v1/...", so
+		// its upstream is LiteLLM's bare origin — the "/v1" is LiteLLMBaseURL's kagent
+		// convention (a join base) and would double here. Found live on kind.
+		UpstreamBaseURL:          strings.TrimSuffix(g.LiteLLMBaseURL, "/v1"),
+		UpstreamAPIKeySecretName: keySecret,
+		ConfigMapName:            configMap,
+		Namespace:                ma.Namespace,
+		AgentName:                ma.Name,
+		ApprovalsAPIURL:          approvalsAPIURL(g.systemNamespace()),
+	}
+}
+
+func (g guardianRenderer) systemNamespace() string {
+	if g.SystemNamespace != "" {
+		return g.SystemNamespace
+	}
+	return defaultSystemNamespace
+}
+
+// ensureDeployment renders the per-agent guardian Deployment, Service, NetworkPolicy and
+// placeholder Secret for a kagent-routed agent and reports whether the Deployment has an
+// available replica.
+func (g guardianRenderer) ensureDeployment(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (ready bool, message string, err error) {
+	configMap, keySecret, err := g.renderConfig(ctx, ma, gp)
+	if err != nil {
+		return false, "", err
+	}
+	opts := g.options(ma, gp, configMap, keySecret)
+	objects := []client.Object{
+		buildGuardianDeployment(ma, opts),
+		buildGuardianService(ma),
+		buildGuardianPlaceholderSecret(ma),
+		netpolicy.BuildGuardianNetworkPolicy(ma.Namespace, ma.Name, g.systemNamespace(), g.CallerNamespaces...),
+	}
+	for _, obj := range objects {
+		if err := g.Applier.Apply(ctx, obj, ma); err != nil {
+			return false, "", fmt.Errorf("applying guardian %s %s: %w", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), err)
+		}
+	}
+	live := &appsv1.Deployment{}
+	if err := g.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: guardianServiceName(ma)}, live); err != nil {
+		return false, "", fmt.Errorf("reading back guardian Deployment: %w", err)
+	}
+	if live.Status.AvailableReplicas > 0 {
+		return true, "", nil
+	}
+	return false, fmt.Sprintf("Deployment %s has no available replica yet", live.Name), nil
+}
+
+// deleteDeployment removes the Deployment-mode objects; a no-op when they do not exist. Owner
+// references garbage-collect them with the agent, so this covers an agent that changed
+// shape (became sandboxed, dropped its policy) while it lives on.
+func (g guardianRenderer) deleteDeployment(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	objects := []client.Object{
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: guardianServiceName(ma), Namespace: ma.Namespace}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: guardianServiceName(ma), Namespace: ma.Namespace}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: guardianPlaceholderSecretName(ma), Namespace: ma.Namespace}},
+		netpolicy.BuildGuardianNetworkPolicy(ma.Namespace, ma.Name, g.systemNamespace(), g.CallerNamespaces...),
+	}
+	for _, obj := range objects {
+		if err := g.Client.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("deleting guardian %T %s: %w", obj, obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// buildGuardianDeployment is the per-agent guardian proxy: one replica of the same container
+// the sidecar path injects (pkg/guardrails/intuticshim.RenderSidecar + GuardianEnv), as a
+// plain pod. Labels: GuardianPodLabels for the Service and NetworkPolicy, inject-guardian
+// so the chart's approvals-API policy admits it like a sidecar.
+func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.GuardianOptions) *appsv1.Deployment {
+	container := opts.Container
+	container.RestartPolicy = nil // the Always restart policy is a sidecar (init container) construct
+	container.Env = append(container.Env, sandbox.GuardianEnv(opts)...)
+	container.ReadinessProbe = &corev1.Probe{
+		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(intuticshim.SidecarPort)}},
+		PeriodSeconds: 5,
+	}
+	// Modest and fixed: the guardian is a streaming reverse proxy with a regex scanner; a
+	// per-agent pod must stay cheap because there is one per kagent-routed agent.
+	container.Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+	}
+	labels := netpolicy.GuardianPodLabels(ma.Name)
+	labels[platformv1beta1.LabelInjectGuardian] = "true"
+	labels[platformv1beta1.LabelManaged] = "true"
+	return &appsv1.Deployment{
+		TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: guardianServiceName(ma), Namespace: ma.Namespace, Labels: labels},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr.To(int32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: netpolicy.GuardianPodLabels(ma.Name)},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{
+					AutomountServiceAccountToken: ptr.To(false),
+					SecurityContext: &corev1.PodSecurityContext{
+						RunAsNonRoot:   ptr.To(true),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+					},
+					Containers: []corev1.Container{container},
+					Volumes: []corev1.Volume{{
+						Name: intuticshim.ConfigVolumeName,
+						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{Name: opts.ConfigMapName},
+						}},
+					}},
+				},
+			},
+		},
+	}
+}
+
+func buildGuardianService(ma *platformv1beta1.ManagedAgent) *corev1.Service {
+	return &corev1.Service{
+		TypeMeta:   metav1.TypeMeta{Kind: "Service", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: guardianServiceName(ma), Namespace: ma.Namespace, Labels: map[string]string{platformv1beta1.LabelAgent: ma.Name}},
+		Spec: corev1.ServiceSpec{
+			Selector: netpolicy.GuardianPodLabels(ma.Name),
+			Ports:    []corev1.ServicePort{{Name: "proxy", Port: intuticshim.SidecarPort, TargetPort: intstr.FromInt32(intuticshim.SidecarPort), Protocol: corev1.ProtocolTCP}},
+		},
+	}
+}
+
+func buildGuardianPlaceholderSecret(ma *platformv1beta1.ManagedAgent) *corev1.Secret {
+	return &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: guardianPlaceholderSecretName(ma), Namespace: ma.Namespace, Labels: map[string]string{platformv1beta1.LabelAgent: ma.Name}},
+		StringData: map[string]string{kagent.APIKeySecretKey: guardianPlaceholderValue},
+	}
+}
