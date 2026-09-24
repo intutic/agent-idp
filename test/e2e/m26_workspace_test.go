@@ -131,6 +131,42 @@ spec:
 		}, 8*time.Minute, 10*time.Second).Should(Succeed())
 	})
 
+	It("enforces the pool's NetworkPolicy: a pod outside the namespace cannot reach a Substrate worker", func() {
+		if kagentIsV1alpha2() {
+			Skip("no Substrate WorkerPool on the kagent 0.10.x lane")
+		}
+		workerIP, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pods", "-l", "ate.dev/worker-pool=kagent-default",
+			"-o", "jsonpath={.items[0].status.podIP}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(workerIP)).NotTo(BeEmpty())
+		outsider := testNamespace + "-outsider"
+		_, err = utils.Run(exec.Command("kubectl", "create", "ns", outsider))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _, _ = utils.Run(exec.Command("kubectl", "delete", "ns", outsider, "--ignore-not-found", "--wait=false")) })
+		// Positive control first: the outsider pod has network (the gateway answers), so a
+		// failure against the worker is the policy, not a broken probe.
+		// Not `kubectl run --rm -i`: on a call this short it returns only the attach banner
+		// (see m15's curl-pod doc). Run to completion, read the logs, delete.
+		probe := func(name, target string) string {
+			script := fmt.Sprintf("curl -sS -o /dev/null -w '%%{http_code}' -m 8 %s && echo REACHED || echo BLOCKED", target)
+			_, err := utils.Run(exec.Command("kubectl", "-n", outsider, "run", name, "--image=curlimages/curl:latest",
+				"--restart=Never", "--command", "--", "sh", "-c", script))
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func(g Gomega) {
+				phase, err := utils.Run(exec.Command("kubectl", "-n", outsider, "get", "pod", name, "-o", "jsonpath={.status.phase}"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(strings.TrimSpace(phase)).To(Equal("Succeeded"))
+			}, 90*time.Second, 3*time.Second).Should(Succeed())
+			out, err := utils.Run(exec.Command("kubectl", "-n", outsider, "logs", name))
+			Expect(err).NotTo(HaveOccurred())
+			_, _ = utils.Run(exec.Command("kubectl", "-n", outsider, "delete", "pod", name, "--ignore-not-found", "--wait=false"))
+			return out
+		}
+		Expect(probe("control", "http://agentidp-gateway.agentidp-system.svc.cluster.local/")).To(ContainSubstring("REACHED"))
+		Expect(probe("worker", fmt.Sprintf("http://%s:8080/readyz", strings.TrimSpace(workerIP)))).To(ContainSubstring("BLOCKED"),
+			"the Workspace-owned pool policy admits ingress from ate-system and kagent only")
+	})
+
 	It("denies the agent that would exceed the tenant's maxAgents", func() {
 		apply(agentManifest(agentName + "-2"))
 		Eventually(func(g Gomega) {

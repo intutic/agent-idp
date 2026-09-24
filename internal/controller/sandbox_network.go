@@ -30,26 +30,31 @@ import (
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 )
 
-// NetworkReconciler implements the network sub-reconciler for sandboxed ManagedAgents.
-//
-// Unlike the implementation plan's original assumption (a raw v1 NetworkPolicy object this
-// operator builds and owns), agent-sandbox v0.5.5's SandboxTemplate carries its own
-// restricted NetworkPolicySpec (spec.networkPolicy, Managed mode) that agent-sandbox's own
-// controller turns into a real, shared NetworkPolicy object per template — see
-// pkg/sandbox's package doc for the empirical detail. SandboxReconciler embeds
-// pkg/sandbox.BuildNetworkPolicy's rules into every per-agent SandboxTemplate it builds, and
-// the chart spells the same rules out on the shared "pool-standard" template
-// (charts/agent-idp/templates/sandboxpool/pool-standard.yaml), so this reconciler's job is
-// simply to confirm that mechanism is in play — there is no separate object for it to build,
-// own, or garbage collect.
-//
-// kagent-routed harnesses (Declarative/Custom without sandbox.enabled) are NOT covered:
-// their pod is created directly by kagent's own controller, entirely outside agent-sandbox,
-// so no equivalent embedded-policy mechanism applies to them. That gap is real and reported
-// honestly as NotImplemented rather than claiming a network policy exists where none does.
+// NetworkReconciler implements the network sub-reconciler: every ManagedAgent's pods sit
+// behind a NetworkPolicy with the same pinholes (DNS, kagent, the release namespace, the
+// namespace's guardian proxies; ingress from the gateway callers and the own namespace), and
+// NetworkReady says where that policy lives:
+//   - sandboxed: agent-sandbox v0.5.5's SandboxTemplate carries its own restricted
+//     NetworkPolicySpec (spec.networkPolicy, Managed mode) that agent-sandbox's controller turns
+//     into a real NetworkPolicy per template — SandboxReconciler embeds pkg/sandbox.BuildNetworkPolicy's
+//     rules into every per-agent template, and the chart spells the same rules out on the
+//     shared "pool-standard" template. EmbeddedInSandboxTemplate.
+//   - kagent 1.0 (v1alpha3): actors run in the namespace's shared Substrate WorkerPool; the
+//     Workspace reconciler owns one policy over the pool's workers (pkg/netpolicy). Isolation
+//     is per pool and namespace, and the condition says so: WorkerPoolNetworkPolicy /
+//     WorkerPoolNetworkPolicyMissing.
+//   - kagent 0.10.x (v1alpha2): kagent runs a pod per agent, labelled platform.agentidp.io/agent
+//     by pkg/kagent's builders; this reconciler owns pkg/netpolicy.BuildAgentNetworkPolicy over
+//     it. NetworkPolicyApplied.
 type NetworkReconciler struct {
-	Client client.Client
-	Kagent KagentOptions
+	Client  client.Client
+	Applier *Applier
+	Kagent  KagentOptions
+	// SystemNamespace is the release namespace (gateway, LiteLLM, tools); empty means the
+	// platform default. SystemIngressPodSelectors are the gateway callers in it — see
+	// SandboxReconciler.SystemIngressPodSelectors.
+	SystemNamespace           string
+	SystemIngressPodSelectors []map[string]string
 }
 
 var _ subreconcilers.SubReconciler = (*NetworkReconciler)(nil)
@@ -60,6 +65,12 @@ func (*NetworkReconciler) ConditionType() string { return platformv1beta1.Condit
 
 func (r *NetworkReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	if ma.Spec.Sandbox.Enabled {
+		if r.Client != nil {
+			// A sandboxed agent has no kagent pod of its own; drop a policy left from before.
+			if err := r.Teardown(ctx, ma); err != nil {
+				return subreconcilers.Outcome{}, err
+			}
+		}
 		return subreconcilers.Reconciled("EmbeddedInSandboxTemplate"), nil
 	}
 	if r.Kagent.API.IsV1alpha3() && r.Client != nil {
@@ -78,9 +89,32 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "WorkerPoolNetworkPolicy",
 			Message: "shared with every agent on WorkerPool " + r.Kagent.workerPool() + " in this namespace"}, nil
 	}
-	return subreconcilers.NotImplemented("NonSandboxedNetworkPolicyNotImplemented"), nil
+	if r.Applier == nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("NetworkReconciler: Applier is required for a kagent 0.10.x agent's NetworkPolicy")
+	}
+	np := r.agentPolicy(ma)
+	if err := r.Applier.Apply(ctx, np, ma); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("applying %s: %w", np.Name, err)
+	}
+	return subreconcilers.Reconciled("NetworkPolicyApplied"), nil
 }
 
-func (*NetworkReconciler) Teardown(_ context.Context, _ *platformv1beta1.ManagedAgent) error {
+func (r *NetworkReconciler) agentPolicy(ma *platformv1beta1.ManagedAgent) *networkingv1.NetworkPolicy {
+	systemNamespace := r.SystemNamespace
+	if systemNamespace == "" {
+		systemNamespace = defaultSystemNamespace
+	}
+	return netpolicy.BuildAgentNetworkPolicy(ma.Namespace, ma.Name, r.Kagent.namespace(), systemNamespace, r.SystemIngressPodSelectors)
+}
+
+// Teardown removes the kagent 0.10.x agent policy; the owner reference covers agent deletion,
+// this covers an agent that became sandboxed while it lives on.
+func (r *NetworkReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	if r.Client == nil {
+		return nil
+	}
+	if err := r.Client.Delete(ctx, r.agentPolicy(ma)); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("deleting agent NetworkPolicy: %w", err)
+	}
 	return nil
 }
