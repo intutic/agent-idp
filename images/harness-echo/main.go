@@ -63,14 +63,14 @@ const sessionHeader = "x-agentidp-session"
 // schema, just the fields this harness's own doc comment promises. URL is only populated
 // when a2aURL is set (see this file's doc and pkg/harness/contract.go).
 type agentCard struct {
-	Name               string   `json:"name"`
-	Description        string   `json:"description"`
-	Version            string   `json:"version"`
-	Capabilities       struct{} `json:"capabilities"`
-	DefaultInputModes  []string `json:"defaultInputModes"`
-	DefaultOutputModes []string `json:"defaultOutputModes"`
-	Skills             []any    `json:"skills"`
-	URL                string   `json:"url,omitempty"`
+	Name               string          `json:"name"`
+	Description        string          `json:"description"`
+	Version            string          `json:"version"`
+	Capabilities       a2aCapabilities `json:"capabilities"`
+	DefaultInputModes  []string        `json:"defaultInputModes"`
+	DefaultOutputModes []string        `json:"defaultOutputModes"`
+	Skills             []any           `json:"skills"`
+	URL                string          `json:"url,omitempty"`
 }
 
 func buildAgentCard() agentCard {
@@ -82,6 +82,7 @@ func buildAgentCard() agentCard {
 		DefaultOutputModes: []string{"text"},
 		Skills:             []any{},
 		URL:                a2aURL,
+		Capabilities:       a2aCapabilities{Streaming: true}, // ARC-9: message/stream is served
 	}
 }
 
@@ -91,7 +92,8 @@ type jsonrpcRequest struct {
 	Method  string          `json:"method"`
 	Params  struct {
 		Message struct {
-			Parts []struct {
+			ContextID string `json:"contextId"`
+			Parts     []struct {
 				Kind string `json:"kind"`
 				Text string `json:"text"`
 			} `json:"parts"`
@@ -104,10 +106,15 @@ type a2aPart struct {
 	Text string `json:"text"`
 }
 
+type a2aCapabilities struct {
+	Streaming bool `json:"streaming"`
+}
+
 type a2aMessageResult struct {
 	Kind      string    `json:"kind"`
 	MessageID string    `json:"messageId"`
 	Role      string    `json:"role"`
+	ContextID string    `json:"contextId,omitempty"`
 	Parts     []a2aPart `json:"parts"`
 	// Metadata is A2A's free-form message metadata. This harness records which pod served
 	// the turn ("servedBy": the hostname), which is how the M5b per-session sandbox gate
@@ -168,7 +175,7 @@ func handleA2A(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Method != "message/send" {
+	if req.Method != "message/send" && req.Method != "message/stream" {
 		writeJSONRPCError(w, req.ID, -32601, fmt.Sprintf("method not found: %s", req.Method))
 		return
 	}
@@ -186,13 +193,45 @@ func handleA2A(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSONRPCResult(w, req.ID, a2aMessageResult{
+	result := a2aMessageResult{
 		Kind:      "message",
 		MessageID: newID(),
 		Role:      "agent",
+		ContextID: req.Params.Message.ContextID, // ARC §3: return the contextId we were given
 		Parts:     []a2aPart{{Kind: "text", Text: reply}},
 		Metadata:  map[string]string{"servedBy": hostname()},
-	})
+	}
+	if req.Method == "message/stream" {
+		writeSSEStream(w, req.ID, req.Params.Message.ContextID, result)
+		return
+	}
+	writeJSONRPCResult(w, req.ID, result)
+}
+
+// writeSSEStream answers message/stream (A2A v0.3 SSE, ARC-9): a Task in state submitted, one
+// artifact-update carrying the reply, and a final status-update completed — each a JSON-RPC 2.0
+// response echoing the request id, as server-sent events. Three events is the smallest honest
+// stream; the model call itself is not streamed.
+func writeSSEStream(w http.ResponseWriter, id json.RawMessage, contextID string, reply a2aMessageResult) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	taskID := newID()
+	events := []any{
+		map[string]any{"kind": "task", "id": taskID, "contextId": contextID, "status": map[string]any{"state": "submitted"}},
+		map[string]any{"kind": "artifact-update", "taskId": taskID, "contextId": contextID, "lastChunk": true,
+			"artifact": map[string]any{"artifactId": newID(), "parts": reply.Parts}},
+		map[string]any{"kind": "status-update", "taskId": taskID, "contextId": contextID, "final": true,
+			"status": map[string]any{"state": "completed", "message": reply}},
+	}
+	for _, ev := range events {
+		frame, _ := json.Marshal(jsonrpcResponse{JSONRPC: "2.0", ID: id, Result: ev})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
 }
 
 func callModel(ctx context.Context, prompt, sessionID string) (string, error) {

@@ -154,6 +154,9 @@ func ToA2A(card *platformv1beta1.AgentCard) A2ACard {
 		PreferredTransport:  "JSONRPC",
 		Version:             strconv.FormatInt(st.AgentGeneration, 10),
 		Capabilities: A2ACapabilities{
+			// message/stream is served for every shape since 2026-09-24: the session router bridges
+			// kagent 1.0 instances to SSE and relays sandboxed harnesses' own streams (ARC-9).
+			Streaming: true,
 			Extensions: []A2AExtension{{
 				URI:         ExtensionURI,
 				Description: "Agent-IDP governance twin: ownership, policies, permissions, cost, and risk",

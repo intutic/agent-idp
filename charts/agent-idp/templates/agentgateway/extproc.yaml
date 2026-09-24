@@ -183,6 +183,13 @@ spec:
       processingOptions:
         requestBodyMode: Buffered
         responseHeaderMode: Skip
+        {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
+        # Streamed replies (A2A message/stream, SSE) must not be buffered; on kagent 1.0 the
+        # ext-proc injects a minted contextId into the REQUEST body instead, and upstreams echo it
+        # (ARC §3), so the response phase has nothing left to do here.
+        responseBodyMode: None
+        {{- else }}
         responseBodyMode: Buffered
+        {{- end }}
         responseTrailerMode: Skip
 {{- end }}

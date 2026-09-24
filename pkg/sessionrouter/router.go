@@ -131,7 +131,7 @@ func (r *Router) rejectUnrouted(w http.ResponseWriter, req *http.Request) {
 		WriteJSONRPCError(w, http.StatusOK, -32700, "parse error: "+err.Error())
 		return
 	}
-	if rpc.Method != "message/send" {
+	if rpc.Method != "message/send" && rpc.Method != "message/stream" {
 		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, -32601, "method not found: "+rpc.Method)
 		return
 	}
@@ -260,6 +260,13 @@ type statusRecorder struct {
 }
 
 func (s *statusRecorder) WriteHeader(code int) { s.wrote = true; s.ResponseWriter.WriteHeader(code) }
+
+// Flush lets a streamed upstream reply (message/stream SSE) reach the client per event.
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
 func (s *statusRecorder) Write(b []byte) (int, error) {
 	s.wrote = true
 	return s.ResponseWriter.Write(b)

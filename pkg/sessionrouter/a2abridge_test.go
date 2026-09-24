@@ -201,8 +201,63 @@ func TestBridge_UnknownInstanceIs503AndOtherMethodsAreMethodNotFound(t *testing.
 
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":2,"method":"message/stream","params":{}}`))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("message/stream to an unknown instance must be 503 before any event: status %d body %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"tasks/get","params":{}}`))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32601`) {
-		t.Fatalf("message/stream: status %d body %s", rec.Code, rec.Body.String())
+		t.Fatalf("tasks/get: status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBridge_MessageStreamRelaysEventsAsSSE(t *testing.T) {
+	svc, addr := startFakeA2A(t)
+	svc.answerWithTask = true
+	r := &Router{
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":9,"method":"message/stream",`+
+		`"params":{"message":{"contextId":"ctx-s","parts":[{"kind":"text","text":"hi"}]}}}`))
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("status %d content-type %q body %s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	var frames []map[string]any
+	for line := range strings.SplitSeq(rec.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var f map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &f); err != nil {
+			t.Fatalf("frame %q: %v", line, err)
+		}
+		frames = append(frames, f)
+	}
+	// working → artifact → artifact(append) → completed(final): four events, the fake's stream.
+	if len(frames) != 4 {
+		t.Fatalf("frames = %d: %s", len(frames), rec.Body.String())
+	}
+	for i, f := range frames {
+		if f["id"] != float64(9) {
+			t.Errorf("frame %d id = %v", i, f["id"])
+		}
+		if res := f["result"].(map[string]any); res["contextId"] != "ctx-s" {
+			t.Errorf("frame %d contextId = %v, want the client's", i, res["contextId"])
+		}
+	}
+	first := frames[0]["result"].(map[string]any)
+	if first["kind"] != "status-update" || first["final"] != false {
+		t.Errorf("first = %v", first)
+	}
+	if second := frames[1]["result"].(map[string]any); second["kind"] != "artifact-update" || !strings.Contains(rec.Body.String(), "mockllm-echo: ") {
+		t.Errorf("second = %v", second)
+	}
+	last := frames[3]["result"].(map[string]any)
+	if last["kind"] != "status-update" || last["final"] != true || last["status"].(map[string]any)["state"] != "completed" {
+		t.Errorf("last = %v", last)
 	}
 }
 

@@ -84,7 +84,7 @@ def build_agent_card():
             "is language-agnostic (see images/harness-echo for the Go reference)."
         ),
         "version": "0.1.0",
-        "capabilities": {},
+        "capabilities": {"streaming": True},  # ARC-9: message/stream is served
         "defaultInputModes": ["text"],
         "defaultOutputModes": ["text"],
         "skills": [],
@@ -148,9 +148,26 @@ def handle_message_send(req_id, params, session_id=""):
             "kind": "message",
             "messageId": new_id(),
             "role": "agent",
+            "contextId": context_id,  # ARC §3: return the contextId we were given
             "parts": [{"kind": "text", "text": reply}],
         },
     }
+
+
+def stream_frames(response):
+    """ARC-9: the three-event server-sent stream for one reply — a Task in state submitted, one
+    artifact-update carrying the reply, and a final status-update completed, each a JSON-RPC 2.0
+    response echoing the request id."""
+    req_id, result = response["id"], response["result"]
+    task_id, context_id = new_id(), result.get("contextId")
+    events = [
+        {"kind": "task", "id": task_id, "contextId": context_id, "status": {"state": "submitted"}},
+        {"kind": "artifact-update", "taskId": task_id, "contextId": context_id, "lastChunk": True,
+         "artifact": {"artifactId": new_id(), "parts": result["parts"]}},
+        {"kind": "status-update", "taskId": task_id, "contextId": context_id, "final": True,
+         "status": {"state": "completed", "message": result}},
+    ]
+    return [{"jsonrpc": "2.0", "id": req_id, "result": ev} for ev in events]
 
 
 def jsonrpc_error(req_id, code, message):
@@ -167,6 +184,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _write_sse(self, frames):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        for frame in frames:
+            self.wfile.write(b"data: " + json.dumps(frame).encode() + b"\n\n")
+            self.wfile.flush()
 
     def do_GET(self):
         if self.path in ("/healthz", "/readyz"):
@@ -192,15 +218,20 @@ class Handler(BaseHTTPRequestHandler):
 
         req_id = req.get("id")
         method = req.get("method")
-        if method != "message/send":
+        if method not in ("message/send", "message/stream"):
             self._write_json(200, jsonrpc_error(req_id, -32601, f"method not found: {method}"))
             return
 
         session_id = self.headers.get(SESSION_HEADER, "")
         try:
-            self._write_json(200, handle_message_send(req_id, req.get("params"), session_id))
+            response = handle_message_send(req_id, req.get("params"), session_id)
         except Exception as e:  # noqa: BLE001 - JSON-RPC error surface, not a crash
             self._write_json(200, jsonrpc_error(req_id, -32000, f"model call failed: {e}"))
+            return
+        if method == "message/stream":
+            self._write_sse(stream_frames(response))
+            return
+        self._write_json(200, response)
 
     def log_message(self, fmt, *args):  # noqa: A003 - stdlib override
         print(f"harness-claudecode: {self.address_string()} - {fmt % args}")
