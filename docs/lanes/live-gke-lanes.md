@@ -21,6 +21,18 @@ will hit the same walls:
   throwaway lane away from anything that matters.
 - **Release channels.** GKE no longer accepts `--release-channel=None` for new customers; pass
   a real channel (`regular`) or cluster creation fails outright.
+- **Regional SSD quota.** `SSD_TOTAL_GB` in the busiest region (250 GB) was already over-consumed
+  (325 GB) by unrelated workloads, so any pd-balanced or pd-ssd boot disk fails to create there.
+  Boot the default pool from pd-standard and a G2 node from Hyperdisk Balanced, which is metered
+  separately (G2 does not take pd-standard). Found on the M8b lane, 2026-09-23.
+- **Private nodes when addresses are short.** When `IN_USE_ADDRESSES` leaves fewer free
+  addresses than nodes, create the cluster with `--enable-private-nodes` behind a Cloud NAT
+  made for the lane (one auto-allocated address). GKE 1.35 then turns authorized networks ON
+  with an empty allowlist, and the public endpoint times out from the workstation until the
+  workstation's IP is added at create time — `hack/serving/bootstrap-serving-gke.sh` does both.
+- **The single GPU slot.** `GPUS_ALL_REGIONS` is 1 (a raise to 2 was denied automatically,
+  twice). Anything else in the project holding a GPU, including a dev VM a scheduler keeps
+  alive, blocks a GPU lane until it is stopped for the lane's duration.
 - **Billing.** Both lanes were blocked for a while by a closed billing account. That failure
   surfaces as a 403 from the GKE API, not as anything about billing, so check
   `gcloud billing accounts list` first if cluster creation is refused.
@@ -168,3 +180,42 @@ its author explicitly flags the local `modelID` mismatch and the inert
 
 That makes the deferral more, not less, justified: the declared embedder is ignored on both
 paths. Revisit when the local path is fixed as well, not merely when #2366 merges.
+
+## M8b — both Standalone serving engines on one L4 (2026-09-24)
+
+The kind lane cannot serve SGLang tokens at all (its CPU image is amd64-only) and serves vLLM's
+only on CPU, so the engine choice `ModelPool.spec.serving.engine: vllm | sglang` had never been
+exercised on the hardware it exists for. This lane put both engines on one NVIDIA L4 in turn.
+
+| | Cluster | Node | Engine images |
+| --- | --- | --- | --- |
+| `aidp-m8-l4`, `us-central1-a`, private nodes + Cloud NAT | 1× e2-standard-2 (pd-standard) + 1× **Spot** g2-standard-4 / L4 (Hyperdisk Balanced) | GKE-managed driver | `vllm/vllm-openai:v0.30.0`, `lmsysorg/sglang:v0.5.20` |
+
+Gate: `test/e2e/m8_serving_test.go`'s `[nightly]` real-token spec, once per engine with
+`E2E_SERVING_ENGINE=vllm|sglang E2E_SERVING_ACCELERATOR=gpu-l4`, against
+`Qwen/Qwen2.5-0.5B-Instruct`. Both passed: the ModelPool reports `Serving=True`, and a chat
+completion for "Say hello in exactly 3 words." came back from each engine with an assistant
+message and `finish_reason: stop`.
+
+| Engine | ModelPool applied → Deployment Ready | Spec total |
+| --- | --- | --- |
+| vLLM (`:8000`, `/health`) | 8 min 0 s | 560 s |
+| SGLang (`:30000`, `/ready`) | 13 min 21 s | 860 s |
+
+Both times include pulling a 10 GB-class CUDA image through the NAT and downloading the model
+on a fresh node; neither engine was retried. SGLang's longer start is its CUDA-graph capture
+before it reports ready, the documented trade for having no first-request compilation stall.
+
+What the lane changed in the tree, all found by running it:
+
+- **SGLang GPU sizing** asked for 4 CPU / 16Gi, which no g2-standard-4 (about 13Gi allocatable)
+  can schedule. Now 2 CPU / 10Gi, with the node shape recorded next to the constants.
+- **ModelPools need a Ready ModelArtifact, and the artifact reconciler runs an Argo Workflow**
+  whose output parameters go through Argo's artifact repository. The lane profile had turned
+  MinIO and the workflow templates off; the bootstrap now installs Argo Workflows and points its
+  repository at the chart's MinIO, as the kind bootstrap does.
+- The three quota walls listed at the top (SSD, addresses, authorized networks) each cost one
+  failed cluster creation before the script learned them.
+
+Cost: the default pool and NAT ran about four hours across the retries, the L4 node about 40
+minutes; roughly $2. Torn down the same night; the throwaway `aidp-lane` registry was deleted too.

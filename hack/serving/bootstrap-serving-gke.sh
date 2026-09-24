@@ -21,6 +21,21 @@
 #   E2E_SERVING_ENGINE=sglang E2E_SERVING_ACCELERATOR=gpu-l4 E2E_SKIP_MANAGER_BUILD=true \
 #     go test -tags=e2e ./test/e2e/ -ginkgo.focus="M8:.*nightly"
 #
+# Disks (found live 2026-09-23): the project's us-central1 SSD_TOTAL_GB quota (250 GB) was already
+# over-consumed by unrelated workloads, so the first attempt failed creating the default pool's
+# pd-balanced boot disk. Neither pool may use pd-balanced/pd-ssd here: the default pool boots from
+# pd-standard (DISKS_TOTAL_GB quota, plenty free) and the G2 node from Hyperdisk Balanced, which is
+# metered separately (G2 does not support pd-standard). Override with DEFAULT_DISK_TYPE/GPU_DISK_TYPE.
+#
+# Addresses (found live 2026-09-23): us-central1's IN_USE_ADDRESSES quota is 4 with 3 taken by
+# unrelated workloads, and every GKE node takes an external address by default. So the cluster
+# runs PRIVATE nodes (no external IPs) behind a Cloud NAT created here for the lane (one
+# auto-allocated address, the one that still fits); the control-plane endpoint stays public so
+# kubectl works from the workstation. teardown-serving-gke.sh removes the NAT and router too.
+# GKE 1.35 turns authorized networks ON for a private-nodes cluster with an EMPTY allowlist,
+# which made the public endpoint unreachable from the workstation (dial timeout, found live):
+# the workstation's public IP is allowlisted at create time (AUTHORIZED_CIDR overrides it).
+#
 # Prerequisites: gcloud logged in (this script never authenticates), the operator image
 # cross-built and pushed: docker buildx build --platform=linux/amd64 --push -t "${IMAGE_REPO}:${IMAGE_TAG}" .
 # Delete the cluster when done (hack/serving/teardown-serving-gke.sh); nothing here does that.
@@ -36,16 +51,33 @@ CLUSTER="${CLUSTER:-aidp-m8-l4}"
 IMAGE_REPO="${IMAGE_REPO:-us-central1-docker.pkg.dev/${PROJECT}/aidp-lane/controller}"
 IMAGE_TAG="${IMAGE_TAG:-m8b}"
 LANE_KUBECONFIG="${LANE_KUBECONFIG:-${TMPDIR:-/tmp}/agentidp-serving-gke.kubeconfig}"
+DEFAULT_DISK_TYPE="${DEFAULT_DISK_TYPE:-pd-standard}"
+GPU_DISK_TYPE="${GPU_DISK_TYPE:-hyperdisk-balanced}"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 NS=agentidp-system
 
 log() { printf '\n==> %s\n' "$*"; }
 kc() { kubectl --kubeconfig "${LANE_KUBECONFIG}" "$@"; }
 
-log "1/5: cluster ${CLUSTER} in ${ZONE} (e2-standard-2 default pool)"
+REGION="${ZONE%-*}"
+NAT_ROUTER="${NAT_ROUTER:-${CLUSTER}-nat-router}"
+NAT_NAME="${NAT_NAME:-${CLUSTER}-nat}"
+
+log "0/5: Cloud NAT ${NAT_NAME} in ${REGION}, so private nodes can pull images and models"
+if ! gcloud compute routers describe "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" >/dev/null 2>&1; then
+  gcloud compute routers create "${NAT_ROUTER}" --network default --region "${REGION}" --project "${PROJECT}" --quiet
+fi
+if ! gcloud compute routers nats describe "${NAT_NAME}" --router "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" >/dev/null 2>&1; then
+  gcloud compute routers nats create "${NAT_NAME}" --router "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" \
+    --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges --quiet
+fi
+
+log "1/5: cluster ${CLUSTER} in ${ZONE} (e2-standard-2 default pool, private nodes)"
 if ! gcloud container clusters describe "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
   gcloud container clusters create "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
-    --release-channel regular --num-nodes 1 --machine-type e2-standard-2 --disk-size 50 \
+    --release-channel regular --num-nodes 1 --machine-type e2-standard-2 --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" \
+    --enable-ip-alias --enable-private-nodes --master-ipv4-cidr 172.16.8.0/28 \
+    --enable-master-authorized-networks --master-authorized-networks "${AUTHORIZED_CIDR:-$(curl -fsS -m 10 https://ifconfig.me)/32}" \
     --no-enable-basic-auth --quiet
 fi
 
@@ -53,7 +85,7 @@ log "2/5: Spot L4 node pool"
 if ! gcloud container node-pools describe l4-spot --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
   gcloud container node-pools create l4-spot --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
     --machine-type g2-standard-4 --accelerator type=nvidia-l4,count=1,gpu-driver-version=default \
-    --num-nodes 1 --spot --disk-size 100 --quiet
+    --num-nodes 1 --spot --disk-size 100 --disk-type "${GPU_DISK_TYPE}" --quiet
 fi
 
 log "3/5: kubeconfig ${LANE_KUBECONFIG}"
@@ -68,9 +100,16 @@ for _ in $(seq 1 60); do
 done
 [[ "${gpus}" -ge 1 ]] || { echo "no node advertises nvidia.com/gpu after 10 minutes (driver install failed?)" >&2; exit 1; }
 
-log "4/5: cert-manager ${CERT_MANAGER_VERSION}, CRDs"
+log "4/5: cert-manager ${CERT_MANAGER_VERSION}, Argo Workflows ${ARGO_WORKFLOWS_VERSION}, CRDs"
 kc apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kc -n cert-manager wait --for=condition=Available --timeout=300s deployment --all
+# Argo Workflows, because a ModelPool waits on a Ready ModelArtifact and the artifact
+# reconciler onboards it through an Argo Workflow (the first lane run stopped at
+# `no matches for kind "Workflow"`). Same install as hack/kind/bootstrap.sh step 10.
+kc create ns argo --dry-run=client -o yaml | kc apply -f - >/dev/null
+kc apply --server-side --force-conflicts -n argo -f \
+  "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml" >/dev/null
+kc -n argo wait --for=condition=Available --timeout=300s deployment --all
 kc apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
 
 log "5/5: operator (serving profile: GPU images for both engines)"
@@ -81,4 +120,17 @@ helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}"
   --set operator.env.sglangStandaloneImage="${SGLANG_GPU_IMAGE}" \
   --wait --timeout 10m
 kc -n "${NS}" get deploy
+
+# Argo's artifact repository → the chart's MinIO, exactly as hack/kind/bootstrap.sh does and
+# for the reason documented there (quick-start-minimal's default points at a driver that does
+# not exist, and the onboarding template's output parameters need a working repository).
+kc create secret generic minio-artifact-cred -n agentidp-pipelines \
+  --from-literal=accesskey=minioadmin --from-literal=secretkey=minioadmin123 \
+  --dry-run=client -o yaml | kc apply -f - >/dev/null
+kc patch configmap workflow-controller-configmap -n argo --type merge -p "$(cat <<EOF
+{"data":{"artifactRepository":"archiveLogs: true\ns3:\n  bucket: models\n  endpoint: minio.${NS}.svc.cluster.local:9000\n  insecure: true\n  accessKeySecret:\n    name: minio-artifact-cred\n    key: accesskey\n  secretKeySecret:\n    name: minio-artifact-cred\n    key: secretkey\n"}}
+EOF
+)" >/dev/null
+kc -n argo rollout restart deployment/workflow-controller
+kc -n argo rollout status deployment/workflow-controller --timeout=120s
 log "serving lane ready — KUBECONFIG=${LANE_KUBECONFIG}"
