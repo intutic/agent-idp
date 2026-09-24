@@ -171,6 +171,31 @@ spec:
 		// m16_telemetry_test.go's note on kagent-routed attribution). This kagent-routed agent's
 		// calls are attributed to the agent, not a session, so the operator-side rollup this
 		// gate ends on is the per-agent one: the AgentCard's cost to date (M22).
+		By("S4: a second turn under a different contextId is attributed to its own session")
+		script2 := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
+			`-d '{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","contextId":"e2e-m9-ctx-two",`+
+			`"parts":[{"kind":"text","text":"e2e-m9-probe-two"}],"messageId":"e2e-m9-2"}}}'`, endpoint)
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "run", "e2e-m9-curl-two", "-n", testNamespace,
+				"--image=curlimages/curl:latest", "--restart=Never", "--rm", "-i", "--command", "--",
+				"sh", "-c", script2))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(ContainSubstring("mockllm-echo: e2e-m9-probe-two"))
+		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) {
+			names, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsessions", "-l", "platform.agentidp.io/agent="+agentName,
+				"-o", `jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			sessions := strings.Fields(names)
+			g.Expect(sessions).To(HaveLen(2), "one AgentSession per contextId: %q", names)
+			out, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "exec", "deployment/usage-postgres", "--",
+				"psql", "-U", "usage", "-d", "usage", "-t", "-A", "-c",
+				fmt.Sprintf(`SELECT DISTINCT session FROM usage_events WHERE agent = '%s' AND meter = 'tokens_in' AND source = 'litellm' AND ts > now() - interval '10 minutes';`, agentAlias)))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.Fields(out)).To(ConsistOf(sessions[0], sessions[1]),
+				"every metered row of a kagent 1.0 agent names its session — the session key's alias carries it; out=%q", out)
+		}, 90*time.Second, 3*time.Second).Should(Succeed())
+
 		By("waiting for the operator's per-agent rollup to reflect the metered request")
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentcard", agentName,

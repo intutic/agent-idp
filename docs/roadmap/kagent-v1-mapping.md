@@ -61,9 +61,13 @@ rendering for installs that need it, until kagent 1.0.0 GA and no later than 202
 | Every request | the gateway's **session router** (built for `sandbox.scope: session`) is the agent's backend; it bridges the v0.3 `message/send` JSON-RPC to A2A v1.0 `SendMessage` over gRPC against the session's instance and translates the reply, keeping the client's `contextId`. `message/send` is aggregated into one response; `message/stream` is relayed as server-sent events (ARC-9). |
 | Model, tools | `ModelConfig` and `RemoteMCPServer` render at v1alpha3 with identical spec fields. |
 
-**Recorded gaps on this path.** M9 metering attribution: the model call leaves the Substrate actor
-through kagent's egress gateway, not our guardian, so LiteLLM sees the ModelConfig's key rather than
-a per-session header. Network isolation on this path is **per pool and namespace**, not per agent:
+**Recorded gaps on this path.** M9 metering attribution is closed (Part 1 S4, 2026-09-24): the
+session router sends each session's own LiteLLM virtual key as the A2A bearer, the ModelConfig is
+rendered with `apiKeyPassthrough` so kagent's ADK forwards it to the model, and LiteLLM's spans
+carry the session in the key alias (`ma-<ns>-<agent>+<session>`); the guardian in front of a
+kagent-routed agent passes that bearer through instead of swapping in the agent's key. The
+consequence is deliberate: on kagent 1.0 an agent is callable only through the gateway, since
+nothing else sends a model credential. Network isolation on this path is **per pool and namespace**, not per agent:
 workers are shared by every actor on a WorkerPool, so the Workspace reconciler owns one NetworkPolicy
 over the pool's `ate.dev/worker-pool` pods (`pkg/netpolicy`: ingress from `ate-system` and `kagent`,
 egress to DNS, `ate-system` and `kagent` — an actor reaches a model or a tool only through Substrate's

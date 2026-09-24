@@ -599,7 +599,15 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 		return nil, fmt.Errorf("building upstream request: %w", err)
 	}
 	req.Header = r.Header.Clone()
-	req.Header.Set("Authorization", "Bearer "+p.UpstreamAPIKey)
+	// The credential boundary: the caller never reaches the upstream with its own token —
+	// unless Config.PassthroughBearer says a real one (not the placeholder) is the platform's
+	// own per-session key and must go through as it is.
+	cfg := p.currentConfig()
+	token, isBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	passthrough := cfg.PassthroughBearer && isBearer && token != "" && token != cfg.PlaceholderBearer
+	if !passthrough {
+		req.Header.Set("Authorization", "Bearer "+p.UpstreamAPIKey)
+	}
 	req.ContentLength = int64(len(body))
 
 	resp, err := p.httpClient().Do(req)

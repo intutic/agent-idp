@@ -157,6 +157,16 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	ctx, cancel := context.WithTimeout(req.Context(), r.readyTimeout()*3)
 	defer cancel()
 	ctx = metadata.AppendToOutgoingContext(ctx, InstanceIDHeader, target.InstanceID, PrincipalHeader, principal)
+	// The session's own model credential travels with the call as the bearer: kagent's ADK
+	// forwards it as the model API key (ModelConfig.apiKeyPassthrough), so LiteLLM attributes
+	// the call to the session (Part 1 S4). A session without one passes the client's own
+	// Authorization through instead.
+	switch auth := req.Header.Get("Authorization"); {
+	case target.BearerToken != "":
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+target.BearerToken)
+	case auth != "":
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", auth)
+	}
 	// SendStreamingMessage, not SendMessage: kagent's ADK runtime emits the agent's reply as
 	// TaskArtifactUpdate events, and the unary call returns the bare Task before the store has
 	// the artifacts (found live, 2026-09-23: "completed", history = the user's message only).

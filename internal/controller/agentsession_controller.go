@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -30,14 +31,15 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/kagent/instance"
+	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // kagentInstanceFinalizer holds an AgentSession until its kagent 1.0 AgentInstance is deleted:
@@ -103,6 +105,13 @@ type AgentSessionReconciler struct {
 	Instances instance.Broker
 	// Kagent carries the API selection and kagent's namespace; only read when Instances is set.
 	Kagent KagentOptions
+
+	// LiteLLM, when set alongside Instances, mints one LiteLLM virtual key per session
+	// (alias litellm.SessionKeyAlias) into an owned Secret named by
+	// status.liteLLMKeySecretRef; the gateway's session router sends it as the A2A bearer and
+	// kagent's ADK forwards it to the model, so LiteLLM attributes the call to the session
+	// (Part 1 S4). Deleted with the instance when the session ends.
+	LiteLLM *litellm.Client
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions,verbs=get;list;watch;create;update;patch;delete
@@ -234,6 +243,9 @@ func (r *AgentSessionReconciler) reconcileDelete(ctx context.Context, s *platfor
 			return ctrl.Result{}, fmt.Errorf("deleting kagent AgentInstance %s: %w", s.Status.KagentInstanceID, err)
 		}
 	}
+	if err := r.releaseSessionKey(ctx, s); err != nil {
+		return ctrl.Result{}, err
+	}
 	controllerutil.RemoveFinalizer(s, kagentInstanceFinalizer)
 	if err := r.Update(ctx, s); err != nil {
 		if apierrors.IsConflict(err) {
@@ -260,6 +272,13 @@ func (r *AgentSessionReconciler) reconcileKagentInstance(
 	}
 	set := func(status metav1.ConditionStatus, reason, msg string) {
 		setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionHarnessReady, status, reason, msg)
+	}
+
+	if r.LiteLLM != nil {
+		if err := r.ensureSessionKey(ctx, s, ma); err != nil {
+			set(metav1.ConditionFalse, "SessionKeyFailed", err.Error())
+			return sessionClaimRequeueInterval, nil
+		}
 	}
 
 	var inst instance.Instance
@@ -305,13 +324,97 @@ func (r *AgentSessionReconciler) endSessionKagent(ctx context.Context, s *platfo
 	return r.releaseKagentInstance(ctx, s, why)
 }
 
-// releaseKagentInstance deletes the session's instance and clears the endpoint so the router
-// answers 410; kagentInstanceID stays as history.
+// sessionKeySecretName names the Secret holding a session's LiteLLM virtual key.
+func sessionKeySecretName(s *platformv1beta1.AgentSession) string { return s.Name + "-litellm-key" }
+
+// ensureSessionKey mints the session's LiteLLM virtual key (once) into an owned Secret and
+// records it in status.liteLLMKeySecretRef. LiteLLM only ever returns a key's plaintext on
+// creation, so a Secret that went missing means the alias is deleted and minted again.
+func (r *AgentSessionReconciler) ensureSessionKey(ctx context.Context, s *platformv1beta1.AgentSession, ma *platformv1beta1.ManagedAgent) error {
+	name := sessionKeySecretName(s)
+	if s.Status.LiteLLMKeySecretRef == name {
+		if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, &corev1.Secret{}); err == nil {
+			return nil
+		} else if !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	alias := litellm.SessionKeyAlias(s.Namespace, ma.Name, s.Name)
+	var teamID string
+	if ma.Spec.TenantRef != "" {
+		teamID = litellm.TeamID(ma.Spec.TenantRef)
+	}
+	opts := litellm.KeyOptions{
+		Models:   []string{ma.Spec.Model.Model},
+		TeamID:   teamID,
+		Metadata: map[string]string{"tenant": ma.Spec.TenantRef, "agent": ma.Name, "session": s.Name},
+	}
+	result, err := r.LiteLLM.EnsureKey(ctx, alias, opts)
+	if err != nil {
+		return fmt.Errorf("minting session key: %w", err)
+	}
+	if !result.Created {
+		// The key exists but its Secret does not (or was never recorded): the plaintext is
+		// gone with it, so start over under the same alias.
+		if err := r.LiteLLM.DeleteKey(ctx, alias); err != nil {
+			return fmt.Errorf("re-minting session key: %w", err)
+		}
+		if result, err = r.LiteLLM.EnsureKey(ctx, alias, opts); err != nil {
+			return fmt.Errorf("re-minting session key: %w", err)
+		}
+	}
+	secret := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.Namespace, Labels: map[string]string{platformv1beta1.LabelSession: s.Name, platformv1beta1.LabelAgent: ma.Name}},
+		StringData: map[string]string{kagent.APIKeySecretKey: result.Key},
+	}
+	if err := controllerutil.SetControllerReference(s, secret, r.Scheme); err != nil {
+		return fmt.Errorf("owning session key Secret: %w", err)
+	}
+	if err := r.Create(ctx, secret); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("creating session key Secret: %w", err)
+		}
+		if err := r.Update(ctx, secret); err != nil {
+			return fmt.Errorf("updating session key Secret: %w", err)
+		}
+	}
+	s.Status.LiteLLMKeySecretRef = name
+	return nil
+}
+
+// releaseSessionKey deletes the session's LiteLLM key and its Secret (the session object
+// itself stays as history, so the owner reference alone would keep the Secret around).
+func (r *AgentSessionReconciler) releaseSessionKey(ctx context.Context, s *platformv1beta1.AgentSession) error {
+	if r.LiteLLM == nil || s.Status.LiteLLMKeySecretRef == "" {
+		return nil
+	}
+	ma := &platformv1beta1.ManagedAgent{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: s.Spec.AgentRef}, ma); err == nil {
+		if err := r.LiteLLM.DeleteKey(ctx, litellm.SessionKeyAlias(s.Namespace, ma.Name, s.Name)); err != nil {
+			return fmt.Errorf("deleting session key: %w", err)
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return err
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: s.Status.LiteLLMKeySecretRef, Namespace: s.Namespace}}
+	if err := r.Delete(ctx, secret); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("deleting session key Secret: %w", err)
+	}
+	s.Status.LiteLLMKeySecretRef = ""
+	return nil
+}
+
+// releaseKagentInstance deletes the session's instance and its key, and clears the endpoint
+// so the router answers 410; kagentInstanceID stays as history.
 func (r *AgentSessionReconciler) releaseKagentInstance(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
 	if s.Status.KagentInstanceID != "" && s.Status.Endpoint != "" {
 		if err := r.Instances.Delete(ctx, s.Status.KagentInstanceID); err != nil {
 			return fmt.Errorf("releasing kagent AgentInstance: %w", err)
 		}
+	}
+	if err := r.releaseSessionKey(ctx, s); err != nil {
+		return err
 	}
 	s.Status.Endpoint = ""
 	setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionHarnessReady, metav1.ConditionFalse, "KagentInstanceReleased", why)
@@ -322,6 +425,7 @@ func (r *AgentSessionReconciler) releaseKagentInstance(ctx context.Context, s *p
 // an empty status write on the terminal path.
 func equalSessionStatus(a, b *platformv1beta1.AgentSessionStatus) bool {
 	if a.SandboxClaimRef != b.SandboxClaimRef || a.SandboxID != b.SandboxID || a.Endpoint != b.Endpoint || a.KagentInstanceID != b.KagentInstanceID ||
+		a.LiteLLMKeySecretRef != b.LiteLLMKeySecretRef ||
 		(a.EndedAt == nil) != (b.EndedAt == nil) || (a.StartedAt == nil) != (b.StartedAt == nil) ||
 		len(a.Conditions) != len(b.Conditions) {
 		return false

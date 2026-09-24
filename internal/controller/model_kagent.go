@@ -122,8 +122,13 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 			apiKeySecretOverride = guardianPlaceholderSecretName(ma)
 		}
 	}
+	// kagent 1.0: the model call carries the SESSION's key, not the agent's — the router sends
+	// it as the A2A bearer and the ADK passes it through (see ModelConfigOptions.APIKeyPassthrough
+	// and AgentSessionReconciler.LiteLLM). The agent key minted above stays the guardian's.
+	passthrough := r.LiteLLM != nil && r.KagentAPI.IsV1alpha3()
 
-	desired, err := kagent.BuildModelConfig(r.KagentAPI, ma, baseURL, apiKeySecretOverride)
+	desired, err := kagent.BuildModelConfigWithOptions(r.KagentAPI, ma, kagent.ModelConfigOptions{
+		BaseURL: baseURL, APIKeySecret: apiKeySecretOverride, APIKeyPassthrough: passthrough})
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building ModelConfig: %w", err)
 	}

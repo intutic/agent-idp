@@ -149,6 +149,14 @@ spec:
                   (agents rendered at kagent.dev/v1alpha3 only): an instance carries one A2A contextId,
                   so the operator creates one per AgentSession and deletes it when the session ends.
                 type: string
+              liteLLMKeySecretRef:
+                description: |-
+                  liteLLMKeySecretRef names the Secret holding this session's own LiteLLM virtual key
+                  (alias: the agent's alias + "+" + this session's name), on the kagent 1.0 path. The
+                  gateway's session router sends it as the A2A bearer, kagent's ADK forwards it as the
+                  model API key (ModelConfig.apiKeyPassthrough), and LiteLLM's spans then carry the
+                  session in the key alias. Deleted, with the key, when the session ends.
+                type: string
               phase:
                 description: phase is the coarse-grained session lifecycle phase.
                 type: string

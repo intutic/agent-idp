@@ -60,6 +60,26 @@ const APIKeySecretKey = "api-key"
 func BuildModelConfig(
 	api API, ma *platformv1beta1.ManagedAgent, baseURL, apiKeySecretOverride string,
 ) (*unstructured.Unstructured, error) {
+	return BuildModelConfigWithOptions(api, ma, ModelConfigOptions{BaseURL: baseURL, APIKeySecret: apiKeySecretOverride})
+}
+
+// ModelConfigOptions are the operator-decided parts of a ModelConfig.
+type ModelConfigOptions struct {
+	// BaseURL overrides the provider's endpoint (LiteLLM, or the agent's guardian).
+	BaseURL string
+	// APIKeySecret, when set, replaces ma.Spec.Model.APIKeySecret (the M7 provider router's
+	// per-agent virtual-key Secret, or the guardian placeholder).
+	APIKeySecret string
+	// APIKeyPassthrough renders spec.apiKeyPassthrough and no apiKeySecret at all: kagent's
+	// ADK then forwards the inbound A2A bearer as the model API key. The kagent 1.0 path uses
+	// it so a per-session key minted by the operator reaches LiteLLM (Part 1 S4); it makes the
+	// gateway's session router the only way to call the agent, since nothing else sends a key.
+	APIKeyPassthrough bool
+}
+
+// BuildModelConfigWithOptions is BuildModelConfig with every option spelled out.
+func BuildModelConfigWithOptions(api API, ma *platformv1beta1.ManagedAgent, opts ModelConfigOptions) (*unstructured.Unstructured, error) {
+	baseURL := opts.BaseURL
 	provider, err := resolveProvider(ma.Spec.Model.Provider, baseURL)
 	if err != nil {
 		return nil, err
@@ -69,14 +89,14 @@ func BuildModelConfig(
 		"model":    ma.Spec.Model.Model,
 		"provider": provider,
 	}
-	// apiKeySecretOverride, when set, points at the M7 provider router's per-agent LiteLLM
-	// virtual-key Secret instead of ma.Spec.Model.APIKeySecret's raw provider key — see
-	// KagentModelReconciler's doc for when each path is used.
 	apiKeySecret := ma.Spec.Model.APIKeySecret
-	if apiKeySecretOverride != "" {
-		apiKeySecret = apiKeySecretOverride
+	if opts.APIKeySecret != "" {
+		apiKeySecret = opts.APIKeySecret
 	}
-	if apiKeySecret != "" {
+	switch {
+	case opts.APIKeyPassthrough:
+		spec["apiKeyPassthrough"] = true // mutually exclusive with apiKeySecret in kagent's CRD
+	case apiKeySecret != "":
 		spec["apiKeySecret"] = apiKeySecret
 		spec["apiKeySecretKey"] = APIKeySecretKey
 	}

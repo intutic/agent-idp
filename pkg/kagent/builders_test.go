@@ -267,3 +267,19 @@ func TestAgentReady(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildModelConfigWithOptions_Passthrough(t *testing.T) {
+	ma := testAgent("passthrough")
+	ma.Spec.Model.APIKeySecret = "provider-key"
+	u, err := BuildModelConfigWithOptions(V1alpha3, ma, ModelConfigOptions{BaseURL: "http://litellm:4000/v1", APIKeyPassthrough: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
+	if spec["apiKeyPassthrough"] != true {
+		t.Errorf("apiKeyPassthrough must be set: %v", spec)
+	}
+	if _, has := spec["apiKeySecret"]; has {
+		t.Errorf("apiKeyPassthrough and apiKeySecret are mutually exclusive in kagent's CRD: %v", spec)
+	}
+}

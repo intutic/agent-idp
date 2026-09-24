@@ -23,6 +23,8 @@ import (
 
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
+
+	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
 // Span attribute keys this mapper reads — verified live (Aug 2026) against a real captured
@@ -51,6 +53,8 @@ const (
 	// doc) assigns the raw session ID string there directly; an object value here would
 	// ALSO come through stringified, so this field carries only the ID, nothing else.
 	// Live-verified against LiteLLM v1.97.0 with a debug span-attribute dump (Aug 2026).
+	// A per-session LiteLLM key (litellm.SessionKeyAlias) carries the session in
+	// attrKeyKeyAlias instead; this is the fallback for the guardian-sidecar path.
 	attrKeySessionID = "metadata.spend_logs_metadata"
 )
 
@@ -111,8 +115,13 @@ func MapSpan(resourceAttrs []*commonv1.KeyValue, span *tracev1.Span) []UsageEven
 	spanID := hex.EncodeToString(span.GetSpanId())
 	ts := time.Unix(0, int64(span.GetEndTimeUnixNano())).UTC()
 	tenant := attrs.str(attrKeyTeamID)
-	agent := attrs.str(attrKeyKeyAlias)
-	session := attrs.str(attrKeySessionID)
+	// A per-session virtual key's alias names both (litellm.SessionKeyAlias — the kagent 1.0
+	// path, where nothing of ours is in the model call to carry a header); the guardian path
+	// still writes the session into spend_logs_metadata.
+	agent, session := litellm.SplitKeyAlias(attrs.str(attrKeyKeyAlias))
+	if session == "" {
+		session = attrs.str(attrKeySessionID)
+	}
 
 	var events []UsageEvent
 	appendMeter := func(meter Meter, value float64) {

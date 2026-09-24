@@ -188,3 +188,18 @@ func equalStrings(a, b []string) bool {
 	}
 	return true
 }
+
+func TestMapSpan_SessionFromKeyAlias(t *testing.T) {
+	attrs := []*commonv1.KeyValue{
+		{Key: "metadata.user_api_key_team_id", Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_StringValue{StringValue: "tenant-acme"}}},
+		{Key: "metadata.user_api_key_alias", Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_StringValue{StringValue: "ma-team-a-planner+planner-session-1"}}},
+		{Key: "gen_ai.usage.input_tokens", Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: 12}}},
+	}
+	events := MapSpan(nil, &tracev1.Span{TraceId: []byte("trace-1234567890"), SpanId: []byte("span1234"), Attributes: attrs})
+	if len(events) != 1 {
+		t.Fatalf("events = %d", len(events))
+	}
+	if events[0].Agent != "ma-team-a-planner" || events[0].Session != "planner-session-1" || events[0].Tenant != "tenant-acme" {
+		t.Errorf("a per-session key alias attributes agent and session: %+v", events[0])
+	}
+}

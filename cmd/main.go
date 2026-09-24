@@ -450,6 +450,8 @@ func main() {
 		// Item 3: one kagent 1.0 AgentInstance per session, on the v1alpha3 path only.
 		Instances: instanceBroker,
 		Kagent:    kagentOptions,
+		// S4: one LiteLLM virtual key per session on that path, the A2A bearer the router sends.
+		LiteLLM: liteLLMClient,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentsession")
 		os.Exit(1)

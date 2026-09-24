@@ -26,6 +26,7 @@ import (
 	"time"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/sessionrouter"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -136,5 +137,37 @@ var _ = Describe("GatewayExtProcSessionActivityRecorder", func() {
 		Expect(sessionLastActivity(live)).To(HaveValue(Equal(later.Time)))
 		live.Annotations[platformv1beta1.AnnotationLastActivity] = "not-a-time"
 		Expect(sessionLastActivity(live)).To(HaveValue(Equal(later.Time)))
+	})
+})
+
+var _ = Describe("GatewayExtProcSessionEndpointResolver", func() {
+	It("hands the router a kagent 1.0 session's own LiteLLM key as the bearer", func() {
+		ns := "res-" + randSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		session := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "planner-session-1", Namespace: ns},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "planner", ContextID: "ctx-1"},
+		}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "planner-session-1-litellm-key", Namespace: ns},
+			StringData: map[string]string{"api-key": "sk-session-key"},
+		})).To(Succeed())
+		session.Status.KagentInstanceID = "inst-1"
+		session.Status.Endpoint = "grpc://kagent-controller.kagent.svc.cluster.local:8083"
+		session.Status.LiteLLMKeySecretRef = "planner-session-1-litellm-key"
+		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())
+
+		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient}
+		target, err := r.Resolve(ctx, ns, session.Name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target.Kind).To(Equal(sessionrouter.TargetA2AGRPC))
+		Expect(target.BearerToken).To(Equal("sk-session-key"))
+
+		session.Status.LiteLLMKeySecretRef = ""
+		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())
+		target, err = r.Resolve(ctx, ns, session.Name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target.BearerToken).To(BeEmpty())
 	})
 })

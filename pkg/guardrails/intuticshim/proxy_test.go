@@ -550,3 +550,36 @@ func TestProxy_SetConfigHotSwapsKillSwitch(t *testing.T) {
 		t.Errorf("status after hot-reloading the kill-switch = %d, want 503", second.Code)
 	}
 }
+
+func TestProxy_PassthroughBearerOnlyForRealTokensWhenEnabled(t *testing.T) {
+	var seen []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer upstream.Close()
+	send := func(p *Proxy, auth string) {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"messages":[]}`))
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		p.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	on := NewProxy(upstream.URL, testUpstreamKey, Config{PassthroughBearer: true, PlaceholderBearer: "guardian-holds-the-credential"})
+	send(on, "Bearer sk-session-key-123")
+	send(on, "Bearer guardian-holds-the-credential")
+	send(on, "")
+	send(on, "Basic abc")
+	off := NewProxy(upstream.URL, testUpstreamKey, Config{})
+	send(off, "Bearer sk-session-key-123")
+	swapped := "Bearer " + testUpstreamKey
+	want := []string{"Bearer sk-session-key-123", swapped, swapped, swapped, swapped}
+	if len(seen) != len(want) {
+		t.Fatalf("upstream saw %d requests, want %d", len(seen), len(want))
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Errorf("call %d: upstream Authorization = %q, want %q", i, seen[i], want[i])
+		}
+	}
+}
