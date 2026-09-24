@@ -107,6 +107,20 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 		}
 		baseURL = r.LiteLLMBaseURL
 		apiKeySecretOverride = secretName
+		// A kagent-routed agent with a resolvable GuardrailPolicy talks to its guardian
+		// Deployment (guardian.go), which holds the key above; the ModelConfig then carries a
+		// placeholder so neither kagent's pod nor a Substrate actor ever sees the credential.
+		gp, err := resolveGuardianPolicy(ctx, r.Client, ma)
+		if err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+		if guardianModeFor(ma, true, gp) == guardianDeployment {
+			if err := r.Applier.Apply(ctx, buildGuardianPlaceholderSecret(ma), ma); err != nil {
+				return subreconcilers.Outcome{}, fmt.Errorf("applying guardian placeholder secret: %w", err)
+			}
+			baseURL = GuardianProxyURL(ma)
+			apiKeySecretOverride = guardianPlaceholderSecretName(ma)
+		}
 	}
 
 	desired, err := kagent.BuildModelConfig(r.KagentAPI, ma, baseURL, apiKeySecretOverride)

@@ -357,6 +357,7 @@ func main() {
 		GatewayNamespace:         os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		SessionRouterAddr:        os.Getenv("SESSION_ROUTER_ADDR"),
 		GatewayExtProcPodLabels:  extProcPodLabels,
+		SubstrateNamespace:       os.Getenv("SUBSTRATE_NAMESPACE"),
 		Kagent:                   kagentOptions,
 		Collector:                collectorOptions,
 		Activity:                 &controller.MeteringActivityProvider{Client: mgr.GetClient()},

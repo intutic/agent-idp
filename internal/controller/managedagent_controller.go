@@ -128,6 +128,9 @@ type ManagedAgentReconciler struct {
 	// sandboxed harness's NetworkPolicy admits ingress from; see sandboxIngressPodSelectors.
 	GatewayExtProcPodLabels map[string]string
 
+	// SubstrateNamespace: see SubReconcilerOptions.SubstrateNamespace.
+	SubstrateNamespace string
+
 	// Kagent selects and configures the kagent API the model/harness facets render against.
 	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
 	Kagent KagentOptions
@@ -389,7 +392,10 @@ type SubReconcilerOptions struct {
 	SessionRouterAddr string
 	// GatewayExtProcPodLabels: see ManagedAgentReconciler.GatewayExtProcPodLabels.
 	GatewayExtProcPodLabels map[string]string
-	Kagent                  KagentOptions
+	// SubstrateNamespace is where Agent Substrate runs (its egress gateway is the source of
+	// every actor's model call); empty means the platform default.
+	SubstrateNamespace string
+	Kagent             KagentOptions
 	// Collector configures the telemetry facet's collector rendering; nil turns it off.
 	Collector *CollectorOptions
 }
@@ -446,7 +452,9 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
 			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(),
 		},
-		facetGuardrail: &GuardrailReconciler{Client: c},
+		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage,
+			SubstrateNamespace: o.SubstrateNamespace, KagentNamespace: o.Kagent.namespace()},
 		facetGateway: &GatewayReconciler{
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent,
@@ -463,7 +471,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
 			GuardianImage: r.GuardianImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
-			Kagent: r.Kagent, Collector: r.Collector,
+			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Collector: r.Collector,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles

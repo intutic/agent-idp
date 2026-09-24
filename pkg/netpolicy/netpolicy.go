@@ -63,8 +63,76 @@ func BuildWorkerPoolNetworkPolicy(
 					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
 				},
 				{To: []networkingv1.NetworkPolicyPeer{namespacePeer(substrateNamespace), namespacePeer(kagentNamespace)}},
+				// The one thing in its own namespace an actor may talk to: an agent's guardian
+				// proxy (internal/controller/guardian.go), which holds the model credential.
+				guardianEgressRule(),
 			},
 		},
+	}
+}
+
+// GuardianPolicyName is the name of the policy over an agent's guardian proxy pods.
+func GuardianPolicyName(agent string) string { return "agentidp-guardian-" + agent }
+
+// guardianPort is the guardian proxy's listen port (pkg/guardrails/intuticshim.SidecarPort).
+const guardianPort = 4000
+
+// BuildGuardianNetworkPolicy covers an agent's guardian proxy pods (GuardianPodLabels):
+// ingress on the proxy port from any pod in the namespace (kagent 0.10.x agent pods) and from
+// callerNamespaces — the Substrate namespace above all, because an actor's model call leaves
+// the worker through Substrate's egress gateway (atenet-egress in ate-system), so that is the
+// source a policy sees (found live: a same-namespace-only rule made every Substrate actor's call
+// time out with a 503 from the egress gateway); egress to DNS and to systemNamespace only —
+// LiteLLM and the approvals API live there, and a guardian never needs anything else.
+func BuildGuardianNetworkPolicy(namespace, agent, systemNamespace string, callerNamespaces ...string) *networkingv1.NetworkPolicy {
+	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+	dns, proxy := intstr.FromInt32(dnsPort), intstr.FromInt32(guardianPort)
+	from := []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}
+	for _, ns := range callerNamespaces {
+		if ns != "" && ns != namespace {
+			from = append(from, namespacePeer(ns))
+		}
+	}
+	return &networkingv1.NetworkPolicy{
+		TypeMeta:   metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: GuardianPolicyName(agent), Namespace: namespace},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: GuardianPodLabels(agent)},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From:  from,
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &proxy}},
+			}},
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{
+					To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
+				},
+				{To: []networkingv1.NetworkPolicyPeer{namespacePeer(systemNamespace)}},
+			},
+		},
+	}
+}
+
+// GuardianPodLabels are the labels a guardian proxy pod carries for agent; the Deployment,
+// its Service selector and BuildGuardianNetworkPolicy agree through this one function.
+func GuardianPodLabels(agent string) map[string]string {
+	return map[string]string{labelGuardian: "true", labelAgent: agent}
+}
+
+// Label keys mirrored from api/v1beta1 (this package stays free of the API module).
+const (
+	labelGuardian = "platform.agentidp.io/guardian"
+	labelAgent    = "platform.agentidp.io/agent"
+)
+
+// guardianEgressRule admits egress to any guardian proxy pod in the policy's own namespace.
+func guardianEgressRule() networkingv1.NetworkPolicyEgressRule {
+	tcp := corev1.ProtocolTCP
+	proxy := intstr.FromInt32(guardianPort)
+	return networkingv1.NetworkPolicyEgressRule{
+		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{labelGuardian: "true"}}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &proxy}},
 	}
 }
 

@@ -1,8 +1,9 @@
 # Default values for the agent-idp chart.
 #
 # Scope note (M11): this chart consolidates every component this project deploys ITSELF —
-# operator, webhooks, guardian (image ref only, injected per-pod at runtime, no standalone
-# Deployment), LiteLLM + its dedicated Postgres, the metering pipeline (usage-postgres,
+# operator, webhooks, guardian (image ref only: the operator injects it as a sidecar into
+# per-agent sandbox pods and runs one per-agent Deployment for kagent-routed agents — see
+# internal/controller/guardian.go), LiteLLM + its dedicated Postgres, the metering pipeline (usage-postgres,
 # usage-ingest, OTel Collector), MinIO (dev-only object store), the two Argo
 # ClusterWorkflowTemplates, the shared sandbox warm pool, and the mockllm/harness-echo test
 # doubles. It does NOT install genuine third-party upstreams this operator depends on
@@ -226,13 +227,13 @@ agentgateway:
   # per tenant.
   gatewayName: agentidp-gateway
 
-  # extProc (M15): the gateway guardrail hook — closes the real, pre-existing gap where
-  # kagent-routed (and shared-warm-pool sandboxed) agents get no guardrail enforcement at
-  # all (guardian only ever injects into the per-agent cold-start sandboxed pod path). See
-  # pkg/gatewayextproc's package doc for the full design, including why it fails OPEN
-  # (unlike guardian) — a deliberate choice since this is a net-new protection layer over
-  # traffic that previously had zero enforcement. Off by default alongside agentgateway
-  # itself; a real install opts in once ready.
+  # extProc (M15): the gateway guardrail hook — the inbound layer of guardrail enforcement
+  # (the prompt arriving at an agent), complementing the guardian that fronts every guarded
+  # agent's own outbound model calls (a sidecar in per-agent sandbox pods, a per-agent
+  # Deployment for kagent-routed agents; shared warm pools refuse guardrails at admission).
+  # See pkg/gatewayextproc's package doc for the full design, including why it fails OPEN
+  # (unlike guardian). Off by default alongside agentgateway itself; a real install opts
+  # in once ready.
   extProc:
     enabled: false
     image: {repository: ghcr.io/intutic/gateway-extproc, tag: dev}

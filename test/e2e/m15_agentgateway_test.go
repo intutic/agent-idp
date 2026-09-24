@@ -45,13 +45,12 @@ const curlPodNameM15 = "e2e-m15-curl"
 // always" claim (see internal/controller/gateway_agentgateway.go's doc) actually holds for
 // every shape, not just the one M15.1-M15.6 development happened to exercise most.
 //
-// Also exercises the gateway guardrail hook's core value proposition on the ONE harness
-// shape that has NO other guardrail coverage: a kagent-routed (Declarative) agent's
-// GuardrailReady stays Unknown/KagentRoutedGuardrailNotImplemented forever (see
-// internal/controller/guardrail.go) — no per-pod guardian sidecar exists for it. The
-// gateway's ext-proc hook (pkg/gatewayextproc) is the ONLY guardrail enforcement such an
-// agent ever gets, so redacting a secret through it here is a genuine coverage proof, not
-// a redundant re-check of what M14's guardian-sidecar suite already covers deeply.
+// Also exercises the gateway guardrail hook on a kagent-routed (Declarative) agent. Since
+// Slice A1 such an agent's own model calls go through a per-agent guardian Deployment
+// (GuardrailReady=True/GuardianDeploymentReady, see internal/controller/guardian.go); the
+// gateway's ext-proc hook (pkg/gatewayextproc) is the second, inbound layer — it redacts
+// the prompt before it ever reaches kagent — so the redaction asserted here proves that
+// layer on its own, independently of the guardian.
 //
 // Assumes hack/kind/bootstrap.sh has already stood up the full dev cluster, including
 // agentgateway (bootstrap step 6/13) and this chart's own gateway-aware wiring
@@ -165,12 +164,12 @@ spec:
 
 		endpoint := waitForGatewayEndpointM15(testNamespace, agentName, gatewayEndpoint)
 
-		By("confirming GuardrailReady genuinely has no per-pod coverage for this harness shape")
+		By("confirming the kagent-routed agent's model calls go through its own guardian Deployment")
 		guardrailStatus, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
 			"-o", `jsonpath={.status.conditions[?(@.type=="GuardrailReady")].reason}`))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(guardrailStatus).To(Equal("KagentRoutedGuardrailNotImplemented"),
-			"this test's whole point is redacting through a harness with NO other guardrail path")
+		Expect(guardrailStatus).To(Equal("GuardianDeploymentReady"),
+			"a kagent-routed agent's model calls go through its own guardian Deployment (Slice A1); the gateway hook below is the second, inbound layer")
 
 		By("discovering the agent card through the gateway")
 		expectGatewayAgentCardM15(testNamespace, endpoint, agentName)

@@ -99,6 +99,10 @@ const (
 	// an annotation) because the M6 pod-mutating webhook's admission rules select on it
 	// via a labelSelector — annotations aren't selectable in webhook configuration.
 	LabelInjectGuardian = "platform.agentidp.io/inject-guardian"
+	// LabelGuardian marks the pods that ARE a guardian: the per-agent guardian proxy
+	// Deployment a kagent-routed agent's model traffic goes through. Network policies select
+	// them by it (the agent's workers may reach these pods and nothing else in the namespace).
+	LabelGuardian = "platform.agentidp.io/guardian"
 	// LabelOwnerKind, LabelOwnerNamespace, and LabelOwnerName identify the ModelArtifact/
 	// ModelBuild (or other future pipeline-triggering object) that requested an Argo
 	// Workflow run. Stamped instead of a Kubernetes ownerReference because the run and its

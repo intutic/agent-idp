@@ -304,14 +304,16 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool))).To(BeTrue())
 	})
 
-	It("errors when warmPool is empty and no harness image is set", func() {
+	It("reports HarnessImageUnresolved when warmPool is empty and no harness image is set", func() {
 		ma := newSandboxTestAgent("sandbox-noimage-" + randSuffix())
 		ma.Spec.Harness.Image = ""
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
 
 		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
-		_, err := r.Reconcile(ctx, ma)
-		Expect(err).To(HaveOccurred())
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal("HarnessImageUnresolved"))
 	})
 })
 

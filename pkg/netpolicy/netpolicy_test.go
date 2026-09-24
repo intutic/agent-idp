@@ -43,10 +43,30 @@ func TestBuildWorkerPoolNetworkPolicy(t *testing.T) {
 	if got := namespaces(np.Spec.Ingress[0].From); len(got) != 2 || got[0] != "ate-system" || got[1] != "kagent" {
 		t.Errorf("ingress from = %v", got)
 	}
-	if len(np.Spec.Egress) != 2 || namespaces(np.Spec.Egress[0].To)[0] != "kube-system" || len(np.Spec.Egress[0].Ports) != 2 {
+	if len(np.Spec.Egress) != 3 || namespaces(np.Spec.Egress[0].To)[0] != "kube-system" || len(np.Spec.Egress[0].Ports) != 2 {
 		t.Errorf("egress[0] must be DNS to kube-system: %+v", np.Spec.Egress[0])
 	}
 	if got := namespaces(np.Spec.Egress[1].To); len(got) != 2 || got[0] != "ate-system" || got[1] != "kagent" {
 		t.Errorf("egress to = %v — model and tool traffic leaves through Substrate's egress gateway, nothing else", got)
+	}
+}
+
+func TestBuildGuardianNetworkPolicy(t *testing.T) {
+	np := BuildGuardianNetworkPolicy("team-a", "planner", "agentidp-system", "ate-system", "kagent", "team-a", "")
+	if np.Name != "agentidp-guardian-planner" || np.Spec.PodSelector.MatchLabels["platform.agentidp.io/agent"] != "planner" {
+		t.Errorf("identity/selector wrong: %s %v", np.Name, np.Spec.PodSelector.MatchLabels)
+	}
+	if len(np.Spec.Ingress) != 1 || np.Spec.Ingress[0].From[0].PodSelector == nil || np.Spec.Ingress[0].Ports[0].Port.IntValue() != 4000 {
+		t.Errorf("ingress must be on the proxy port, from the namespace's pods first: %+v", np.Spec.Ingress)
+	}
+	from := np.Spec.Ingress[0].From
+	nsOf := func(p networkingv1.NetworkPolicyPeer) string {
+		return p.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
+	}
+	if len(from) != 3 || nsOf(from[1]) != "ate-system" || nsOf(from[2]) != "kagent" {
+		t.Errorf("callers must be the Substrate egress gateway's and kagent's namespaces, the own namespace and blanks dropped: %+v", from)
+	}
+	if len(np.Spec.Egress) != 2 || np.Spec.Egress[1].To[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "agentidp-system" {
+		t.Errorf("egress must be DNS plus the system namespace: %+v", np.Spec.Egress)
 	}
 }

@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -206,6 +207,38 @@ var _ = Describe("KagentModelReconciler", func() {
 
 		By("tearing down deletes the LiteLLM key")
 		Expect(r.Teardown(ctx, ma)).To(Succeed())
+	})
+
+	It("points a kagent-routed agent's ModelConfig at its guardian Deployment when its GuardrailPolicy resolves", func() {
+		srv, _ := fakeLiteLLMKeyServer()
+		defer srv.Close()
+		gp := &platformv1beta1.GuardrailPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "guardrails-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
+		}
+		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
+
+		ma := newKagentTestAgent("model-guardian-" + randSuffix())
+		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: "intutic"}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1"}
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(kagent.ModelConfigGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
+		apiKeySecret, _, _ := unstructured.NestedString(live.Object, "spec", "apiKeySecret")
+		Expect(apiKeySecret).To(Equal(ma.Name+"-guardian-placeholder"), "kagent's pod never holds the real key")
+		baseURL, _, _ := unstructured.NestedString(live.Object, "spec", "anthropic", "baseUrl")
+		Expect(baseURL).To(Equal(GuardianProxyURL(ma)))
+		placeholder := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: apiKeySecret}, placeholder)).To(Succeed())
+		Expect(string(placeholder.Data[kagent.APIKeySecretKey])).To(Equal(guardianPlaceholderValue))
 	})
 
 	It("revokes the agent's LiteLLM key when its tenant's residency forbids the provider, and re-mints it once allowed", func() {

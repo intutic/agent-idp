@@ -18,15 +18,14 @@ limitations under the License.
 // Envoy external-processing gRPC protocol (envoy.service.ext_proc.v3.ExternalProcessor;
 // agentgateway's Rust proxy implements the same wire protocol despite not being Envoy
 // itself, confirmed live against agentgateway v1.4.1's AgentgatewayPolicy CRD schema,
-// Aug 2026) — calling pkg/guardrails with M14's fully-mapped config. It closes a real,
-// pre-existing readiness-map gap: guardian (pkg/guardrails/intuticshim) only ever gets
-// injected into the per-agent cold-start sandboxed pod path (see
-// SandboxReconciler.reconcileGuardian's doc) — kagent-routed agents and shared-warm-pool
-// sandboxed agents get NO guardrail enforcement at all today (GuardrailReady=Unknown/
-// KagentRoutedGuardrailNotImplemented or SharedWarmPoolGuardrailNotImplemented). This
-// package sits in the gateway's request path instead, protecting exactly those agents —
-// and, as a side effect of running at the gateway rather than per-agent, uniformly covers
-// every harness type without per-pod injection.
+// Aug 2026) — calling pkg/guardrails with M14's fully-mapped config. It is the inbound
+// layer of guardrail enforcement: guardian (pkg/guardrails/intuticshim) fronts every
+// agent's own outbound model calls — as a sidecar in a per-agent sandbox pod, as a per-agent
+// Deployment for kagent-routed agents (internal/controller/guardian.go) — while this
+// package sits in the gateway's request path and, as a side effect of running at the
+// gateway rather than per-agent, uniformly covers every harness type without per-pod
+// injection. A shared warm pool's fixed template carries no guardian; admission refuses
+// guardrails with one.
 //
 // Scope boundary (deliberate, not an oversight): this hook inspects the INBOUND
 // message/send request body (the prompt/task text arriving at an agent), not an agent's
