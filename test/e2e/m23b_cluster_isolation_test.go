@@ -113,6 +113,7 @@ spec:
 		if _, err := utils.Run(exec.Command("kubectl", "get", "managedclusterset", reservedSet)); err != nil {
 			Skip("fleet lane has no reserved ClusterSet " + reservedSet + " (re-run hack/fleet/bootstrap-fleet.sh)")
 		}
+		requireSpokesAvailable(reservedSpoke, "agentidp-spoke-eu")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(apply(fmt.Sprintf(`
