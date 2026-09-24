@@ -459,7 +459,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent,
 		},
-		facetNetwork:   &NetworkReconciler{Client: c, Kagent: o.Kagent},
+		facetNetwork:   &NetworkReconciler{Client: c, Applier: applier, Kagent: o.Kagent, SystemIngressPodSelectors: o.sandboxIngressPodSelectors()},
 		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier, Collector: o.Collector},
 	}
 }

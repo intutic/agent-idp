@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -320,11 +321,27 @@ var _ = Describe("SandboxReconciler", func() {
 var _ = Describe("NetworkReconciler", func() {
 	r := NetworkReconciler{}
 
-	It("reports NotImplemented for a non-sandboxed agent", func() {
+	It("owns a NetworkPolicy over a kagent 0.10.x agent's pods, and removes it once the agent is sandboxed", func() {
 		ma := newSandboxTestAgent("network-nonsandboxed-" + randSuffix())
-		outcome, err := r.Reconcile(ctx, ma)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		rr := NetworkReconciler{Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()), Kagent: KagentOptions{API: kagent.V1alpha2},
+			SystemIngressPodSelectors: []map[string]string{{"app": "agentidp-gateway-extproc"}}}
+		outcome, err := rr.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Reason).To(Equal("NonSandboxedNetworkPolicyNotImplemented"))
+		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
+		Expect(outcome.Reason).To(Equal("NetworkPolicyApplied"))
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: "agentidp-agent-" + ma.Name}, np)).To(Succeed())
+		Expect(np.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue(platformv1beta1.LabelAgent, ma.Name))
+		Expect(np.OwnerReferences).To(HaveLen(1))
+		Expect(np.Spec.Ingress[0].From[1].PodSelector.MatchLabels).To(HaveKeyWithValue("app", "agentidp-gateway-extproc"))
+
+		ma.Spec.Sandbox.Enabled = true
+		outcome, err = rr.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("EmbeddedInSandboxTemplate"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(np), np)).NotTo(Succeed())
 	})
 
 	It("reports Reconciled for a sandboxed agent (the policy is embedded in its SandboxTemplate)", func() {
