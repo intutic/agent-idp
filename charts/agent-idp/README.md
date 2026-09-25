@@ -145,6 +145,22 @@ lines before applying — not something this chart or `hack/kind/bootstrap.sh` a
 (kind doesn't need the workaround), but a real GKE install must apply it manually until
 upstream exposes a values override.
 
+## User roles (`userRoles.enabled`)
+
+The chart ships a viewer, editor and admin ClusterRole for every CRD (`<kind>-viewer-role`,
+`<kind>-editor-role`, `<kind>-admin-role`) and three aggregates that collect them by label:
+`agentidp-viewer` (get/list/watch everything under `platform.agentidp.io`), `agentidp-editor`
+(create/update/delete too) and `agentidp-admin` (`*`). Bind an aggregate, not a per-kind role:
+
+```bash
+kubectl create rolebinding team-a-editors --clusterrole=agentidp-editor --group=team-a -n team-a
+```
+
+The operator does not use these roles. They mirror `config/rbac` (the kustomize install);
+`make check-user-roles` fails when a CRD lacks a trio or the two copies drift. The Kubernetes
+API stays the write API — `ApprovalRequest` decisions still need the approver Role
+`approvals.enabled` renders (see M18).
+
 ## NetworkPolicy baseline (`networkPolicy.enabled`)
 
 `templates/networkpolicy/*.yaml`: default-deny for this chart's own namespace (excluding

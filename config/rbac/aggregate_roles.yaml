@@ -1,0 +1,43 @@
+# Aggregate user roles: bind one of these instead of a per-kind role. Each collects every
+# per-kind ClusterRole in this directory carrying its rbac.agentidp.io/aggregate-to-<tier>
+# label (the API server fills `rules` in), so a kind added later joins automatically once its
+# scaffolded roles carry the label — hack/check-user-roles.py fails the build otherwise.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: agentidp-viewer
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      rbac.agentidp.io/aggregate-to-viewer: "true"
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: agentidp-editor
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      rbac.agentidp.io/aggregate-to-editor: "true"
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: agentidp-admin
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      rbac.agentidp.io/aggregate-to-admin: "true"
+rules: []
