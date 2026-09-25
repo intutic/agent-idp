@@ -92,8 +92,11 @@ type TelemetryPolicySpec struct {
 	// +optional
 	Export TelemetryExportSpec `json:"export,omitempty"`
 
-	// decisionLogs, when true, additionally captures guardrail verdict decision logs (the
-	// pkg/guardrails.Verdict audit trail) for agents governed by this policy.
+	// decisionLogs, when true, keeps every guardrail decision made for this policy's agents —
+	// each verdict that redacted, blocked or held traffic, from the gateway hook (inbound turns
+	// and replies through the platform's A2A gateway) and from the agents' guardians (their own
+	// model calls) — in the usage store's decision_logs table, under the same retentionDays as
+	// their usage rows. Off, the enforcement points still act; nothing is recorded.
 	// +optional
 	DecisionLogs bool `json:"decisionLogs,omitempty"`
 

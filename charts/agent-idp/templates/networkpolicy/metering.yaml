@@ -20,4 +20,28 @@ spec:
   - ports:
     - {protocol: TCP, port: 4318}
     - {protocol: TCP, port: 4317}
+---
+# Slice G: the guardians (a sidecar or a per-agent Deployment in every tenant namespace) post
+# their decision logs to usage-ingest; the collector and the ext-proc are same-namespace and
+# already admitted by baseline.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-usage-ingest-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: usage-ingest}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    # Both guardian shapes carry this label: the sidecar's pod (pkg/sandbox) and the per-agent
+    # guardian Deployment's pods (internal/controller/guardian.go).
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: {platform.agentidp.io/inject-guardian: "true"}
+    ports:
+    - {protocol: TCP, port: 4318}
 {{- end }}

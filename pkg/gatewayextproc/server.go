@@ -55,6 +55,7 @@ import (
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
 	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 )
 
 // PolicyResolver resolves the guardrails Provider/Config governing namespace/name's
@@ -92,6 +93,33 @@ type Server struct {
 	// HTTPClient calls ApprovalsAPIURL. Defaults to a client with approvalsAPITimeout when
 	// nil.
 	HTTPClient *http.Client
+
+	// Decisions receives one record per verdict that changed, blocked or held traffic, in
+	// either direction (Slice G decision logs; usage-ingest keeps the ones the agent's
+	// TelemetryPolicy asks for). Nil records nothing. Recording never blocks the stream.
+	Decisions *decisionlog.Sink
+}
+
+// TenantResolver is what a PolicyResolver may additionally offer: the agent's tenant, so a
+// decision record carries it. Optional — the gateway records without one.
+type TenantResolver interface {
+	Tenant(ctx context.Context, namespace, name string) string
+}
+
+// recordDecision posts one decision for the stream's agent. verdict.Action BYPASS is not a
+// decision and is skipped; every other verdict is recorded with its rule and reason.
+func (s *Server) recordDecision(ctx context.Context, state *streamState, dir guardrails.Direction, verdictName, rule, reason string) {
+	if s.Decisions == nil || verdictName == string(guardrails.ActionBypass) {
+		return
+	}
+	e := decisionlog.Event{
+		Agent: decisionlog.AgentKey(state.namespace, state.name), Session: state.session,
+		Source: decisionlog.SourceGateway, Direction: string(dir), Rule: rule, Verdict: verdictName, Reason: reason,
+	}
+	if tr, ok := s.Resolver.(TenantResolver); ok {
+		e.Tenant = tr.Tenant(ctx, state.namespace, state.name)
+	}
+	s.Decisions.Record(e)
 }
 
 // approvalsAPITimeout bounds the ONE HTTP round trip resolveHold makes per HOLD verdict —
@@ -123,6 +151,9 @@ type streamState struct {
 	// Empty whenever the client already supplied a contextId, or session minting is
 	// disabled/failed (nothing to inject; the request proceeds either way).
 	pendingContextID string
+	// session is the AgentSession this request was resolved to (its name), when minted —
+	// carried onto the response phase so both legs' decisions name it.
+	session string
 }
 
 // Process implements the bidirectional ext_proc stream: request_headers identifies which
@@ -191,6 +222,7 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 	// an empty value for every request with no session broker configured, a real bug this
 	// guard fixes (caught by TestServer_Process_AllowsOnBypass).
 	sessionHeaderValue := s.mintSession(ctx, state, body)
+	state.session = sessionHeaderValue
 	sessionHeaderKey, agentHeaderKey, agentHeaderValue := "", "", ""
 	if sessionHeaderValue != "" {
 		sessionHeaderKey = SessionHeader
@@ -222,6 +254,7 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 
 	switch {
 	case verdict.Allow():
+		s.recordDecision(ctx, state, guardrails.DirectionRequest, string(verdict.Action), verdict.Rule, verdict.Reason)
 		return continueBody(payload, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 	case verdict.Hold():
 		// M18/D15: create-or-check a durable ApprovalRequest and continue ONLY if it's
@@ -229,10 +262,13 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 		// doc for why ext_proc specifically can't stall a proxied stream). The session (if
 		// minted above) is NOT rolled back either way — the attempt genuinely happened.
 		if s.resolveHold(ctx, state, verdict) {
+			s.recordDecision(ctx, state, guardrails.DirectionRequest, "HOLD_APPROVED", verdict.Rule, verdict.Reason)
 			return continueBody(payload, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
 		}
+		s.recordDecision(ctx, state, guardrails.DirectionRequest, "HOLD_DENIED", verdict.Rule, verdict.Reason)
 		return blockResponse(verdict.Reason)
 	default: // ActionHijack, ActionKill
+		s.recordDecision(ctx, state, guardrails.DirectionRequest, string(verdict.Action), verdict.Rule, verdict.Reason)
 		return blockResponse(verdict.Reason)
 	}
 }
@@ -410,11 +446,13 @@ func (s *Server) handleResponseBody(ctx context.Context, state *streamState, bod
 	}
 	switch {
 	case verdict.Allow():
+		s.recordDecision(ctx, state, guardrails.DirectionResponse, string(verdict.Action), verdict.Rule, verdict.Reason)
 		if verdict.Payload != nil {
 			mutated = verdict.Payload
 		}
 		return continueResponseBody(mutated)
 	default: // ActionHijack, ActionKill, or a hold a reply cannot wait for
+		s.recordDecision(ctx, state, guardrails.DirectionResponse, string(verdict.Action), verdict.Rule, verdict.Reason)
 		log.Printf("gatewayextproc: response from %s/%s blocked by %s: %s", state.namespace, state.name, verdict.Rule, verdict.Reason)
 		return continueResponseBody(jsonRPCErrorBody(body, "response blocked by guardrail policy: "+verdict.Reason))
 	}

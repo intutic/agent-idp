@@ -73,6 +73,8 @@ type GuardrailReconciler struct {
 	Defaults intuticshim.Defaults
 	// KagentAPI: see guardianRenderer.KagentAPI.
 	KagentAPI kagent.API
+	// DecisionLogURL: see guardianRenderer.DecisionLogURL.
+	DecisionLogURL string
 }
 
 // guardrailDisabledValue is GuardrailSpec.DLP/PromptInjection's "off" enum value.
@@ -87,7 +89,7 @@ func (r *GuardrailReconciler) ConditionType() string {
 }
 
 func (r *GuardrailReconciler) renderer() guardianRenderer {
-	return guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM,
+	return guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM, DecisionLogURL: r.DecisionLogURL,
 		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace,
 		Defaults: r.Defaults, KagentAPI: r.KagentAPI,
 		CallerNamespaces: []string{

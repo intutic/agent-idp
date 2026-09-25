@@ -47,6 +47,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/intutic/agent-idp/pkg/guardrails"
 )
 
 // maxBufferedBody bounds how much of a non-streaming response body this proxy buffers for
@@ -90,16 +92,29 @@ const sessionHeader = "x-agentidp-session"
 // {"session_id": ...} wrapper.
 const litellmSessionMetadataKey = "spend_logs_metadata"
 
-// AuditEvent is one guardrail-verdict audit record. Emitted via Proxy.AuditFunc.
+// AuditEvent is one guardrail-verdict audit record: every decision this proxy makes that
+// changes, blocks or holds a model call (a clean pass-through is not a decision). Emitted via
+// Proxy.AuditFunc; cmd/guardian forwards them as decision logs (pkg/metering/decisionlog).
 type AuditEvent struct {
 	// Rule identifies which policy rule produced this event (e.g. "dlp.aws-access-key-id",
-	// "loopburn.call rate exceeded").
+	// "loopburn", "promptinjection.<rule>", "killswitch").
 	Rule string
-	// Verdict is the disposition this event records (e.g. "HOLD_TIMEOUT").
+	// Verdict is the disposition this event records: ENHANCE (redacted), KILL (blocked),
+	// HOLD_CREATED/HOLD_APPROVED/HOLD_DENIED/HOLD_TIMEOUT (the approval path's outcomes).
 	Verdict string
 	// Reason is a human-readable explanation.
 	Reason string
+	// Direction is "request" (the agent's call) or "response" (the model's reply).
+	Direction string
+	// Session is the AgentSession the call carried (x-agentidp-session), when any.
+	Session string
 }
+
+// Verdict values an AuditEvent records for the proxy's own inline decisions.
+const (
+	auditEnhance = "ENHANCE"
+	auditKill    = "KILL"
+)
 
 // Proxy is guardian's sidecar-mode HTTP handler: kill-switch -> circuit breaker -> DLP
 // (request) -> upstream forward with credential swap -> DLP (response) -> cost accounting.
@@ -141,11 +156,10 @@ type Proxy struct {
 	// out real wall-clock time.
 	pollInterval time.Duration
 
-	// AuditFunc receives one AuditEvent per guardrail verdict worth recording (currently
-	// only HOLD timeouts). Defaults to a structured log line when nil — see this field's
-	// use in audit() for why: guardian has no real OTel exporter wired yet (only
-	// cmd/usage-ingest/pkg/metering do), so a log line is the honest interim signal rather
-	// than a fabricated span. Tests inject a capturing func.
+	// AuditFunc receives one AuditEvent per guardrail decision (redactions, blocks, breaker
+	// trips, holds and their outcomes). Defaults to a structured log line when nil;
+	// cmd/guardian sets it to also post decision logs to usage-ingest. Tests inject a
+	// capturing func.
 	AuditFunc func(event AuditEvent)
 
 	config     atomic.Pointer[Config]
@@ -195,20 +209,26 @@ func (p *Proxy) httpClient() *http.Client {
 // ServeHTTP implements http.Handler.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cfg := p.currentConfig()
+	session := r.Header.Get(sessionHeader)
+	decide := func(rule, verdict, reason string) {
+		p.audit(AuditEvent{Rule: rule, Verdict: verdict, Reason: reason, Direction: string(guardrails.DirectionRequest), Session: session})
+	}
 
 	if cfg.KillSwitch {
+		decide("killswitch", auditKill, "guardian kill-switch is active")
 		writeError(w, http.StatusServiceUnavailable, "guardian kill-switch is active")
 		return
 	}
 	if ok, reason := p.breaker.Allow(p.nowFunc()); !ok {
 		if cfg.LoopBurn.Action == BreakerActionApprove {
-			if !p.resolveHold(r.Context(), w, "loopburn", reason) {
+			if !p.resolveHold(r.Context(), w, "loopburn", reason, session) {
 				return
 			}
 			// Approved: a human explicitly authorized this one call past the breaker's own
 			// trip — continue processing normally. The breaker's own state is untouched, so
 			// the NEXT call still re-evaluates it fresh.
 		} else {
+			decide("loopburn", auditKill, reason)
 			writeError(w, http.StatusTooManyRequests, "circuit breaker: "+reason)
 			return
 		}
@@ -217,17 +237,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// GuardrailCircuitBreakerSpec's action enum excludes "approve" (see its doc) —
 		// an aggregate error-rate trip has no single request a human could approve, so
 		// there is no hold branch here, only the plain denial.
+		decide("circuitbreaker", auditKill, reason)
 		writeError(w, http.StatusTooManyRequests, "circuit breaker: "+reason)
 		return
 	}
 	// ManagedAgent.spec.guardrails.maxLoopIterations: one session's call budget, counted only
 	// for calls that name their session (see Config.LoopBurn.MaxCallsPerSession).
-	if ok, reason := p.breaker.AllowSession(r.Header.Get(sessionHeader)); !ok {
+	if ok, reason := p.breaker.AllowSession(session); !ok {
 		if cfg.LoopBurn.Action == BreakerActionApprove {
-			if !p.resolveHold(r.Context(), w, "loopburn", reason) {
+			if !p.resolveHold(r.Context(), w, "loopburn", reason, session) {
 				return
 			}
 		} else {
+			decide("maxLoopIterations", auditKill, reason)
 			writeError(w, http.StatusTooManyRequests, "circuit breaker: "+reason)
 			return
 		}
@@ -241,10 +263,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, outcome, rule := p.applyDLP(r.Context(), cfg, body)
 	switch outcome {
 	case dlpBlock:
+		decide(rule, auditKill, "DLP pattern detected")
 		writeError(w, http.StatusForbidden, "request blocked: DLP secret pattern detected")
 		return
+	case dlpRedact:
+		decide(rule, auditEnhance, "DLP pattern redacted")
 	case dlpHold:
-		if !p.resolveHold(r.Context(), w, rule, "secret pattern detected") {
+		if !p.resolveHold(r.Context(), w, rule, "secret pattern detected", session) {
 			return
 		}
 		// Approved: body is the ORIGINAL, unredacted text (applyDLP never rewrites it for
@@ -256,16 +281,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err := nemoDetect(r.Context(), p.httpClient(), cfg, body)
 		if err != nil {
 			log.Printf("guardian: nemo-shim detect failed, failing closed: %v", err)
+			decide("promptinjection.unavailable", auditKill, "prompt-injection check unavailable (fail-closed): "+err.Error())
 			writeError(w, http.StatusForbidden, "request blocked: prompt-injection check unavailable (fail-closed)")
 			return
 		}
 		if result.Detected {
+			decide("promptinjection."+result.Rule, auditKill, "prompt injection detected")
 			writeError(w, http.StatusForbidden, "request blocked: prompt injection detected ("+result.Rule+")")
 			return
 		}
 	}
 
-	body = injectSessionMetadata(body, r.Header.Get(sessionHeader))
+	body = injectSessionMetadata(body, session)
 
 	upstreamResp, err := p.forward(r, body)
 	if err != nil {
@@ -280,7 +307,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		relayStreaming(w, upstreamResp)
 		return
 	}
-	p.relayBuffered(w, cfg, upstreamResp)
+	p.relayBuffered(w, cfg, upstreamResp, session)
 }
 
 // dlpOutcome is applyDLP's disposition for one scanned payload.
@@ -292,6 +319,8 @@ const (
 	// dlpHold is the D15 tri-state addition: action=approve holds the request instead of
 	// an automatic redact/block. See resolveHold for how a hold actually gets resolved.
 	dlpHold
+	// dlpRedact is a pass with the text rewritten — a decision worth logging, unlike dlpAllow.
+	dlpRedact
 )
 
 // applyDLP scans payload for secrets (guardian's own built-in regex engine, per cfg.DLP)
@@ -305,17 +334,20 @@ const (
 // fail-closed-by-construction doc — rather than silently forwarding unscanned text.
 func (p *Proxy) applyDLP(ctx context.Context, cfg Config, payload []byte) ([]byte, dlpOutcome, string) {
 	text := payload
+	outcome, rule := dlpAllow, ""
 
 	if cfg.DLP.Secrets {
 		matches := ScanSecrets(text)
 		if len(matches) > 0 {
+			rule = "dlp." + matches[0].Rule
 			switch cfg.DLP.Action {
 			case DLPActionBlock:
-				return text, dlpBlock, ""
+				return text, dlpBlock, rule
 			case DLPActionApprove:
-				return text, dlpHold, "dlp." + matches[0].Rule
+				return text, dlpHold, rule
 			default: // redact
 				text = RedactSecrets(text, matches)
+				outcome = dlpRedact
 			}
 		}
 	}
@@ -324,26 +356,31 @@ func (p *Proxy) applyDLP(ctx context.Context, cfg Config, payload []byte) ([]byt
 		results, err := PresidioAnalyze(ctx, p.httpClient(), cfg, text)
 		if err != nil {
 			log.Printf("guardian: presidio analyze failed, failing closed: %v", err)
-			return text, dlpBlock, ""
+			return text, dlpBlock, "dlp.presidio.unavailable"
 		}
 		if len(results) > 0 {
+			piiRule := "dlp.presidio." + results[0].EntityType
 			switch cfg.DLP.Action {
 			case DLPActionBlock:
-				return text, dlpBlock, ""
+				return text, dlpBlock, piiRule
 			case DLPActionApprove:
-				return text, dlpHold, "dlp.presidio." + results[0].EntityType
+				return text, dlpHold, piiRule
 			default: // redact
 				redacted, err := PresidioAnonymize(ctx, p.httpClient(), cfg, text, results)
 				if err != nil {
 					log.Printf("guardian: presidio anonymize failed, failing closed: %v", err)
-					return text, dlpBlock, ""
+					return text, dlpBlock, "dlp.presidio.unavailable"
 				}
 				text = redacted
+				outcome = dlpRedact
+				if rule == "" {
+					rule = piiRule
+				}
 			}
 		}
 	}
 
-	return text, dlpAllow, ""
+	return text, outcome, rule
 }
 
 // injectSessionMetadata merges {"session_id": sessionID} into payload's top-level "metadata"
@@ -389,9 +426,9 @@ func injectSessionMetadata(payload []byte, sessionID string) []byte {
 // call site used to duplicate that response-writing after an unconditional-deny
 // holdThenDeny; now they don't, and an approved hold lets the caller's own code continue
 // processing the request/response normally instead of guardian synthesizing one.
-func (p *Proxy) resolveHold(ctx context.Context, w http.ResponseWriter, rule, reason string) bool {
+func (p *Proxy) resolveHold(ctx context.Context, w http.ResponseWriter, rule, reason, session string) bool {
 	if p.ApprovalsAPIURL != "" && p.Namespace != "" && p.AgentName != "" {
-		if approved, attempted := p.tryDurableHold(ctx, rule, reason); attempted {
+		if approved, attempted := p.tryDurableHold(ctx, rule, reason, session); attempted {
 			if !approved {
 				writeError(w, http.StatusForbidden, "request blocked: approval denied or expired")
 			}
@@ -408,7 +445,7 @@ func (p *Proxy) resolveHold(ctx context.Context, w http.ResponseWriter, rule, re
 	case <-time.After(timeout):
 	}
 	p.audit(AuditEvent{
-		Rule: rule, Verdict: "HOLD_TIMEOUT",
+		Rule: rule, Verdict: "HOLD_TIMEOUT", Direction: string(guardrails.DirectionRequest), Session: session,
 		Reason: "held pending human approval; no ApprovalRequest was created (unconfigured or unreachable) — resolved fail-closed after timeout: " + reason,
 	})
 	writeError(w, http.StatusForbidden, "request blocked: held for approval and timed out (fail-closed)")
@@ -453,7 +490,7 @@ type approvalResponse struct {
 // the phase turns terminal; an unresolved poll loop at timeout returns (false, true) — a
 // definitive fail-closed deny, not a second fallback to the interim path (that would double
 // the wait for no benefit).
-func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason string) (approved, attempted bool) {
+func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason, session string) (approved, attempted bool) {
 	createBody, err := json.Marshal(approvalCreateRequest{
 		Namespace: p.Namespace,
 		AgentRef:  p.AgentName,
@@ -486,7 +523,8 @@ func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason string) (approv
 		return false, false
 	}
 
-	p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_CREATED", Reason: fmt.Sprintf("ApprovalRequest %s/%s: %s", ar.Namespace, ar.Name, reason)})
+	p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_CREATED", Reason: fmt.Sprintf("ApprovalRequest %s/%s: %s", ar.Namespace, ar.Name, reason),
+		Direction: string(guardrails.DirectionRequest), Session: session})
 
 	interval := p.pollInterval
 	if interval <= 0 {
@@ -509,7 +547,7 @@ func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason string) (approv
 
 	// A 409-dedup hit may already be resolved (created by an earlier, still-open hold) —
 	// check once immediately rather than waiting out a full pollInterval first.
-	if approved, done := p.checkApproval(pollCtx, rule, ar.Namespace, ar.Name); done {
+	if approved, done := p.checkApproval(pollCtx, rule, ar.Namespace, ar.Name, session); done {
 		return approved, true
 	}
 
@@ -519,12 +557,12 @@ func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason string) (approv
 		select {
 		case <-pollCtx.Done():
 			p.audit(AuditEvent{
-				Rule: rule, Verdict: "HOLD_POLL_TIMEOUT",
+				Rule: rule, Verdict: "HOLD_POLL_TIMEOUT", Direction: string(guardrails.DirectionRequest), Session: session,
 				Reason: fmt.Sprintf("ApprovalRequest %s/%s never resolved within %s", ar.Namespace, ar.Name, timeout),
 			})
 			return false, true
 		case <-ticker.C:
-			if approved, done := p.checkApproval(pollCtx, rule, ar.Namespace, ar.Name); done {
+			if approved, done := p.checkApproval(pollCtx, rule, ar.Namespace, ar.Name, session); done {
 				return approved, true
 			}
 		}
@@ -535,17 +573,19 @@ func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason string) (approv
 // and reports the outcome. done is false while still Pending (or on a transient poll
 // error) — the caller keeps waiting, never treating either as a reason to abandon the hold
 // early.
-func (p *Proxy) checkApproval(ctx context.Context, rule, namespace, name string) (approved, done bool) {
+func (p *Proxy) checkApproval(ctx context.Context, rule, namespace, name, session string) (approved, done bool) {
 	phase, ok := p.pollApproval(ctx, namespace, name)
 	if !ok {
 		return false, false
 	}
 	switch phase {
 	case "Approved":
-		p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_APPROVED", Reason: fmt.Sprintf("ApprovalRequest %s/%s", namespace, name)})
+		p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_APPROVED", Reason: fmt.Sprintf("ApprovalRequest %s/%s", namespace, name),
+			Direction: string(guardrails.DirectionRequest), Session: session})
 		return true, true
 	case "Denied", "Expired":
-		p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_" + strings.ToUpper(phase), Reason: fmt.Sprintf("ApprovalRequest %s/%s", namespace, name)})
+		p.audit(AuditEvent{Rule: rule, Verdict: "HOLD_" + strings.ToUpper(phase), Reason: fmt.Sprintf("ApprovalRequest %s/%s", namespace, name),
+			Direction: string(guardrails.DirectionRequest), Session: session})
 		return false, true
 	default:
 		return false, false
@@ -619,7 +659,7 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 
 // relayBuffered handles a non-streaming upstream response: DLP-scans it, estimates cost
 // for the circuit breaker, and writes it to w.
-func (p *Proxy) relayBuffered(w http.ResponseWriter, cfg Config, upstreamResp *http.Response) {
+func (p *Proxy) relayBuffered(w http.ResponseWriter, cfg Config, upstreamResp *http.Response, session string) {
 	respBody, err := io.ReadAll(io.LimitReader(upstreamResp.Body, maxBufferedBody+1))
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "reading upstream response: "+err.Error())
@@ -629,10 +669,15 @@ func (p *Proxy) relayBuffered(w http.ResponseWriter, cfg Config, upstreamResp *h
 	respBody, outcome, rule := p.applyDLP(upstreamResp.Request.Context(), cfg, respBody)
 	switch outcome {
 	case dlpBlock:
+		p.audit(AuditEvent{Rule: rule, Verdict: auditKill, Reason: "DLP pattern detected in the reply",
+			Direction: string(guardrails.DirectionResponse), Session: session})
 		writeError(w, http.StatusForbidden, "response blocked: DLP secret pattern detected")
 		return
+	case dlpRedact:
+		p.audit(AuditEvent{Rule: rule, Verdict: auditEnhance, Reason: "DLP pattern redacted from the reply",
+			Direction: string(guardrails.DirectionResponse), Session: session})
 	case dlpHold:
-		if !p.resolveHold(upstreamResp.Request.Context(), w, rule, "secret pattern detected") {
+		if !p.resolveHold(upstreamResp.Request.Context(), w, rule, "secret pattern detected", session) {
 			return
 		}
 		// Approved: respBody is already the original, unredacted response text — relay it.

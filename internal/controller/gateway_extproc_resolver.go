@@ -44,6 +44,16 @@ type GatewayExtProcResolver struct {
 	Client client.Client
 }
 
+// Tenant is the agent's spec.tenantRef, for decision records (gatewayextproc.TenantResolver);
+// empty when the agent has none or cannot be read.
+func (r *GatewayExtProcResolver) Tenant(ctx context.Context, namespace, name string) string {
+	ma := &platformv1beta1.ManagedAgent{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {
+		return ""
+	}
+	return ma.Spec.TenantRef
+}
+
 func (r *GatewayExtProcResolver) Resolve(ctx context.Context, namespace, name string) (guardrails.Provider, guardrails.GuardrailConfig, bool, error) {
 	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {

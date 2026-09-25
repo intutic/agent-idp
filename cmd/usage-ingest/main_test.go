@@ -17,11 +17,17 @@ limitations under the License.
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 )
 
 func TestTelemetryConfig_ReloadAndGet(t *testing.T) {
@@ -111,4 +117,76 @@ func cfgHas(cfg *telemetryConfig, agent string) (metering.TelemetrySettings, boo
 	defer cfg.mu.RUnlock()
 	s, ok := cfg.settings[agent]
 	return s, ok
+}
+
+type fakeDecisionStore struct{ events []decisionlog.Event }
+
+func (f *fakeDecisionStore) InsertDecision(_ context.Context, e decisionlog.Event) error {
+	f.events = append(f.events, e)
+	return nil
+}
+
+// POST /v1/decisions keeps the records of agents whose resolved TelemetryPolicy asks for
+// decision logs and drops the rest — the one place decisionLogs is enforced.
+func TestHandleDecisions_GatesOnTheAgentsTelemetrySettings(t *testing.T) {
+	cfg := newTelemetryConfig()
+	cfg.settings["ma-team-loud"] = metering.TelemetrySettings{DecisionLogs: true, RetentionDays: 30}
+	cfg.settings["ma-team-quiet"] = metering.TelemetrySettings{DecisionLogs: false, RetentionDays: 30}
+	store := &fakeDecisionStore{}
+	h := handleDecisions(store, cfg)
+
+	body := `[{"agent":"ma-team-loud","source":"gateway","direction":"request","rule":"dlp.openai-api-key","verdict":"ENHANCE"},
+	          {"agent":"ma-team-quiet","source":"guardian","direction":"request","rule":"dlp.openai-api-key","verdict":"ENHANCE"},
+	          {"agent":"ma-team-unknown","source":"guardian","direction":"response","verdict":"KILL"}]`
+	req := httptest.NewRequest(http.MethodPost, "/v1/decisions", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var counts map[string]int
+	if err := json.Unmarshal(rec.Body.Bytes(), &counts); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if counts["stored"] != 1 || counts["dropped"] != 2 {
+		t.Fatalf("counts = %v, want 1 stored (loud) and 2 dropped (quiet, unknown → built-in settings)", counts)
+	}
+	if len(store.events) != 1 || store.events[0].Agent != "ma-team-loud" || store.events[0].Timestamp.IsZero() {
+		t.Fatalf("stored = %+v", store.events)
+	}
+
+	// A single object body is accepted too; a record without its identity is refused.
+	rec = httptest.NewRecorder()
+	single := `{"agent":"ma-team-loud","source":"guardian","direction":"request","verdict":"KILL","rule":"killswitch"}`
+	h(rec, httptest.NewRequest(http.MethodPost, "/v1/decisions", strings.NewReader(single)))
+	if rec.Code != http.StatusAccepted || len(store.events) != 2 {
+		t.Fatalf("single record: status %d, stored %d", rec.Code, len(store.events))
+	}
+	rec = httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodPost, "/v1/decisions", strings.NewReader(`{"source":"guardian","verdict":"KILL"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a record without an agent must be refused, got %d", rec.Code)
+	}
+}
+
+func TestHandleTelemetrySettings_ReportsTheLiveSettings(t *testing.T) {
+	cfg := newTelemetryConfig()
+	cfg.settings["ma-team-loud"] = metering.TelemetrySettings{DecisionLogs: true, RetentionDays: 9}
+	h := handleTelemetrySettings(cfg)
+
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/v1/telemetry-settings?agent=ma-team-loud", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"decisionLogs":true`) || !strings.Contains(rec.Body.String(), `"retentionDays":9`) {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/v1/telemetry-settings?agent=ma-team-unknown", nil))
+	if !strings.Contains(rec.Body.String(), `"decisionLogs":false`) {
+		t.Fatalf("an unknown agent must report the built-in settings, got %s", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodGet, "/v1/telemetry-settings", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a query without an agent must be refused, got %d", rec.Code)
+	}
 }

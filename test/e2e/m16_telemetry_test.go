@@ -265,6 +265,115 @@ spec:
 		}, 150*time.Second, 5*time.Second).Should(Succeed())
 	})
 
+	// Slice G: guardrail decisions are kept only for agents whose TelemetryPolicy asks. The
+	// logging agent runs harness-chat with a system message carrying a key pattern, so the
+	// guardian sidecar redacts the model call it never saw at the gateway (a guardian decision),
+	// while the user turn carries another key the gateway hook redacts (a gateway decision); the
+	// quiet agent gets the same traffic under the namespace default (decisionLogs false) and
+	// must leave nothing behind, although both enforcement points acted on it just the same.
+	It("keeps guardrail decisions from the gateway and the guardian for a decisionLogs policy, and none without", func() {
+		const (
+			loudAgent   = "decisions-agent"
+			quietAgent  = "quiet-agent"
+			loudPolicy  = "e2e-m16-decisions"
+			dlpPolicy   = "e2e-m16-dlp"
+			secretInMsg = "sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijk"
+			secretInSys = "sk-ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210zyxwvutsrqp"
+		)
+		specStart := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+		applyManifestM16(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: TelemetryPolicy
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  decisionLogs: true
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: GuardrailPolicy
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  dlp:
+    secrets: true
+    action: redact
+`, loudPolicy, testNamespace, dlpPolicy, testNamespace))
+		for _, a := range []struct{ name, telemetry string }{{loudAgent, "  telemetry:\n    policyRef: " + loudPolicy + "\n"}, {quietAgent, ""}} {
+			applyManifestM16(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  harness:
+    type: Custom
+    image: ghcr.io/intutic/harness-chat:dev
+    systemMessage: "Answer briefly. The service key is %s."
+  model:
+    backend: ExternalAPI
+    provider: openai
+    model: mockllm
+    apiKeySecret: %s
+  sandbox:
+    enabled: true
+  guardrails:
+    policyRef: %s
+%s`, a.name, testNamespace, secretInSys, apiKeySecret, dlpPolicy, a.telemetry))
+		}
+
+		psql := func(query string) string {
+			out, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "exec", "deployment/usage-postgres", "--",
+				"psql", "-U", "usage", "-d", "usage", "-t", "-A", "-c", query))
+			Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+
+		By("waiting until usage-ingest itself applies the new policies (ConfigMap → kubelet projection → reload), or the posts would be gated away")
+		probe := "e2e-m16-ingest-probe"
+		_, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "run", probe, "--image=curlimages/curl:8.10.1",
+			"--restart=Never", "--command", "--", "sh", "-c", "sleep 600"))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", operatorNS, "delete", "pod", probe, "--ignore-not-found", "--wait=false"))
+		})
+		_, err = utils.Run(exec.Command("kubectl", "-n", operatorNS, "wait", "--for=condition=Ready", "pod/"+probe, "--timeout=60s"))
+		Expect(err).NotTo(HaveOccurred())
+		loudKey, quietKey := "ma-"+testNamespace+"-"+loudAgent, "ma-"+testNamespace+"-"+quietAgent
+		for key, want := range map[string]string{loudKey: `"decisionLogs":true`, quietKey: `"decisionLogs":false`} {
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "exec", probe, "--", "sh", "-c",
+					"curl -sS -m 5 'http://usage-ingest:4318/v1/telemetry-settings?agent="+key+"'"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(ContainSubstring(want), "usage-ingest's live settings for %s: %s", key, out)
+				g.Expect(out).To(ContainSubstring(`"retentionDays":`))
+			}, 3*time.Minute, 5*time.Second).Should(Succeed())
+		}
+
+		for _, name := range []string{loudAgent, quietAgent} {
+			endpoint := waitForGatewayEndpointM16(testNamespace, name, gatewayEndpoint)
+			reply := curlGatewayM16(testNamespace, endpoint,
+				`{"jsonrpc":"2.0","id":"1","method":"message/send",`+
+					`"params":{"message":{"role":"user","parts":[{"kind":"text","text":"my key is `+secretInMsg+`"}],"messageId":"g1"}}}`)
+			Expect(reply).NotTo(ContainSubstring(secretInMsg), "the gateway hook redacts the user's key before it reaches the harness")
+			Expect(reply).NotTo(ContainSubstring(secretInSys), "the guardian redacts the system message's key before it reaches the model")
+		}
+
+		By("the logging agent has decisions from both enforcement points, in the request direction, naming the DLP rule")
+		Eventually(func(g Gomega) {
+			out := psql(fmt.Sprintf(`SELECT source, direction, rule, verdict FROM decision_logs WHERE agent = '%s' AND ts >= '%s' ORDER BY source;`, loudKey, specStart))
+			g.Expect(out).To(ContainSubstring("gateway|request|dlp.openai-api-key|ENHANCE"), out)
+			g.Expect(out).To(ContainSubstring("guardian|request|dlp.openai-api-key|ENHANCE"), out)
+		}, 60*time.Second, 3*time.Second).Should(Succeed())
+
+		By("the quiet agent left no decision rows although both enforcement points redacted its traffic too")
+		Consistently(func() string {
+			return psql(fmt.Sprintf(`SELECT count(*) FROM decision_logs WHERE agent = '%s';`, quietKey))
+		}, 10*time.Second, 2*time.Second).Should(Equal("0"))
+	})
+
 	It("attributes two sessions on the same agent to exact, independent totals — not the whole agent's sum", func() {
 		// usage_events outlives test namespaces (the dev cluster keeps usage-postgres across
 		// lanes), so the agent's alias carries every earlier run's sessions too; only rows from

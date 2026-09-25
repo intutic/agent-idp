@@ -57,6 +57,19 @@ CREATE TABLE IF NOT EXISTS agent_anomalies (
 	detected_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
 	PRIMARY KEY (agent, metric, bucket_start)
 );
+CREATE TABLE IF NOT EXISTS decision_logs (
+	id        BIGSERIAL PRIMARY KEY,
+	ts        TIMESTAMPTZ NOT NULL,
+	tenant    TEXT NOT NULL DEFAULT '',
+	agent     TEXT NOT NULL,
+	session   TEXT NOT NULL DEFAULT '',
+	source    TEXT NOT NULL,
+	direction TEXT NOT NULL,
+	rule      TEXT NOT NULL DEFAULT '',
+	verdict   TEXT NOT NULL,
+	reason    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS decision_logs_agent_ts_idx ON decision_logs (agent, ts);
 `
 
 // Store persists UsageEvents to Postgres and answers the rollup queries the

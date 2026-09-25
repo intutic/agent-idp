@@ -38,7 +38,13 @@ limitations under the License.
 // SamplingPercent is deliberately NOT applied here — usage_events is billing-authoritative
 // (see telemetryConfig's doc). Since 2026-09-24 it is enforced upstream instead, by the
 // OpenTelemetry Collector on the EXPORT copy of an agent's spans (pkg/metering/otelconfig):
-// the copy this binary receives is always complete. DecisionLogs still has no consumer.
+// the copy this binary receives is always complete.
+//
+// Slice G: POST /v1/decisions takes guardrail decision records (pkg/metering/decisionlog) from
+// the gateway ext-proc and the guardians and stores those whose agent's resolved
+// TelemetrySettings.DecisionLogs is true — the one place the setting is enforced, so the
+// emitters send unconditionally and never need to know policy. The retention sweep applies
+// each agent's RetentionDays to decision_logs as it does to usage_events.
 package main
 
 import (
@@ -63,6 +69,7 @@ import (
 	coltracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 )
 
 const maxRequestBodyBytes = 16 << 20 // 16MiB — generous for a batch of spans; caps a misbehaving/malicious sender
@@ -106,6 +113,8 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/traces", handleTraces(store))
+	mux.HandleFunc("/v1/decisions", handleDecisions(store, telemetryCfg))
+	mux.HandleFunc("/v1/telemetry-settings", handleTelemetrySettings(telemetryCfg))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 
 	srv := &http.Server{Addr: *addr, Handler: mux}
@@ -181,6 +190,86 @@ func handleTraces(store *metering.Store) http.HandlerFunc {
 	}
 }
 
+// handleTelemetrySettings is GET /v1/telemetry-settings?agent=<key>: the settings this binary
+// currently applies to an agent, as loaded from its mounted ConfigMap — what a decision post
+// is gated on right now. For operators (and the e2e suite) asking "has the policy I just
+// applied reached usage-ingest yet?"; the answer lags the ConfigMap by the kubelet's
+// projection and the reload interval.
+func handleTelemetrySettings(cfg *telemetryConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		agent := r.URL.Query().Get("agent")
+		if agent == "" {
+			http.Error(w, "agent query parameter required", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cfg.get(agent))
+	}
+}
+
+// decisionStore is the Store method handleDecisions needs; narrowed so tests can fake it.
+type decisionStore interface {
+	InsertDecision(ctx context.Context, e decisionlog.Event) error
+}
+
+// handleDecisions is POST /v1/decisions: a JSON array of decisionlog.Event (or one object).
+// Every record whose agent's resolved TelemetrySettings.DecisionLogs is true is stored; the
+// rest are dropped and counted — TelemetryPolicy.spec.decisionLogs is enforced here and
+// nowhere else, so the gateway hook and the guardians post every decision they make. Answers
+// 202 with {"stored": n, "dropped": m}.
+func handleDecisions(store decisionStore, cfg *telemetryConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBodyBytes+1))
+		if err != nil || len(body) > maxRequestBodyBytes {
+			http.Error(w, "reading body", http.StatusBadRequest)
+			return
+		}
+		var events []decisionlog.Event
+		if err := json.Unmarshal(body, &events); err != nil {
+			var one decisionlog.Event
+			if err := json.Unmarshal(body, &one); err != nil {
+				http.Error(w, "body must be a decision record or an array of them", http.StatusBadRequest)
+				return
+			}
+			events = []decisionlog.Event{one}
+		}
+		stored, dropped, failed := 0, 0, 0
+		for _, e := range events {
+			if e.Agent == "" || e.Verdict == "" || e.Source == "" {
+				http.Error(w, "each record needs agent, source and verdict", http.StatusBadRequest)
+				return
+			}
+			if !cfg.get(e.Agent).DecisionLogs {
+				dropped++
+				continue
+			}
+			if e.Timestamp.IsZero() {
+				e.Timestamp = time.Now().UTC()
+			}
+			if err := store.InsertDecision(r.Context(), e); err != nil {
+				log.Printf("usage-ingest: decision insert failed for %s: %v", e.Agent, err)
+				failed++
+				continue
+			}
+			stored++
+		}
+		if dropped > 0 || failed > 0 {
+			log.Printf("usage-ingest: decisions stored=%d dropped=%d (no decisionLogs on the agent's policy) failed=%d", stored, dropped, failed)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if failed > 0 && stored == 0 {
+			w.WriteHeader(http.StatusInternalServerError)
+		} else {
+			w.WriteHeader(http.StatusAccepted)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]int{"stored": stored, "dropped": dropped, "failed": failed})
+	}
+}
+
 func ingest(ctx context.Context, store *metering.Store, req *coltracev1.ExportTraceServiceRequest) (inserted, failed int) {
 	for _, rs := range req.GetResourceSpans() {
 		resourceAttrs := rs.GetResource().GetAttributes()
@@ -212,14 +301,13 @@ func requireEnv(name string) string {
 // from a mounted telemetry-policies ConfigMap volume and periodically reloaded — see this
 // file's own package doc for why a mounted directory, not a direct K8s API watch.
 //
-// SamplingPercent/DecisionLogs are carried through get() but have no consumer in this
-// binary — deliberately: usage_events IS this operator's one billing-authoritative table
+// SamplingPercent is carried through get() but has no consumer in this binary —
+// deliberately: usage_events IS this operator's one billing-authoritative table
 // (SumByAgent/SumBySession read it for real cost/quota attribution), so dropping rows here
 // per samplingPercent would corrupt billing, not just trim observability volume. Sampling
 // lives at the collector, on the separate export copy of the spans (TelemetryPolicy
-// export.target=OTLP; pkg/metering/otelconfig), which is the "genuinely separate,
-// non-billing" stream this comment once said would be needed. decisionLogs still has no
-// capture mechanism anywhere in this codebase for this binary to gate.
+// export.target=OTLP; pkg/metering/otelconfig). DecisionLogs gates POST /v1/decisions
+// (handleDecisions); RetentionDays drives sweepRetention for both tables.
 type telemetryConfig struct {
 	mu       sync.RWMutex
 	settings map[string]metering.TelemetrySettings
@@ -334,6 +422,11 @@ func sweepRetention(ctx context.Context, store *metering.Store, cfg *telemetryCo
 				}
 				if deleted > 0 {
 					log.Printf("usage-ingest: retention sweep deleted %d row(s) for agent %s older than %d day(s)", deleted, agent, settings.RetentionDays)
+				}
+				if deleted, err := store.DeleteDecisionsOlderThan(ctx, agent, cutoff); err != nil {
+					log.Printf("usage-ingest: decision-log retention sweep failed for agent %s: %v", agent, err)
+				} else if deleted > 0 {
+					log.Printf("usage-ingest: retention sweep deleted %d decision(s) for agent %s older than %d day(s)", deleted, agent, settings.RetentionDays)
 				}
 			}
 		}
