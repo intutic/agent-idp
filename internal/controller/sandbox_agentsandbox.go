@@ -18,9 +18,13 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -167,6 +171,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	// agent-sandbox v0.5.5's API) or moving tool wiring into the harness's own runtime
 	// config-fetch path — tracked, not solved, in M13.
 	warmPoolName := ma.Spec.Sandbox.WarmPool
+	templateHash := ""
 	if warmPoolName == "" {
 		if _, ok := r.Catalog.Image(ma.Spec.Harness); !ok {
 			// Nothing to build the per-agent template from: a catalog type this install's
@@ -176,7 +181,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 				Message: "no image for harness type " + ma.Spec.Harness.Type + ": set harnessCatalog." + ma.Spec.Harness.Type + " in the chart (or harness.image for a Custom harness)"}, nil
 		}
 		var err error
-		warmPoolName, err = r.reconcileAutoPool(ctx, ma)
+		warmPoolName, templateHash, err = r.reconcileAutoPool(ctx, ma)
 		if o, ok := modelTargetOutcome(err); ok {
 			return o, nil
 		}
@@ -201,6 +206,28 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	desired, err := sandbox.BuildClaim(ma, warmPoolName)
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building SandboxClaim: %w", err)
+	}
+	if templateHash != "" {
+		// agent-sandbox creates a claim's Sandbox from the template once and never rolls it
+		// onto a changed template; the claim carries the hash it was created from, and a
+		// changed hash (a new image, a tool bound after the sandbox started, a model change)
+		// recreates the claim — and with it the Sandbox and, for hibernation=Suspend, its
+		// workspace volume. Claims from before this stamp existed are adopted as they are.
+		desired.SetAnnotations(map[string]string{platformv1beta1.AnnotationSandboxTemplateHash: templateHash})
+		current := &unstructured.Unstructured{}
+		current.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+		switch err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), current); {
+		case err == nil:
+			if have := current.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]; have != "" && have != templateHash {
+				if err := r.Client.Delete(ctx, current); err != nil && !apierrors.IsNotFound(err) {
+					return subreconcilers.Outcome{}, fmt.Errorf("recreating SandboxClaim for the changed template: %w", err)
+				}
+				return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxRecreating",
+					Message: "the sandbox template changed (image, tools, model or policy); the claim is recreated from it"}, nil
+			}
+		case !apierrors.IsNotFound(err):
+			return subreconcilers.Outcome{}, fmt.Errorf("reading SandboxClaim: %w", err)
+		}
 	}
 	if err := r.Applier.Apply(ctx, desired, ma); err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("applying SandboxClaim: %w", err)
@@ -234,23 +261,24 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 }
 
 // reconcileAutoPool applies the per-agent SandboxTemplate/SandboxWarmPool this ManagedAgent
-// owns outright and returns the pool's name for the caller's claim to reference.
-func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, error) {
+// owns outright and returns the pool's name for the caller's claim to reference, plus the hash
+// of the template's spec (what a claim's Sandbox is created from).
+func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, string, error) {
 	image, ok := r.Catalog.Image(ma.Spec.Harness)
 	if !ok {
-		return "", fmt.Errorf("sandbox.warmPool is empty and harness type %s resolves to no image: nothing to build a per-agent SandboxTemplate from", ma.Spec.Harness.Type)
+		return "", "", fmt.Errorf("sandbox.warmPool is empty and harness type %s resolves to no image: nothing to build a per-agent SandboxTemplate from", ma.Spec.Harness.Type)
 	}
 
 	guardian, err := r.reconcileGuardian(ctx, ma)
 	if err != nil {
-		return "", fmt.Errorf("reconciling guardian sidecar: %w", err)
+		return "", "", fmt.Errorf("reconciling guardian sidecar: %w", err)
 	}
 	// With a guardian the harness calls the router through the sidecar; without one it calls
 	// the upstream directly (the operator's override, or a self-hosted pool's own endpoint).
 	routed := guardian != nil
 	target, err := resolveModelTarget(ctx, r.Client, routed, ma, r.BaseURLOverride)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	modelBaseURL := target.DirectBaseURL
 	if routed {
@@ -259,31 +287,44 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 
 	resolvedTools, err := resolveAgentTools(ctx, r.Client, r.KagentAPI, ma)
 	if err != nil {
-		return "", fmt.Errorf("resolving tools: %w", err)
+		return "", "", fmt.Errorf("resolving tools: %w", err)
 	}
 
 	template, err := sandbox.BuildSandboxTemplate(
 		ma, image, modelBaseURL, target.name(routed), ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma),
 		r.SystemIngressPodSelectors)
 	if err != nil {
-		return "", fmt.Errorf("building SandboxTemplate: %w", err)
+		return "", "", fmt.Errorf("building SandboxTemplate: %w", err)
 	}
 	if err := r.Applier.Apply(ctx, template, ma); err != nil {
-		return "", fmt.Errorf("applying SandboxTemplate: %w", err)
+		return "", "", fmt.Errorf("applying SandboxTemplate: %w", err)
 	}
 
 	pool, err := sandbox.BuildWarmPool(ma)
 	if err != nil {
-		return "", fmt.Errorf("building SandboxWarmPool: %w", err)
+		return "", "", fmt.Errorf("building SandboxWarmPool: %w", err)
 	}
 	if err := r.Applier.Apply(ctx, pool, ma); err != nil {
-		return "", fmt.Errorf("applying SandboxWarmPool: %w", err)
+		return "", "", fmt.Errorf("applying SandboxWarmPool: %w", err)
 	}
 
-	return sandbox.WarmPoolName(ma), nil
+	return sandbox.WarmPoolName(ma), templateSpecHash(template), nil
 }
 
 // guardianConfigMapName is the ConfigMap name reconcileGuardian renders guardian.yaml into.
+
+// templateSpecHash hashes a SandboxTemplate's spec — the pod template, service flag and
+// network policy a claim's Sandbox is created from.
+func templateSpecHash(template *unstructured.Unstructured) string {
+	spec, _, _ := unstructured.NestedMap(template.Object, "spec")
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
 func guardianConfigMapName(ma *platformv1beta1.ManagedAgent) string {
 	return ma.Name + "-guardian-config"
 }

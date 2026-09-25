@@ -41,6 +41,9 @@ type ResolvedTool struct {
 	// credential Secret) carrying the tool's brokered credential under
 	// kagent.RemoteMCPServerCredentialKey. Empty when the tool has no ToolBindingRef.
 	CredentialSecretName string
+	// Protocol is emitted as TOOL_<NAME>_PROTOCOL when set: "utcp" for a UTCP provider (the URL
+	// is the manual); empty for MCP servers and plain Services, whose env is unchanged.
+	Protocol string
 }
 
 // envVarName derives a TOOL_<NAME>_<suffix> env var name from a tool's local identifier —
@@ -120,6 +123,7 @@ func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL, modelName string, 
 	for _, t := range tools {
 		add(envVarName(t.Name, "URL"), t.URL)
 		addSecretRef(envVarName(t.Name, "TOKEN"), t.CredentialSecretName, credentialSecretKey)
+		add(envVarName(t.Name, "PROTOCOL"), t.Protocol)
 	}
 	return env
 }

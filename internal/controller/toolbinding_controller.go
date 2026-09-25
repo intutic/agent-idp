@@ -19,8 +19,10 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +37,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/utcp"
 )
 
 // M13's ToolBinding condition taxonomy — unexported consts local to this controller, not
@@ -52,6 +55,7 @@ const (
 	toolRefKindRemoteMCPServer = "RemoteMCPServer"
 	toolRefKindMCPServer       = "MCPServer"
 	toolRefKindService         = "Service"
+	toolRefKindUTCP            = platformv1beta1.ToolKindUTCP
 )
 
 // toolBindingRequeueInterval is how often a ToolBinding is re-reconciled to pick up
@@ -106,6 +110,9 @@ type ToolBindingReconciler struct {
 	// KagentAPI is the kagent API version RemoteMCPServer objects are read and patched at
 	// (zero = v1alpha2; the headersFrom and url fields are identical in v1alpha3).
 	KagentAPI kagent.API
+
+	// HTTPClient fetches UTCP manuals (toolRef.kind UTCP); nil uses a 15 s-timeout client.
+	HTTPClient *http.Client
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=toolbindings,verbs=get;list;watch;create;update;patch;delete
@@ -205,8 +212,31 @@ func (r *ToolBindingReconciler) reconcileBound(ctx context.Context, tb *platform
 			}
 			return fmt.Errorf("resolving %s toolRef %q: %w", tb.Spec.ToolRef.Kind, tb.Spec.ToolRef.Name, err)
 		}
+	case toolRefKindUTCP:
+		// A UTCP provider is a manual, not an object: Bound means the manual was fetched and
+		// validated (http call templates only), and status.tools says what it declares. Every
+		// requeue re-fetches, so a provider that adds a tool shows up within the interval.
+		if tb.Spec.UTCP == nil {
+			setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingBound, metav1.ConditionFalse, "ManualMissing", "spec.utcp.manualURL is required for toolRef.kind UTCP")
+			return nil
+		}
+		manual, err := utcp.Fetch(ctx, r.HTTPClient, tb.Spec.UTCP.ManualURL, "")
+		if err != nil {
+			reason := "ManualUnreachable"
+			if strings.Contains(err.Error(), "UTCP manual") && !strings.Contains(err.Error(), "fetching") && !strings.Contains(err.Error(), "reading") {
+				reason = "ManualInvalid"
+			}
+			tb.Status.Tools = nil
+			setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingBound, metav1.ConditionFalse, reason, err.Error())
+			return nil
+		}
+		tb.Status.Tools = manual.ToolNames()
+		setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingBound, metav1.ConditionTrue, "ManualFetched",
+			fmt.Sprintf("UTCP manual %s declares %d tool(s)", tb.Spec.UTCP.ManualURL, len(manual.Tools)))
+		return nil
 	}
 
+	tb.Status.Tools = nil
 	setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingBound, metav1.ConditionTrue, "Bound", "")
 	return nil
 }

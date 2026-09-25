@@ -277,6 +277,13 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		warnings = append(warnings, w...)
 	}
 
+	if ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative {
+		for _, t := range ma.Spec.Tools {
+			if t.Kind == platformv1beta1.ToolKindUTCP {
+				return nil, denyf("tools[%q]: kind UTCP needs a harness that reads the manual itself; kagent's Declarative harness speaks MCP only", t.Name)
+			}
+		}
+	}
 	if err := v.validateToolBindingRefs(ctx, ma); err != nil {
 		return nil, err
 	}

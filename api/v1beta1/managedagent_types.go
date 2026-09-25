@@ -138,11 +138,15 @@ type ToolSpec struct {
 	// name is the tool's local identifier within this agent's toolset.
 	// +required
 	Name string `json:"name"`
-	// kind identifies the tool resource type.
-	// +kubebuilder:validation:Enum=RemoteMCPServer;MCPServer;Service
+	// kind identifies the tool resource type. UTCP is a tool provider described by a UTCP
+	// manual (row 7): the harness gets the manual URL as TOOL_<NAME>_URL and
+	// TOOL_<NAME>_PROTOCOL=utcp and calls the tools the manual describes; kagent's own
+	// Declarative harness speaks MCP only, so a Declarative agent cannot carry a UTCP tool.
+	// +kubebuilder:validation:Enum=RemoteMCPServer;MCPServer;Service;UTCP
 	// +required
 	Kind string `json:"kind"`
-	// url is the tool endpoint, for Service-kind tools.
+	// url is the tool endpoint, for Service-kind tools, or the manual URL for UTCP tools
+	// without a toolBindingRef (the binding's manualURL wins when both are set).
 	// +optional
 	URL string `json:"url,omitempty"`
 	// toolBindingRef optionally names a ToolBinding brokering credentials for this tool.

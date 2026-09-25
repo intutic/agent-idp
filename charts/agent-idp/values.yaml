@@ -514,6 +514,13 @@ testDoubles:
     image:
       repository: ghcr.io/intutic/mock-mcp
       tag: dev
+  # mockUTCP: row 7's UTCP tool provider test double (images/mock-utcp) — a manual at /utcp
+  # and one http tool behind a bearer, so M13b binds a provider by manual, not by MCP.
+  mockUTCP:
+    image:
+      repository: ghcr.io/intutic/mock-utcp
+      tag: dev
+    token: e2e-m13b-mock-utcp-token
   # mockBilling: row 3's billing test double (images/mock-billing) — OpenMeter's and Lago's
   # ingest shapes with a bearer check and GET /received for the e2e suite to read back.
   mockBilling:

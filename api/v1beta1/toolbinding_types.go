@@ -23,8 +23,10 @@ import (
 
 // ToolBindingToolRef identifies the tool resource this binding brokers credentials for.
 type ToolBindingToolRef struct {
-	// kind identifies the tool resource type.
-	// +kubebuilder:validation:Enum=RemoteMCPServer;MCPServer;Service
+	// kind identifies the tool resource type. UTCP is a tool provider described by a UTCP
+	// manual (spec.utcp.manualURL) rather than a Kubernetes object; name is then the
+	// provider's local name.
+	// +kubebuilder:validation:Enum=RemoteMCPServer;MCPServer;Service;UTCP
 	// +required
 	Kind string `json:"kind"`
 	// name is the tool resource's name.
@@ -32,11 +34,26 @@ type ToolBindingToolRef struct {
 	Name string `json:"name"`
 }
 
+// ToolBindingUTCP locates a UTCP tool provider (row 7, M13b): a manual the operator fetches,
+// validates (http call templates only) and records on status.tools; the harness receives the
+// manual URL as the tool endpoint and calls the tools the manual describes.
+type ToolBindingUTCP struct {
+	// manualURL is the http(s) URL of the provider's UTCP manual.
+	// +kubebuilder:validation:Pattern=`^https?://`
+	// +required
+	ManualURL string `json:"manualURL"`
+}
+
+// ToolKindUTCP is ToolBindingToolRef.Kind's and ToolSpec.Kind's value for a UTCP provider.
+const ToolKindUTCP = "UTCP"
+
 // ToolBindingSpec defines the desired state of ToolBinding — links an agent to a tool and
 // its brokered credential source: a projected Secret (secret), an operator-created
 // ExternalSecret (external, M17), or SPIFFE workload identity via the shared gateway
 // (spiffe, M21).
 // +kubebuilder:validation:XValidation:rule="!has(self.credentialSource) || self.credentialSource != 'spiffe' || has(self.spiffe)",message="spiffe is required when credentialSource is spiffe"
+// +kubebuilder:validation:XValidation:rule="self.toolRef.kind != 'UTCP' || has(self.utcp)",message="utcp.manualURL is required when toolRef.kind is UTCP"
+// +kubebuilder:validation:XValidation:rule="self.toolRef.kind == 'UTCP' || !has(self.utcp)",message="utcp applies to toolRef.kind UTCP only"
 type ToolBindingSpec struct {
 	// agentRef names the ManagedAgent this binding applies to.
 	// +required
@@ -69,6 +86,10 @@ type ToolBindingSpec struct {
 	// Required when credentialSource=spiffe.
 	// +optional
 	Spiffe *ToolBindingSpiffe `json:"spiffe,omitempty"`
+
+	// utcp locates the UTCP manual for toolRef.kind UTCP.
+	// +optional
+	UTCP *ToolBindingUTCP `json:"utcp,omitempty"`
 }
 
 // ToolBindingSpiffe is credentialSource=spiffe's upstream description. The operator renders
@@ -156,6 +177,10 @@ type ToolBindingStatus struct {
 	// RemoteMCPServer whose spec.headersFrom this binding patches).
 	// +optional
 	ChildResources []ChildResourceStatus `json:"childResources,omitempty"`
+
+	// tools lists the tool names a toolRef.kind=UTCP manual declares, as of the last fetch.
+	// +optional
+	Tools []string `json:"tools,omitempty"`
 
 	// conditions represent the current state of the ToolBinding resource. See
 	// toolbinding_controller.go for the Bound/CredentialReady/Ready taxonomy.

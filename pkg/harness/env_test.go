@@ -154,3 +154,27 @@ func containsAll(s string, parts ...string) bool {
 	}
 	return true
 }
+
+func TestBuildEnv_ProtocolOnlyWhenSet(t *testing.T) {
+	ma := &platformv1beta1.ManagedAgent{Spec: platformv1beta1.ManagedAgentSpec{Model: platformv1beta1.ModelSpec{Model: "m"}}}
+	env := BuildEnv(ma, "", "m", []ResolvedTool{
+		{Name: "echo-provider", URL: "http://mock-utcp:8080/utcp", CredentialSecretName: "tb-echo-cred", Protocol: "utcp"},
+		{Name: "mcp-tool", URL: "http://mock-mcp:8080/mcp"},
+	}, "")
+	names := map[string]string{}
+	for _, e := range env {
+		m := e.(map[string]any)
+		if v, ok := m["value"].(string); ok {
+			names[m["name"].(string)] = v
+		} else {
+			names[m["name"].(string)] = "<secret>"
+		}
+	}
+	if names["TOOL_ECHO_PROVIDER_PROTOCOL"] != "utcp" || names["TOOL_ECHO_PROVIDER_URL"] != "http://mock-utcp:8080/utcp" ||
+		names["TOOL_ECHO_PROVIDER_TOKEN"] != "<secret>" {
+		t.Errorf("utcp tool env = %v", names)
+	}
+	if _, ok := names["TOOL_MCP_TOOL_PROTOCOL"]; ok {
+		t.Error("a tool without a protocol must not get a PROTOCOL variable (goldens untouched)")
+	}
+}

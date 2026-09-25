@@ -252,6 +252,10 @@ func (r *AgentCardReconciler) capabilities(ctx context.Context, ma *platformv1be
 			c.Bound = ok && conditionTrue(tb.Status.Conditions, conditionToolBindingBound)
 			if ok {
 				c.CredentialSource = tb.Spec.CredentialSource
+				if len(c.ToolNames) == 0 && tb.Spec.ToolRef.Kind == platformv1beta1.ToolKindUTCP {
+					// A UTCP provider's tools are what its manual declares (row 7).
+					c.ToolNames = tb.Status.Tools
+				}
 			}
 		}
 		out = append(out, c)
@@ -260,10 +264,14 @@ func (r *AgentCardReconciler) capabilities(ctx context.Context, ma *platformv1be
 		if referenced[name] {
 			continue
 		}
-		out = append(out, platformv1beta1.AgentCardCapability{
+		c := platformv1beta1.AgentCardCapability{
 			Name: tb.Spec.ToolRef.Name, Kind: tb.Spec.ToolRef.Kind, ToolBindingRef: name,
 			CredentialSource: tb.Spec.CredentialSource, Bound: conditionTrue(tb.Status.Conditions, conditionToolBindingBound),
-		})
+		}
+		if tb.Spec.ToolRef.Kind == platformv1beta1.ToolKindUTCP {
+			c.ToolNames = tb.Status.Tools
+		}
+		out = append(out, c)
 	}
 	slices.SortStableFunc(out[len(ma.Spec.Tools):], func(a, b platformv1beta1.AgentCardCapability) int {
 		return strings.Compare(a.ToolBindingRef, b.ToolBindingRef)

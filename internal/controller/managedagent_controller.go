@@ -506,6 +506,15 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A self-hosted agent waits on its ModelPool (Serving, then registered in the router);
 		// the pool's status change is what should re-run it, not the 30 s heartbeat.
 		Watches(&platformv1beta1.ModelPool{}, handler.EnqueueRequestsFromMapFunc(agentsPinnedToPool(mgr.GetClient()))).
+		// A ToolBinding becoming Bound (or changing its tool) is what puts the tool into the
+		// agent's harness env and tool list; the binding names its agent.
+		Watches(&platformv1beta1.ToolBinding{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			tb, ok := obj.(*platformv1beta1.ToolBinding)
+			if !ok || tb.Spec.AgentRef == "" {
+				return nil
+			}
+			return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: tb.Namespace, Name: tb.Spec.AgentRef}}}
+		})).
 		WithOptions(ctrlcontroller.Options{
 			MaxConcurrentReconciles: maxConcurrent,
 			// 1s base, 5m cap: the implementation plan's exponential-backoff curve for

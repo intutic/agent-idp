@@ -140,11 +140,15 @@ spec:
                 description: toolRef identifies the bound tool.
                 properties:
                   kind:
-                    description: kind identifies the tool resource type.
+                    description: |-
+                      kind identifies the tool resource type. UTCP is a tool provider described by a UTCP
+                      manual (spec.utcp.manualURL) rather than a Kubernetes object; name is then the
+                      provider's local name.
                     enum:
                     - RemoteMCPServer
                     - MCPServer
                     - Service
+                    - UTCP
                     type: string
                   name:
                     description: name is the tool resource's name.
@@ -152,6 +156,17 @@ spec:
                 required:
                 - kind
                 - name
+                type: object
+              utcp:
+                description: utcp locates the UTCP manual for toolRef.kind UTCP.
+                properties:
+                  manualURL:
+                    description: manualURL is the http(s) URL of the provider's UTCP
+                      manual.
+                    pattern: ^https?://
+                    type: string
+                required:
+                - manualURL
                 type: object
             required:
             - agentRef
@@ -161,6 +176,10 @@ spec:
             - message: spiffe is required when credentialSource is spiffe
               rule: '!has(self.credentialSource) || self.credentialSource != ''spiffe''
                 || has(self.spiffe)'
+            - message: utcp.manualURL is required when toolRef.kind is UTCP
+              rule: self.toolRef.kind != 'UTCP' || has(self.utcp)
+            - message: utcp applies to toolRef.kind UTCP only
+              rule: self.toolRef.kind == 'UTCP' || !has(self.utcp)
           status:
             description: status defines the observed state of ToolBinding
             properties:
@@ -269,6 +288,12 @@ spec:
                   reconciled.
                 format: int64
                 type: integer
+              tools:
+                description: tools lists the tool names a toolRef.kind=UTCP manual
+                  declares, as of the last fetch.
+                items:
+                  type: string
+                type: array
             type: object
         required:
         - spec

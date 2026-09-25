@@ -1,0 +1,43 @@
+{{- if .Values.testDoubles.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-utcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mock-utcp}
+  template:
+    metadata:
+      labels: {app: mock-utcp}
+    spec:
+      containers:
+      - name: mock-utcp
+        image: "{{ .Values.testDoubles.mockUTCP.image.repository }}:{{ .Values.testDoubles.mockUTCP.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        env:
+        # The manual advertises its tools at this URL; the tools check this bearer, which the e2e
+        # ToolBinding's credential Secret carries.
+        - {name: MOCK_UTCP_BASE_URL, value: "http://mock-utcp.{{ .Release.Namespace }}.svc.cluster.local:8080"}
+        - {name: MOCK_UTCP_TOKEN, value: {{ .Values.testDoubles.mockUTCP.token | quote }}}
+        ports: [{containerPort: 8080}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-utcp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: mock-utcp}
+  ports: [{port: 8080, targetPort: 8080}]
+{{- end }}

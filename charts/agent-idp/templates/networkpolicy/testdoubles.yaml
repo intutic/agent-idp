@@ -91,4 +91,32 @@ spec:
         matchLabels: {platform.agentidp.io/e2e-probe: "true"}
     ports:
     - {protocol: TCP, port: 8080}
+---
+# mock-utcp: the operator fetches its manual (binding), sandboxed harnesses read the manual
+# and call the tool, and an e2e probe checks it directly.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-mock-utcp-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: mock-utcp}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          {{- include "agent-idp.operator.selectorLabels" . | nindent 10 }}
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels:
+          platform.agentidp.io/inject-guardian: "true"
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: {platform.agentidp.io/e2e-probe: "true"}
+    ports:
+    - {protocol: TCP, port: 8080}
 {{- end }}
