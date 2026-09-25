@@ -1,0 +1,77 @@
+{{- if .Values.userRoles.enabled }}
+# User-facing ClusterRoles, one viewer/editor/admin trio per CRD, mirroring config/rbac's
+# scaffolded <kind>_<tier>_role.yaml files (hack/check-user-roles.py fails the build when
+# the two drift or a CRD lacks a trio). Bind the aggregates below — agentidp-viewer,
+# agentidp-editor, agentidp-admin — rather than a per-kind role; each collects every role
+# carrying its rbac.agentidp.io/aggregate-to-<tier> label, so a kind added later joins
+# automatically. None of these is used by the operator itself.
+{{- $kinds := list
+  (dict "singular" "agentcard" "plural" "agentcards" "status" true)
+  (dict "singular" "agentsession" "plural" "agentsessions" "status" true)
+  (dict "singular" "agentworkflow" "plural" "agentworkflows" "status" true)
+  (dict "singular" "approvalpolicy" "plural" "approvalpolicies" "status" true)
+  (dict "singular" "approvalrequest" "plural" "approvalrequests" "status" true)
+  (dict "singular" "guardrailpolicy" "plural" "guardrailpolicies" "status" true)
+  (dict "singular" "managedagent" "plural" "managedagents" "status" true)
+  (dict "singular" "memorybinding" "plural" "memorybindings" "status" true)
+  (dict "singular" "memoryclass" "plural" "memoryclasses" "status" false)
+  (dict "singular" "modelartifact" "plural" "modelartifacts" "status" true)
+  (dict "singular" "modelbuild" "plural" "modelbuilds" "status" true)
+  (dict "singular" "modelpool" "plural" "modelpools" "status" true)
+  (dict "singular" "modelroute" "plural" "modelroutes" "status" true)
+  (dict "singular" "pipelinebinding" "plural" "pipelinebindings" "status" true)
+  (dict "singular" "providerpolicy" "plural" "providerpolicies" "status" true)
+  (dict "singular" "telemetrypolicy" "plural" "telemetrypolicies" "status" true)
+  (dict "singular" "tenant" "plural" "tenants" "status" true)
+  (dict "singular" "toolbinding" "plural" "toolbindings" "status" true)
+  (dict "singular" "workspace" "plural" "workspaces" "status" true)
+}}
+{{- $verbs := dict
+  "viewer" (list "get" "list" "watch")
+  "editor" (list "create" "delete" "get" "list" "patch" "update" "watch")
+  "admin" (list "*")
+}}
+{{- range $kind := $kinds }}
+{{- range $tier := list "admin" "editor" "viewer" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $kind.singular }}-{{ $tier }}-role
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+    rbac.agentidp.io/aggregate-to-{{ $tier }}: "true"
+rules:
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - {{ $kind.plural }}
+  verbs:
+  {{- range $verb := get $verbs $tier }}
+  - {{ $verb | quote }}
+  {{- end }}
+{{- if $kind.status }}
+- apiGroups:
+  - platform.agentidp.io
+  resources:
+  - {{ $kind.plural }}/status
+  verbs:
+  - get
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $tier := list "viewer" "editor" "admin" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-{{ $tier }}
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      rbac.agentidp.io/aggregate-to-{{ $tier }}: "true"
+rules: []
+{{- end }}
+{{- end }}

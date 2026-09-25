@@ -58,4 +58,26 @@ resources:
 - managedagent_admin_role.yaml
 - managedagent_editor_role.yaml
 - managedagent_viewer_role.yaml
-
+- agentcard_admin_role.yaml
+- agentcard_editor_role.yaml
+- agentcard_viewer_role.yaml
+- agentworkflow_admin_role.yaml
+- agentworkflow_editor_role.yaml
+- agentworkflow_viewer_role.yaml
+- approvalpolicy_admin_role.yaml
+- approvalpolicy_editor_role.yaml
+- approvalpolicy_viewer_role.yaml
+- approvalrequest_admin_role.yaml
+- approvalrequest_editor_role.yaml
+- approvalrequest_viewer_role.yaml
+- memorybinding_admin_role.yaml
+- memorybinding_editor_role.yaml
+- memorybinding_viewer_role.yaml
+- memoryclass_admin_role.yaml
+- memoryclass_editor_role.yaml
+- memoryclass_viewer_role.yaml
+- telemetrypolicy_admin_role.yaml
+- telemetrypolicy_editor_role.yaml
+- telemetrypolicy_viewer_role.yaml
+# Aggregate roles over every per-kind viewer/editor/admin role above.
+- aggregate_roles.yaml

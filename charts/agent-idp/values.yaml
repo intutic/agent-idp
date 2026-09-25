@@ -91,6 +91,12 @@ operator:
     defaultKueueQueue: ""
     kueueFlavorName: ""
 
+# User-facing ClusterRoles: a viewer/editor/admin trio per CRD plus the aggregates
+# agentidp-viewer, agentidp-editor and agentidp-admin that collect them (bind those).
+# Cluster-scoped, so leave this off when the same roles are installed from config/rbac.
+userRoles:
+  enabled: true
+
 webhooks:
   enabled: true
   # Fail is the only safe choice for a policy-enforcement admission webhook (see M3's

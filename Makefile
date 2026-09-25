@@ -261,7 +261,7 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate check-rbac-sync check-chart-gates check-webhook-sync ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate check-rbac-sync check-chart-gates check-webhook-sync check-user-roles ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd || { \
 		echo "Generated files are out of date. Run 'make manifests generate' and commit the diff."; \
 		exit 1; \
@@ -270,6 +270,10 @@ verify-generate: manifests generate check-rbac-sync check-chart-gates check-webh
 .PHONY: check-webhook-sync
 check-webhook-sync: manifests ## Fail if the chart's webhook registrations drifted from config/webhook/manifests.yaml (see hack/check-webhook-sync.py — a v1alpha1 leftover there would reject every create at failurePolicy=fail).
 	python3 hack/check-webhook-sync.py
+
+.PHONY: check-user-roles
+check-user-roles: manifests ## Fail if a CRD lacks viewer/editor/admin roles in config/rbac or the chart, or they drift (see hack/check-user-roles.py). Requires helm on PATH.
+	python3 hack/check-user-roles.py
 
 .PHONY: check-rbac-sync
 check-rbac-sync: manifests ## M13: fail if charts/agent-idp/templates/operator/rbac.yaml drifted from config/rbac/role.yaml (previously silent — see hack/check-rbac-sync.py).
