@@ -406,7 +406,7 @@ func TestServer_Process_NoResponseMutationWhenClientSuppliedContextID(t *testing
 
 // Found live (Aug 2026) against a real kagent Declarative agent: its ADK backend mints its
 // OWN contextId into the response regardless of the request — a genuinely different
-// upstream behavior from harness-echo/harness-claudecode, which only ever carry whatever
+// upstream behavior from harness-echo/harness-chat, which only ever carry whatever
 // this hook injects. This pins the fix: the session must be re-minted under the upstream's
 // real ID (what the client actually sees and will echo back), not left keyed under this
 // hook's own guess.

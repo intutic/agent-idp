@@ -323,6 +323,14 @@ kind-reload: kind-load ## Reload the operator image + manifests into the dev kin
 	$(MAKE) deploy
 	$(KUBECTL) -n agentidp-system rollout restart deployment -l control-plane=controller-manager
 
+.PHONY: harness-images
+harness-images: ## Build the catalog harness images (images/harness-*, on images/arc-shim); HARNESS_IMAGES narrows, TAG overrides :dev.
+	hack/build-harness-images.sh $(HARNESS_IMAGES)
+
+.PHONY: harness-conformance
+harness-conformance: ## Build the catalog harness images and run the Agent Runtime Contract checker on each against mockllm.
+	CHECK=1 hack/build-harness-images.sh $(HARNESS_IMAGES)
+
 .PHONY: helm-sync
 helm-sync: manifests ## Copy generated CRDs into the Helm chart.
 	@mkdir -p charts/agent-idp/crds

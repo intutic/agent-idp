@@ -155,7 +155,7 @@ cannot see what it should not", shared per-agent sandboxes are a real gap — bu
 multi-principal agents, and only if the harness touches disk or leaves state.
 
 **Measure before building.** The reference harnesses are request-scoped and write nothing;
-for them, a shared sandbox leaks nothing. The gap is real for `harness-claudecode`-shaped
+for them, a shared sandbox leaks nothing. The gap is real for `harness-chat`-shaped
 runtimes (working directories, tool output on disk) and for any BYO harness that keeps state.
 
 ### Plan

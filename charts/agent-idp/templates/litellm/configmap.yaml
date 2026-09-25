@@ -25,8 +25,12 @@ data:
     {{- end }}
     general_settings:
       store_model_in_db: true
-    {{- if .Values.metering.enabled }}
     litellm_settings:
+      # Agent frameworks send whatever their default provider profile carries (found live,
+      # 2026-09-24: the OpenHands SDK sends `reasoning_effort` on every call); a proxy fronting
+      # heterogeneous backends drops what a backend does not take instead of failing the call.
+      drop_params: true
+    {{- if .Values.metering.enabled }}
       # Emits an OTel "litellm_request" span per request (see pkg/metering/mapper.go's
       # attribute-key doc for the live-verified attribute names this feeds).
       callbacks: ["otel"]

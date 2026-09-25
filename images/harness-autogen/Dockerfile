@@ -1,0 +1,13 @@
+# harness-autogen: the AutoGen catalog harness. Build context is images/:
+#   docker build -f images/harness-autogen/Dockerfile --build-arg AUTOGEN_VERSION=... images
+FROM python:3.12-slim
+ARG AUTOGEN_VERSION
+RUN pip install --no-cache-dir "autogen-agentchat==${AUTOGEN_VERSION}" "autogen-ext[openai]==${AUTOGEN_VERSION}"
+WORKDIR /app
+COPY arc-shim/arc_shim.py /app/arc_shim.py
+COPY harness-autogen/main.py /app/main.py
+RUN useradd --uid 65532 --create-home harness
+USER 65532:65532
+EXPOSE 8080
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness
+ENTRYPOINT ["python3", "/app/main.py"]

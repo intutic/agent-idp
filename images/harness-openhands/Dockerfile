@@ -1,0 +1,21 @@
+# harness-openhands: the OpenHands catalog harness. Build context is images/:
+#   docker build -f images/harness-openhands/Dockerfile --build-arg OPENHANDS_SDK_VERSION=... images
+# openhands-sdk + openhands-tools are the agent core the OpenHands application (openhands-ai)
+# runs on; the application's own server, UI and browser runtime are not what a harness needs.
+FROM python:3.12-slim
+ARG OPENHANDS_SDK_VERSION
+# uv resolves the SDK's OpenTelemetry pins where pip's backtracking gives up (lmnr pins one
+# semantic-conventions build; pip tries every opentelemetry-instrumentation release against it).
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir uv \
+ && uv pip install --system --no-cache "openhands-sdk==${OPENHANDS_SDK_VERSION}" "openhands-tools==${OPENHANDS_SDK_VERSION}" \
+ && pip uninstall -y uv
+WORKDIR /app
+COPY arc-shim/arc_shim.py /app/arc_shim.py
+COPY harness-openhands/main.py /app/main.py
+RUN useradd --uid 65532 --create-home harness && mkdir -p /workspace && chown 65532:65532 /workspace
+USER 65532:65532
+VOLUME ["/workspace"]
+EXPOSE 8080
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness LITELLM_LOCAL_MODEL_COST_MAP=True
+ENTRYPOINT ["python3", "/app/main.py"]

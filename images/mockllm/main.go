@@ -18,8 +18,37 @@ import (
 )
 
 type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string      `json:"role"`
+	Content messageText `json:"content"`
+}
+
+// messageText is an OpenAI chat message's content: a plain string, or (as agent frameworks
+// such as OpenHands send it) an array of typed parts whose "text" parts are concatenated.
+// A real provider accepts both, so a test double for one must too.
+type messageText string
+
+func (t *messageText) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*t = messageText(s)
+		return nil
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(b, &parts); err != nil {
+		return fmt.Errorf("content must be a string or an array of parts: %w", err)
+	}
+	var out string
+	for _, p := range parts {
+		switch p.Type {
+		case "text", "input_text", "output_text", "":
+			out += p.Text
+		}
+	}
+	*t = messageText(out)
+	return nil
 }
 
 type chatCompletionRequest struct {
@@ -71,7 +100,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	lastUser := ""
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role == "user" {
-			lastUser = req.Messages[i].Content
+			lastUser = string(req.Messages[i].Content)
 			break
 		}
 	}
@@ -89,7 +118,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		Choices: []chatCompletionChoice{
 			{
 				Index:        0,
-				Message:      chatMessage{Role: "assistant", Content: echoPrefix + lastUser},
+				Message:      chatMessage{Role: "assistant", Content: messageText(echoPrefix + lastUser)},
 				FinishReason: "stop",
 			},
 		},
@@ -160,11 +189,200 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", handleChatCompletions)
+	mux.HandleFunc("/v1/messages", handleAnthropicMessages)
+	mux.HandleFunc("/v1/responses", handleResponses)
 	mux.HandleFunc("/v1/models", handleModels)
 	mux.HandleFunc("/healthz", handleHealthz)
+	// A logged 404, so a client that speaks an API this double lacks names the path it wanted.
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("mockllm: no handler for %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	})
 
 	log.Printf("mockllm listening on %s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil { //nolint:gosec // dev-only test server, no timeouts needed
 		log.Fatal(err)
 	}
+}
+
+// anthropicMessagesRequest is the Anthropic Messages API request shape (the subset an echo
+// needs): content is either a string or a list of typed blocks.
+type anthropicMessagesRequest struct {
+	Model    string `json:"model"`
+	Messages []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"messages"`
+	Stream bool `json:"stream"`
+}
+
+// handleAnthropicMessages serves POST /v1/messages in the Anthropic Messages format: the same
+// echo, for harnesses whose client speaks Anthropic's API (Claude Code's CLI, pointed at this
+// server through ANTHROPIC_BASE_URL, or LiteLLM's /v1/messages pass-through in a cluster).
+// Streaming answers the minimal event sequence such clients wait for.
+func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req anthropicMessagesRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, fmt.Sprintf("bad request: %v", err), http.StatusBadRequest)
+		return
+	}
+	lastUser := ""
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role != "user" {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(req.Messages[i].Content, &text); err != nil {
+			var blocks []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(req.Messages[i].Content, &blocks); err == nil {
+				for _, b := range blocks {
+					if b.Type == "text" {
+						text += b.Text
+					}
+				}
+			}
+		}
+		lastUser = text
+		break
+	}
+	model := req.Model
+	if model == "" {
+		model = "mockllm"
+	}
+	reply := echoPrefix + lastUser
+	id := "msg_mockllm_" + fmt.Sprint(time.Now().UnixNano())
+	usageIn, usageOut := len(lastUser)/4, len(reply)/4
+	if req.Stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		flusher, _ := w.(http.Flusher)
+		event := func(name string, body map[string]any) {
+			b, _ := json.Marshal(body)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
+			"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{},
+			"stop_reason": nil, "usage": map[string]any{"input_tokens": usageIn, "output_tokens": 0}}})
+		event("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": reply}})
+		event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		event("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]any{"output_tokens": usageOut}})
+		event("message_stop", map[string]any{"type": "message_stop"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"id": id, "type": "message", "role": "assistant", "model": model,
+		"content":     []any{map[string]any{"type": "text", "text": reply}},
+		"stop_reason": "end_turn", "stop_sequence": nil,
+		"usage": map[string]any{"input_tokens": usageIn, "output_tokens": usageOut},
+	})
+}
+
+// responsesRequest is the OpenAI Responses API request shape (the subset an echo needs): input
+// is a plain string or a list of items whose content is a string or a list of typed parts.
+type responsesRequest struct {
+	Model  string          `json:"model"`
+	Input  json.RawMessage `json:"input"`
+	Stream bool            `json:"stream"`
+}
+
+// lastUserInput pulls the last user turn's text out of a Responses API input.
+func lastUserInput(raw json.RawMessage) string {
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text
+	}
+	var items []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return ""
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Role != "user" {
+			continue
+		}
+		var t messageText
+		if err := t.UnmarshalJSON(items[i].Content); err == nil {
+			return string(t)
+		}
+		return ""
+	}
+	return ""
+}
+
+// handleResponses serves POST /v1/responses in the OpenAI Responses API format: the same echo,
+// because that is the API LiteLLM (v1.97) bridges Anthropic-format /v1/messages calls to for
+// an openai/ model — Claude Code's CLI behind the guardian reaches this double that way — and
+// the API real OpenAI-compatible servers (OpenAI, vLLM) serve beside chat completions.
+func handleResponses(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req responsesRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, fmt.Sprintf("bad request: %v", err), http.StatusBadRequest)
+		return
+	}
+	model := req.Model
+	if model == "" {
+		model = "mockllm"
+	}
+	lastUser := lastUserInput(req.Input)
+	reply := echoPrefix + lastUser
+	now := time.Now()
+	id := "resp_mockllm_" + fmt.Sprint(now.UnixNano())
+	itemID := "msg_mockllm_" + fmt.Sprint(now.UnixNano())
+	usage := map[string]any{"input_tokens": len(lastUser) / 4, "output_tokens": len(reply) / 4, "total_tokens": (len(lastUser) + len(reply)) / 4}
+	part := map[string]any{"type": "output_text", "text": reply, "annotations": []any{}}
+	item := map[string]any{"type": "message", "id": itemID, "status": "completed", "role": "assistant", "content": []any{part}}
+	response := func(status string, output []any, withUsage bool) map[string]any {
+		body := map[string]any{"id": id, "object": "response", "created_at": now.Unix(), "status": status, "model": model, "output": output}
+		if withUsage {
+			body["usage"] = usage
+		}
+		return body
+	}
+	if req.Stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		flusher, _ := w.(http.Flusher)
+		seq := 0
+		event := func(name string, body map[string]any) {
+			body["type"] = name
+			body["sequence_number"] = seq
+			seq++
+			b, _ := json.Marshal(body)
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		emptyItem := map[string]any{"type": "message", "id": itemID, "status": "in_progress", "role": "assistant", "content": []any{}}
+		event("response.created", map[string]any{"response": response("in_progress", []any{}, false)})
+		event("response.in_progress", map[string]any{"response": response("in_progress", []any{}, false)})
+		event("response.output_item.added", map[string]any{"output_index": 0, "item": emptyItem})
+		event("response.content_part.added", map[string]any{"item_id": itemID, "output_index": 0, "content_index": 0, "part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}}})
+		event("response.output_text.delta", map[string]any{"item_id": itemID, "output_index": 0, "content_index": 0, "delta": reply})
+		event("response.output_text.done", map[string]any{"item_id": itemID, "output_index": 0, "content_index": 0, "text": reply})
+		event("response.content_part.done", map[string]any{"item_id": itemID, "output_index": 0, "content_index": 0, "part": part})
+		event("response.output_item.done", map[string]any{"output_index": 0, "item": item})
+		event("response.completed", map[string]any{"response": response("completed", []any{item}, true)})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response("completed", []any{item}, true))
 }

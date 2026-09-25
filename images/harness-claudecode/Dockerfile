@@ -1,16 +1,16 @@
-# harness-claudecode: second reference BYO harness (see main.py's doc) — Python instead of
-# Go, proving the Agent-IDP AGENTIDP_* env contract and A2A protocol surface are genuinely
-# runtime-agnostic. distroless/python3 has no shell/package manager, matching harness-echo's
-# distroless/static minimalism as closely as a CPython runtime allows.
-FROM gcr.io/distroless/python3-debian12:nonroot
-WORKDIR /
-COPY main.py main.py
-USER nonroot:nonroot
+# harness-claudecode: Anthropic's Claude Code CLI as the ClaudeCode catalog harness. Build context is images/:
+#   docker build -f images/harness-claudecode/Dockerfile --build-arg CLAUDE_CODE_VERSION=... images
+# Node for the CLI, Python for arc-shim.
+FROM node:22-bookworm-slim
+ARG CLAUDE_CODE_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends python3 git ca-certificates && rm -rf /var/lib/apt/lists/* \
+ && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
+WORKDIR /app
+COPY arc-shim/arc_shim.py /app/arc_shim.py
+COPY harness-claudecode/main.py /app/main.py
+RUN useradd --uid 65532 --create-home harness && mkdir -p /workspace && chown 65532:65532 /workspace
+USER 65532:65532
+VOLUME ["/workspace"]
 EXPOSE 8080
-# Found live (Aug 2026): stdout is fully block-buffered when not attached to a TTY (every
-# container), so print()'s startup/request logs silently never reach `kubectl logs` without
-# this — not even the process's own startup line. PYTHONUNBUFFERED is the standard fix
-# (equivalent to `python3 -u`), set as an env var since ENTRYPOINT here is the exec form
-# (no shell to expand a -u flag conditionally).
-ENV PYTHONUNBUFFERED=1
-ENTRYPOINT ["python3", "/main.py"]
+ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness
+ENTRYPOINT ["python3", "/app/main.py"]
