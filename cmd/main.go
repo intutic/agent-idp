@@ -52,6 +52,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/kagent/instance"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/memory"
+	"github.com/intutic/agent-idp/pkg/memory/milvus"
 	"github.com/intutic/agent-idp/pkg/memory/pgvector"
 	"github.com/intutic/agent-idp/pkg/metering"
 	argopipeline "github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
@@ -270,7 +271,9 @@ func main() {
 	memory.Register(platformv1beta1.MemoryProviderPgvector, func() memory.Provisioner {
 		return &pgvector.Provisioner{Client: mgr.GetClient()}
 	})
-	memory.Register(platformv1beta1.MemoryProviderMilvus, func() memory.Provisioner { return memory.DeferredProvisioner{} })
+	memory.Register(platformv1beta1.MemoryProviderMilvus, func() memory.Provisioner {
+		return &milvus.Provisioner{Client: mgr.GetClient()}
+	})
 	memory.Register(platformv1beta1.MemoryProviderKaitoRAG, func() memory.Provisioner { return memory.DeferredProvisioner{} })
 
 	// LITELLM_BASE_URL/LITELLM_MASTER_KEY are unset unless the M7 provider router is

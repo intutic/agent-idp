@@ -96,7 +96,11 @@ func (p *Provisioner) Provision(ctx context.Context, class *platformv1beta1.Memo
 
 	schema := schemaName(mb)
 	role := roleName(mb)
-	dimension := parseDimension(class.Spec.Parameters["dimension"])
+	dimension := memory.Dimension(class)
+	embedding, err := memory.EmbeddingFromClass(ctx, p.Client, class)
+	if err != nil {
+		return memory.ProvisionResult{}, err
+	}
 	password, err := randomPassword()
 	if err != nil {
 		return memory.ProvisionResult{}, fmt.Errorf("generating role password: %w", err)
@@ -130,7 +134,8 @@ func (p *Provisioner) Provision(ctx context.Context, class *platformv1beta1.Memo
 	dsn := buildDSN(role, password, class.Spec.Provisioner.Endpoint, adminDatabase(class))
 	return memory.ProvisionResult{
 		Collection: schema,
-		Credential: map[string][]byte{credentialSecretKey: []byte(dsn)},
+		Credential: memory.WithEmbedding(map[string][]byte{credentialSecretKey: []byte(dsn)}, platformv1beta1.MemoryProviderPgvector, embedding),
+		Embedding:  embedding,
 	}, nil
 }
 

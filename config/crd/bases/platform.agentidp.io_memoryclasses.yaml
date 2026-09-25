@@ -50,14 +50,21 @@ spec:
                 additionalProperties:
                   type: string
                 description: |-
-                  parameters carries provider-specific provisioning knobs (e.g. pgvector's own
-                  embedding dimension) too provider-specific to model as typed fields.
+                  parameters carries provider-specific provisioning knobs too provider-specific to model
+                  as typed fields. Keys every provider reads: "dimension" (the embedding width the
+                  collection is created with; pgvector defaults to 1536), "embeddingEndpoint" (an
+                  OpenAI-compatible base URL memory-mcp calls /embeddings on — the platform's LiteLLM,
+                  typically), "embeddingModel" (the model name there) and "embeddingApiKeySecret" (a
+                  Secret in provisioner.adminSecretRef's namespace whose "api-key" key is the bearer for
+                  that endpoint). With an endpoint and a model, writes are embedded and memory_search
+                  ranks by vector similarity; without, memory_search is a text match. Milvus keys:
+                  "database" (default "default").
                 type: object
               provider:
                 description: |-
-                  provider selects which memory backend this class provisions collections against.
-                  pgvector is this milestone's reference implementation (pkg/memory/pgvector); milvus
-                  and kaito-rag are registered as ProviderDeferred stubs (see pkg/memory's own doc).
+                  provider selects which memory backend this class provisions collections against:
+                  pgvector (pkg/memory/pgvector, a schema + role per binding), milvus (pkg/memory/milvus,
+                  a collection + user + role per binding over Milvus's REST API) or kaito-rag. Immutable.
                 enum:
                 - pgvector
                 - milvus
@@ -111,6 +118,10 @@ spec:
             - provider
             - provisioner
             type: object
+            x-kubernetes-validations:
+            - message: 'provider is immutable: bindings already provisioned against
+                it record it in status.provider'
+              rule: self.provider == oldSelf.provider
         required:
         - spec
         type: object

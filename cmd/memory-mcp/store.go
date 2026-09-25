@@ -20,9 +20,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 	corev1 "k8s.io/api/core/v1"
@@ -31,55 +35,68 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/memory"
+	"github.com/intutic/agent-idp/pkg/memory/embedding"
+	"github.com/intutic/agent-idp/pkg/memory/milvus"
 )
 
-// identifierPattern re-validates a MemoryBinding's own status.collection before this binary
-// ever interpolates it into a SQL string — defense in depth, not a trust boundary this
-// binary relies on being the ONLY enforcement: MemoryBindingReconciler (in pkg/memory/
-// pgvector) already generates and validates this value the identical way before ever
-// writing it to status, but memory-mcp is a separately-deployed, separately-RBAC'd process
-// with no reason to assume that invariant holds forever just because it holds today.
+// identifierPattern is what a pgvector schema name (MemoryBinding.status.collection) may
+// look like before it is interpolated into SQL — pkg/memory/pgvector generates and validates
+// it the same way; this is the last line of defence, not the first.
 var identifierPattern = regexp.MustCompile(`^[a-z0-9_]+$`)
 
-// pooledConn is one MemoryBinding's own cached, ready-to-use connection pool. uid pins it to
-// the exact MemoryBinding object it was opened for — see memoryStore's doc.
-type pooledConn struct {
-	db     *sql.DB
-	schema string
-	uid    types.UID
+// memoryPayload is the JSON document persisted next to the vector. Text only: the vector is
+// its own column/field, never inside the payload.
+type memoryPayload struct {
+	Text string `json:"text"`
 }
 
-// memoryStore resolves a (namespace, binding) pair to its own MemoryBinding, credential,
-// and DLP policy, entirely from live cluster state — see this package's own doc for why
-// that's this binary's one real Kubernetes dependency. Connections are cached per binding
-// OBJECT, not per name: MemoryBindingReconciler's "provision once, never rotate" contract
-// means one object's DSN never changes, but a binding deleted and recreated under the same
-// namespace/name gets the same (hash-derived) schema and role names with a freshly created
-// role — a pool still logged in as the dropped role then fails every query with "permission
-// denied for schema" until this process restarts (found live re-running the M21 e2e gate,
-// Sep 2026). A UID mismatch therefore closes and reopens the pool.
+// backend is one binding's storage: pgvector (a schema in Postgres) or milvus (a collection).
+// A vector is passed on write and search when the binding has an embedder; a nil vector means
+// the binding embeds nothing and search is a text match.
+type backend interface {
+	write(ctx context.Context, id string, vector []float32, payload []byte) error
+	read(ctx context.Context, id string) ([]byte, bool, error)
+	search(ctx context.Context, query string, vector []float32, limit int) ([]hit, error)
+	close()
+}
+
+// hit is one search result before the payload is decoded.
+type hit struct {
+	id      string
+	payload []byte
+}
+
+// bindingConn is what memoryStore caches per MemoryBinding: its backend and, when the
+// binding embeds, its embedding client. Rebuilt when the MemoryBinding's UID changes (a
+// binding deleted and recreated under the same name has a new collection and credential).
+type bindingConn struct {
+	backend  backend
+	embedder *embedding.Client
+	uid      types.UID
+}
+
 type memoryStore struct {
 	client client.Client
 
 	mu    sync.Mutex
-	conns map[string]*pooledConn
+	conns map[string]*bindingConn
 }
 
 func (s *memoryStore) closeAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.conns {
-		_ = c.db.Close()
+		c.backend.close()
 	}
 }
 
-// resolve returns mb and its own pooled connection, opening and caching a fresh one on
-// first use. Returns an error (never a partial/zero connection) when mb hasn't finished
-// provisioning yet — MemoryBindingReconciler's own Provisioned/CredentialReady conditions
-// are the authority on readiness; this method just checks the two status fields that
-// actually gate what it needs (collection, credentialSecret) rather than re-deriving
-// condition logic that belongs to that controller alone.
-func (s *memoryStore) resolve(ctx context.Context, namespace, binding string) (*platformv1beta1.MemoryBinding, *pooledConn, error) {
+// resolve returns the MemoryBinding and its (cached) backend, opening it from the binding's
+// own credential Secret on first use. Everything memory-mcp needs — the provider, the
+// backend credential, the embedding endpoint/model/key — is in that one Secret, projected by
+// the operator (pkg/memory.WithEmbedding), so memory-mcp never reads a MemoryClass or an
+// admin namespace's Secrets.
+func (s *memoryStore) resolve(ctx context.Context, namespace, binding string) (*platformv1beta1.MemoryBinding, *bindingConn, error) {
 	mb := &platformv1beta1.MemoryBinding{}
 	if err := s.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: binding}, mb); err != nil {
 		return nil, nil, fmt.Errorf("resolving MemoryBinding %s/%s: %w", namespace, binding, err)
@@ -98,7 +115,7 @@ func (s *memoryStore) resolve(ctx context.Context, namespace, binding string) (*
 		if c.uid == mb.UID {
 			return mb, c, nil
 		}
-		_ = c.db.Close()
+		c.backend.close()
 		delete(s.conns, key)
 	}
 
@@ -106,36 +123,74 @@ func (s *memoryStore) resolve(ctx context.Context, namespace, binding string) (*
 	if err := s.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: mb.Status.CredentialSecret}, secret); err != nil {
 		return nil, nil, fmt.Errorf("resolving credential Secret %s/%s: %w", namespace, mb.Status.CredentialSecret, err)
 	}
-	dsn := string(secret.Data["dsn"])
-	if dsn == "" {
-		return nil, nil, fmt.Errorf("credential Secret %s/%s has no %q key", namespace, mb.Status.CredentialSecret, "dsn")
-	}
-
-	db, err := sql.Open("pgx", dsn)
+	conn, err := openBinding(ctx, mb, secret.Data)
 	if err != nil {
-		return nil, nil, fmt.Errorf("opening connection for %s/%s: %w", namespace, binding, err)
+		return nil, nil, err
 	}
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, nil, fmt.Errorf("pinging connection for %s/%s: %w", namespace, binding, err)
-	}
-	conn := &pooledConn{db: db, schema: mb.Status.Collection, uid: mb.UID}
 	s.conns[key] = conn
 	return mb, conn, nil
 }
 
-// memoryPayload is the JSON document persisted in the vectors table's own "payload" column.
-// v1 carries plain text only — see this package's own doc on the deferred embedding
-// integration.
-type memoryPayload struct {
-	Text string `json:"text"`
+// openBinding builds a binding's backend and embedder from its credential Secret. The
+// provider comes from the Secret first (every provisioner writes it), then status.provider,
+// and defaults to pgvector for a binding provisioned before either existed.
+func openBinding(ctx context.Context, mb *platformv1beta1.MemoryBinding, data map[string][]byte) (*bindingConn, error) {
+	provider := string(data[memory.CredentialKeyProvider])
+	if provider == "" {
+		provider = mb.Status.Provider
+	}
+	if provider == "" {
+		provider = platformv1beta1.MemoryProviderPgvector
+	}
+	conn := &bindingConn{uid: mb.UID}
+	if endpoint, model := string(data[memory.CredentialKeyEmbeddingEndpoint]), string(data[memory.CredentialKeyEmbeddingModel]); endpoint != "" && model != "" {
+		dim, _ := strconv.Atoi(string(data[memory.CredentialKeyEmbeddingDimension]))
+		conn.embedder = &embedding.Client{Endpoint: endpoint, Model: model, APIKey: string(data[memory.CredentialKeyEmbeddingAPIKey]), Dimension: dim}
+	}
+	switch provider {
+	case platformv1beta1.MemoryProviderPgvector:
+		dsn := string(data["dsn"])
+		if dsn == "" {
+			return nil, fmt.Errorf("credential Secret %s/%s has no %q key", mb.Namespace, mb.Status.CredentialSecret, "dsn")
+		}
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			return nil, fmt.Errorf("opening connection for %s/%s: %w", mb.Namespace, mb.Name, err)
+		}
+		if err := db.PingContext(ctx); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("pinging connection for %s/%s: %w", mb.Namespace, mb.Name, err)
+		}
+		conn.backend = &pgvectorBackend{db: db, schema: mb.Status.Collection}
+	case platformv1beta1.MemoryProviderMilvus:
+		for _, k := range []string{milvus.CredentialKeyURI, milvus.CredentialKeyUsername, milvus.CredentialKeyPassword, milvus.CredentialKeyCollection} {
+			if len(data[k]) == 0 {
+				return nil, fmt.Errorf("credential Secret %s/%s has no %q key", mb.Namespace, mb.Status.CredentialSecret, k)
+			}
+		}
+		conn.backend = &milvusBackend{
+			client: &milvus.Client{URI: string(data[milvus.CredentialKeyURI]), Username: string(data[milvus.CredentialKeyUsername]),
+				Password: string(data[milvus.CredentialKeyPassword]), Database: string(data[milvus.CredentialKeyDatabase])},
+			collection: string(data[milvus.CredentialKeyCollection]),
+		}
+	default:
+		return nil, fmt.Errorf("MemoryBinding %s/%s: memory-mcp has no backend for provider %q", mb.Namespace, mb.Name, provider)
+	}
+	return conn, nil
 }
 
-// write upserts one (id, text) row, running text through mb's own DLP policy first when one
-// is configured. Returns the text actually persisted (post-redaction, when applicable) so
-// the caller can report exactly what was stored, or an error — including a DLP block,
-// which is reported as a plain error (the MCP tool response's own isError, not a distinct
-// mechanism) since a blocked write has no partial result to describe.
+// embed returns the text's vector, or nil when the binding embeds nothing.
+func (c *bindingConn) embed(ctx context.Context, text string) ([]float32, error) {
+	if c.embedder == nil {
+		return nil, nil
+	}
+	vectors, err := c.embedder.Embed(ctx, []string{text})
+	if err != nil {
+		return nil, fmt.Errorf("embedding: %w", err)
+	}
+	return vectors[0], nil
+}
+
 func (s *memoryStore) write(ctx context.Context, namespace, binding, id, text string) (string, error) {
 	mb, conn, err := s.resolve(ctx, namespace, binding)
 	if err != nil {
@@ -155,86 +210,68 @@ func (s *memoryStore) write(ctx context.Context, namespace, binding, id, text st
 	if err != nil {
 		return "", fmt.Errorf("encoding payload: %w", err)
 	}
-	_, err = conn.db.ExecContext(ctx, fmt.Sprintf(
-		`INSERT INTO %s.vectors (id, payload) VALUES ($1, $2::jsonb)
-		 ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, created_at = now()`,
-		conn.schema), id, string(payload))
+	// The redacted text is what gets embedded: a secret never reaches the embedding endpoint
+	// either.
+	vector, err := conn.embed(ctx, stored)
 	if err != nil {
+		return "", err
+	}
+	if err := conn.backend.write(ctx, id, vector, payload); err != nil {
 		return "", fmt.Errorf("writing id %q: %w", id, err)
 	}
 	return stored, nil
 }
 
-// read returns one row's own stored text by id, or ("", false, nil) when no such row
-// exists — not found is a normal outcome for a memory read, not an error.
 func (s *memoryStore) read(ctx context.Context, namespace, binding, id string) (string, bool, error) {
 	_, conn, err := s.resolve(ctx, namespace, binding)
 	if err != nil {
 		return "", false, err
 	}
-
-	var raw string
-	err = conn.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT payload FROM %s.vectors WHERE id = $1`, conn.schema), id).Scan(&raw)
-	if err == sql.ErrNoRows {
-		return "", false, nil
-	}
+	raw, found, err := conn.backend.read(ctx, id)
 	if err != nil {
 		return "", false, fmt.Errorf("reading id %q: %w", id, err)
 	}
+	if !found {
+		return "", false, nil
+	}
 	var payload memoryPayload
-	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil {
 		return "", false, fmt.Errorf("decoding payload for id %q: %w", id, err)
 	}
 	return payload.Text, true, nil
 }
 
-// searchResult is one memory_search hit.
 type searchResult struct {
 	ID   string
 	Text string
 }
 
-// search finds rows whose own text contains query (case-insensitive substring), most
-// recently written first, capped at limit — the v1 stand-in for real vector similarity
-// search (see this package's own doc: no embedding-generation integration exists yet, so
-// there is nothing to run a real nearest-neighbor query against).
+// search ranks by vector similarity when the binding embeds (the query is embedded the
+// same way its memories were), else by text match, newest first.
 func (s *memoryStore) search(ctx context.Context, namespace, binding, query string, limit int) ([]searchResult, error) {
 	_, conn, err := s.resolve(ctx, namespace, binding)
 	if err != nil {
 		return nil, err
 	}
-
-	rows, err := conn.db.QueryContext(ctx, fmt.Sprintf(
-		`SELECT id, payload FROM %s.vectors WHERE payload->>'text' ILIKE $1 ORDER BY created_at DESC LIMIT $2`,
-		conn.schema), "%"+query+"%", limit)
+	vector, err := conn.embed(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	hits, err := conn.backend.search(ctx, query, vector, limit)
 	if err != nil {
 		return nil, fmt.Errorf("searching: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-
 	var out []searchResult
-	for rows.Next() {
-		var id, raw string
-		if err := rows.Scan(&id, &raw); err != nil {
-			return nil, fmt.Errorf("scanning search result: %w", err)
-		}
+	for _, h := range hits {
 		var payload memoryPayload
-		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		if err := json.Unmarshal(h.payload, &payload); err != nil {
 			continue
 		}
-		out = append(out, searchResult{ID: id, Text: payload.Text})
+		out = append(out, searchResult{ID: h.id, Text: payload.Text})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-// applyDLP resolves policyRef (in namespace) and runs payload through its own registered
-// guardrails.Provider — the same in-process, no-sidecar-round-trip Evaluate call
-// intuticshim.Intutic already implements for exactly this kind of one-shot check (see that
-// method's own doc). Returns the (possibly redacted) payload to persist, or an error for
-// any verdict that isn't a safe "let it through" — Hijack/Kill/Hold all deny a persistent
-// write; there is no human-approval flow for a raw memory write in this milestone, so HOLD
-// fails closed here exactly like Hijack/Kill, matching Verdict.Allow()'s own "HOLD is not
-// permitted" contract.
 func (s *memoryStore) applyDLP(ctx context.Context, namespace, policyRef string, payload []byte) ([]byte, error) {
 	gp := &platformv1beta1.GuardrailPolicy{}
 	if err := s.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: policyRef}, gp); err != nil {
@@ -262,4 +299,113 @@ func (s *memoryStore) applyDLP(ctx context.Context, namespace, policyRef string,
 	default:
 		return nil, fmt.Errorf("write blocked by DLP policy %q (%s)", policyRef, verdict.Reason)
 	}
+}
+
+// pgvectorBackend is one binding's Postgres schema (pkg/memory/pgvector's "vectors" table:
+// id, embedding vector(dim), payload jsonb, created_at).
+type pgvectorBackend struct {
+	db     *sql.DB
+	schema string
+}
+
+func (b *pgvectorBackend) close() { _ = b.db.Close() }
+
+func (b *pgvectorBackend) write(ctx context.Context, id string, vector []float32, payload []byte) error {
+	if vector == nil {
+		_, err := b.db.ExecContext(ctx, fmt.Sprintf(
+			`INSERT INTO %s.vectors (id, payload) VALUES ($1, $2::jsonb)
+			 ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, created_at = now()`,
+			b.schema), id, string(payload))
+		return err
+	}
+	_, err := b.db.ExecContext(ctx, fmt.Sprintf(
+		`INSERT INTO %s.vectors (id, embedding, payload) VALUES ($1, $2::vector, $3::jsonb)
+		 ON CONFLICT (id) DO UPDATE SET embedding = EXCLUDED.embedding, payload = EXCLUDED.payload, created_at = now()`,
+		b.schema), id, vectorLiteral(vector), string(payload))
+	return err
+}
+
+func (b *pgvectorBackend) read(ctx context.Context, id string) ([]byte, bool, error) {
+	var raw string
+	err := b.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT payload FROM %s.vectors WHERE id = $1`, b.schema), id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return []byte(raw), true, nil
+}
+
+func (b *pgvectorBackend) search(ctx context.Context, query string, vector []float32, limit int) ([]hit, error) {
+	var rows *sql.Rows
+	var err error
+	if vector != nil {
+		// Cosine distance, nearest first; rows written before the binding embedded (a NULL
+		// vector) sort last.
+		rows, err = b.db.QueryContext(ctx, fmt.Sprintf(
+			`SELECT id, payload FROM %s.vectors ORDER BY embedding <=> $1::vector NULLS LAST, created_at DESC LIMIT $2`,
+			b.schema), vectorLiteral(vector), limit)
+	} else {
+		rows, err = b.db.QueryContext(ctx, fmt.Sprintf(
+			`SELECT id, payload FROM %s.vectors WHERE payload->>'text' ILIKE $1 ORDER BY created_at DESC LIMIT $2`,
+			b.schema), "%"+query+"%", limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []hit
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		out = append(out, hit{id: id, payload: []byte(raw)})
+	}
+	return out, rows.Err()
+}
+
+// vectorLiteral renders a vector in pgvector's text input form, "[0.1,0.2,...]".
+func vectorLiteral(v []float32) string {
+	parts := make([]string, len(v))
+	for i, f := range v {
+		parts[i] = strconv.FormatFloat(float64(f), 'g', -1, 32)
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// milvusBackend is one binding's Milvus collection, driven as the binding's own user.
+type milvusBackend struct {
+	client     *milvus.Client
+	collection string
+}
+
+func (b *milvusBackend) close() {}
+
+func (b *milvusBackend) write(ctx context.Context, id string, vector []float32, payload []byte) error {
+	if vector == nil {
+		return errors.New("a milvus MemoryClass needs embeddingEndpoint and embeddingModel: every row carries a vector")
+	}
+	return b.client.Upsert(ctx, b.collection, []milvus.Row{{ID: id, Embedding: vector, Payload: json.RawMessage(payload), CreatedAt: time.Now().Unix()}})
+}
+
+func (b *milvusBackend) read(ctx context.Context, id string) ([]byte, bool, error) {
+	raw, found, err := b.client.Get(ctx, b.collection, id)
+	return []byte(raw), found, err
+}
+
+func (b *milvusBackend) search(ctx context.Context, _ string, vector []float32, limit int) ([]hit, error) {
+	if vector == nil {
+		return nil, errors.New("a milvus MemoryClass needs embeddingEndpoint and embeddingModel: search is by vector")
+	}
+	hits, err := b.client.Search(ctx, b.collection, vector, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]hit, len(hits))
+	for i, h := range hits {
+		out[i] = hit{id: h.ID, payload: []byte(h.Payload)}
+	}
+	return out, nil
 }

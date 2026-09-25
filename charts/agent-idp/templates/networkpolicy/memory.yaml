@@ -60,4 +60,32 @@ spec:
     {{- end }}
     ports:
     - {protocol: TCP, port: 8080}
+---
+{{- if .Values.memory.milvus.enabled }}
+# milvus's consumers: the operator (provisioning), memory-mcp (the bindings' own users) and
+# an e2e probe (least-privilege checks).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-milvus-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: milvus}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          {{- include "agent-idp.operator.selectorLabels" . | nindent 10 }}
+    - podSelector:
+        matchLabels: {app: memory-mcp}
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: {platform.agentidp.io/e2e-probe: "true"}
+    ports:
+    - {protocol: TCP, port: 19530}
+{{- end }}
 {{- end }}

@@ -189,6 +189,11 @@ func (r *MemoryBindingReconciler) reconcileProvision(
 		return
 	}
 	mb.Status.Collection = result.Collection
+	mb.Status.Provider = class.Spec.Provider
+	mb.Status.Embedding = nil
+	if e := result.Embedding; e != nil {
+		mb.Status.Embedding = &platformv1beta1.MemoryBindingEmbedding{Endpoint: e.Endpoint, Model: e.Model, Dimension: e.Dimension}
+	}
 	setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingProvisioned, metav1.ConditionTrue, "Provisioned", "")
 
 	credName := memoryCredentialSecretName(mb)

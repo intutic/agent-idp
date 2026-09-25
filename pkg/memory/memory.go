@@ -16,15 +16,20 @@ limitations under the License.
 
 // Package memory defines the Provisioner interface each MemoryClassSpec.Provider value
 // implements, plus the registry used to look one up by name — the same Register/Get/Names
-// shape pkg/backends and pkg/guardrails both already use (copied from pkg/backends, per the
-// M20 plan). pgvector (pkg/memory/pgvector) is this milestone's reference implementation;
-// milvus and kaito-rag register ProviderDeferred stubs (see ErrNotImplemented's doc) —
-// deferred is not broken, matching ToolBinding's own spiffe-deferred precedent.
+// shape pkg/backends and pkg/guardrails both already use. pgvector (pkg/memory/pgvector) and
+// milvus (pkg/memory/milvus) are real; kaito-rag registers a ProviderDeferred stub (see
+// ErrNotImplemented's doc) until its own row lands. The embedding configuration every
+// provider shares lives here (Embedding, EmbeddingFromClass, WithEmbedding).
 package memory
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
@@ -46,8 +51,87 @@ type ProvisionResult struct {
 	Collection string
 	// Credential is the least-privilege credential data to project into mb's own Secret
 	// (MemoryBindingReconciler.credentialSecretName), keyed however this provider's own
-	// consumers expect (pgvector: "dsn").
+	// consumers expect (pgvector: "dsn"; milvus: uri/username/password/collection/database)
+	// plus the shared keys WithEmbedding adds.
 	Credential map[string][]byte
+	// Embedding is how the collection's rows are embedded — nil when the class names no
+	// embedding endpoint and memory_search falls back to a text match.
+	Embedding *Embedding
+}
+
+// Embedding is a MemoryClass's embedding configuration (MemoryClassSpec.Parameters), as
+// recorded on the binding's status and projected into its credential Secret for memory-mcp.
+type Embedding struct {
+	Endpoint  string
+	Model     string
+	Dimension int32
+	// APIKey is the bearer for Endpoint; projected into the credential Secret, never status.
+	APIKey string
+}
+
+// Credential Secret keys shared by every provider: memory-mcp reads the provider and the
+// embedding configuration from the binding's own credential Secret, so it needs neither the
+// MemoryClass nor the admin namespace's Secrets.
+const (
+	CredentialKeyProvider           = "provider"
+	CredentialKeyEmbeddingEndpoint  = "embeddingEndpoint"
+	CredentialKeyEmbeddingModel     = "embeddingModel"
+	CredentialKeyEmbeddingDimension = "embeddingDimension"
+	CredentialKeyEmbeddingAPIKey    = "embeddingApiKey"
+)
+
+// DefaultDimension is the vector width when a MemoryClass leaves "dimension" unset — the
+// width of the common 1536-d OpenAI-style embeddings.
+const DefaultDimension = 1536
+
+// Dimension reads MemoryClassSpec.Parameters["dimension"], defaulting to DefaultDimension.
+func Dimension(class *platformv1beta1.MemoryClass) int32 {
+	if raw := class.Spec.Parameters[platformv1beta1.MemoryParamDimension]; raw != "" {
+		if d, err := strconv.Atoi(raw); err == nil && d > 0 {
+			return int32(d)
+		}
+	}
+	return DefaultDimension
+}
+
+// EmbeddingFromClass reads the class's embedding parameters; nil when no endpoint or model is
+// set. The API key Secret (embeddingApiKeySecret, in the admin Secret's namespace, key
+// "api-key") is optional: an endpoint that needs no key works without one.
+func EmbeddingFromClass(ctx context.Context, c client.Client, class *platformv1beta1.MemoryClass) (*Embedding, error) {
+	endpoint := class.Spec.Parameters[platformv1beta1.MemoryParamEmbeddingEndpoint]
+	model := class.Spec.Parameters[platformv1beta1.MemoryParamEmbeddingModel]
+	if endpoint == "" || model == "" {
+		return nil, nil
+	}
+	e := &Embedding{Endpoint: endpoint, Model: model, Dimension: Dimension(class)}
+	if name := class.Spec.Parameters[platformv1beta1.MemoryParamEmbeddingAPIKeySecret]; name != "" {
+		secret := &corev1.Secret{}
+		key := client.ObjectKey{Namespace: class.Spec.Provisioner.AdminSecretRef.Namespace, Name: name}
+		if err := c.Get(ctx, key, secret); err != nil {
+			return nil, fmt.Errorf("reading embedding API key Secret %s: %w", key, err)
+		}
+		e.APIKey = string(secret.Data["api-key"])
+		if e.APIKey == "" {
+			return nil, fmt.Errorf("embedding API key Secret %s has no %q key", key, "api-key")
+		}
+	}
+	return e, nil
+}
+
+// WithEmbedding adds the provider name and the embedding configuration to a provisioner's
+// credential map, so memory-mcp finds everything it needs in one Secret.
+func WithEmbedding(credential map[string][]byte, provider string, e *Embedding) map[string][]byte {
+	credential[CredentialKeyProvider] = []byte(provider)
+	if e == nil {
+		return credential
+	}
+	credential[CredentialKeyEmbeddingEndpoint] = []byte(e.Endpoint)
+	credential[CredentialKeyEmbeddingModel] = []byte(e.Model)
+	credential[CredentialKeyEmbeddingDimension] = []byte(strconv.Itoa(int(e.Dimension)))
+	if e.APIKey != "" {
+		credential[CredentialKeyEmbeddingAPIKey] = []byte(e.APIKey)
+	}
+	return credential
 }
 
 // Provisioner implements one MemoryClassSpec.Provider value's own provisioning lifecycle

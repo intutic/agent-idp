@@ -18,3 +18,16 @@ helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
 control-plane: controller-manager
 app.kubernetes.io/name: agent-idp
 {{- end }}
+
+{{/*
+agent-idp.memoryEmbeddingParameters renders the MemoryClass parameters the dev/e2e classes
+share: embed through LiteLLM with the mockllm-embed model (testDoubles) or the operator's
+configured embedding model, keyed by the memory-embedding-key Secret. Rendered under "spec:".
+*/}}
+{{- define "agent-idp.memoryEmbeddingParameters" -}}
+parameters:
+  dimension: {{ .Values.memory.embedding.dimension | quote }}
+  embeddingEndpoint: {{ .Values.memory.embedding.endpoint | default (printf "http://litellm.%s.svc.cluster.local:4000/v1" .Release.Namespace) | quote }}
+  embeddingModel: {{ .Values.memory.embedding.model | quote }}
+  embeddingApiKeySecret: memory-embedding-key
+{{- end }}

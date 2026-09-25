@@ -77,4 +77,5 @@ spec:
   # should not outlive it. A production MemoryClass would default to Retain instead (the
   # CRD's own schema default), a values-file/day-2 concern, not this chart's fixed choice.
   reclaimPolicy: Delete
+  {{- include "agent-idp.memoryEmbeddingParameters" . | nindent 2 }}
 {{- end }}

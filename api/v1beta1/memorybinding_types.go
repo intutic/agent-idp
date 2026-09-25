@@ -106,10 +106,31 @@ type MemoryBindingUsage struct {
 	LastMeasured *metav1.Time `json:"lastMeasured,omitempty"`
 }
 
+// MemoryBindingEmbedding records how a binding's memories are embedded, fixed at provisioning
+// so a later change to the class cannot silently mix embedding spaces in one collection.
+type MemoryBindingEmbedding struct {
+	// endpoint is the OpenAI-compatible base URL memory-mcp calls /embeddings on.
+	Endpoint string `json:"endpoint,omitempty"`
+	// model is the embedding model requested there.
+	Model string `json:"model,omitempty"`
+	// dimension is the vector width the collection was created with.
+	Dimension int32 `json:"dimension,omitempty"`
+}
+
 // MemoryBindingStatus defines the observed state of MemoryBinding.
 type MemoryBindingStatus struct {
+	// provider is the MemoryClass provider this binding was provisioned against, set once;
+	// memory-mcp selects its backend from it.
+	// +optional
+	Provider string `json:"provider,omitempty"`
+
+	// embedding is how this binding's memories are embedded; nil means memory_search is a
+	// text match.
+	// +optional
+	Embedding *MemoryBindingEmbedding `json:"embedding,omitempty"`
+
 	// collection names the provisioned schema/collection this binding writes to
-	// (provider-specific: a Postgres schema name for pgvector).
+	// (provider-specific: a Postgres schema name for pgvector, a collection for milvus).
 	// +optional
 	Collection string `json:"collection,omitempty"`
 

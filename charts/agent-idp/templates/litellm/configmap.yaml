@@ -19,6 +19,15 @@ data:
           # as $0/call and budget enforcement would never trigger.
           input_cost_per_token: 0.01
           output_cost_per_token: 0.01
+      # mockllm-embed: the deterministic embedding model the dev/e2e MemoryClasses embed with
+      # (images/mockllm's /v1/embeddings), fronted by LiteLLM so memory-mcp's embedding calls
+      # use the same credential path as every model call.
+      - model_name: mockllm-embed
+        litellm_params:
+          model: openai/mockllm-embed
+          api_base: http://mockllm.{{ .Release.Namespace }}.svc.cluster.local:8000/v1
+          api_key: sk-dummy-mockllm-not-real
+          mode: embedding
     {{- end }}
     {{- range .Values.litellm.config.modelList }}
       - {{ toYaml . | nindent 8 | trim }}
