@@ -167,6 +167,17 @@ var _ = Describe("AgentCard", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingBound, metav1.ConditionTrue, "Bound", "")
 		Expect(k8sClient.Status().Update(ctx, tb)).To(Succeed())
+		// A UTCP provider bound to the agent: its capability names the manual's tools (row 7).
+		utcpBinding := &platformv1beta1.ToolBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "utcp-binding", Namespace: ns},
+			Spec: platformv1beta1.ToolBindingSpec{AgentRef: ma.Name, CredentialSource: "secret", SecretRef: "utcp-cred",
+				ToolRef: platformv1beta1.ToolBindingToolRef{Kind: platformv1beta1.ToolKindUTCP, Name: "echo-provider"},
+				UTCP:    &platformv1beta1.ToolBindingUTCP{ManualURL: "http://mock-utcp:8080/utcp"}},
+		}
+		Expect(k8sClient.Create(ctx, utcpBinding)).To(Succeed())
+		utcpBinding.Status.Tools = []string{"echo"}
+		setCondition(&utcpBinding.Status.Conditions, utcpBinding.Generation, conditionToolBindingBound, metav1.ConditionTrue, "ManualFetched", "")
+		Expect(k8sClient.Status().Update(ctx, utcpBinding)).To(Succeed())
 		Expect(k8sClient.Create(ctx, &platformv1beta1.MemoryBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "notes", Namespace: ns},
 			Spec:       platformv1beta1.MemoryBindingSpec{AgentRef: ma.Name, MemoryClassRef: "pgvector-dev", Scope: "session"},
@@ -193,6 +204,8 @@ var _ = Describe("AgentCard", func() {
 			platformv1beta1.AgentCardCapability{Name: "memory", Kind: "RemoteMCPServer", ToolNames: []string{"memory_read"},
 				ToolBindingRef: "memory-binding", CredentialSource: "spiffe", Bound: true},
 			platformv1beta1.AgentCardCapability{Name: "search", Kind: "Service", Bound: true},
+			platformv1beta1.AgentCardCapability{Name: "echo-provider", Kind: platformv1beta1.ToolKindUTCP, ToolNames: []string{"echo"},
+				ToolBindingRef: "utcp-binding", CredentialSource: "secret", Bound: true},
 		))
 		Expect(st.MemoryBindings).To(Equal([]platformv1beta1.AgentCardMemory{{Name: "notes", Scope: "session", MemoryClass: "pgvector-dev"}}))
 		Expect(st.Dependencies).To(Equal([]platformv1beta1.AgentCardDependency{{AgentRef: "researcher", Workflow: "release", Step: "plan"}}))
@@ -241,7 +254,9 @@ var _ = Describe("AgentCard", func() {
 		Expect(json.Unmarshal(doc, &a2a)).To(Succeed())
 		Expect(a2a["description"]).To(Equal("Plans release work"))
 		Expect(a2a["url"]).To(Equal(ma.Status.Endpoint))
-		Expect(a2a["skills"]).To(HaveLen(1))
+		skills := a2a["skills"].([]any)
+		Expect(skills).To(HaveLen(2), "search and the UTCP provider; the unbound memory tool is omitted")
+		Expect(skills[1].(map[string]any)["description"]).To(Equal(`UTCP tool "echo-provider" exposing echo`), "the manual's tools name the skill")
 	})
 
 	It("reports PartialData and omits cost when metering is unavailable", func() {

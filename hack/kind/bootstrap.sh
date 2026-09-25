@@ -247,7 +247,7 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   --version "${EXTERNAL_SECRETS_VERSION}" -n external-secrets --create-namespace \
   --wait --timeout 5m
 
-log "14/15: build + load our own images (controller, guardian, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, harness-echo, harness-chat + the light catalog harnesses, a2acaller, memory-mcp)"
+log "14/15: build + load our own images (controller, guardian, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, harness-echo, harness-chat + the light catalog harnesses, a2acaller, memory-mcp)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 # GOTCHA (found live, kind, Aug 2026): a buildx-backed `docker build` attaches a
 # provenance/SBOM attestation manifest to the image by default, turning even a
@@ -263,6 +263,7 @@ docker build --provenance=false -t ghcr.io/intutic/usage-ingest:dev -f "${ROOT_D
 docker build --provenance=false -t ghcr.io/intutic/mockllm:dev "${ROOT_DIR}/images/mockllm"
 docker build --provenance=false -t ghcr.io/intutic/mock-mcp:dev "${ROOT_DIR}/images/mock-mcp"
 docker build --provenance=false -t ghcr.io/intutic/mock-billing:dev "${ROOT_DIR}/images/mock-billing"
+docker build --provenance=false -t ghcr.io/intutic/mock-utcp:dev "${ROOT_DIR}/images/mock-utcp"
 docker build --provenance=false -t ghcr.io/intutic/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
 # The model-onboarding pipeline step (images/model-onboard): the chart's workflowTemplates.onboardImage.
 docker build --provenance=false -t ghcr.io/intutic/model-onboard:dev \
@@ -275,7 +276,7 @@ docker build --provenance=false -t ghcr.io/intutic/model-onboard:dev \
 KIND_CLUSTER="${CLUSTER_NAME}" "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat langgraph crewai autogen googleadk msagentframework}
 docker build --provenance=false -t ghcr.io/intutic/a2acaller:dev -f "${ROOT_DIR}/Dockerfile.a2acaller" "${ROOT_DIR}"
 docker build --provenance=false -t ghcr.io/intutic/memory-mcp:dev -f "${ROOT_DIR}/Dockerfile.memory-mcp" "${ROOT_DIR}"
-for img in ghcr.io/intutic/controller:dev ghcr.io/intutic/guardian:dev ghcr.io/intutic/nemo-shim:dev ghcr.io/intutic/gateway-extproc:dev ghcr.io/intutic/usage-ingest:dev ghcr.io/intutic/mockllm:dev ghcr.io/intutic/mock-mcp:dev ghcr.io/intutic/mock-billing:dev ghcr.io/intutic/harness-echo:dev ghcr.io/intutic/model-onboard:dev ghcr.io/intutic/a2acaller:dev ghcr.io/intutic/memory-mcp:dev; do
+for img in ghcr.io/intutic/controller:dev ghcr.io/intutic/guardian:dev ghcr.io/intutic/nemo-shim:dev ghcr.io/intutic/gateway-extproc:dev ghcr.io/intutic/usage-ingest:dev ghcr.io/intutic/mockllm:dev ghcr.io/intutic/mock-mcp:dev ghcr.io/intutic/mock-billing:dev ghcr.io/intutic/mock-utcp:dev ghcr.io/intutic/harness-echo:dev ghcr.io/intutic/model-onboard:dev ghcr.io/intutic/a2acaller:dev ghcr.io/intutic/memory-mcp:dev; do
   kind load docker-image "${img}" --name "${CLUSTER_NAME}"
 done
 

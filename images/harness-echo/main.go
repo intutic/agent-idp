@@ -40,6 +40,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -80,10 +83,104 @@ func buildAgentCard() agentCard {
 		Version:            "0.1.0",
 		DefaultInputModes:  []string{"text"},
 		DefaultOutputModes: []string{"text"},
-		Skills:             []any{},
+		Skills:             toolSkills,
 		URL:                a2aURL,
 		Capabilities:       a2aCapabilities{Streaming: true}, // ARC-9: message/stream is served
 	}
+}
+
+// toolSkills is what the card advertises for the tools the platform bound (Agent Runtime
+// Contract §4: TOOL_<NAME>_URL, TOOL_<NAME>_TOKEN, TOOL_<NAME>_PROTOCOL). An MCP or Service tool
+// is one skill; a UTCP provider (PROTOCOL=utcp, URL = its manual) is read at start and every
+// tool the manual declares is a skill of its own — the manual, not the platform, says what the
+// provider can do.
+var toolSkills = discoverToolSkills()
+
+var toolEnvPattern = regexp.MustCompile(`^TOOL_([A-Z0-9_]+)_(URL|TOKEN|PROTOCOL)$`)
+
+type boundTool struct{ url, token, protocol string }
+
+func discoverToolSkills() []any {
+	tools := map[string]*boundTool{}
+	for _, kv := range os.Environ() {
+		key, value, _ := strings.Cut(kv, "=")
+		m := toolEnvPattern.FindStringSubmatch(key)
+		if m == nil {
+			continue
+		}
+		t := tools[m[1]]
+		if t == nil {
+			t = &boundTool{}
+			tools[m[1]] = t
+		}
+		switch m[2] {
+		case "URL":
+			t.url = value
+		case "TOKEN":
+			t.token = value
+		case "PROTOCOL":
+			t.protocol = value
+		}
+	}
+	names := make([]string, 0, len(tools))
+	for name := range tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	skills := []any{}
+	for _, name := range names {
+		t := tools[name]
+		id := strings.ToLower(name)
+		if t.protocol != "utcp" {
+			skills = append(skills, map[string]any{"id": "tool-" + id, "name": id, "description": "Bound tool " + id + " at " + t.url, "tags": []string{"tool"}})
+			continue
+		}
+		manual, err := fetchUTCPManual(t.url, t.token)
+		if err != nil {
+			log.Printf("harness-echo: UTCP manual for tool %s at %s: %v", id, t.url, err)
+			skills = append(skills, map[string]any{"id": "tool-" + id, "name": id, "description": "UTCP provider " + id + " (manual unavailable at start)", "tags": []string{"tool", "utcp"}})
+			continue
+		}
+		for _, tool := range manual.Tools {
+			skills = append(skills, map[string]any{
+				"id": "tool-" + id + "-" + tool.Name, "name": tool.Name, "description": tool.Description,
+				"tags": append([]string{"tool", "utcp", id}, tool.Tags...),
+			})
+		}
+	}
+	return skills
+}
+
+// utcpManual is the part of a UTCP manual the card needs.
+type utcpManual struct {
+	Tools []struct {
+		Name        string   `json:"name"`
+		Description string   `json:"description"`
+		Tags        []string `json:"tags"`
+	} `json:"tools"`
+}
+
+func fetchUTCPManual(url, token string) (*utcpManual, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("manual answered %s", resp.Status)
+	}
+	var m utcpManual
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&m); err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 type jsonrpcRequest struct {

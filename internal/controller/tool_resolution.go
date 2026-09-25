@@ -55,7 +55,7 @@ func resolveAgentTools(ctx context.Context, c client.Client, api kagent.API, ma 
 	var resolved []resolvedAgentTool
 
 	for _, t := range ma.Spec.Tools {
-		var credentialSecret, bindingEndpoint string
+		var credentialSecret, bindingEndpoint, manualURL string
 		if t.ToolBindingRef != "" {
 			tb := &platformv1beta1.ToolBinding{}
 			if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: t.ToolBindingRef}, tb); err != nil {
@@ -69,6 +69,9 @@ func resolveAgentTools(ctx context.Context, c client.Client, api kagent.API, ma 
 			}
 			credentialSecret = tb.Status.CredentialSecret
 			bindingEndpoint = tb.Status.Endpoint
+			if tb.Spec.UTCP != nil {
+				manualURL = tb.Spec.UTCP.ManualURL
+			}
 		}
 
 		rt := resolvedAgentTool{
@@ -85,6 +88,13 @@ func resolveAgentTools(ctx context.Context, c client.Client, api kagent.API, ma 
 				// gateway route; the direct URL would need an SVID this agent doesn't hold.
 				rt.URL = bindingEndpoint
 			}
+		case toolRefKindUTCP:
+			// The harness gets the manual and reads the call templates itself.
+			rt.URL = t.URL
+			if manualURL != "" {
+				rt.URL = manualURL
+			}
+			rt.Protocol = "utcp"
 		case toolRefKindRemoteMCPServer, toolRefKindMCPServer:
 			gvk := api.RemoteMCPServerGVK()
 			if t.Kind == toolRefKindMCPServer {

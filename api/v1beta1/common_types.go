@@ -147,6 +147,11 @@ const (
 	// Suspend) it is the last request for the agent: it anchors the idle deadline and, once
 	// newer than the suspension, resumes the Sandbox.
 	AnnotationLastActivity = "platform.agentidp.io/last-activity"
+	// AnnotationSandboxTemplateHash, on an agent-scoped SandboxClaim, is the hash of the
+	// per-agent SandboxTemplate's spec the claim's Sandbox was created from. agent-sandbox
+	// never rolls a claimed Sandbox onto a changed template, so the sandbox facet recreates
+	// the claim when the hash moves (a new image, a newly bound tool, a model change).
+	AnnotationSandboxTemplateHash = "platform.agentidp.io/sandbox-template-hash"
 )
 
 // FieldManager is the server-side-apply field manager identity used for every apply the

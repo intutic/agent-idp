@@ -354,6 +354,47 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(ma.Status.SandboxTTLDeadline.Time).To(BeTemporally("~", wake.Add(60*time.Second), 2*time.Second))
 	})
 
+	It("recreates an agent-scoped claim when the per-agent template changes (a tool bound after the sandbox started)", func() {
+		ma := newSandboxTestAgent("sandbox-rehash-" + randSuffix())
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier, Catalog: harness.Catalog{}}
+
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		claimKey := client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.ClaimName(ma)}
+		claim := &unstructured.Unstructured{}
+		claim.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed())
+		first := claim.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]
+		Expect(first).NotTo(BeEmpty(), "the claim records the template it was created from")
+		firstUID := claim.GetUID()
+
+		By("an unchanged template leaves the claim alone")
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed())
+		Expect(claim.GetUID()).To(Equal(firstUID))
+
+		By("a tool appearing in the template deletes the claim, then recreates it under the new hash")
+		ma.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "search", Kind: "Service", URL: "http://search.default.svc:9090"}}
+		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SandboxRecreating"))
+		Eventually(func() error {
+			probe := &unstructured.Unstructured{}
+			probe.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+			return k8sClient.Get(ctx, claimKey, probe)
+		}).ShouldNot(Succeed())
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed())
+		Expect(claim.GetUID()).NotTo(Equal(firstUID))
+		Expect(claim.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]).NotTo(Equal(first))
+	})
+
 	It("session scope: owns the pool but no claim, sizes the pool from warmReplicas, and requires the router (M5b)", func() {
 		ma := newSandboxTestAgent("sandbox-session-" + randSuffix())
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession, WarmReplicas: 2}

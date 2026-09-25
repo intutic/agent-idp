@@ -551,6 +551,21 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
+		It("denies a UTCP tool on a Declarative agent, whose kagent harness speaks MCP only (M13b)", func() {
+			ma := minimalAgent(uniqueName("declarative-utcp"), testNamespace)
+			ma.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "echo-provider", Kind: platformv1beta1.ToolKindUTCP, URL: "http://mock-utcp:8080/utcp"}}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("speaks MCP only"))
+
+			custom := minimalAgent(uniqueName("custom-utcp"), testNamespace)
+			custom.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
+			custom.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+			custom.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "echo-provider", Kind: platformv1beta1.ToolKindUTCP, URL: "http://mock-utcp:8080/utcp"}}
+			Expect(k8sClient.Create(ctx, custom)).To(Succeed(), "a Custom harness reads the manual itself")
+			DeferCleanup(func() { deleteAndWait(custom) })
+		})
+
 		It("allows creation when no tool has a toolBindingRef", func() {
 			ma := minimalAgent(uniqueName("no-toolbindingref"), testNamespace)
 			ma.Spec.Tools = []platformv1beta1.ToolSpec{

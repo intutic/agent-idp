@@ -17,18 +17,19 @@ limitations under the License.
 package controller
 
 import (
+	"net/http"
+	"net/http/httptest"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/kagent"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
-
-	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
-	"github.com/intutic/agent-idp/pkg/gateway"
-	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 // newTestManagedAgent creates a minimal valid ManagedAgent (Declarative/ExternalAPI, the
@@ -141,6 +142,75 @@ var _ = Describe("ToolBindingReconciler", func() {
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, key, &platformv1beta1.ToolBinding{})).To(HaveOccurred())
+	})
+
+	It("binds a UTCP provider by fetching and validating its manual, and reports an invalid one", func() {
+		suffix := randSuffix()
+		agentName := "utcp-agent-" + suffix
+		newTestManagedAgent(agentName)
+		manual := `{"utcp_version":"1.0","manual_version":"1.0.0","tools":[{"name":"echo","description":"Echoes",` +
+			`"tool_call_template":{"call_template_type":"http","url":"http://mock-utcp:8080/echo","http_method":"POST"}}]}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/utcp" {
+				_, _ = w.Write([]byte(manual))
+				return
+			}
+			_, _ = w.Write([]byte(`{"utcp_version":"1.0","tools":[]}`))
+		}))
+		DeferCleanup(srv.Close)
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "utcp-cred-source-" + suffix, Namespace: "default"},
+			Data:       map[string][]byte{kagent.RemoteMCPServerCredentialKey: []byte("utcp-token")},
+		}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, secret) })
+
+		tb := &platformv1beta1.ToolBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "utcp-binding-" + suffix, Namespace: "default"},
+			Spec: platformv1beta1.ToolBindingSpec{
+				AgentRef:         agentName,
+				ToolRef:          platformv1beta1.ToolBindingToolRef{Kind: platformv1beta1.ToolKindUTCP, Name: "echo-provider"},
+				UTCP:             &platformv1beta1.ToolBindingUTCP{ManualURL: srv.URL + "/utcp"},
+				CredentialSource: "secret",
+				SecretRef:        secret.Name,
+			},
+		}
+		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
+
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme(), HTTPClient: srv.Client()}
+		key := types.NamespacedName{Namespace: "default", Name: tb.Name}
+		for range 2 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		got := &platformv1beta1.ToolBinding{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(conditionReason(got.Status.Conditions, conditionToolBindingBound)).To(Equal("ManualFetched"))
+		Expect(got.Status.Tools).To(Equal([]string{"echo"}))
+		Expect(conditionTrue(got.Status.Conditions, conditionToolBindingCredentialReady)).To(BeTrue(), "the token is brokered like any Service tool's")
+		Expect(got.Status.ChildResources).To(HaveLen(1), "no RemoteMCPServer to patch")
+
+		By("a manual that declares no tools is refused, and the recorded tools are cleared")
+		Expect(k8sClient.Get(ctx, key, tb)).To(Succeed())
+		tb.Spec.UTCP.ManualURL = srv.URL + "/empty"
+		Expect(k8sClient.Update(ctx, tb)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(conditionStatus(got.Status.Conditions, conditionToolBindingBound)).To(Equal(metav1.ConditionFalse))
+		Expect(conditionReason(got.Status.Conditions, conditionToolBindingBound)).To(Equal("ManualInvalid"))
+		Expect(got.Status.Tools).To(BeEmpty())
+	})
+
+	It("rejects toolRef.kind UTCP without utcp.manualURL at admission (CEL)", func() {
+		tb := &platformv1beta1.ToolBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "utcp-no-manual-" + randSuffix(), Namespace: "default"},
+			Spec:       platformv1beta1.ToolBindingSpec{AgentRef: "any", ToolRef: platformv1beta1.ToolBindingToolRef{Kind: platformv1beta1.ToolKindUTCP, Name: "p"}},
+		}
+		err := k8sClient.Create(ctx, tb)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("utcp.manualURL is required"))
 	})
 
 	It("reports CredentialReady=False/SecretMissing when spec.secretRef doesn't exist", func() {
