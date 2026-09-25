@@ -474,6 +474,14 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentcard")
 		os.Exit(1)
 	}
+	// Row 3: the operator's own meter — sandbox_seconds per running sandbox per minute — is
+	// written straight into usage_events by the leader.
+	if usageStore != nil {
+		if err := mgr.Add(&controller.SandboxMeter{Client: mgr.GetClient(), Store: usageStore}); err != nil {
+			setupLog.Error(err, "Failed to add the sandbox meter")
+			os.Exit(1)
+		}
+	}
 	// M24: behavioral anomaly detection reads usage_events, so it runs only with metering.
 	if usageStore != nil {
 		if err := (&controller.AnalyticsReconciler{

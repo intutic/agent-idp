@@ -16,6 +16,8 @@ limitations under the License.
 
 package metering
 
+import "slices"
+
 // TelemetrySettings is one ManagedAgent's resolved telemetry configuration — the wire type
 // shared between internal/controller.TelemetryRenderReconciler (which renders one JSON-encoded
 // value per agent, keyed by KeyAlias, into the telemetry-policies ConfigMap) and
@@ -34,6 +36,35 @@ type TelemetrySettings struct {
 	// AnalyticsEnabled/AnalyticsSensitivity are M24's anomaly-detection settings.
 	AnalyticsEnabled     bool   `json:"analyticsEnabled"`
 	AnalyticsSensitivity string `json:"analyticsSensitivity"`
+
+	// Billing, when set, has usage-ingest export this agent's usage rows — see BillingSettings.
+	Billing *BillingSettings `json:"billing,omitempty"`
+}
+
+// BillingSettings is one agent's resolved TelemetryPolicy.spec.billing: the exporter and
+// endpoint as written, the subject the operator resolved from the agent's Tenant, and the
+// key under which the operator projected the policy's credential into usage-ingest's
+// billing-credentials mount. An agent whose tenant yields no subject gets no
+// BillingSettings at all (its rows are kept unexported), which TelemetryPolicy's
+// BillingReady condition reports.
+type BillingSettings struct {
+	Exporter      string   `json:"exporter"`
+	Endpoint      string   `json:"endpoint"`
+	Subject       string   `json:"subject"`
+	CredentialKey string   `json:"credentialKey"`
+	Meters        []string `json:"meters,omitempty"`
+}
+
+// Exports reports whether meter is among the meters this agent's billing exports (empty
+// Meters exports every billing-authoritative meter).
+func (b *BillingSettings) Exports(meter Meter) bool {
+	if b == nil {
+		return false
+	}
+	if len(b.Meters) == 0 {
+		return true
+	}
+	return slices.Contains(b.Meters, string(meter))
 }
 
 // BuiltInTelemetrySettings is the operator's own hardcoded fallback — the third and last

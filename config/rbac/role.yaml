@@ -254,6 +254,7 @@ rules:
   - modelbuilds/status
   - modelpools/status
   - providerpolicies/status
+  - telemetrypolicies/status
   - tenants/status
   - toolbindings/status
   - workspaces/status

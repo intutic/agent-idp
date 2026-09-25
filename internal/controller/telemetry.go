@@ -101,28 +101,36 @@ func (r *TelemetryReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 // entry fails open, matching this reconciler's own "a metering hiccup must not make things
 // worse than no policy at all" doc.
 func (r *TelemetryReconciler) resolve(ctx context.Context, ma *platformv1beta1.ManagedAgent) (settings TelemetrySettings, reason, message string, err error) {
+	settings, _, reason, message, err = r.resolvePolicy(ctx, ma)
+	return settings, reason, message, err
+}
+
+// resolvePolicy is resolve with the TelemetryPolicy the settings came from — nil for the
+// built-in fallback (no policy, or a dangling ref). TelemetryRenderReconciler needs the
+// policy itself for its billing section.
+func (r *TelemetryReconciler) resolvePolicy(ctx context.Context, ma *platformv1beta1.ManagedAgent) (settings TelemetrySettings, policy *platformv1beta1.TelemetryPolicy, reason, message string, err error) {
 	if ref := ma.Spec.Telemetry.PolicyRef; ref != "" {
 		tp := &platformv1beta1.TelemetryPolicy{}
 		getErr := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ref}, tp)
 		switch {
 		case apierrors.IsNotFound(getErr):
-			return builtInTelemetrySettings, reasonPolicyNotFound, "TelemetryPolicy " + ref + " not found", nil
+			return builtInTelemetrySettings, nil, reasonPolicyNotFound, "TelemetryPolicy " + ref + " not found", nil
 		case getErr != nil:
-			return TelemetrySettings{}, "", "", getErr
+			return TelemetrySettings{}, nil, "", "", getErr
 		}
-		return settingsFrom(tp), reasonPolicyApplied, "", nil
+		return settingsFrom(tp), tp, reasonPolicyApplied, "", nil
 	}
 
 	var siblings platformv1beta1.TelemetryPolicyList
 	if err := r.Client.List(ctx, &siblings, client.InNamespace(ma.Namespace)); err != nil {
-		return TelemetrySettings{}, "", "", err
+		return TelemetrySettings{}, nil, "", "", err
 	}
 	for i := range siblings.Items {
 		if siblings.Items[i].Spec.Default {
-			return settingsFrom(&siblings.Items[i]), reasonDefaultPolicyApplied, "", nil
+			return settingsFrom(&siblings.Items[i]), &siblings.Items[i], reasonDefaultPolicyApplied, "", nil
 		}
 	}
-	return builtInTelemetrySettings, reasonNoPolicy, "", nil
+	return builtInTelemetrySettings, nil, reasonNoPolicy, "", nil
 }
 
 // settingsFrom projects a TelemetryPolicy's spec onto TelemetrySettings, starting from

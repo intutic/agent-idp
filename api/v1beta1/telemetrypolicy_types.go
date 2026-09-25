@@ -45,6 +45,42 @@ type TelemetryExportSpec struct {
 	Endpoint string `json:"endpoint,omitempty"`
 }
 
+// TelemetryBillingSpec exports every billing-authoritative usage row of this policy's agents
+// (tokens_in, tokens_out, usd_cost from LiteLLM; sandbox_seconds from the operator) to a
+// billing system, once each. usage-ingest keeps an outbox column on usage_events and posts
+// unexported rows in batches; a row is marked exported only after the billing system
+// accepted it, so a restart re-posts at most a batch, under the same idempotency keys.
+//
+// +kubebuilder:validation:XValidation:rule="self.endpoint.startsWith('http://') || self.endpoint.startsWith('https://')",message="endpoint must be an http:// or https:// base URL"
+type TelemetryBillingSpec struct {
+	// exporter selects the wire format: openmeter (CloudEvents batch to POST
+	// /api/v1/events) or lago (POST /api/v1/events/batch, at most 100 per call).
+	// +kubebuilder:validation:Enum=openmeter;lago
+	Exporter string `json:"exporter"`
+
+	// endpoint is the billing system's base URL; the exporter appends its own paths.
+	Endpoint string `json:"endpoint"`
+
+	// credentialSecretRef names a Secret in this policy's namespace whose "token" key is the
+	// bearer token the exporter authenticates with. The operator projects it into
+	// usage-ingest; usage-ingest itself never reads the Kubernetes API.
+	CredentialSecretRef string `json:"credentialSecretRef"`
+
+	// subjectFrom is what the billing system's subject (OpenMeter subject, Lago
+	// external_subscription_id) is taken from: the agent's Tenant's spec.billingAccountRef
+	// (the default; an agent whose tenant has none is reported by BillingReady and its rows
+	// stay unexported) or the Tenant's own name.
+	// +kubebuilder:validation:Enum=tenantBillingAccountRef;tenantName
+	// +kubebuilder:default=tenantBillingAccountRef
+	// +optional
+	SubjectFrom string `json:"subjectFrom,omitempty"`
+
+	// meters restricts what is exported; empty exports every billing-authoritative meter.
+	// +kubebuilder:validation:items:Enum=tokens_in;tokens_out;usd_cost;sandbox_seconds
+	// +optional
+	Meters []string `json:"meters,omitempty"`
+}
+
 // TelemetryAnalyticsSpec configures M24 behavioral anomaly detection. Detection only informs
 // (AnomalyDetected Events, AgentCard risk); it never blocks an agent.
 type TelemetryAnalyticsSpec struct {
@@ -104,6 +140,11 @@ type TelemetryPolicySpec struct {
 	// policy.
 	// +optional
 	Analytics TelemetryAnalyticsSpec `json:"analytics,omitempty"`
+
+	// billing exports this policy's agents' usage to a billing system — see
+	// TelemetryBillingSpec. Unset keeps usage in usage-postgres only.
+	// +optional
+	Billing *TelemetryBillingSpec `json:"billing,omitempty"`
 
 	// default marks this policy as the namespace's implicit policy for any ManagedAgent
 	// that doesn't set spec.telemetry.policyRef explicitly (explicit ref beats namespace

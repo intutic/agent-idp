@@ -23,6 +23,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -35,6 +36,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/metering/otelconfig"
 )
 
@@ -332,3 +334,94 @@ func telemetryRenderCount() float64 {
 	Expect(metricTelemetryRenders.Write(&m)).To(Succeed())
 	return m.GetCounter().GetValue()
 }
+
+var _ = Describe("TelemetryRenderReconciler billing", func() {
+	It("renders a billing agent's subject and credential key, projects the token, and reports BillingReady", func() {
+		r := &TelemetryRenderReconciler{Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()), ConfigMapNamespace: testDefaultNamespace}
+		suffix := randSuffix()
+
+		billed := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "billing-tenant-" + suffix},
+			Spec: platformv1beta1.TenantSpec{BillingAccountRef: "acct-" + suffix}}
+		Expect(k8sClient.Create(ctx, billed)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, billed) })
+		unbilled := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "free-tenant-" + suffix}}
+		Expect(k8sClient.Create(ctx, unbilled)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, unbilled) })
+
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "openmeter-token-" + suffix, Namespace: testDefaultNamespace},
+			StringData: map[string]string{"token": "om-secret-" + suffix}}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, secret) })
+
+		tp := &platformv1beta1.TelemetryPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "billing-policy-" + suffix, Namespace: testDefaultNamespace},
+			Spec: platformv1beta1.TelemetryPolicySpec{Billing: &platformv1beta1.TelemetryBillingSpec{
+				Exporter: "openmeter", Endpoint: "http://openmeter.example:8888", CredentialSecretRef: secret.Name, Meters: []string{"usd_cost"}}},
+		}
+		Expect(k8sClient.Create(ctx, tp)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tp) })
+
+		paying := newTestManagedAgent("billing-paying-" + suffix)
+		paying.Spec.Telemetry.PolicyRef = tp.Name
+		paying.Spec.TenantRef = billed.Name
+		Expect(k8sClient.Update(ctx, paying)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, paying) })
+		free := newTestManagedAgent("billing-free-" + suffix)
+		free.Spec.Telemetry.PolicyRef = tp.Name
+		free.Spec.TenantRef = unbilled.Name
+		Expect(k8sClient.Update(ctx, free)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, free) })
+
+		_, err := r.Reconcile(ctx, r.request())
+		Expect(err).NotTo(HaveOccurred())
+
+		var cm corev1.ConfigMap
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: telemetryConfigMapName, Namespace: testDefaultNamespace}, &cm)).To(Succeed())
+		var payingSettings, freeSettings TelemetrySettings
+		Expect(json.Unmarshal([]byte(cm.Data[litellm.KeyAlias(paying.Namespace, paying.Name)]), &payingSettings)).To(Succeed())
+		Expect(json.Unmarshal([]byte(cm.Data[litellm.KeyAlias(free.Namespace, free.Name)]), &freeSettings)).To(Succeed())
+		Expect(payingSettings.Billing).NotTo(BeNil())
+		Expect(*payingSettings.Billing).To(Equal(metering.BillingSettings{Exporter: "openmeter", Endpoint: "http://openmeter.example:8888",
+			Subject: "acct-" + suffix, CredentialKey: testDefaultNamespace + "--" + tp.Name, Meters: []string{"usd_cost"}}))
+		Expect(freeSettings.Billing).To(BeNil(), "no billingAccountRef, no export")
+
+		var creds corev1.Secret
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: billingCredentialsSecretName, Namespace: testDefaultNamespace}, &creds)).To(Succeed())
+		Expect(string(creds.Data[testDefaultNamespace+"--"+tp.Name])).To(Equal("om-secret-" + suffix))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tp), tp)).To(Succeed())
+		cond := apimeta.FindStatusCondition(tp.Status.Conditions, platformv1beta1.ConditionBillingReady)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(reasonBillingNoBillingAccountRef))
+		Expect(cond.Message).To(ContainSubstring(free.Name))
+
+		By("a subject for every agent turns the condition True; a second identical render writes nothing")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(unbilled), unbilled)).To(Succeed())
+		unbilled.Spec.BillingAccountRef = "acct-free-" + suffix
+		Expect(k8sClient.Update(ctx, unbilled)).To(Succeed())
+		_, err = r.Reconcile(ctx, r.request())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tp), tp)).To(Succeed())
+		cond = apimeta.FindStatusCondition(tp.Status.Conditions, platformv1beta1.ConditionBillingReady)
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		Expect(cond.Reason).To(Equal(reasonBillingSubjectsResolved))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: telemetryConfigMapName, Namespace: testDefaultNamespace}, &cm)).To(Succeed())
+		rv := cm.ResourceVersion
+		_, err = r.Reconcile(ctx, r.request())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: telemetryConfigMapName, Namespace: testDefaultNamespace}, &cm)).To(Succeed())
+		Expect(cm.ResourceVersion).To(Equal(rv))
+
+		By("a missing credential Secret is reported, and nothing is projected for it")
+		Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		Eventually(func() error { return k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{}) }).ShouldNot(Succeed())
+		_, err = r.Reconcile(ctx, r.request())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tp), tp)).To(Succeed())
+		cond = apimeta.FindStatusCondition(tp.Status.Conditions, platformv1beta1.ConditionBillingReady)
+		Expect(cond.Reason).To(Equal(reasonBillingCredentialNotFound))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: billingCredentialsSecretName, Namespace: testDefaultNamespace}, &creds)).To(Succeed())
+		Expect(creds.Data).NotTo(HaveKey(testDefaultNamespace + "--" + tp.Name))
+	})
+})

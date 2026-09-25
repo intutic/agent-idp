@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS usage_events (
 	PRIMARY KEY (idempotency_key, ts)
 );
 CREATE INDEX IF NOT EXISTS usage_events_agent_meter_ts_idx ON usage_events (agent, meter, ts);
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS exported_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS usage_events_unexported_idx ON usage_events (ts) WHERE exported_at IS NULL;
 CREATE TABLE IF NOT EXISTS agent_anomalies (
 	agent        TEXT NOT NULL,
 	metric       TEXT NOT NULL,
@@ -204,6 +206,86 @@ func (s *Store) DeleteOlderThan(ctx context.Context, agent string, before time.T
 		return 0, fmt.Errorf("deleting usage_events older than %s for agent %q: %w", before.Format(time.RFC3339), agent, err)
 	}
 	return res.RowsAffected()
+}
+
+// DeleteExportedOlderThan is DeleteOlderThan for an agent whose usage is exported to a billing
+// system (TelemetrySettings.Billing): rows the billing system has not accepted yet stay,
+// however old, so retention never loses a billable row — the outbox is drained first.
+func (s *Store) DeleteExportedOlderThan(ctx context.Context, agent string, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM usage_events WHERE agent = $1 AND ts < $2 AND exported_at IS NOT NULL`, agent, before)
+	if err != nil {
+		return 0, fmt.Errorf("deleting exported usage_events older than %s for agent %q: %w", before.Format(time.RFC3339), agent, err)
+	}
+	return res.RowsAffected()
+}
+
+// ExportRow is one usage_events row awaiting export, with the primary key needed to mark it.
+type ExportRow struct {
+	UsageEvent
+}
+
+// ListUnexported returns up to limit rows of the given agents that no billing export has
+// accepted yet, oldest first — the outbox the billing exporter drains (cmd/usage-ingest).
+// Scoped to agents deliberately: rows of agents whose policy has no billing are not an
+// outbox at all and must not crowd out the ones that are.
+func (s *Store) ListUnexported(ctx context.Context, agents []string, limit int) ([]ExportRow, error) {
+	if len(agents) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT idempotency_key, ts, tenant, agent, session, meter, value, source, trace_id, span_id
+		FROM usage_events
+		WHERE exported_at IS NULL AND agent = ANY($1)
+		ORDER BY ts
+		LIMIT $2`, agents, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing unexported usage_events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ExportRow
+	for rows.Next() {
+		var r ExportRow
+		var meter, source string
+		if err := rows.Scan(&r.IdempotencyKey, &r.Timestamp, &r.Tenant, &r.Agent, &r.Session, &meter, &r.Value, &source, &r.TraceID, &r.SpanID); err != nil {
+			return nil, fmt.Errorf("scanning unexported usage_events: %w", err)
+		}
+		r.Meter, r.Source = Meter(meter), Source(source)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// MarkExported stamps exported_at on the given rows (matched by their primary key). Called
+// only after the billing system accepted the batch, so a crash in between re-posts the
+// batch under the same idempotency keys rather than losing it.
+func (s *Store) MarkExported(ctx context.Context, rows []ExportRow, at time.Time) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	keys := make([]string, len(rows))
+	stamps := make([]time.Time, len(rows))
+	for i, r := range rows {
+		keys[i], stamps[i] = r.IdempotencyKey, r.Timestamp
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE usage_events SET exported_at = $1
+		FROM unnest($2::text[], $3::timestamptz[]) AS k(idempotency_key, ts)
+		WHERE usage_events.idempotency_key = k.idempotency_key AND usage_events.ts = k.ts`,
+		at, keys, stamps)
+	if err != nil {
+		return fmt.Errorf("marking %d usage_events exported: %w", len(rows), err)
+	}
+	return nil
+}
+
+// CountUnexported counts an agent's rows no billing export has accepted yet.
+func (s *Store) CountUnexported(ctx context.Context, agent string) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM usage_events WHERE agent = $1 AND exported_at IS NULL`, agent).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting unexported usage_events for %q: %w", agent, err)
+	}
+	return n, nil
 }
 
 // Bucket is one agent's billing-authoritative LiteLLM activity within one time bucket (M24).

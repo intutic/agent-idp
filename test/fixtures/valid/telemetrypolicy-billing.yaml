@@ -1,0 +1,13 @@
+apiVersion: platform.agentidp.io/v1beta1
+kind: TelemetryPolicy
+metadata:
+  name: billed
+  namespace: default
+spec:
+  default: true
+  retentionDays: 90
+  billing:
+    exporter: openmeter
+    endpoint: https://openmeter.example.com
+    credentialSecretRef: openmeter-token
+    meters: [tokens_in, tokens_out, usd_cost]

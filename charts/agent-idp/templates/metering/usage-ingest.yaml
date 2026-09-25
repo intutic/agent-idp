@@ -22,6 +22,11 @@ spec:
         - name: USAGE_INGEST_POSTGRES_DSN
           valueFrom: {secretKeyRef: {name: usage-postgres-dsn, key: dsn}}
         - {name: TELEMETRY_CONFIG_DIR, value: /etc/agentidp/telemetry-policies}
+        # Row 3 billing export: the operator projects every billing TelemetryPolicy's token into
+        # the billing-credentials Secret (one key per policy); usage-ingest posts the usage_events
+        # outbox to the policies' billing systems every BILLING_EXPORT_INTERVAL.
+        - {name: BILLING_CREDENTIALS_DIR, value: /etc/agentidp/billing-credentials}
+        - {name: BILLING_EXPORT_INTERVAL, value: {{ .Values.metering.billing.exportInterval | quote }}}
         ports: [{containerPort: 4318}]
         readinessProbe:
           httpGet: {path: /healthz, port: 4318}
@@ -29,6 +34,7 @@ spec:
           periodSeconds: 3
         volumeMounts:
         - {name: telemetry-policies, mountPath: /etc/agentidp/telemetry-policies}
+        - {name: billing-credentials, mountPath: /etc/agentidp/billing-credentials, readOnly: true}
       volumes:
       # optional: true — internal/controller.TelemetryRenderReconciler renders this
       # ConfigMap once the operator leads; until then (the chart installs both at once)
@@ -38,6 +44,9 @@ spec:
       # dependency" convention used for other optional cross-object references.
       - name: telemetry-policies
         configMap: {name: telemetry-policies, optional: true}
+      # optional for the same day-0 reason as telemetry-policies: the operator renders it once it leads.
+      - name: billing-credentials
+        secret: {secretName: billing-credentials, optional: true}
 ---
 apiVersion: v1
 kind: Service
