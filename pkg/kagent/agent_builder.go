@@ -85,7 +85,7 @@ func BuildDeclarativeAgent(ma *platformv1beta1.ManagedAgent, mcpTools []map[stri
 // this milestone uses for kind/CI e2e; M7's router replaces it in production). a2aURL (M15)
 // becomes the harness's AGENTIDP_A2A_URL env var — see harness.BuildEnv's doc.
 func BuildBYOAgent(
-	ma *platformv1beta1.ManagedAgent, image, modelBaseURL string, tools []harness.ResolvedTool, a2aURL, egressProxyURL string,
+	ma *platformv1beta1.ManagedAgent, image, modelBaseURL, modelName string, tools []harness.ResolvedTool, a2aURL, egressProxyURL string,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
 		return nil, fmt.Errorf("BuildBYOAgent: image must not be empty")
@@ -98,7 +98,7 @@ func BuildBYOAgent(
 	if replicas := ma.Spec.Replicas; replicas != nil {
 		deployment["replicas"] = int64(*replicas)
 	}
-	env := harness.BuildEnv(ma, modelBaseURL, tools, a2aURL)
+	env := harness.BuildEnv(ma, modelBaseURL, modelName, tools, a2aURL)
 	env = append(env, harness.ProxyEnv(egressProxyURL)...)
 	if len(env) > 0 {
 		deployment["env"] = env

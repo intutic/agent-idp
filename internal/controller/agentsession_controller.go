@@ -228,7 +228,7 @@ func (r *AgentSessionReconciler) reconcileRuntime(
 }
 
 // kagentRouted reports whether the harness facet renders ma through kagent at all (the
-// Declarative and Custom types; catalog types are NotImplemented there).
+// Declarative and Custom types; catalog types run in agent-sandbox from the catalog's image).
 func kagentRouted(ma *platformv1beta1.ManagedAgent) bool {
 	return ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative || ma.Spec.Harness.Type == platformv1beta1.HarnessTypeCustom
 }
@@ -344,8 +344,12 @@ func (r *AgentSessionReconciler) ensureSessionKey(ctx context.Context, s *platfo
 	if ma.Spec.TenantRef != "" {
 		teamID = litellm.TeamID(ma.Spec.TenantRef)
 	}
+	target, err := resolveModelTarget(ctx, r.Client, true, ma, "")
+	if err != nil {
+		return fmt.Errorf("resolving the agent's model: %w", err)
+	}
 	opts := litellm.KeyOptions{
-		Models:   []string{ma.Spec.Model.Model},
+		Models:   []string{target.RouterModelName},
 		TeamID:   teamID,
 		Metadata: map[string]string{"tenant": ma.Spec.TenantRef, "agent": ma.Name, "session": s.Name},
 	}

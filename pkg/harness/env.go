@@ -90,7 +90,11 @@ const A2AURLEnvVar = "AGENTIDP_A2A_URL"
 // of (gatewayName, gatewayNamespace, ma.Namespace, ma.Name), so callers can compute and
 // inject it at harness-build time without waiting for that facet to actually run (see
 // gateway.Endpoint). Empty when no gateway is configured.
-func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL string, tools []ResolvedTool, a2aURL string) []any {
+//
+// modelName is the model the harness requests at modelBaseURL — spec.model.model for an
+// ExternalAPI agent, its ModelPool's router name (or baseModel on the router-less path) for a
+// self-hosted one; the reconciler resolves it (internal/controller/model_target.go).
+func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL, modelName string, tools []ResolvedTool, a2aURL string) []any {
 	var env []any
 	add := func(name, value string) {
 		if value == "" {
@@ -110,7 +114,7 @@ func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL string, tools []Res
 		})
 	}
 	add("AGENTIDP_MODEL_BASE_URL", modelBaseURL)
-	add("AGENTIDP_MODEL_NAME", ma.Spec.Model.Model)
+	add("AGENTIDP_MODEL_NAME", modelName)
 	add("AGENTIDP_SYSTEM_MESSAGE", ma.Spec.Harness.SystemMessage)
 	add(A2AURLEnvVar, a2aURL)
 	for _, t := range tools {

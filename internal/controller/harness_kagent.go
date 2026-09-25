@@ -38,11 +38,11 @@ import (
 // +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kagent.dev,resources=agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
-// KagentHarnessReconciler implements the harness sub-reconciler for harness.type in
-// {Declarative, Custom} by applying a kagent Agent (Declarative or BYO, respectively).
-// Catalog harness types (OpenHands, ClaudeCode, ...) are sandboxed by default per the
-// implementation plan's harness strategy and land in M5 — this reconciler reports
-// NotImplemented for them, matching the M2 stub's contract.
+// KagentHarnessReconciler implements the harness sub-reconciler for every harness the
+// platform routes through kagent: a Declarative Agent (kagent's own runtime), or on kagent
+// 0.10.x a BYO Agent on the harness's image — the agent's own for Custom, the chart's
+// harnessCatalog image for a catalog type. On kagent 1.0 every non-Declarative harness runs
+// in agent-sandbox instead (SandboxRequiredOnKagentV1), and SandboxReconciler owns it.
 type KagentHarnessReconciler struct {
 	Client  client.Client
 	Applier *Applier
@@ -135,7 +135,14 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 		if perr != nil {
 			return subreconcilers.Outcome{}, perr
 		}
-		desired, err = kagent.BuildBYOAgent(ma, image, r.BaseURLOverride, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
+		// A BYO agent's env carries the upstream directly (kagent 0.10.x has no guardian for it).
+		target, terr := resolveModelTarget(ctx, r.Client, false, ma, r.BaseURLOverride)
+		if o, ok := modelTargetOutcome(terr); ok {
+			return o, nil
+		} else if terr != nil {
+			return subreconcilers.Outcome{}, terr
+		}
+		desired, err = kagent.BuildBYOAgent(ma, image, target.DirectBaseURL, target.DirectModelName, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
 	}
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building Agent: %w", err)

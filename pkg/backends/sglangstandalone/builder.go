@@ -107,6 +107,15 @@ func selectorLabels(pool *platformv1beta1.ModelPool) map[string]string {
 	return map[string]string{appLabelKey: DeploymentName(pool)}
 }
 
+// podLabels are the selector labels plus the pool label every engine's serving pods carry
+// (platformv1beta1.LabelModelPool), which the router's egress policy and the pool's own
+// NetworkPolicy select. Not part of the selector: a Deployment's selector is immutable.
+func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
+	labels := selectorLabels(pool)
+	labels[platformv1beta1.LabelModelPool] = pool.Name
+	return labels
+}
+
 // BuildDeployment renders the SGLang server Deployment for pool. modelRef is the Hugging Face
 // repo id (or a path SGLang's loader understands) passed to --model-path — resolved by the
 // caller from the ModelArtifact's spec.source.ref, exactly as vllmstandalone does. The device
@@ -185,7 +194,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: podSpec},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool)}, Spec: podSpec},
 		},
 	}
 }

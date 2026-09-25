@@ -407,6 +407,8 @@ func main() {
 		RayVersion:            os.Getenv("RAY_VERSION"),
 		VLLMStandaloneImage:   os.Getenv("VLLM_STANDALONE_IMAGE"),
 		SGLangStandaloneImage: os.Getenv("SGLANG_STANDALONE_IMAGE"),
+		OllamaStandaloneImage: os.Getenv("OLLAMA_STANDALONE_IMAGE"),
+		LiteLLM:               liteLLMClient,
 		VolcanoQueue:          os.Getenv("VOLCANO_QUEUE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelpool")

@@ -39,6 +39,10 @@ const (
 	workerGroupName     = "worker"
 )
 
+// ServingPort is the port Ray Serve's OpenAI-compatible application listens on (the
+// <pool>-serve-svc Service KubeRay creates), the one a pool's NetworkPolicy admits the router on.
+const ServingPort int32 = 8000
+
 // minioSecretName/minioSecretUserKey/minioSecretPasswordKey identify the credentials
 // Secret charts/agent-idp/templates/minio/minio.yaml creates in the same namespace this
 // RayService is created in — the only in-cluster S3-compatible store this adapter knows
@@ -120,7 +124,7 @@ func BuildRayService(
 		"rayClusterConfig": map[string]any{
 			"rayVersion":              opts.RayVersion,
 			"enableInTreeAutoscaling": ptr.Deref(pool.Spec.ScaleToZero, true), // nil means true
-			"headGroupSpec":           headGroupSpec(opts.Image, loraEnv),
+			"headGroupSpec":           headGroupSpec(pool, opts.Image, loraEnv),
 			"workerGroupSpecs":        []any{workerGroupSpec(pool, opts.Image, loraEnv)},
 		},
 	}
@@ -142,7 +146,7 @@ func BuildRayService(
 // scales and carries no model-serving traffic itself (Ray Serve's proxy runs there, but
 // the LLM deployment replicas — governed by autoscaling — run on workers). Sized as a
 // small, constant floor cost.
-func headGroupSpec(image string, loraEnv []any) map[string]any {
+func headGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any) map[string]any {
 	headResources := map[string]any{"cpu": headCPU, "memory": headMemory}
 	container := map[string]any{
 		"name":      headContainerName,
@@ -155,6 +159,8 @@ func headGroupSpec(image string, loraEnv []any) map[string]any {
 	return map[string]any{
 		"rayStartParams": map[string]any{"dashboard-host": "0.0.0.0"},
 		"template": map[string]any{
+			// The pool label the router's egress policy and the pool's NetworkPolicy select.
+			"metadata": map[string]any{"labels": map[string]any{platformv1beta1.LabelModelPool: pool.Name}},
 			"spec": map[string]any{
 				"containers": []any{container},
 			},
@@ -230,6 +236,8 @@ func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []an
 		"maxReplicas":    int64(pool.Spec.Autoscaling.MaxReplicas),
 		"rayStartParams": map[string]any{},
 		"template": map[string]any{
+			// The pool label the router's egress policy and the pool's NetworkPolicy select.
+			"metadata": map[string]any{"labels": map[string]any{platformv1beta1.LabelModelPool: pool.Name}},
 			"spec": map[string]any{
 				"containers": []any{container},
 			},

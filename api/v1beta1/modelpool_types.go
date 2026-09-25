@@ -66,6 +66,11 @@ const (
 	// caching and structured-output performance for workloads where vLLM falls short.
 	// Standalone mode only.
 	ServingEngineSGLang = "sglang"
+	// ServingEngineOllama runs Ollama's server (OpenAI-compatible at /v1): a GGUF model pulled
+	// from the Ollama library or a Hugging Face GGUF repo, served on CPU or GPU with no
+	// compilation step — the real-token path a laptop-sized kind cluster can run in seconds.
+	// Standalone mode only.
+	ServingEngineOllama = "ollama"
 )
 
 // ModelPoolServing selects the serving implementation backing this pool.
@@ -79,10 +84,10 @@ type ModelPoolServing struct {
 	// +optional
 	Mode string `json:"mode,omitempty"`
 
-	// engine selects the inference server for mode=Standalone: vllm (default) or sglang.
-	// Refused with mode=RayService. Switching the engine on a live pool replaces the
+	// engine selects the inference server for mode=Standalone: vllm (default), sglang or
+	// ollama. Refused with mode=RayService. Switching the engine on a live pool replaces the
 	// Deployment's container in place; a pool never runs two engines at once.
-	// +kubebuilder:validation:Enum=vllm;sglang
+	// +kubebuilder:validation:Enum=vllm;sglang;ollama
 	// +kubebuilder:default=vllm
 	// +optional
 	Engine string `json:"engine,omitempty"`
@@ -132,6 +137,13 @@ type ModelPoolSpec struct {
 
 // ModelPoolStatus defines the observed state of ModelPool.
 type ModelPoolStatus struct {
+	// liteLLMModelName is the model name this pool is registered under in the platform's
+	// model router (LiteLLM) once it is Serving — what a ManagedAgent pinned to this pool
+	// requests, and what its virtual key is scoped to. Empty until registered, or when the
+	// operator runs without a router (agents then reach servingEndpoint directly).
+	// +optional
+	LiteLLMModelName string `json:"liteLLMModelName,omitempty"`
+
 	// servingEndpoint is the in-cluster OpenAI-compatible endpoint for this pool.
 	// +optional
 	ServingEndpoint string `json:"servingEndpoint,omitempty"`

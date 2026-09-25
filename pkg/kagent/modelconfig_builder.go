@@ -70,6 +70,10 @@ type ModelConfigOptions struct {
 	// APIKeySecret, when set, replaces ma.Spec.Model.APIKeySecret (the M7 provider router's
 	// per-agent virtual-key Secret, or the guardian placeholder).
 	APIKeySecret string
+	// Model, when set, replaces ma.Spec.Model.Model as the requested model: a self-hosted
+	// agent requests its ModelPool's router name (ModelPool.status.liteLLMModelName), or the
+	// pool's baseModel when the operator runs without a router.
+	Model string
 	// APIKeyPassthrough renders spec.apiKeyPassthrough and no apiKeySecret at all: kagent's
 	// ADK then forwards the inbound A2A bearer as the model API key. The kagent 1.0 path uses
 	// it so a per-session key minted by the operator reaches LiteLLM (Part 1 S4); it makes the
@@ -85,8 +89,12 @@ func BuildModelConfigWithOptions(api API, ma *platformv1beta1.ManagedAgent, opts
 		return nil, err
 	}
 
+	model := ma.Spec.Model.Model
+	if opts.Model != "" {
+		model = opts.Model
+	}
 	spec := map[string]any{
-		"model":    ma.Spec.Model.Model,
+		"model":    model,
 		"provider": provider,
 	}
 	apiKeySecret := ma.Spec.Model.APIKeySecret

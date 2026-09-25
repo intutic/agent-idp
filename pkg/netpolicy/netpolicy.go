@@ -139,9 +139,68 @@ func GuardianPodLabels(agent string) map[string]string {
 
 // Label keys mirrored from api/v1beta1 (this package stays free of the API module).
 const (
-	labelGuardian = "platform.agentidp.io/guardian"
-	labelAgent    = "platform.agentidp.io/agent"
+	labelGuardian  = "platform.agentidp.io/guardian"
+	labelAgent     = "platform.agentidp.io/agent"
+	labelModelPool = "platform.agentidp.io/model-pool"
 )
+
+// liteLLMPodLabels is how the chart labels the model router's pods (templates/litellm).
+var liteLLMPodLabels = map[string]string{"app": "litellm"}
+
+// ModelPoolPolicyName is the name of the policy over a ModelPool's serving pods.
+func ModelPoolPolicyName(pool string) string { return "agentidp-modelpool-" + pool }
+
+// ModelPoolPodLabels are the labels every engine's serving pods carry for pool; the builders,
+// the router's egress policy (chart) and BuildModelPoolNetworkPolicy agree through this.
+func ModelPoolPodLabels(pool string) map[string]string {
+	return map[string]string{labelModelPool: pool}
+}
+
+// BuildModelPoolNetworkPolicy covers a ModelPool's serving pods (ModelPoolPodLabels) so a pool
+// works in a namespace under the platform's default deny: ingress on servingPort from the model
+// router in systemNamespace (the only caller an agent's traffic arrives through) and from the
+// pool's own namespace (a tenant's probe), plus any traffic between the pool's own pods (a Ray
+// head and its workers); egress to DNS, to the pool's own pods, and to the public internet on
+// 80/443 for the model pull (Hugging Face, the Ollama library) — never to the rest of the cluster.
+func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servingPort int32) *networkingv1.NetworkPolicy {
+	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+	dns, serving := intstr.FromInt32(dnsPort), intstr.FromInt32(servingPort)
+	https, http := intstr.FromInt32(443), intstr.FromInt32(80)
+	self := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: ModelPoolPodLabels(pool)}}
+	router := networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceMetadataNameLabel: systemNamespace}},
+		PodSelector:       &metav1.LabelSelector{MatchLabels: liteLLMPodLabels},
+	}
+	return &networkingv1.NetworkPolicy{
+		TypeMeta:   metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: ModelPoolPolicyName(pool), Namespace: namespace},
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: ModelPoolPodLabels(pool)},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{
+				{
+					From:  []networkingv1.NetworkPolicyPeer{router, {PodSelector: &metav1.LabelSelector{}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &serving}},
+				},
+				{From: []networkingv1.NetworkPolicyPeer{self}},
+			},
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{
+					To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
+				},
+				{To: []networkingv1.NetworkPolicyPeer{self}},
+				{
+					To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{
+						CIDR:   "0.0.0.0/0",
+						Except: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
+					}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &https}, {Protocol: &tcp, Port: &http}},
+				},
+			},
+		},
+	}
+}
 
 // guardianEgressRule admits egress to any guardian proxy pod in the policy's own namespace,
 // on the model-proxy and egress-gateway ports.

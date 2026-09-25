@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -492,6 +493,9 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.ManagedAgent{}).
 		Named("managedagent").
+		// A self-hosted agent waits on its ModelPool (Serving, then registered in the router);
+		// the pool's status change is what should re-run it, not the 30 s heartbeat.
+		Watches(&platformv1beta1.ModelPool{}, handler.EnqueueRequestsFromMapFunc(agentsPinnedToPool(mgr.GetClient()))).
 		WithOptions(ctrlcontroller.Options{
 			MaxConcurrentReconciles: maxConcurrent,
 			// 1s base, 5m cap: the implementation plan's exponential-backoff curve for
@@ -500,4 +504,22 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, 5*time.Minute),
 		}).
 		Complete(r)
+}
+
+// agentsPinnedToPool maps a ModelPool event to the ManagedAgents in its namespace whose
+// spec.model.modelPoolRef names it (IndexManagedAgentByModelPool).
+func agentsPinnedToPool(c client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		list := &platformv1beta1.ManagedAgentList{}
+		if err := c.List(ctx, list, client.InNamespace(obj.GetNamespace()),
+			client.MatchingFields{IndexManagedAgentByModelPool: obj.GetName()}); err != nil {
+			logf.FromContext(ctx).Error(err, "Could not list ManagedAgents pinned to ModelPool", "pool", obj.GetName())
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(list.Items))
+		for i := range list.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+		return reqs
+	}
 }

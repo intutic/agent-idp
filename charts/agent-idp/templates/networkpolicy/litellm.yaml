@@ -47,4 +47,14 @@ spec:
     ports:
     - {protocol: TCP, port: 443}
     - {protocol: TCP, port: 80}
+  # Self-hosted ModelPools: every engine's serving pods carry platform.agentidp.io/model-pool
+  # (pkg/backends/*, pkg/ray), in whatever namespace the pool lives and on whatever port its
+  # engine serves (8000 vLLM/Ray, 30000 SGLang, 11434 Ollama) — the pool's own NetworkPolicy
+  # (pkg/netpolicy.BuildModelPoolNetworkPolicy) is what narrows the port. Found live on kind:
+  # without this, LiteLLM's calls to a registered pool timed out at the CNI.
+  - to:
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - {key: platform.agentidp.io/model-pool, operator: Exists}
 {{- end }}

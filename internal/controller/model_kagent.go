@@ -34,17 +34,22 @@ import (
 // +kubebuilder:rbac:groups=kagent.dev,resources=modelconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create
 
-// KagentModelReconciler implements the model sub-reconciler for
-// ManagedAgent.spec.model.backend == "ExternalAPI" by applying a kagent ModelConfig. VLLM/
-// SGLang/Ollama backends (M8) are not yet handled — this reconciler defers to
-// NotImplemented for anything else, matching the M2 stub's contract so callers can swap
-// this in without changing the fan-out/condition-type wiring.
+// KagentModelReconciler implements the model sub-reconciler: it renders the kagent
+// ModelConfig every backend's model calls go through.
 //
-// M7 rewire: when LiteLLM is configured, every ExternalAPI ManagedAgent gets its own
-// LiteLLM virtual key (see ensureLiteLLMVirtualKeySecret) and the ModelConfig points at LiteLLM's
-// OpenAI-compatible endpoint instead of the provider directly or BaseURLOverride — this is
-// the real budget/revocation enforcement path. LiteLLM nil (tests, envtest, and a future
-// admission-gated direct-provider escape hatch) falls back to the M4 behavior unchanged.
+// ExternalAPI agents talk to their provider; self-hosted agents (VLLM, SGLang, Ollama) talk
+// to their ModelPool (spec.model.modelPoolRef), which must be Serving — and, when LiteLLM is
+// configured, registered in it (ModelPool.status.liteLLMModelName) — before the agent's
+// ModelReady goes True. Both are resolved by resolveModelTarget (model_target.go), so the
+// ModelConfig, the harness env, the agent's and its sessions' virtual keys and the guardian
+// all request the same model.
+//
+// M7 rewire: when LiteLLM is configured, every agent gets its own LiteLLM virtual key (see
+// ensureLiteLLMVirtualKeySecret) scoped to that model, and the ModelConfig points at
+// LiteLLM's OpenAI-compatible endpoint (or the agent's guardian in front of it) — the real
+// budget/revocation enforcement path. LiteLLM nil (tests, envtest, and a future
+// admission-gated direct-provider escape hatch) points the ModelConfig at the upstream
+// itself: BaseURLOverride for a provider model, the pool's servingEndpoint for a pool.
 type KagentModelReconciler struct {
 	Client  client.Client
 	Applier *Applier
@@ -77,31 +82,38 @@ func (r *KagentModelReconciler) ConditionType() string {
 }
 
 func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
-	if ma.Spec.Model.Backend != platformv1beta1.ModelBackendExternalAPI {
-		return subreconcilers.NotImplemented("BackendNotImplemented"), nil
+	routed := r.LiteLLM != nil
+	target, err := resolveModelTarget(ctx, r.Client, routed, ma, r.BaseURLOverride)
+	if o, ok := modelTargetOutcome(err); ok {
+		return o, nil
+	} else if err != nil {
+		return subreconcilers.Outcome{}, err
 	}
 
-	// M23: re-check provider policy and data residency at runtime — the webhook checked at
-	// admission, but a Tenant's residency, a ProviderPolicy, or the jurisdiction table can
-	// change afterwards. A violation revokes the agent's LiteLLM key, cutting off model
-	// access, rather than only reporting it.
-	decision, err := providerrouter.CheckAgent(ctx, r.Client, ma, "")
-	if err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("checking model provider policy: %w", err)
-	}
-	if !decision.Allowed {
-		if r.LiteLLM != nil {
-			if err := r.LiteLLM.DeleteKey(ctx, litellm.KeyAlias(ma.Namespace, ma.Name)); err != nil {
-				return subreconcilers.Outcome{}, fmt.Errorf("revoking LiteLLM virtual key after policy denial: %w", err)
-			}
+	if ma.Spec.Model.Backend == platformv1beta1.ModelBackendExternalAPI {
+		// M23: re-check provider policy and data residency at runtime — the webhook checked at
+		// admission, but a Tenant's residency, a ProviderPolicy, or the jurisdiction table can
+		// change afterwards. A violation revokes the agent's LiteLLM key, cutting off model
+		// access, rather than only reporting it. A self-hosted model never leaves the cluster,
+		// so residency is decided by where its pool runs, not here.
+		decision, err := providerrouter.CheckAgent(ctx, r.Client, ma, "")
+		if err != nil {
+			return subreconcilers.Outcome{}, fmt.Errorf("checking model provider policy: %w", err)
 		}
-		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ProviderPolicyDenied", Message: decision.Reason}, nil
+		if !decision.Allowed {
+			if r.LiteLLM != nil {
+				if err := r.LiteLLM.DeleteKey(ctx, litellm.KeyAlias(ma.Namespace, ma.Name)); err != nil {
+					return subreconcilers.Outcome{}, fmt.Errorf("revoking LiteLLM virtual key after policy denial: %w", err)
+				}
+			}
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ProviderPolicyDenied", Message: decision.Reason}, nil
+		}
 	}
 
-	baseURL := r.BaseURLOverride
+	baseURL := target.DirectBaseURL
 	var apiKeySecretOverride string
-	if r.LiteLLM != nil {
-		secretName, err := ensureLiteLLMVirtualKeySecret(ctx, r.Client, r.Applier.Scheme, r.LiteLLM, ma)
+	if routed {
+		secretName, err := ensureLiteLLMVirtualKeySecret(ctx, r.Client, r.Applier.Scheme, r.LiteLLM, ma, target.RouterModelName)
 		if err != nil {
 			return subreconcilers.Outcome{}, fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
 		}
@@ -125,10 +137,10 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 	// kagent 1.0: the model call carries the SESSION's key, not the agent's — the router sends
 	// it as the A2A bearer and the ADK passes it through (see ModelConfigOptions.APIKeyPassthrough
 	// and AgentSessionReconciler.LiteLLM). The agent key minted above stays the guardian's.
-	passthrough := r.LiteLLM != nil && r.KagentAPI.IsV1alpha3()
+	passthrough := routed && r.KagentAPI.IsV1alpha3()
 
 	desired, err := kagent.BuildModelConfigWithOptions(r.KagentAPI, ma, kagent.ModelConfigOptions{
-		BaseURL: baseURL, APIKeySecret: apiKeySecretOverride, APIKeyPassthrough: passthrough})
+		BaseURL: baseURL, APIKeySecret: apiKeySecretOverride, APIKeyPassthrough: passthrough, Model: target.name(routed)})
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building ModelConfig: %w", err)
 	}
@@ -150,9 +162,6 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 }
 
 func (r *KagentModelReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
-	if ma.Spec.Model.Backend != platformv1beta1.ModelBackendExternalAPI {
-		return nil
-	}
 	if r.LiteLLM != nil {
 		if err := r.LiteLLM.DeleteKey(ctx, litellm.KeyAlias(ma.Namespace, ma.Name)); err != nil {
 			return fmt.Errorf("deleting LiteLLM virtual key: %w", err)

@@ -163,7 +163,7 @@ func TestBuildBYOAgent(t *testing.T) {
 		Image: "ghcr.io/agentidp/harness-echo:v0.1.0",
 	}
 
-	u, err := BuildBYOAgent(ma, ma.Spec.Harness.Image, "http://mockllm.agentidp-system.svc.cluster.local:8000/v1", nil,
+	u, err := BuildBYOAgent(ma, ma.Spec.Harness.Image, "http://mockllm.agentidp-system.svc.cluster.local:8000/v1", ma.Spec.Model.Model, nil,
 		"http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/custom-harness/", "")
 	if err != nil {
 		t.Fatalf("BuildBYOAgent: %v", err)
@@ -200,7 +200,7 @@ func TestBuildBYOAgent(t *testing.T) {
 
 func TestBuildBYOAgent_RequiresImage(t *testing.T) {
 	ma := testAgent("custom-harness")
-	if _, err := BuildBYOAgent(ma, "", "", nil, "", ""); err == nil {
+	if _, err := BuildBYOAgent(ma, "", "", "", nil, "", ""); err == nil {
 		t.Fatal("expected an error when image is empty")
 	}
 }

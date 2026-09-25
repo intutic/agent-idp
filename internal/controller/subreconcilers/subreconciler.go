@@ -35,8 +35,7 @@ import (
 // Outcome is the result of one SubReconciler pass, folded directly into the matching
 // status condition by the caller. Status is True once a facet is either not requested or
 // successfully reconciled, False when reconciliation was attempted and failed or the spec
-// asks for something this install cannot deliver (the Reason says which), and Unknown only
-// for NotImplemented.
+// asks for something this install cannot deliver (the Reason says which).
 type Outcome struct {
 	Status  metav1.ConditionStatus
 	Reason  string
@@ -50,15 +49,6 @@ type Outcome struct {
 // requested (e.g. sandbox.enabled is false) — this is a success state, not a gap.
 func NotRequested(reason string) Outcome {
 	return Outcome{Status: metav1.ConditionTrue, Reason: reason}
-}
-
-// NotImplemented is the Outcome for a facet that IS requested but has no implementation in
-// this build. Unknown (not False) because this is a build gap, not a reconcile failure — the
-// aggregate Ready condition will not go True, but the ManagedAgent will not be reported
-// Failed either. Two callers remain: the harness catalog (Slice C) and self-hosted model
-// backends (Slice D); the helper goes with them.
-func NotImplemented(reason string) Outcome {
-	return Outcome{Status: metav1.ConditionUnknown, Reason: reason, Message: "not implemented yet"}
 }
 
 // Reconciled is the Outcome reported on successful reconciliation of a requested facet.
