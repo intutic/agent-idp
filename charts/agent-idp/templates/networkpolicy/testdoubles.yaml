@@ -69,4 +69,26 @@ spec:
     {{- end }}
     ports:
     - {protocol: TCP, port: 8080}
+---
+# mock-billing (images/mock-billing) takes posts from usage-ingest only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-mock-billing-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: mock-billing}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels: {app: usage-ingest}
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: {platform.agentidp.io/e2e-probe: "true"}
+    ports:
+    - {protocol: TCP, port: 8080}
 {{- end }}

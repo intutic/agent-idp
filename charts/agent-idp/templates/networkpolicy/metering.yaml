@@ -21,6 +21,27 @@ spec:
     - {protocol: TCP, port: 4318}
     - {protocol: TCP, port: 4317}
 ---
+# Row 3 billing export: usage-ingest posts to the billing systems TelemetryPolicies name — a
+# vendor outside the cluster or a service in another namespace. baseline.yaml allows
+# same-namespace egress only, so this pinhole admits HTTP(S) anywhere on the usual ports; the
+# endpoints themselves are policy-authored and CEL-validated to http(s) URLs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-usage-ingest-billing-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: usage-ingest}
+  policyTypes: [Egress]
+  egress:
+  - ports:
+    - {protocol: TCP, port: 443}
+    - {protocol: TCP, port: 80}
+    - {protocol: TCP, port: 8080}
+---
 # Slice G: the guardians (a sidecar or a per-agent Deployment in every tenant namespace) post
 # their decision logs to usage-ingest; the collector and the ext-proc are same-namespace and
 # already admitted by baseline.yaml.

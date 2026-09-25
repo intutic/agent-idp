@@ -89,6 +89,12 @@ func main() {
 	telemetryConfigDir := flag.String("telemetry-config-dir", os.Getenv("TELEMETRY_CONFIG_DIR"),
 		"directory the telemetry-policies ConfigMap is mounted at (one file per agent, JSON-encoded "+
 			"metering.TelemetrySettings) — retention sweeping is disabled when empty")
+
+	billingCredentialsDir := flag.String("billing-credentials-dir", os.Getenv("BILLING_CREDENTIALS_DIR"),
+		"directory the billing-credentials Secret is mounted at (one file per TelemetryPolicy credential key); "+
+			"the billing export loop needs it and the telemetry config dir")
+	billingExportInterval := flag.Duration("billing-export-interval", envDuration("BILLING_EXPORT_INTERVAL", 30*time.Second),
+		"how often the usage_events outbox is posted to the billing systems TelemetryPolicies name")
 	flag.Parse()
 
 	dsn := requireEnv("USAGE_INGEST_POSTGRES_DSN")
@@ -107,6 +113,11 @@ func main() {
 		telemetryCfg.reload(*telemetryConfigDir)
 		go telemetryCfg.watch(ctx, *telemetryConfigDir, telemetryConfigReloadInterval)
 		go sweepRetention(ctx, store, telemetryCfg, retentionSweepInterval)
+		if *billingCredentialsDir != "" {
+			go newBillingExporter(store, telemetryCfg, dirCredentials(*billingCredentialsDir)).run(ctx, *billingExportInterval)
+		} else {
+			log.Print("usage-ingest: -billing-credentials-dir unset, billing export disabled")
+		}
 	} else {
 		log.Print("usage-ingest: -telemetry-config-dir unset, retention sweeping disabled")
 	}
@@ -289,6 +300,17 @@ func ingest(ctx context.Context, store *metering.Store, req *coltracev1.ExportTr
 	return inserted, failed
 }
 
+// envDuration reads a duration from the environment, falling back to def when unset or
+// unparsable (the flag wins over both).
+func envDuration(name string, def time.Duration) time.Duration {
+	if v := os.Getenv(name); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+	}
+	return def
+}
+
 func requireEnv(name string) string {
 	v := os.Getenv(name)
 	if v == "" {
@@ -415,7 +437,15 @@ func sweepRetention(ctx context.Context, store *metering.Store, cfg *telemetryCo
 			for _, agent := range cfg.agents() {
 				settings := cfg.get(agent)
 				cutoff := time.Now().AddDate(0, 0, -int(settings.RetentionDays))
-				deleted, err := store.DeleteOlderThan(ctx, agent, cutoff)
+				// An agent whose usage is billed keeps its unexported rows past retention: the
+				// outbox is drained first, then retention applies.
+				var deleted int64
+				var err error
+				if settings.Billing != nil {
+					deleted, err = store.DeleteExportedOlderThan(ctx, agent, cutoff)
+				} else {
+					deleted, err = store.DeleteOlderThan(ctx, agent, cutoff)
+				}
 				if err != nil {
 					log.Printf("usage-ingest: retention sweep failed for agent %s: %v", agent, err)
 					continue

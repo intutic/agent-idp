@@ -1,0 +1,42 @@
+{{- if .Values.testDoubles.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-billing
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mock-billing}
+  template:
+    metadata:
+      labels: {app: mock-billing}
+    spec:
+      containers:
+      - name: mock-billing
+        image: "{{ .Values.testDoubles.mockBilling.image.repository }}:{{ .Values.testDoubles.mockBilling.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        env:
+        # The token every e2e billing TelemetryPolicy's credential Secret carries; anything
+        # else is answered 401, so a wrong or missing credential shows as unexported rows.
+        - {name: MOCK_BILLING_TOKEN, value: {{ .Values.testDoubles.mockBilling.token | quote }}}
+        ports: [{containerPort: 8080}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-billing
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: mock-billing}
+  ports: [{port: 8080, targetPort: 8080}]
+{{- end }}

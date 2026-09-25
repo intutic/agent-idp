@@ -47,6 +47,10 @@ const (
 	// calls telemetry.Ensure without tracking it into the allReady/anyFailed checks) —
 	// a metering hiccup should not block an otherwise-healthy agent from serving.
 	ConditionTelemetryReady = "TelemetryReady"
+	// ConditionBillingReady, on a TelemetryPolicy with spec.billing, is True when every agent
+	// the policy applies to resolves a billing subject and the credential Secret exists;
+	// False names what is missing (the operator renders the rest regardless).
+	ConditionBillingReady = "BillingReady"
 	// ConditionPlaced (M23) reports fleet placement for a ManagedAgent with spec.placement:
 	// clusters were selected and every one applied the agent's manifests.
 	ConditionPlaced = "Placed"

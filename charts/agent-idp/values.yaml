@@ -337,6 +337,11 @@ litellm:
     modelList: []
 
 metering:
+  # billing: TelemetryPolicy.spec.billing exports usage rows to OpenMeter or Lago. usage-ingest
+  # drains the usage_events outbox this often; the credentials come from the billing-credentials
+  # Secret the operator projects from every policy's credentialSecretRef.
+  billing:
+    exportInterval: 30s
   enabled: true
   usagePostgres:
     image: postgres:16
@@ -491,6 +496,13 @@ testDoubles:
     image:
       repository: ghcr.io/intutic/mock-mcp
       tag: dev
+  # mockBilling: row 3's billing test double (images/mock-billing) — OpenMeter's and Lago's
+  # ingest shapes with a bearer check and GET /received for the e2e suite to read back.
+  mockBilling:
+    image:
+      repository: ghcr.io/intutic/mock-billing
+      tag: dev
+    token: e2e-billing-token-not-real
 
 kyverno:
   # Requires Kyverno itself installed separately (hack/kind/bootstrap.sh) — a genuine

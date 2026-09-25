@@ -11,7 +11,7 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o usage-ingest cmd/usage-ingest/main.go
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o usage-ingest ./cmd/usage-ingest
 
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /

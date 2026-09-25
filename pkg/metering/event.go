@@ -57,6 +57,19 @@ const (
 // usage_events table. Tenant/Agent are always populated (every request is attributed to
 // some ManagedAgent); Session is empty unless the request carried a session identifier
 // LiteLLM echoed back into span attributes.
+// BillingAuthoritative reports whether a (meter, source) pair counts for billing — the
+// authority table SumByAgent applies: tokens and cost from LiteLLM, sandbox_seconds from the
+// operator. Guardian rows are an audit copy and never billed or exported.
+func BillingAuthoritative(meter Meter, source Source) bool {
+	switch meter {
+	case MeterTokensIn, MeterTokensOut, MeterUSDCost:
+		return source == SourceLiteLLM
+	case MeterSandboxSeconds:
+		return source == SourceOperator
+	}
+	return false
+}
+
 type UsageEvent struct {
 	// IdempotencyKey is this event's dedup key (see BuildSpanIdempotencyKey) — the
 	// database's PRIMARY KEY half alongside Timestamp, enforced via

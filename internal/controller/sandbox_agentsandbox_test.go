@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -36,6 +37,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"k8s.io/utils/ptr"
 )
@@ -540,5 +542,81 @@ var _ = Describe("GatewayExtProcWaker", func() {
 		Expect(waker.Wake(ctx, napper.Namespace, napper.Name)).To(BeTrue())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(napper), napper)).To(Succeed())
 		Expect(napper.Annotations[platformv1beta1.AnnotationLastActivity]).NotTo(Equal(stale))
+	})
+})
+
+type recordingInserter struct{ events []metering.UsageEvent }
+
+func (r *recordingInserter) Insert(_ context.Context, e metering.UsageEvent) error {
+	r.events = append(r.events, e)
+	return nil
+}
+
+var _ = Describe("SandboxMeter", func() {
+	It("writes one sandbox_seconds row per running sandbox per minute, keyed to the minute bucket", func() {
+		suffix := randSuffix()
+		ma := newSandboxTestAgent("meter-agent-" + suffix)
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.TenantRef = "acme"
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxReady, metav1.ConditionTrue, "SandboxClaimReady", "")
+		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
+
+		idle := newSandboxTestAgent("meter-idle-" + suffix)
+		idle.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		Expect(k8sClient.Create(ctx, idle)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, idle) })
+
+		session := &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "meter-session-" + suffix, Namespace: testDefaultNamespace},
+			Spec: platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-" + suffix}}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
+		session.Status.SandboxClaimRef = session.Name + "-sandbox"
+		setCondition(&session.Status.Conditions, session.Generation, platformv1beta1.ConditionSandboxReady, metav1.ConditionTrue, "Ready", "")
+		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())
+		ended := &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "meter-ended-" + suffix, Namespace: testDefaultNamespace},
+			Spec: platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "old-" + suffix}}
+		Expect(k8sClient.Create(ctx, ended)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ended) })
+		now := metav1.Now()
+		ended.Status.SandboxClaimRef = ended.Name + "-sandbox"
+		ended.Status.EndedAt = &now
+		setCondition(&ended.Status.Conditions, ended.Generation, platformv1beta1.ConditionSandboxReady, metav1.ConditionTrue, "Ready", "")
+		Expect(k8sClient.Status().Update(ctx, ended)).To(Succeed())
+
+		sink := &recordingInserter{}
+		clock := time.Date(2026, 9, 25, 22, 10, 37, 0, time.UTC)
+		m := &SandboxMeter{Client: k8sClient, Store: sink, Now: func() time.Time { return clock }}
+		n, err := m.EmitOnce(ctx)
+		Expect(err).NotTo(HaveOccurred())
+
+		var mine []metering.UsageEvent
+		for _, e := range sink.events {
+			if e.Agent == litellm.KeyAlias(ma.Namespace, ma.Name) {
+				mine = append(mine, e)
+			}
+		}
+		Expect(n).To(BeNumerically(">=", 2))
+		Expect(mine).To(HaveLen(2), "the running session and the agent's own sandbox; not the ended session, not the agent without a Ready sandbox")
+		bucket := time.Date(2026, 9, 25, 22, 10, 0, 0, time.UTC)
+		for _, e := range mine {
+			Expect(e.Meter).To(Equal(metering.MeterSandboxSeconds))
+			Expect(e.Source).To(Equal(metering.SourceOperator))
+			Expect(e.Value).To(Equal(60.0))
+			Expect(e.Tenant).To(Equal("acme"))
+			Expect(e.Timestamp).To(Equal(bucket))
+			Expect(e.IdempotencyKey).To(HaveSuffix(":sandbox_seconds:" + bucket.Format(time.RFC3339)))
+		}
+		sessions := 0
+		for _, e := range mine {
+			if e.Session == session.Name {
+				sessions++
+			}
+		}
+		Expect(sessions).To(Equal(1))
+		for _, e := range sink.events {
+			Expect(e.Agent).NotTo(Equal(litellm.KeyAlias(idle.Namespace, idle.Name)))
+		}
 	})
 })

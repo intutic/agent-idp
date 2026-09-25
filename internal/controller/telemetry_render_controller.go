@@ -21,10 +21,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,10 +41,14 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/metering/otelconfig"
 )
 
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=telemetrypolicies/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants,verbs=get;list;watch
 
 // telemetryConfigMapName is the ConfigMap cmd/usage-ingest mounts and hot-reloads (M16.3):
 // one JSON-encoded TelemetrySettings per ManagedAgent, keyed by the agent's LiteLLM key
@@ -61,6 +67,40 @@ const telemetryRenderResync = 5 * time.Minute
 
 // exportTargetOTLP is TelemetryExportSpec.Target's value for an external collector.
 const exportTargetOTLP = "OTLP"
+
+// billingCredentialsSecretName is the Secret in the system namespace the operator projects
+// every billing TelemetryPolicy's credential into (one key per policy,
+// billingCredentialKey) and the chart mounts into usage-ingest — which never reads the
+// Kubernetes API itself.
+const billingCredentialsSecretName = "billing-credentials"
+
+// billingCredentialSecretKey is the key a TelemetryPolicy's credentialSecretRef Secret must carry.
+const billingCredentialSecretKey = "token"
+
+// billingCredentialKey names a policy's credential inside billing-credentials (and so the file
+// usage-ingest reads): "<namespace>--<policy>", which cannot collide across namespaces.
+func billingCredentialKey(tp *platformv1beta1.TelemetryPolicy) string {
+	return tp.Namespace + "--" + tp.Name
+}
+
+// BillingReady reasons on a TelemetryPolicy.
+const (
+	reasonBillingSubjectsResolved    = "SubjectsResolved"
+	reasonBillingNoBillingAccountRef = "NoBillingAccountRef"
+	reasonBillingCredentialNotFound  = "CredentialSecretNotFound"
+	reasonBillingNoAgents            = "NoAgents"
+	billingSubjectFromTenantName     = "tenantName"
+	billingSubjectFromBillingAccount = "tenantBillingAccountRef"
+)
+
+// billingPolicyState is what one billing TelemetryPolicy's render found, for its condition.
+type billingPolicyState struct {
+	policy   *platformv1beta1.TelemetryPolicy
+	agents   int
+	missing  []string // "<ns>/<agent> (tenant <t>)" without a subject
+	token    string
+	hasToken bool
+}
 
 // TelemetryRenderReconciler renders the cluster-wide telemetry configuration — the
 // telemetry-policies ConfigMap usage-ingest mounts and, with Collector set, the OpenTelemetry
@@ -151,7 +191,11 @@ type telemetryRendering struct {
 	data map[string]string
 	// collector is the rendered collector configuration; empty without Collector.
 	collector []byte
-	// hash covers data and collector.
+	// credentials is billing-credentials' content: billingCredentialKey → bearer token.
+	credentials map[string]string
+	// billing is every billing policy seen, for its BillingReady condition.
+	billing map[client.ObjectKey]*billingPolicyState
+	// hash covers data, collector and credentials.
 	hash string
 }
 
@@ -190,8 +234,114 @@ func (r *TelemetryRenderReconciler) Reconcile(ctx context.Context, _ ctrl.Reques
 	if err := r.renderCollector(ctx, rendering.collector); err != nil {
 		return ctrl.Result{}, err
 	}
-	log.Info("Rendered telemetry configuration", "agents", len(rendering.data), "hash", rendering.hash)
+	if err := r.renderBilling(ctx, rendering); err != nil {
+		return ctrl.Result{}, err
+	}
+	log.Info("Rendered telemetry configuration", "agents", len(rendering.data), "billingPolicies", len(rendering.billing), "hash", rendering.hash)
 	return ctrl.Result{RequeueAfter: telemetryRenderResync}, nil
+}
+
+// renderBilling writes billing-credentials (every billing policy's token under its key; an
+// empty Secret when no policy bills, so the mount always exists) and each billing policy's
+// BillingReady condition.
+func (r *TelemetryRenderReconciler) renderBilling(ctx context.Context, rendering *telemetryRendering) error {
+	// Data, not StringData: the apply owns the data keys it writes, so a policy that stops
+	// billing (or loses its Secret) has its key pruned on the next render.
+	data := make(map[string][]byte, len(rendering.credentials))
+	for key, token := range rendering.credentials {
+		data[key] = []byte(token)
+	}
+	secret := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: billingCredentialsSecretName, Namespace: r.configMapNamespace()},
+		Data:       data,
+	}
+	if err := r.Applier.Apply(ctx, secret, nil); err != nil {
+		return fmt.Errorf("applying %s Secret: %w", billingCredentialsSecretName, err)
+	}
+	for _, state := range rendering.billing {
+		status, reason, message := metav1.ConditionTrue, reasonBillingSubjectsResolved,
+			fmt.Sprintf("%d agent(s) export to %s as %s", state.agents, state.policy.Spec.Billing.Endpoint, state.policy.Spec.Billing.Exporter)
+		switch {
+		case !state.hasToken:
+			status, reason = metav1.ConditionFalse, reasonBillingCredentialNotFound
+			message = fmt.Sprintf("Secret %s/%s has no %q key; nothing is exported until it does",
+				state.policy.Namespace, state.policy.Spec.Billing.CredentialSecretRef, billingCredentialSecretKey)
+		case len(state.missing) > 0:
+			status, reason = metav1.ConditionFalse, reasonBillingNoBillingAccountRef
+			message = "no billing subject, usage kept unexported: " + strings.Join(state.missing, ", ")
+		case state.agents == 0:
+			reason, message = reasonBillingNoAgents, "no ManagedAgent resolves to this policy yet"
+		}
+		if c := apimeta.FindStatusCondition(state.policy.Status.Conditions, platformv1beta1.ConditionBillingReady); c != nil &&
+			c.Status == status && c.Reason == reason && c.Message == message && c.ObservedGeneration == state.policy.Generation {
+			continue
+		}
+		tp := state.policy.DeepCopy()
+		setCondition(&tp.Status.Conditions, tp.Generation, platformv1beta1.ConditionBillingReady, status, reason, message)
+		if err := r.Client.Status().Update(ctx, tp); err != nil {
+			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+				continue // the next render sees the fresh object
+			}
+			return fmt.Errorf("updating BillingReady on TelemetryPolicy %s/%s: %w", tp.Namespace, tp.Name, err)
+		}
+	}
+	return nil
+}
+
+// billingFor resolves agent's BillingSettings under tp — nil, with the reason appended to
+// state.missing, when the agent's tenant yields no subject.
+func (r *TelemetryRenderReconciler) billingFor(ctx context.Context, agent *platformv1beta1.ManagedAgent, tp *platformv1beta1.TelemetryPolicy, state *billingPolicyState) (*metering.BillingSettings, error) {
+	spec := tp.Spec.Billing
+	state.agents++
+	subject := ""
+	if agent.Spec.TenantRef == "" {
+		state.missing = append(state.missing, agent.Namespace+"/"+agent.Name+" (no tenant)")
+		return nil, nil
+	}
+	if spec.SubjectFrom == billingSubjectFromTenantName {
+		subject = agent.Spec.TenantRef
+	} else {
+		tenant := &platformv1beta1.Tenant{}
+		if err := r.Client.Get(ctx, client.ObjectKey{Name: agent.Spec.TenantRef}, tenant); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return nil, fmt.Errorf("reading Tenant %s: %w", agent.Spec.TenantRef, err)
+			}
+			state.missing = append(state.missing, agent.Namespace+"/"+agent.Name+" (tenant "+agent.Spec.TenantRef+" not found)")
+			return nil, nil
+		}
+		subject = tenant.Spec.BillingAccountRef
+		if subject == "" {
+			state.missing = append(state.missing, agent.Namespace+"/"+agent.Name+" (tenant "+tenant.Name+" has no billingAccountRef)")
+			return nil, nil
+		}
+	}
+	return &metering.BillingSettings{Exporter: spec.Exporter, Endpoint: spec.Endpoint, Subject: subject,
+		CredentialKey: billingCredentialKey(tp), Meters: spec.Meters}, nil
+}
+
+// billingState returns (creating on first sight) the state for tp, reading its credential
+// Secret once per render.
+func (r *TelemetryRenderReconciler) billingState(ctx context.Context, tp *platformv1beta1.TelemetryPolicy, rendering *telemetryRendering) (*billingPolicyState, error) {
+	key := client.ObjectKeyFromObject(tp)
+	if state, ok := rendering.billing[key]; ok {
+		return state, nil
+	}
+	state := &billingPolicyState{policy: tp}
+	secret := &corev1.Secret{}
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: tp.Namespace, Name: tp.Spec.Billing.CredentialSecretRef}, secret)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return nil, fmt.Errorf("reading billing credential Secret %s/%s: %w", tp.Namespace, tp.Spec.Billing.CredentialSecretRef, err)
+	default:
+		if token := strings.TrimSpace(string(secret.Data[billingCredentialSecretKey])); token != "" {
+			state.token, state.hasToken = token, true
+			rendering.credentials[billingCredentialKey(tp)] = token
+		}
+	}
+	rendering.billing[key] = state
+	return state, nil
 }
 
 // isCurrent reports whether the live objects already hold rendering.
@@ -206,6 +356,13 @@ func (r *TelemetryRenderReconciler) isCurrent(ctx context.Context, rendering *te
 	}
 	if live.Annotations[telemetryRenderHashAnnotation] != rendering.hash {
 		return false, nil
+	}
+	credentials := &corev1.Secret{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: r.configMapNamespace(), Name: billingCredentialsSecretName}, credentials); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading %s Secret: %w", billingCredentialsSecretName, err)
 	}
 	if r.Collector == nil {
 		return true, nil
@@ -230,6 +387,7 @@ func (r *TelemetryRenderReconciler) compute(ctx context.Context) (*telemetryRend
 	}
 	resolver := &TelemetryReconciler{Client: r.Client}
 
+	rendering := &telemetryRendering{credentials: map[string]string{}, billing: map[client.ObjectKey]*billingPolicyState{}}
 	data := make(map[string]string, len(agents.Items))
 	var routes []otelconfig.Route
 	for i := range agents.Items {
@@ -239,9 +397,18 @@ func (r *TelemetryRenderReconciler) compute(ctx context.Context) (*telemetryRend
 			// telemetry-policies entry) alive; its deletion is what triggered this render.
 			continue
 		}
-		settings, _, _, err := resolver.resolve(ctx, agent)
+		settings, policy, _, _, err := resolver.resolvePolicy(ctx, agent)
 		if err != nil {
 			return nil, fmt.Errorf("resolving telemetry settings for %s/%s: %w", agent.Namespace, agent.Name, err)
+		}
+		if policy != nil && policy.Spec.Billing != nil {
+			state, err := r.billingState(ctx, policy, rendering)
+			if err != nil {
+				return nil, err
+			}
+			if settings.Billing, err = r.billingFor(ctx, agent, policy, state); err != nil {
+				return nil, err
+			}
 		}
 		encoded, err := json.Marshal(settings)
 		if err != nil {
@@ -260,7 +427,21 @@ func (r *TelemetryRenderReconciler) compute(ctx context.Context) (*telemetryRend
 		}
 	}
 
-	rendering := &telemetryRendering{data: data}
+	// A billing policy no agent resolves to yet still projects its credential and reports
+	// BillingReady, so the first agent exports at once.
+	var policies platformv1beta1.TelemetryPolicyList
+	if err := r.Client.List(ctx, &policies); err != nil {
+		return nil, fmt.Errorf("listing TelemetryPolicies: %w", err)
+	}
+	for i := range policies.Items {
+		if policies.Items[i].Spec.Billing == nil || policies.Items[i].DeletionTimestamp != nil {
+			continue
+		}
+		if _, err := r.billingState(ctx, &policies.Items[i], rendering); err != nil {
+			return nil, err
+		}
+	}
+	rendering.data = data
 	if r.Collector != nil {
 		rendered, err := otelconfig.Render(otelconfig.Static{
 			UsageIngestEndpoint: r.Collector.UsageIngestEndpoint, QueueDir: r.Collector.QueueDir,
@@ -272,9 +453,10 @@ func (r *TelemetryRenderReconciler) compute(ctx context.Context) (*telemetryRend
 	}
 	// json.Marshal writes map keys sorted, so the same content always hashes the same.
 	hashed, err := json.Marshal(struct {
-		Data      map[string]string `json:"data"`
-		Collector string            `json:"collector"`
-	}{data, string(rendering.collector)})
+		Data        map[string]string `json:"data"`
+		Collector   string            `json:"collector"`
+		Credentials map[string]string `json:"credentials"`
+	}{data, string(rendering.collector), rendering.credentials})
 	if err != nil {
 		return nil, fmt.Errorf("hashing telemetry rendering: %w", err)
 	}

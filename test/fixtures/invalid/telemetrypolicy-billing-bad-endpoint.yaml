@@ -1,0 +1,10 @@
+apiVersion: platform.agentidp.io/v1beta1
+kind: TelemetryPolicy
+metadata:
+  name: billed-bad
+  namespace: default
+spec:
+  billing:
+    exporter: lago
+    endpoint: lago.example.com
+    credentialSecretRef: lago-token
