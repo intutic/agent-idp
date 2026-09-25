@@ -33,7 +33,7 @@ limitations under the License.
 // rendered config is exactly the static pipeline the chart used to ship.
 //
 // The collector does not hot-reload its file; the operator restarts it when the rendered
-// hash changes (see internal/controller.TelemetryReconciler). Spans in flight survive that:
+// hash changes (see internal/controller.TelemetryRenderReconciler). Spans in flight survive that:
 // LiteLLM's exporter retries, and the collector's queue is file-backed.
 package otelconfig
 

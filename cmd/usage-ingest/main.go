@@ -29,7 +29,7 @@ limitations under the License.
 // supporting both would require an extra JSON-to-proto shim this milestone doesn't need.
 //
 // M16/D17 retention: this binary also mounts the telemetry-policies ConfigMap (rendered by
-// internal/controller.TelemetryReconciler — a directory of one file per agent, K8s's
+// internal/controller.TelemetryRenderReconciler — a directory of one file per agent, K8s's
 // standard ConfigMap volume projection) and periodically sweeps usage_events, deleting each
 // agent's rows past its own resolved RetentionDays. Deliberately K8s-API-free: this binary
 // reads its config from a mounted file tree, never talks to the API server directly, matching
@@ -74,9 +74,9 @@ import (
 
 const maxRequestBodyBytes = 16 << 20 // 16MiB — generous for a batch of spans; caps a misbehaving/malicious sender
 
-// telemetryConfigReloadInterval matches TelemetryReconciler's own reconcile-heartbeat scale
-// (30s) — no point reloading faster than the source ConfigMap can realistically change, and
-// kubelet's own sync period for a mounted ConfigMap volume is on a similar order anyway.
+// telemetryConfigReloadInterval is the poll on the mounted file tree. The operator renders
+// the source ConfigMap on agent and policy changes, but the kubelet projects it into this
+// volume on its own sync period (about a minute), so reloading faster buys nothing.
 const telemetryConfigReloadInterval = 30 * time.Second
 
 // retentionSweepInterval is deliberately coarse: retention is a day-granularity control
@@ -318,8 +318,8 @@ func newTelemetryConfig() *telemetryConfig {
 }
 
 // get returns agent's resolved settings, falling back to metering.BuiltInTelemetrySettings
-// when the ConfigMap has no entry for it yet (e.g. a brand-new agent whose first
-// TelemetryReconciler pass hasn't landed, or the whole ConfigMap hasn't synced at startup) —
+// when the ConfigMap has no entry for it yet (e.g. a brand-new agent the operator has not
+// rendered yet, or the whole ConfigMap hasn't synced at startup) —
 // never a zero-valued TelemetrySettings, for the identical reason
 // TelemetryReconciler.resolve's own PolicyNotFound fallback isn't a zero value (see that
 // function's doc): 0% sampling/0-day retention would be actively harmful, not neutral.
@@ -362,7 +362,7 @@ func (c *telemetryConfig) reload(dir string) {
 		// found live (Aug 2026): treating those as agent entries logged a stream of
 		// spurious "invalid JSON" warnings for paths that were never meant to be read
 		// directly. Every real key this ConfigMap ever renders (see
-		// internal/controller.TelemetryReconciler.render) is a KeyAlias value
+		// internal/controller.TelemetryRenderReconciler) is a KeyAlias value
 		// ("ma-<namespace>-<name>"), never dot-prefixed, so skipping dotfiles is safe.
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue

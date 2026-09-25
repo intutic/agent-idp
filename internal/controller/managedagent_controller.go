@@ -145,10 +145,6 @@ type ManagedAgentReconciler struct {
 	// Kagent selects and configures the kagent API the model/harness facets render against.
 	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
 	Kagent KagentOptions
-	// Collector, when non-nil, has the telemetry facet render the OpenTelemetry Collector's
-	// configuration — see TelemetryReconciler.Collector.
-	Collector *CollectorOptions
-
 	// MaxConcurrentReconciles overrides defaultMaxConcurrentReconciles (0 = use the
 	// default). Found live during M12 load-test prep: the hardcoded value of 4 this field
 	// replaces was a hard throughput ceiling independent of client-side QPS/Burst — at any
@@ -413,8 +409,6 @@ type SubReconcilerOptions struct {
 	// every actor's model call); empty means the platform default.
 	SubstrateNamespace string
 	Kagent             KagentOptions
-	// Collector configures the telemetry facet's collector rendering; nil turns it off.
-	Collector *CollectorOptions
 }
 
 // sandboxIngressPodSelectors names the pods in the gateway namespace that invoke a sandboxed
@@ -476,7 +470,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent,
 		},
 		facetNetwork:   &NetworkReconciler{Client: c, Applier: applier, Kagent: o.Kagent, SystemIngressPodSelectors: o.sandboxIngressPodSelectors()},
-		facetTelemetry: &TelemetryReconciler{Client: c, Applier: applier, Collector: o.Collector},
+		facetTelemetry: &TelemetryReconciler{Client: c},
 	}
 }
 
@@ -488,7 +482,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, DecisionLogURL: r.DecisionLogURL, HarnessCatalog: r.HarnessCatalog,
 			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
-			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Collector: r.Collector,
+			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles

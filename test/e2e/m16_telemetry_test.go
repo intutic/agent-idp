@@ -265,6 +265,32 @@ spec:
 		}, 150*time.Second, 5*time.Second).Should(Succeed())
 	})
 
+	// Slice H: the rendering is driven by agent and policy changes, not by the agents'
+	// 30 s status heartbeat. Three heartbeats pass here; the ConfigMap must not be rewritten
+	// and the operator must not log a render. Placed right after the first spec so nothing in
+	// this suite changes an agent or a policy during the window.
+	It("renders once per burst: the ConfigMap holds and the operator logs no render across 90 s of agent heartbeats", func() {
+		resourceVersion := func(g Gomega) string {
+			out, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "get", "configmap", "telemetry-policies",
+				"-o", "jsonpath={.metadata.resourceVersion}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).NotTo(BeEmpty())
+			return strings.TrimSpace(out)
+		}
+		var initial string
+		Eventually(func(g Gomega) { initial = resourceVersion(g) }, 30*time.Second, 2*time.Second).Should(Succeed())
+		start := time.Now()
+
+		Consistently(func(g Gomega) {
+			g.Expect(resourceVersion(g)).To(Equal(initial), "telemetry-policies was rewritten without an agent or policy change")
+		}, 90*time.Second, 15*time.Second).Should(Succeed())
+
+		since := fmt.Sprintf("--since=%ds", int(time.Since(start).Seconds())+1)
+		logs, err := utils.Run(exec.Command("kubectl", "-n", operatorNS, "logs", "deploy/agentidp-controller-manager", since))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(logs).NotTo(ContainSubstring("Rendered telemetry configuration"), "the operator rendered during a quiet window")
+	})
+
 	// Slice G: guardrail decisions are kept only for agents whose TelemetryPolicy asks. The
 	// logging agent runs harness-chat with a system message carrying a key pattern, so the
 	// guardian sidecar redacts the model call it never saw at the gateway (a guardian decision),

@@ -55,9 +55,12 @@ const (
 )
 
 // toolBindingRequeueInterval is how often a ToolBinding is re-reconciled to pick up
-// rotation of its source credential Secret — there is no watch on arbitrary user Secrets
-// (this operator does not register a global Secret watch), so periodic re-sync is how
-// rotation propagates, matching every other controller's no-.Owns()/.Watches() convention.
+// rotation of its source credential Secret. There is no watch on arbitrary user Secrets
+// (this operator registers no cluster-wide Secret informer), so periodic re-sync is how
+// rotation propagates. The convention: first-party kinds are watched wherever a poll would
+// be wrong — a ManagedAgent's AgentCard, the agents pinned to a ModelPool, a Tenant's
+// Workspaces, the telemetry rendering — and a poll is kept only for objects this operator
+// neither owns nor can cheaply watch, like a user's Secret.
 const toolBindingRequeueInterval = 30 * time.Second
 
 // credentialSecretSuffix names the operator-owned Secret projected from a ToolBinding's
