@@ -24,12 +24,13 @@ limitations under the License.
 // a Go operator could deploy against and swap in transparently — unlike Microsoft
 // Presidio, which genuinely does expose one (see pkg/guardrails/intuticshim/presidio.go).
 //
-// This is therefore an honest, documented placeholder for the promptInjection capability:
-// a small, explainable, keyword/pattern-based heuristic — zero ML, fully unit-testable,
-// intentionally simple — until a real integration approach for prompt-injection defense is
-// chosen. It trades detection sophistication for auditability and zero external
-// dependencies, the same tradeoff intuticshim's own DLP secret-scanner (dlp.go) makes for
-// the same reasons.
+// The promptInjection capability is therefore, by decision, a small, explainable,
+// keyword/pattern-based heuristic — zero ML, fully unit-testable, intentionally simple. It
+// trades detection sophistication for auditability and zero external dependencies, the
+// same tradeoff intuticshim's own DLP secret-scanner (dlp.go) makes for the same reasons,
+// and every detection is a recorded guardrail decision (pkg/metering/decisionlog) so its
+// false positives are visible. The trigger for replacing it is an upstream detector with a
+// standalone service contract; NeMo Guardrails does not offer one.
 package nemoshim
 
 import "regexp"

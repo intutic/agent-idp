@@ -51,7 +51,7 @@ func allSubConditionsReady(conditions []metav1.Condition) bool {
 }
 
 // anySubConditionFailed reports whether any sub-reconciler condition is explicitly False
-// (a real reconcile error) — as opposed to Unknown (not yet implemented/not requested),
+// (a real reconcile error) — as opposed to Unknown (a facet that has not reported yet),
 // which does not fail the ManagedAgent, only keeps it Provisioning.
 func anySubConditionFailed(conditions []metav1.Condition) bool {
 	for _, t := range subConditionTypes {
@@ -72,12 +72,10 @@ type ActivityInfo struct {
 	LastActivity *metav1.Time
 }
 
-// ActivityProvider supplies activity signals to the phase machine. M9 added a real
-// implementation, MeteringActivityProvider (activity_metering.go), reading AgentSession
-// usage heartbeats — see its doc for the honest scope gap (no AgentSession CRs are created
-// by anything in this codebase yet, so it currently behaves like Noop in effect, just for a
-// different reason). NoopActivityProvider below remains the default for anything (tests,
-// call sites) that wants the deliberately-inert original behavior.
+// ActivityProvider supplies activity signals to the phase machine. The operator runs
+// MeteringActivityProvider (activity_metering.go), which reads the agent's AgentSessions —
+// usage heartbeats from LiteLLM and the router's last-activity stamp. NoopActivityProvider
+// below is for tests and call sites that want an agent to stay Ready.
 type ActivityProvider interface {
 	Activity(ma *platformv1beta1.ManagedAgent) ActivityInfo
 }

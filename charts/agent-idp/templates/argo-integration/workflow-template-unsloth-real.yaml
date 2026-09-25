@@ -26,12 +26,11 @@ spec:
   - name: finetune
     inputs:
       parameters:
-      # base-model is a raw HuggingFace repo id (e.g. Qwen/Qwen2.5-0.5B-Instruct), NOT a
-      # ModelArtifact CR name — this template is invoked directly for M12's minimal real
-      # test, not (yet) through ModelBuildReconciler's submit(), which only threads
-      # through the ModelArtifact's *name* (mb.Spec.Base.ArtifactRef) today; resolving
-      # that name to its spec.source.ref and passing it here is real follow-up work this
-      # v1 deliberately doesn't do — see this chart's README for the boundary.
+      # base-model is a raw HuggingFace repo id (e.g. Qwen/Qwen2.5-0.5B-Instruct).
+      # ModelBuildReconciler.submit passes the base ModelArtifact's spec.source.ref here,
+      # adapter-name=export-0 and s3-prefix=builds/<ns>/<build>, so the adapter lands where
+      # the build's first exported ModelArtifact is verified from. Invoked directly (M12's
+      # GPU lane), the same three parameters are the caller's.
       - {name: base-model, value: ""}
       - {name: adapter-name, value: ""}
       - {name: s3-prefix, value: ""}

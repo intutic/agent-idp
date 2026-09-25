@@ -589,3 +589,8 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 	})
 })
+
+// defaultWarmPoolName is the shared pool hack/kind/bootstrap.sh and the chart provision;
+// these tests use it as "a shared pool" the webhook must refuse to combine with per-agent
+// features.
+const defaultWarmPoolName = "pool-standard"

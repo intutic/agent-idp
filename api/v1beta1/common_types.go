@@ -102,9 +102,10 @@ const (
 	LabelSession = "platform.agentidp.io/session"
 	// LabelTenant carries the owning Tenant's identifier.
 	LabelTenant = "platform.agentidp.io/tenant"
-	// LabelInjectGuardian opts a pod in/out of guardian sidecar injection. A label (not
-	// an annotation) because the M6 pod-mutating webhook's admission rules select on it
-	// via a labelSelector — annotations aren't selectable in webhook configuration.
+	// LabelInjectGuardian marks a ManagedAgent, and the pods the guardian renderers build
+	// for it, as guardian-bearing. A label (not an annotation) because NetworkPolicies
+	// select on it: the approvals API, memory-mcp and usage-ingest admit these pods from
+	// any namespace by this label.
 	LabelInjectGuardian = "platform.agentidp.io/inject-guardian"
 	// LabelGuardian marks the pods that ARE a guardian: the per-agent guardian proxy
 	// Deployment a kagent-routed agent's model traffic goes through. Network policies select

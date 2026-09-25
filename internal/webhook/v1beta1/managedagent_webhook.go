@@ -42,11 +42,6 @@ var managedagentlog = logf.Log.WithName("managedagent-resource")
 // unset.
 const defaultGuardrailPolicyName = "default-guardrails"
 
-// defaultWarmPoolName is applied by the defaulter when sandbox.enabled is true, no warm
-// pool is named, and the harness isn't bringing its own image (see Default below). Must
-// match the shared pool hack/kind/bootstrap.sh (dev) / the M11 Helm chart (prod) provisions.
-const defaultWarmPoolName = "pool-standard"
-
 // sandboxRuntimeRunc matches ManagedAgent.spec.sandbox.runtime's "runc" enum value —
 // the one runtime this webhook rejects for tenants requiring stronger isolation.
 const sandboxRuntimeRunc = "runc"
@@ -120,9 +115,10 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 	// spec also asks for guardrails, tools or per-session sandboxes. An empty warmPool means
 	// the per-agent pool the sandbox facet builds from the harness image.
 
-	// Stamp the label the guardian pod-injection webhook (M6) selects on. Stamped here
-	// (not only as a structural default) so it also lands on objects that predate the
-	// guardrails feature and get updated later.
+	// Stamp the guardian label: the chart's NetworkPolicies admit guardian-bearing pods by it
+	// (approvals, memory-mcp, usage-ingest, test doubles) and the guardian renderers copy it
+	// onto the pods they build. Stamped here (not only as a structural default) so it also
+	// lands on objects that predate the guardrails feature and get updated later.
 	if obj.Labels == nil {
 		obj.Labels = map[string]string{}
 	}
