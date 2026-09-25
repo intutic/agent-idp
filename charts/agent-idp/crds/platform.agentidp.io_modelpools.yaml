@@ -163,12 +163,13 @@ spec:
                   engine:
                     default: vllm
                     description: |-
-                      engine selects the inference server for mode=Standalone: vllm (default) or sglang.
-                      Refused with mode=RayService. Switching the engine on a live pool replaces the
+                      engine selects the inference server for mode=Standalone: vllm (default), sglang or
+                      ollama. Refused with mode=RayService. Switching the engine on a live pool replaces the
                       Deployment's container in place; a pool never runs two engines at once.
                     enum:
                     - vllm
                     - sglang
+                    - ollama
                     type: string
                   mode:
                     default: RayService
@@ -261,6 +262,13 @@ spec:
                   because, unlike workers, the head never scales to zero and represents this pool's
                   floor cost.
                 type: boolean
+              liteLLMModelName:
+                description: |-
+                  liteLLMModelName is the model name this pool is registered under in the platform's
+                  model router (LiteLLM) once it is Serving — what a ManagedAgent pinned to this pool
+                  requests, and what its virtual key is scoped to. Empty until registered, or when the
+                  operator runs without a router (agents then reach servingEndpoint directly).
+                type: string
               loadedAdapters:
                 description: loadedAdapters lists the adapter names currently loaded
                   and routable.

@@ -18,12 +18,16 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -31,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/ray"
 )
 
@@ -163,6 +168,87 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(cond.Reason).To(Equal("DeploymentNotReady"))
 	})
 
+	It("builds an Ollama Standalone Deployment that pulls the artifact's model, and registers the pool in the router once Serving", func() {
+		artifact := newVerifiedArtifact("ollama-artifact-" + randSuffix())
+		name := "ollama-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Serving.Engine = platformv1beta1.ServingEngineOllama
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		router, registered := fakeLiteLLMModelServer()
+		defer router.Close()
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier,
+			LiteLLM: litellm.NewClient(router.URL, "sk-test", nil)}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		c := dep.Spec.Template.Spec.Containers[0]
+		Expect(c.Image).To(HavePrefix("ollama/ollama:"))
+		Expect(c.Env).To(ContainElement(corev1.EnvVar{Name: "OLLAMA_PULL_MODEL", Value: "hf.co/Qwen/Qwen2.5-0.5B-Instruct"}),
+			"a Hugging Face artifact ref is pulled in Ollama's hf.co form")
+		Expect(c.Env).To(ContainElement(corev1.EnvVar{Name: "OLLAMA_SERVED_MODEL", Value: "qwen-0.5b"}))
+
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: "agentidp-modelpool-" + name}, np)).To(Succeed())
+		Expect(np.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue(platformv1beta1.LabelModelPool, name))
+		Expect(dep.Spec.Template.Labels).To(HaveKeyWithValue(platformv1beta1.LabelModelPool, name), "the pods must carry what the policy selects")
+		Expect(np.Spec.Ingress[0].Ports[0].Port.IntValue()).To(Equal(11434))
+
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		Expect(pool.Status.ServingEndpoint).To(HaveSuffix(":11434/v1"))
+		Expect(pool.Status.LiteLLMModelName).To(BeEmpty(), "not registered before the pool is Serving")
+		Expect(*registered).To(BeEmpty())
+
+		By("the Deployment reporting a ready replica (what a kubelet would do) makes the pool Serving and registered")
+		dep.Status.ReadyReplicas = 1
+		dep.Status.Replicas = 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		Expect(apimeta.IsStatusConditionTrue(pool.Status.Conditions, platformv1beta1.ConditionServing)).To(BeTrue())
+		Expect(apimeta.IsStatusConditionTrue(pool.Status.Conditions, platformv1beta1.ConditionRouterRegistered)).To(BeTrue())
+		want := litellm.PoolModelName(testDefaultNamespace, name)
+		Expect(pool.Status.LiteLLMModelName).To(Equal(want))
+		Expect(*registered).To(HaveKey(want))
+		Expect((*registered)[want]["api_base"]).To(Equal(pool.Status.ServingEndpoint))
+		Expect((*registered)[want]["model"]).To(Equal("openai/qwen-0.5b"))
+
+		By("deleting the pool deregisters it")
+		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*registered).NotTo(HaveKey(want))
+	})
+
+	It("reports RouterDisabled instead of registering when the operator runs without LiteLLM", func() {
+		artifact := newVerifiedArtifact("norouter-artifact-" + randSuffix())
+		name := "norouter-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		r := reconcileTwice(name)
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		dep.Status.ReadyReplicas = 1
+		dep.Status.Replicas = 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionRouterRegistered)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("RouterDisabled"))
+		Expect(pool.Status.LiteLLMModelName).To(BeEmpty())
+	})
+
 	It("builds an SGLang Standalone Deployment+Service for engine=sglang, and switches engines in place", func() {
 		artifact := newVerifiedArtifact("sglang-artifact-" + randSuffix())
 		name := "sglang-pool-" + randSuffix()
@@ -259,3 +345,47 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(HaveOccurred(), "the pool should be gone once no ManagedAgent references it")
 	})
 })
+
+// fakeLiteLLMModelServer is LiteLLM's model-management API as verified live against v1.97.0
+// (see pkg/litellm/model.go): the registry it keeps is returned keyed by model id, with each
+// entry's litellm_params.
+func fakeLiteLLMModelServer() (*httptest.Server, *map[string]map[string]string) {
+	registry := map[string]map[string]string{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/model/info", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("litellm_model_id")
+		params, ok := registry[id]
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"detail":{"error":"Model id = ` + id + ` not found on litellm proxy"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{
+			"model_name": id, "litellm_params": params, "model_info": map[string]any{"id": id}}}})
+	})
+	upsert := func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params map[string]string `json:"litellm_params"`
+			Info   map[string]any    `json:"model_info"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		registry[req.Info["id"].(string)] = req.Params
+		_, _ = w.Write([]byte(`{}`))
+	}
+	mux.HandleFunc("/model/new", upsert)
+	mux.HandleFunc("/model/update", upsert)
+	mux.HandleFunc("/model/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if _, ok := registry[req.ID]; !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Model with id=` + req.ID + ` not found in db"}}`))
+			return
+		}
+		delete(registry, req.ID)
+		_, _ = w.Write([]byte(`{"message":"deleted"}`))
+	})
+	return httptest.NewServer(mux), &registry
+}

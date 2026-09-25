@@ -112,7 +112,7 @@ func BuildNamedClaim(namespace, name, warmPoolName string, labels map[string]str
 // doc for the modelBaseURL contract this requires from the caller (it must already be
 // "http://localhost:<port>/v1" when guardian is set, not the real upstream).
 func BuildSandboxTemplate(
-	ma *platformv1beta1.ManagedAgent, image, modelBaseURL, agentNamespace, kagentNamespace, systemNamespace string,
+	ma *platformv1beta1.ManagedAgent, image, modelBaseURL, modelName, agentNamespace, kagentNamespace, systemNamespace string,
 	guardian *GuardianOptions, tools []harness.ResolvedTool, a2aURL string, systemIngress []map[string]string,
 ) (*unstructured.Unstructured, error) {
 	if image == "" {
@@ -127,7 +127,7 @@ func BuildSandboxTemplate(
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
 	}
-	env := harness.BuildEnv(ma, modelBaseURL, tools, a2aURL)
+	env := harness.BuildEnv(ma, modelBaseURL, modelName, tools, a2aURL)
 	if guardian != nil {
 		env = append(env, harness.ProxyEnv(guardian.EgressProxyURL)...)
 	}

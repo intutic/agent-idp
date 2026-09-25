@@ -191,7 +191,14 @@ func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.
 	if err := g.Applier.Apply(ctx, cm, ma); err != nil {
 		return "", "", fmt.Errorf("applying guardian config: %w", err)
 	}
-	secret, err := ensureLiteLLMVirtualKeySecret(ctx, g.Client, g.Applier.Scheme, g.LiteLLM, ma)
+	// The guardian fronts the router, so the key is scoped to the router model — for a
+	// self-hosted agent that is its pool's registered name, and a pool not yet Serving or
+	// registered surfaces here as a modelTargetError the facets report as a condition.
+	target, err := resolveModelTarget(ctx, g.Client, true, ma, "")
+	if err != nil {
+		return "", "", err
+	}
+	secret, err := ensureLiteLLMVirtualKeySecret(ctx, g.Client, g.Applier.Scheme, g.LiteLLM, ma, target.RouterModelName)
 	if err != nil {
 		return "", "", fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
 	}

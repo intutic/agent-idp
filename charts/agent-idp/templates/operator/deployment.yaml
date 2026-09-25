@@ -133,6 +133,9 @@ spec:
         {{- if .Values.operator.env.sglangStandaloneImage }}
         - {name: SGLANG_STANDALONE_IMAGE, value: {{ .Values.operator.env.sglangStandaloneImage | quote }}}
         {{- end }}
+        {{- if .Values.operator.env.ollamaStandaloneImage }}
+        - {name: OLLAMA_STANDALONE_IMAGE, value: {{ .Values.operator.env.ollamaStandaloneImage | quote }}}
+        {{- end }}
         {{- if .Values.operator.env.rayServeImage }}
         - {name: RAY_SERVE_IMAGE, value: {{ .Values.operator.env.rayServeImage | quote }}}
         {{- end }}

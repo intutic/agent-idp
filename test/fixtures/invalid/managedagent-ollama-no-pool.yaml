@@ -1,0 +1,13 @@
+# A self-hosted backend without the ModelPool that serves it: refused by the ModelSpec CEL
+# rule (Slice D) — the pool is the model; there is nothing for the agent to call without one.
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata:
+  name: fixture-invalid-ollama-no-pool
+  namespace: default
+spec:
+  harness:
+    type: Custom
+    image: ghcr.io/agentidp/harness-echo:dev
+  model:
+    backend: Ollama

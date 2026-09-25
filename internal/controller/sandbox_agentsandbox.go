@@ -148,6 +148,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		}
 		var err error
 		warmPoolName, err = r.reconcileAutoPool(ctx, ma)
+		if o, ok := modelTargetOutcome(err); ok {
+			return o, nil
+		}
 		if err != nil {
 			return subreconcilers.Outcome{}, err
 		}
@@ -205,12 +208,19 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 		return "", fmt.Errorf("sandbox.warmPool is empty and harness type %s resolves to no image: nothing to build a per-agent SandboxTemplate from", ma.Spec.Harness.Type)
 	}
 
-	modelBaseURL := r.BaseURLOverride
 	guardian, err := r.reconcileGuardian(ctx, ma)
 	if err != nil {
 		return "", fmt.Errorf("reconciling guardian sidecar: %w", err)
 	}
-	if guardian != nil {
+	// With a guardian the harness calls the router through the sidecar; without one it calls
+	// the upstream directly (the operator's override, or a self-hosted pool's own endpoint).
+	routed := guardian != nil
+	target, err := resolveModelTarget(ctx, r.Client, routed, ma, r.BaseURLOverride)
+	if err != nil {
+		return "", err
+	}
+	modelBaseURL := target.DirectBaseURL
+	if routed {
 		modelBaseURL = fmt.Sprintf("http://localhost:%d/v1", intuticshim.SidecarPort)
 	}
 
@@ -220,7 +230,7 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 	}
 
 	template, err := sandbox.BuildSandboxTemplate(
-		ma, image, modelBaseURL, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma),
+		ma, image, modelBaseURL, target.name(routed), ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma),
 		r.SystemIngressPodSelectors)
 	if err != nil {
 		return "", fmt.Errorf("building SandboxTemplate: %w", err)

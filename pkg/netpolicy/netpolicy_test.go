@@ -98,3 +98,23 @@ func TestBuildAgentNetworkPolicy(t *testing.T) {
 		t.Errorf("without gateway callers the whole system namespace is admitted: %+v", f)
 	}
 }
+
+func TestBuildModelPoolNetworkPolicy(t *testing.T) {
+	np := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 11434)
+	if np.Name != "agentidp-modelpool-qwen" || np.Namespace != "team-a" {
+		t.Fatalf("identity = %s/%s", np.Namespace, np.Name)
+	}
+	if got := np.Spec.PodSelector.MatchLabels["platform.agentidp.io/model-pool"]; got != "qwen" {
+		t.Fatalf("selects %v, want the pool label", np.Spec.PodSelector.MatchLabels)
+	}
+	if len(np.Spec.Ingress) != 2 || len(np.Spec.Ingress[0].From) != 2 || np.Spec.Ingress[0].Ports[0].Port.IntValue() != 11434 {
+		t.Fatalf("ingress = %+v", np.Spec.Ingress)
+	}
+	router := np.Spec.Ingress[0].From[0]
+	if router.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "agentidp-system" || router.PodSelector.MatchLabels["app"] != "litellm" {
+		t.Fatalf("first ingress peer must be the router: %+v", router)
+	}
+	if len(np.Spec.Egress) != 3 || np.Spec.Egress[2].To[0].IPBlock == nil || len(np.Spec.Egress[2].Ports) != 2 {
+		t.Fatalf("egress must be DNS, the pool itself and the internet on 80/443: %+v", np.Spec.Egress)
+	}
+}

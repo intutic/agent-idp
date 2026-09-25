@@ -39,6 +39,9 @@ const (
 	ConditionTrainingComplete = "TrainingComplete"
 	ConditionServing          = "Serving"
 	ConditionArtifactReady    = "ArtifactReady"
+	// ConditionRouterRegistered reports whether a Serving ModelPool is registered in the
+	// platform's model router (LiteLLM) under status.liteLLMModelName.
+	ConditionRouterRegistered = "RouterRegistered"
 	// ConditionTelemetryReady reports the telemetry sub-reconciler's outcome. It is
 	// deliberately excluded from the aggregate Ready computation (LLD §2's pseudocode
 	// calls telemetry.Ensure without tracking it into the allReady/anyFailed checks) —
@@ -91,6 +94,10 @@ const (
 	LabelManaged = "platform.agentidp.io/managed"
 	// LabelAgent carries the owning ManagedAgent's name.
 	LabelAgent = "platform.agentidp.io/agent"
+	// LabelModelPool marks the serving pods of a ModelPool with the pool's name — every engine's
+	// builder stamps it, and it is what the model router's egress policy and the pool's own
+	// NetworkPolicy select (pkg/netpolicy.BuildModelPoolNetworkPolicy).
+	LabelModelPool = "platform.agentidp.io/model-pool"
 	// LabelSession names the AgentSession an object belongs to (a per-session SandboxClaim).
 	LabelSession = "platform.agentidp.io/session"
 	// LabelTenant carries the owning Tenant's identifier.

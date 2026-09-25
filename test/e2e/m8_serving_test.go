@@ -340,4 +340,145 @@ spec:
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 		_ = out
 	})
+
+	// Slice D's gate, and the one real-token path a laptop kind cluster runs on every nightly:
+	// an Ollama pool (qwen2.5:0.5b from the Ollama library, ~400 MB, seconds to pull) becomes
+	// Serving, registers itself in LiteLLM as pool-<ns>-<name>, and a sandboxed agent pinned to
+	// it (spec.model.backend=Ollama, modelPoolRef) answers through the gateway with tokens the
+	// model generated — through its guardian sidecar and the router, like any provider model.
+	It("[nightly] serves an agent's calls from an Ollama ModelPool through the router (backend=Ollama, modelPoolRef)", func() {
+		const (
+			gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
+			artifactName    = "ollama-artifact"
+			poolName        = "ollama-pool"
+			agentName       = "ollama-agent"
+			policyName      = "ollama-guardrails"
+		)
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelArtifact
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  source: {type: huggingface, ref: "qwen2.5:0.5b"}
+  format: gguf
+`, artifactName, testNamespace))
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelartifact", artifactName,
+				"-o", "jsonpath={.status.phase}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("Ready"))
+		}, 60*time.Second, 2*time.Second).Should(Succeed())
+
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelPool
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  baseModel: qwen-0.5b
+  artifactRef: %s
+  quantization: gguf
+  autoscaling: {minReplicas: 1, maxReplicas: 1, targetQueueDepth: 4}
+  serving: {mode: Standalone, engine: ollama}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: GuardrailPolicy
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  dlp:
+    secrets: true
+    action: redact
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  harness:
+    type: Custom
+    image: ghcr.io/intutic/harness-chat:dev
+    systemMessage: "Answer in one short sentence."
+  sandbox:
+    enabled: true
+  model:
+    backend: Ollama
+    modelPoolRef: %s
+  guardrails:
+    policyRef: %s
+`, poolName, testNamespace, artifactName, policyName, testNamespace, agentName, testNamespace, poolName, policyName))
+
+		By("the agent reports it is waiting on the pool, not an error")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
+				"-o", `jsonpath={.status.conditions[?(@.type=="ModelReady")].reason}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(SatisfyAny(Equal("ModelPoolNotServing"), Equal("ModelPoolNotRegistered"), Equal("ModelConfigAccepted")))
+		}, 60*time.Second, 2*time.Second).Should(Succeed())
+
+		By("waiting for Ollama to pull the model and the pool to register in the router")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelpool", poolName,
+				"-o", `jsonpath={.status.conditions[?(@.type=="Serving")].status}{"/"}{.status.conditions[?(@.type=="RouterRegistered")].status}{"/"}{.status.liteLLMModelName}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("True/True/pool-" + testNamespace + "-" + poolName))
+		}, 10*time.Minute, 10*time.Second).Should(Succeed())
+
+		By("the agent becomes ModelReady against the pool's router name and its sandbox comes up")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName,
+				"-o", `jsonpath={.status.conditions[?(@.type=="ModelReady")].reason}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("ModelConfigAccepted"))
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+		endpoint := waitForGatewayEndpointM15(testNamespace, agentName, gatewayEndpoint)
+		modelEnv, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pod", agentName+"-sandbox",
+			"-o", `jsonpath={.spec.containers[?(@.name=="harness")].env[?(@.name=="AGENTIDP_MODEL_NAME")].value}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(modelEnv).To(Equal("pool-"+testNamespace+"-"+poolName), "the harness must request the pool's router name")
+
+		By("a turn through the gateway comes back with tokens the model generated, not an echo")
+		// curlGatewayM15 drives its requests through this namespace's persistent curl pod.
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  restartPolicy: Never
+  containers:
+  - name: curl
+    image: curlimages/curl:8.10.1
+    command: ["sh", "-c", "sleep 3600"]
+`, curlPodNameM15, testNamespace))
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "wait", "--for=condition=Ready", "pod/"+curlPodNameM15, "--timeout=60s"))
+		Expect(err).NotTo(HaveOccurred())
+		// Not curlGatewayM15: its 10 s client timeout fits an echo, not a real model turn — a
+		// 0.5B model on two kind CPUs takes seconds to load on its first request and then to
+		// generate, all inside one gateway request. The turn gets minutes and is retried.
+		turn := `{"jsonrpc":"2.0","id":"1","method":"message/send",` +
+			`"params":{"message":{"role":"user","parts":[{"kind":"text","text":"Reply with the single word: pineapple"}],"messageId":"m1"}}}`
+		script := fmt.Sprintf(`curl -sS -m 240 -X POST %s -H "Content-Type: application/json" -d '%s'`, endpoint, turn)
+		var reply string
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c", script))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(ContainSubstring(`"result"`), out)
+			reply = out
+		}, 6*time.Minute, 5*time.Second).Should(Succeed())
+		Expect(reply).NotTo(ContainSubstring("mockllm-echo"), "the answer must come from the Ollama pool, not the mockllm double")
+		Expect(strings.ToLower(reply)).To(ContainSubstring("pineapple"), reply)
+
+		By("deleting the agent then the pool deregisters the router model")
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", agentName, "--wait=true", "--timeout=120s"))
+		Expect(err).NotTo(HaveOccurred())
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "modelpool", poolName, "--wait=true", "--timeout=120s"))
+		Expect(err).NotTo(HaveOccurred())
+	})
 })

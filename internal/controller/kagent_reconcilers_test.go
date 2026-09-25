@@ -27,6 +27,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -125,14 +126,101 @@ var _ = Describe("KagentModelReconciler", func() {
 		applier.Scheme = k8sClient.Scheme()
 	})
 
-	It("reports NotImplemented for a non-ExternalAPI backend", func() {
-		ma := newKagentTestAgent("model-notimpl-" + randSuffix())
-		ma.Spec.Model.Backend = platformv1beta1.ModelBackendVLLM
+	// newServingPool creates a Standalone ModelPool of the given engine and, when serving is
+	// set, stamps the status a live pool reaches (Serving=True, servingEndpoint, and the router
+	// name when registered) — envtest runs no Deployment controller, so the status is written
+	// here the way ModelPoolReconciler would.
+	newServingPool := func(name, engine string, serving, registered bool) *platformv1beta1.ModelPool {
+		pool := &platformv1beta1.ModelPool{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
+			Spec: platformv1beta1.ModelPoolSpec{
+				BaseModel: "qwen-0.5b", ArtifactRef: "unused",
+				Serving: platformv1beta1.ModelPoolServing{Mode: "Standalone", Engine: engine},
+			},
+		}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		if serving {
+			pool.Status.ServingEndpoint = "http://" + name + "-standalone." + testDefaultNamespace + ".svc.cluster.local:11434/v1"
+			apimeta.SetStatusCondition(&pool.Status.Conditions, metav1.Condition{
+				Type: platformv1beta1.ConditionServing, Status: metav1.ConditionTrue, Reason: "DeploymentReady"})
+			if registered {
+				pool.Status.LiteLLMModelName = litellm.PoolModelName(testDefaultNamespace, name)
+			}
+			Expect(k8sClient.Status().Update(ctx, pool)).To(Succeed())
+		}
+		return pool
+	}
+	ollamaAgent := func(name, poolRef string) *platformv1beta1.ManagedAgent {
+		ma := newKagentTestAgent(name)
+		ma.Spec.Model = platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendOllama, ModelPoolRef: poolRef}
+		return ma
+	}
+
+	It("reports why a self-hosted agent's pool cannot serve it yet: missing, wrong engine, not Serving, not registered", func() {
 		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 
+		outcome, err := r.Reconcile(ctx, ollamaAgent("model-nopool-"+randSuffix(), "no-such-pool"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal("ModelPoolNotFound"))
+
+		vllmPool := newServingPool("vllm-pool-"+randSuffix(), platformv1beta1.ServingEngineVLLM, true, true)
+		outcome, err = r.Reconcile(ctx, ollamaAgent("model-mismatch-"+randSuffix(), vllmPool.Name))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("ModelPoolEngineMismatch"))
+		Expect(outcome.Message).To(ContainSubstring("needs a pool running ollama"))
+
+		coldPool := newServingPool("cold-pool-"+randSuffix(), platformv1beta1.ServingEngineOllama, false, false)
+		outcome, err = r.Reconcile(ctx, ollamaAgent("model-cold-"+randSuffix(), coldPool.Name))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("ModelPoolNotServing"))
+
+		srv, _ := fakeLiteLLMKeyServer()
+		defer srv.Close()
+		routed := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1"}
+		unregistered := newServingPool("unreg-pool-"+randSuffix(), platformv1beta1.ServingEngineOllama, true, false)
+		outcome, err = routed.Reconcile(ctx, ollamaAgent("model-unreg-"+randSuffix(), unregistered.Name))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("ModelPoolNotRegistered"))
+	})
+
+	It("renders a self-hosted agent's ModelConfig against its pool: the pool's own endpoint without a router, the router name with one", func() {
+		pool := newServingPool("ollama-pool-"+randSuffix(), platformv1beta1.ServingEngineOllama, true, true)
+
+		By("no router: the ModelConfig points straight at the pool and requests its baseModel")
+		ma := ollamaAgent("model-direct-"+randSuffix(), pool.Name)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Reason).To(Equal("BackendNotImplemented"))
+		Expect(outcome.Reason).To(Equal("ModelConfigNotAccepted"), "kagent has not accepted it yet in envtest")
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(kagent.ModelConfigGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
+		model, _, _ := unstructured.NestedString(live.Object, "spec", "model")
+		Expect(model).To(Equal("qwen-0.5b"))
+		provider, _, _ := unstructured.NestedString(live.Object, "spec", "provider")
+		Expect(provider).To(Equal(kagent.ProviderOpenAI))
+		baseURL, _, _ := unstructured.NestedString(live.Object, "spec", "openAI", "baseUrl")
+		Expect(baseURL).To(Equal(pool.Status.ServingEndpoint))
+
+		By("with a router: the key is scoped to the pool's router name and the ModelConfig requests it through LiteLLM")
+		srv, keys := fakeLiteLLMKeyServer()
+		defer srv.Close()
+		routed := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1"}
+		_, err = routed.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*keys).To(HaveKey(litellm.KeyAlias(ma.Namespace, ma.Name)))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
+		model, _, _ = unstructured.NestedString(live.Object, "spec", "model")
+		Expect(model).To(Equal(litellm.PoolModelName(testDefaultNamespace, pool.Name)))
+		baseURL, _, _ = unstructured.NestedString(live.Object, "spec", "openAI", "baseUrl")
+		Expect(baseURL).To(Equal(srv.URL + "/v1"))
+		Expect(routed.Teardown(ctx, ma)).To(Succeed())
 	})
 
 	It("applies a ModelConfig and reports not-ready until kagent sets Accepted=True", func() {

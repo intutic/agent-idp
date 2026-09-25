@@ -9,7 +9,7 @@ spec:
     image: ghcr.io/agentidp/harness-echo:dev
   model:
     backend: VLLM
-    model: qwen3-8b-instruct
+    modelPoolRef: qwen3-pool
     hardware:
       accelerator: gpu-l4
       count: 1

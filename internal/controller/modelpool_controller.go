@@ -32,10 +32,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/ollamastandalone"
 	"github.com/intutic/agent-idp/pkg/backends/sglangstandalone"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
+	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/ray"
 )
+
+// poolUpstreamAPIKey is the credential the router presents to a self-hosted pool. None of the
+// engines authenticate (the pool is reachable only from inside the cluster, and the router
+// is the only caller its NetworkPolicy will admit once Slice F narrows it), but LiteLLM's
+// openai provider insists on a non-empty key.
+const poolUpstreamAPIKey = "not-needed"
 
 // servingModeStandalone is ModelPoolServing.Mode's non-default enum value (the CRD default
 // and every other valid value, per its own kubebuilder Enum marker, is RayService — the
@@ -75,25 +84,41 @@ const (
 	// (M8b lane, docs/lanes/live-gke-lanes.md); the kind lane on Apple silicon cannot run
 	// either SGLang image, which is why M8's SGLang spec skips there.
 	defaultSGLangStandaloneImage = "lmsysorg/sglang:v0.5.20"
+	// Multi-arch (amd64 + arm64); verified on Apple silicon in the Slice 0 spike (0.34.4:
+	// qwen2.5:0.5b pulled in 11 s, first answer in 2.0 s). Keep in step with OLLAMA_IMAGE in
+	// hack/versions.env.
+	defaultOllamaStandaloneImage = "ollama/ollama:0.34.4"
 )
 
 // ModelPoolReconciler reconciles a ModelPool object: gates on its referenced
 // ModelArtifact being Verified and LicenseApproved, then builds either a RayService
 // (production; pkg/ray) or a Standalone Deployment+Service running the pool's engine —
-// vLLM (pkg/backends/vllmstandalone; the CPU-testable, real-token path on kind) or SGLang
-// (pkg/backends/sglangstandalone) — per spec.serving.mode/engine, surfacing ArtifactReady
-// and Serving.
+// vLLM (pkg/backends/vllmstandalone), SGLang (pkg/backends/sglangstandalone) or Ollama
+// (pkg/backends/ollamastandalone; the real-token path a kind cluster gates on) — per
+// spec.serving.mode/engine, surfacing ArtifactReady and Serving. Once Serving, the pool is
+// registered in the platform's model router (LiteLLM) under litellm.PoolModelName, recorded
+// as status.liteLLMModelName with RouterRegistered — the name a ManagedAgent pinned to the
+// pool requests (internal/controller/model_target.go).
 type ModelPoolReconciler struct {
 	client.Client
 	Scheme  *runtime.Scheme
 	Applier *Applier
 
-	// RayServeImage/RayVersion/VLLMStandaloneImage/SGLangStandaloneImage override the
-	// built-in defaults. Empty uses the matching default* constant above.
+	// LiteLLM registers Serving pools as router deployments. Nil (LiteLLM disabled) reports
+	// RouterRegistered=False/RouterDisabled and leaves agents to reach servingEndpoint directly.
+	LiteLLM *litellm.Client
+
+	// RayServeImage/RayVersion/VLLMStandaloneImage/SGLangStandaloneImage/OllamaStandaloneImage
+	// override the built-in defaults. Empty uses the matching default* constant above.
 	RayServeImage         string
 	RayVersion            string
 	VLLMStandaloneImage   string
 	SGLangStandaloneImage string
+	OllamaStandaloneImage string
+
+	// SystemNamespace is where the model router (LiteLLM) runs — the one caller each pool's
+	// NetworkPolicy admits on its serving port. Empty falls back to the chart's default namespace.
+	SystemNamespace string
 
 	// VolcanoQueue names the Volcano Queue every RayService this reconciler builds gets
 	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
@@ -109,6 +134,7 @@ type ModelPoolReconciler struct {
 // +kubebuilder:rbac:groups=ray.io,resources=rayservices,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 
 func (r *ModelPoolReconciler) rayServeImage() string {
 	if r.RayServeImage != "" {
@@ -138,6 +164,60 @@ func (r *ModelPoolReconciler) sglangStandaloneImage() string {
 	return defaultSGLangStandaloneImage
 }
 
+func (r *ModelPoolReconciler) systemNamespace() string {
+	if r.SystemNamespace != "" {
+		return r.SystemNamespace
+	}
+	return defaultSystemNamespace
+}
+
+// applyPoolNetworkPolicy gives pool's serving pods the one NetworkPolicy they need to work
+// under the platform's default deny: the router in, the model pull out (pkg/netpolicy).
+func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *platformv1beta1.ModelPool, servingPort int32) error {
+	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort)
+	if err := r.Applier.Apply(ctx, np, pool); err != nil {
+		return fmt.Errorf("applying ModelPool NetworkPolicy: %w", err)
+	}
+	return nil
+}
+
+func (r *ModelPoolReconciler) ollamaStandaloneImage() string {
+	if r.OllamaStandaloneImage != "" {
+		return r.OllamaStandaloneImage
+	}
+	return defaultOllamaStandaloneImage
+}
+
+// registerRouter registers a Serving pool in the model router under litellm.PoolModelName,
+// routed to endpoint as an OpenAI-compatible upstream serving spec.baseModel, and records the
+// outcome in status (liteLLMModelName + RouterRegistered). Idempotent; a moved endpoint is
+// updated in place. The caller writes status.
+func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platformv1beta1.ModelPool, endpoint string) error {
+	if r.LiteLLM == nil {
+		pool.Status.LiteLLMModelName = ""
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionRouterRegistered,
+			metav1.ConditionFalse, "RouterDisabled", "LiteLLM is not configured; agents reach servingEndpoint directly")
+		return nil
+	}
+	name := litellm.PoolModelName(pool.Namespace, pool.Name)
+	err := r.LiteLLM.EnsureModel(ctx, litellm.ModelSpec{
+		Name: name, ID: name,
+		UpstreamModel: "openai/" + pool.Spec.BaseModel,
+		APIBase:       endpoint,
+		APIKey:        poolUpstreamAPIKey,
+		Info:          map[string]string{"agentidp_pool": pool.Namespace + "/" + pool.Name, "agentidp_engine": poolEngine(pool)},
+	})
+	if err != nil {
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionRouterRegistered,
+			metav1.ConditionFalse, "RegistrationFailed", err.Error())
+		return fmt.Errorf("registering pool in the model router: %w", err)
+	}
+	pool.Status.LiteLLMModelName = name
+	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionRouterRegistered,
+		metav1.ConditionTrue, "Registered", "")
+	return nil
+}
+
 // Reconcile drives pool toward Serving via the mode-selected backend.
 func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	pool := &platformv1beta1.ModelPool{}
@@ -160,7 +240,7 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	modelSource, ready, err := r.checkArtifact(ctx, pool)
+	source, ready, err := r.checkArtifact(ctx, pool)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -175,9 +255,9 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if pool.Spec.Serving.Mode == servingModeStandalone {
-		return r.reconcileStandalone(ctx, pool, modelSource)
+		return r.reconcileStandalone(ctx, pool, source)
 	}
-	return r.reconcileRayService(ctx, pool, modelSource)
+	return r.reconcileRayService(ctx, pool, source.Ref)
 }
 
 // checkArtifact resolves pool's referenced ModelArtifact and reports ArtifactReady.
@@ -186,16 +266,16 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // replaced) and whether the pool may proceed to build its serving backend.
 func (r *ModelPoolReconciler) checkArtifact(
 	ctx context.Context, pool *platformv1beta1.ModelPool,
-) (modelSource string, ready bool, err error) {
+) (source platformv1beta1.SourceRef, ready bool, err error) {
 	artifact := &platformv1beta1.ModelArtifact{}
 	getErr := r.Get(ctx, client.ObjectKey{Namespace: pool.Namespace, Name: pool.Spec.ArtifactRef}, artifact)
 	switch {
 	case apierrors.IsNotFound(getErr):
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 			metav1.ConditionFalse, "ArtifactNotFound", "ModelArtifact "+pool.Spec.ArtifactRef+" not found")
-		return "", false, nil
+		return platformv1beta1.SourceRef{}, false, nil
 	case getErr != nil:
-		return "", false, getErr
+		return platformv1beta1.SourceRef{}, false, getErr
 	}
 
 	verified := conditionTrue(artifact.Status.Conditions, platformv1beta1.ConditionVerified)
@@ -204,40 +284,48 @@ func (r *ModelPoolReconciler) checkArtifact(
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 			metav1.ConditionFalse, "ArtifactNotVerified",
 			fmt.Sprintf("ModelArtifact %s: verified=%v licenseApproved=%v", pool.Spec.ArtifactRef, verified, licenseApproved))
-		return "", false, nil
+		return platformv1beta1.SourceRef{}, false, nil
 	}
 
 	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 		metav1.ConditionTrue, "ArtifactVerified", "")
-	return artifact.Spec.Source.Ref, true, nil
+	return artifact.Spec.Source, true, nil
 }
 
 // reconcileStandalone applies the engine's Deployment+Service (spec.serving.engine, M8b: vllm
 // or sglang — two builders with one shape, so this function never learns engine flags) and
 // polls the Deployment for readiness.
 func (r *ModelPoolReconciler) reconcileStandalone(
-	ctx context.Context, pool *platformv1beta1.ModelPool, modelSource string,
+	ctx context.Context, pool *platformv1beta1.ModelPool, source platformv1beta1.SourceRef,
 ) (ctrl.Result, error) {
 	var (
 		dep      *appsv1.Deployment
 		svc      *corev1.Service
 		endpoint string
+		port     int32
 	)
 	switch pool.Spec.Serving.Engine {
 	case platformv1beta1.ServingEngineSGLang:
-		dep = sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), modelSource)
+		dep = sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), source.Ref)
 		svc = sglangstandalone.BuildService(pool)
-		endpoint = sglangstandalone.Endpoint(pool)
+		endpoint, port = sglangstandalone.Endpoint(pool), sglangstandalone.ServingPort
+	case platformv1beta1.ServingEngineOllama:
+		dep = ollamastandalone.BuildDeployment(pool, r.ollamaStandaloneImage(), ollamastandalone.ModelRef(source.Type, source.Ref))
+		svc = ollamastandalone.BuildService(pool)
+		endpoint, port = ollamastandalone.Endpoint(pool), ollamastandalone.ServingPort
 	default: // "" (pre-M8b objects) and vllm
-		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), modelSource)
+		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), source.Ref)
 		svc = vllmstandalone.BuildService(pool)
-		endpoint = vllmstandalone.Endpoint(pool)
+		endpoint, port = vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort
 	}
 	if err := r.Applier.Apply(ctx, dep, pool); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying Standalone Deployment: %w", err)
 	}
 	if err := r.Applier.Apply(ctx, svc, pool); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying Standalone Service: %w", err)
+	}
+	if err := r.applyPoolNetworkPolicy(ctx, pool, port); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	live := &appsv1.Deployment{}
@@ -270,7 +358,11 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	pool.Status.HeadReady = true // Standalone has no separate head; the single Deployment IS the pool.
 	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 		metav1.ConditionTrue, "DeploymentReady", "")
-	return ctrl.Result{}, r.Status().Update(ctx, pool)
+	registerErr := r.registerRouter(ctx, pool, endpoint)
+	if err := r.Status().Update(ctx, pool); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, registerErr
 }
 
 func (r *ModelPoolReconciler) reconcileRayService(
@@ -296,6 +388,9 @@ func (r *ModelPoolReconciler) reconcileRayService(
 	if err := r.Get(ctx, client.ObjectKey{Namespace: rs.GetNamespace(), Name: rs.GetName()}, live); err != nil {
 		return ctrl.Result{}, fmt.Errorf("getting RayService: %w", err)
 	}
+	if err := r.applyPoolNetworkPolicy(ctx, pool, ray.ServingPort); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	pool.Status.ServingEndpoint = fmt.Sprintf("http://%s-serve-svc.%s.svc.cluster.local:8000/v1", pool.Name, pool.Namespace)
 	// KubeRay v1.6.2's RayService reports readiness via a standard status.conditions[]
@@ -309,7 +404,11 @@ func (r *ModelPoolReconciler) reconcileRayService(
 		pool.Status.HeadReady = true
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionTrue, "RayServiceRunning", "")
-		return ctrl.Result{}, r.Status().Update(ctx, pool)
+		registerErr := r.registerRouter(ctx, pool, pool.Status.ServingEndpoint)
+		if err := r.Status().Update(ctx, pool); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, registerErr
 	case !found || ready == "":
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionUnknown, "RayServiceStatusUnknown", "KubeRay has not reported a Ready condition yet")
@@ -383,6 +482,13 @@ func (r *ModelPoolReconciler) reconcileDelete(
 		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
 	}
 
+	// Deregister from the router before the finalizer goes: a deleted pool must stop being
+	// a routable model, or agents would keep requesting a name that leads nowhere.
+	if r.LiteLLM != nil {
+		if err := r.LiteLLM.DeleteModel(ctx, litellm.PoolModelName(pool.Namespace, pool.Name)); err != nil {
+			return ctrl.Result{}, fmt.Errorf("deregistering pool from the model router: %w", err)
+		}
+	}
 	controllerutil.RemoveFinalizer(pool, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, pool); err != nil {
 		if apierrors.IsConflict(err) {

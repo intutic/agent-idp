@@ -53,7 +53,7 @@ func TestBuildEnv_Tools(t *testing.T) {
 		{Name: "no-credential-tool", URL: "http://public-tool.default.svc:9090"},
 	}
 
-	env := BuildEnv(ma, "http://model.internal/v1", tools, "")
+	env := BuildEnv(ma, "http://model.internal/v1", ma.Spec.Model.Model, tools, "")
 
 	find := func(name string) map[string]any {
 		for _, e := range env {
@@ -110,7 +110,7 @@ func TestBuildEnv_A2AURL(t *testing.T) {
 		return nil
 	}
 
-	withURL := BuildEnv(ma, "", nil, "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/my-agent/")
+	withURL := BuildEnv(ma, "", ma.Spec.Model.Model, nil, "http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/my-agent/")
 	entry := find(withURL, A2AURLEnvVar)
 	if entry == nil {
 		t.Fatal("missing AGENTIDP_A2A_URL entry when a2aURL is set")
@@ -119,7 +119,7 @@ func TestBuildEnv_A2AURL(t *testing.T) {
 		t.Errorf("AGENTIDP_A2A_URL value = %v", entry["value"])
 	}
 
-	withoutURL := BuildEnv(ma, "", nil, "")
+	withoutURL := BuildEnv(ma, "", ma.Spec.Model.Model, nil, "")
 	if find(withoutURL, A2AURLEnvVar) != nil {
 		t.Error("AGENTIDP_A2A_URL should be omitted when a2aURL is empty (no gateway configured)")
 	}

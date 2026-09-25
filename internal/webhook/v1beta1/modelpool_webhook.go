@@ -42,12 +42,12 @@ func SetupModelPoolWebhookWithManager(mgr ctrl.Manager) error {
 // NOTE: If you want to customise the 'path', use the flags '--defaulting-path' or '--validation-path'.
 // +kubebuilder:webhook:path=/validate-platform-agentidp-io-v1beta1-modelpool,mutating=false,failurePolicy=fail,sideEffects=None,groups=platform.agentidp.io,resources=modelpools,verbs=create;update,versions=v1beta1,name=vmodelpool-v1beta1.kb.io,admissionReviewVersions=v1
 
-// ModelPoolCustomValidator enforces the one cross-field rule the CRD schema's Enum markers
-// cannot express on their own: gguf is not a valid quantization for any ModelPool serving
-// engine this operator implements (vLLM and SGLang both serve safetensors/AWQ/GPTQ/FP8; GGUF
-// requires an Ollama/llama.cpp backend, tracked as FR-14 and not yet built). Once such a
-// backend lands, this becomes an engine-conditional check instead of an unconditional one.
-// The engine-vs-mode rule (serving.engine only with mode=Standalone) is CEL on the CRD.
+// ModelPoolCustomValidator enforces the cross-field rule between quantization and serving
+// engine that the CRD schema's Enum markers cannot express on their own: GGUF is served by
+// the ollama engine and nothing else (vLLM and SGLang serve safetensors/AWQ/GPTQ/FP8), and
+// the ollama engine serves GGUF and nothing else (an Ollama library model is GGUF already, so
+// `none` is accepted as "whatever the pulled model is"). The engine-vs-mode rule
+// (serving.engine only with mode=Standalone) is CEL on the CRD.
 //
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
@@ -81,8 +81,12 @@ func (v *ModelPoolCustomValidator) ValidateDelete(_ context.Context, obj *platfo
 }
 
 func validateModelPool(pool *platformv1beta1.ModelPool) error {
-	if pool.Spec.Quantization == "gguf" {
-		return denyf("quantization=gguf is not supported by any current ModelPool serving engine (vLLM and SGLang serve safetensors/AWQ/GPTQ/FP8; GGUF requires an Ollama/llama.cpp backend, not yet implemented)")
+	ollama := pool.Spec.Serving.Engine == platformv1beta1.ServingEngineOllama
+	switch q := pool.Spec.Quantization; {
+	case q == "gguf" && !ollama:
+		return denyf("quantization=gguf is served by the ollama engine only (set spec.serving: {mode: Standalone, engine: ollama}); vLLM and SGLang serve safetensors/AWQ/GPTQ/FP8")
+	case ollama && q != "" && q != "none" && q != "gguf":
+		return denyf("the ollama engine serves GGUF models only: spec.quantization must be gguf (or none for an Ollama library model), not %s", q)
 	}
 	return nil
 }

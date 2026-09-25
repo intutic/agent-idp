@@ -106,7 +106,7 @@ plain `http://` (LiteLLM, mockllm) is what the live lane records.
 
 | We render | v1alpha3 | Notes |
 |---|---|---|
-| `provider`, `model`, `baseUrl` | `provider` (enum: OpenAI, Anthropic, AzureOpenAI, Ollama, Gemini, …), `model`, `openAI.baseUrl` | Direct. Our LiteLLM-fronted routing is `provider: OpenAI` + `openAI.baseUrl`, exactly as today |
+| `provider`, `model`, `baseUrl` | `provider` (enum: OpenAI, Anthropic, AzureOpenAI, Ollama, Gemini, …), `model`, `openAI.baseUrl` | Direct. Our LiteLLM-fronted routing is `provider: OpenAI` + `openAI.baseUrl`, exactly as today. A self-hosted agent (`backend: VLLM/SGLang/Ollama`, `modelPoolRef`) is rendered the same way: `model` is its pool's router name (`ModelPool.status.liteLLMModelName`, `pool-<ns>-<name>`), which LiteLLM routes to the pool's `servingEndpoint` — kagent's own `Ollama` provider is not used, because the pool, not the actor, owns the model |
 | API key secret | `apiKeySecret`, `apiKeySecretKey` | Direct; `apiKeyPassthrough` is new |
 
 ### `RemoteMCPServer` → `RemoteMCPServer` (v1alpha3)

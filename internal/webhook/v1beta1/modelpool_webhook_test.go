@@ -38,11 +38,27 @@ var _ = Describe("ModelPool Webhook", func() {
 	}
 
 	Context("quantization validation", func() {
-		It("denies gguf: no current serving mode supports it", func() {
+		It("denies gguf on the vLLM and SGLang engines, allows it on ollama, and refuses a non-GGUF quantization on ollama", func() {
 			pool := newPool(uniqueName("pool-gguf"), "gguf")
 			err := k8sClient.Create(ctx, pool)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("gguf"))
+			Expect(err.Error()).To(ContainSubstring("ollama engine only"))
+
+			ollama := newPool(uniqueName("pool-ollama-gguf"), "gguf")
+			ollama.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "Standalone", Engine: platformv1beta1.ServingEngineOllama}
+			Expect(k8sClient.Create(ctx, ollama)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ollama) })
+
+			library := newPool(uniqueName("pool-ollama-none"), "")
+			library.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "Standalone", Engine: platformv1beta1.ServingEngineOllama}
+			Expect(k8sClient.Create(ctx, library)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(library) })
+
+			awq := newPool(uniqueName("pool-ollama-awq"), "awq")
+			awq.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "Standalone", Engine: platformv1beta1.ServingEngineOllama}
+			err = k8sClient.Create(ctx, awq)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("GGUF models only"))
 		})
 
 		It("allows fp8", func() {

@@ -153,6 +153,9 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 		// pod, because a pod-level NetworkPolicy cannot tell the harness container from a
 		// sidecar — only a separate pod can be the namespace's one door out.
 		ready, msg, err := r.renderer().ensureDeployment(ctx, ma, gp, false, true)
+		if o, ok := modelTargetOutcome(err); ok {
+			return o, nil
+		}
 		if err != nil {
 			return subreconcilers.Outcome{}, err
 		}
@@ -165,6 +168,9 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 			return subreconcilers.Outcome{}, fmt.Errorf("GuardrailReconciler: Applier is required to run a guardian Deployment")
 		}
 		ready, msg, err := r.renderer().ensureDeployment(ctx, ma, gp, true, egress)
+		if o, ok := modelTargetOutcome(err); ok {
+			return o, nil
+		}
 		if err != nil {
 			return subreconcilers.Outcome{}, err
 		}

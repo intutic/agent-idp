@@ -55,6 +55,7 @@ type HarnessSpec struct {
 //
 // +kubebuilder:validation:XValidation:rule="self.backend != 'ExternalAPI' || has(self.provider)",message="provider required when backend is ExternalAPI"
 // +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang']) || has(self.hardware)",message="hardware required for self-hosted GPU backends"
+// +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang','Ollama']) || has(self.modelPoolRef)",message="modelPoolRef required for self-hosted backends: name the ModelPool that serves this agent"
 type ModelSpec struct {
 	// backend selects how this agent's model requests are served.
 	// +kubebuilder:validation:Enum=ExternalAPI;VLLM;SGLang;Ollama
@@ -67,8 +68,8 @@ type ModelSpec struct {
 	// +optional
 	Provider string `json:"provider,omitempty"`
 
-	// model is the model identifier (provider-specific name, or the ModelPool's
-	// spec.baseModel for self-hosted backends).
+	// model is the model identifier for ExternalAPI backends (the provider's model name). A
+	// self-hosted agent's model is its ModelPool's (modelPoolRef); this field is ignored there.
 	// +optional
 	Model string `json:"model,omitempty"`
 
@@ -77,8 +78,11 @@ type ModelSpec struct {
 	// +optional
 	ModelRouteRef string `json:"modelRouteRef,omitempty"`
 
-	// modelPoolRef optionally pins this agent to a specific, pre-existing ModelPool
-	// instead of letting the model sub-reconciler resolve/create one implicitly.
+	// modelPoolRef names the ModelPool (same namespace) that serves this agent. Required for
+	// the self-hosted backends (VLLM, SGLang, Ollama), whose engine must match the pool's
+	// spec.serving.engine; the agent's model calls go through the platform's router to the
+	// pool's registered model (ModelPool.status.liteLLMModelName) and wait for the pool to
+	// be Serving. Unused by ExternalAPI.
 	// +optional
 	ModelPoolRef string `json:"modelPoolRef,omitempty"`
 
