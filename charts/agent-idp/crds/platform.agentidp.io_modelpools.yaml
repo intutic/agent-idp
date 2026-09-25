@@ -187,6 +187,41 @@ spec:
                     RayService is Ray Serve LLM, which is vLLM by construction
                   rule: '!has(self.engine) || self.engine == ''vllm'' || (has(self.mode)
                     && self.mode == ''Standalone'')'
+              storage:
+                description: storage configures the pool's local storage (a persistent
+                  model cache).
+                properties:
+                  cache:
+                    description: |-
+                      cache, when set, backs the pool's model directory with a PersistentVolumeClaim
+                      (<pool>-cache, owned by the pool): the synced model files and the engine's own download
+                      cache survive pod restarts instead of being fetched again. Unset means an emptyDir.
+                    properties:
+                      accessMode:
+                        default: ReadWriteOnce
+                        description: |-
+                          accessMode is the volume's access mode. ReadWriteOnce binds the cache to one pod, so a
+                          pool with more than one replica needs ReadWriteMany (admission refuses the mismatch).
+                        enum:
+                        - ReadWriteOnce
+                        - ReadWriteMany
+                        type: string
+                      size:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: size is the volume's requested capacity (e.g.
+                          "20Gi").
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      storageClassName:
+                        description: storageClassName selects the StorageClass; unset
+                          uses the cluster default.
+                        type: string
+                    required:
+                    - size
+                    type: object
+                type: object
             required:
             - artifactRef
             - baseModel

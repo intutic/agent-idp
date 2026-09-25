@@ -23,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 )
 
 func testPool() *platformv1beta1.ModelPool {
@@ -53,7 +54,7 @@ func TestModelRef(t *testing.T) {
 
 func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "ollama/ollama:0.34.4", "qwen2.5:0.5b")
+	dep := BuildDeployment(pool, "ollama/ollama:0.34.4", modelsync.Plan(pool, "artifact", "", "qwen2.5:0.5b", modelsync.Options{}))
 	if dep.Name != "qwen-standalone" || dep.Kind != "Deployment" || dep.APIVersion != "apps/v1" {
 		t.Fatalf("deployment identity = %s %s %s", dep.Name, dep.Kind, dep.APIVersion)
 	}
@@ -68,7 +69,7 @@ func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
 	}
-	if env["OLLAMA_PULL_MODEL"] != "qwen2.5:0.5b" || env["OLLAMA_SERVED_MODEL"] != "qwen-0.5b" || env["OLLAMA_MODELS"] != "/models" {
+	if env["OLLAMA_PULL_MODEL"] != "qwen2.5:0.5b" || env["OLLAMA_SERVED_MODEL"] != "qwen-0.5b" || env["OLLAMA_MODELS"] != "/models/ollama" {
 		t.Fatalf("env = %v", env)
 	}
 	if !strings.Contains(c.Command[2], "ollama pull") || !strings.Contains(c.Command[2], "ollama cp") {
@@ -83,5 +84,25 @@ func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 	svc := BuildService(pool)
 	if svc.Spec.Ports[0].Port != ServingPort || svc.Spec.Selector["app"] != "qwen-standalone" {
 		t.Fatalf("service = %+v", svc.Spec)
+	}
+}
+
+func TestBuildDeploymentImportsASyncedGGUF(t *testing.T) {
+	pool := testPool()
+	load := modelsync.Plan(pool, "qwen-gguf", "s3://models/team-a/qwen-gguf", "unused", modelsync.Options{MCImage: "mc:x", Endpoint: "http://minio:9000"})
+	dep := BuildDeployment(pool, "ollama/ollama:0.34.4", load)
+	spec := dep.Spec.Template.Spec
+	if len(spec.InitContainers) != 1 || spec.InitContainers[0].Name != modelsync.InitContainerName {
+		t.Fatalf("a store artifact must be synced first: %+v", spec.InitContainers)
+	}
+	env := map[string]string{}
+	for _, e := range spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["OLLAMA_MODEL_DIR"] != "/models/qwen-gguf" {
+		t.Fatalf("the engine must import from the synced directory: %v", env)
+	}
+	if _, pulls := env["OLLAMA_PULL_MODEL"]; pulls {
+		t.Fatalf("a synced model is not pulled: %v", env)
 	}
 }

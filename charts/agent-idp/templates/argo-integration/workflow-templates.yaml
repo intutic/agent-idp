@@ -11,13 +11,17 @@ metadata:
     # relied on by this chart or bootstrap.sh today; harmless either way.
     kueue-managed: "true"
 ---
-# Content mirrors the M10a/M10b hand-written predecessors of this chart (see git history
-# for hack/kind/manifests/argo-model-onboarding.yaml and argo-finetune-export-publish.yaml,
-# now removed) — see internal/controller/modelartifact_controller.go and
-# modelbuild_controller.go's doc comments for the full GOTCHA history (the Argo
-# output-parameter path, the asymmetric output contract between the two templates).
-# ClusterWorkflowTemplate is cluster-scoped: this object lives outside any namespace
-# regardless of .Release.Namespace.
+# The model-onboarding pipeline (images/model-onboard): downloads a Hugging Face artifact into
+# the platform's model store, verifies a fine-tune export where it already is, or looks an
+# Ollama library model up in its registry — and reports the content hash, the declared license
+# and the load URI as output parameters ModelArtifactReconciler reads (see its doc for the
+# Argo output-parameter path). ClusterWorkflowTemplate is cluster-scoped: this object lives
+# outside any namespace regardless of .Release.Namespace.
+#
+# Credentials: the run executes in the pipelines namespace, not MinIO's, and a Secret does not
+# cross namespaces, so the dev MinIO's well-known credentials are templated in as values (the
+# same trade-off as the real fine-tune template below and bootstrap's minio-artifact-cred);
+# a real S3 target needs a Secret provisioned in the pipelines namespace instead.
 apiVersion: argoproj.io/v1alpha1
 kind: ClusterWorkflowTemplate
 metadata:
@@ -34,18 +38,33 @@ spec:
       - {name: source-ref, value: ""}
       - {name: format, value: ""}
       - {name: quantization, value: ""}
+      - {name: namespace, value: ""}
+      - {name: name, value: ""}
     container:
-      image: {{ .Values.workflowTemplates.stubImage }}
-      command: ["sh", "-c"]
+      image: {{ .Values.workflowTemplates.onboardImage | quote }}
+      # Explicit: Argo's executor resolves an unset command by looking the image up in its
+      # registry, which fails for an image that only exists on the kind nodes.
+      command: ["python3", "/app/onboard.py"]
       args:
-      - |
-        set -e
-        echo -n "{{`{{inputs.parameters.source-ref}}`}}" | sha256sum | cut -d' ' -f1 > /tmp/sha256.txt
-        echo -n "mit" > /tmp/license.txt
+      - --source-type={{`{{inputs.parameters.source-type}}`}}
+      - --source-ref={{`{{inputs.parameters.source-ref}}`}}
+      - --format={{`{{inputs.parameters.format}}`}}
+      - --quantization={{`{{inputs.parameters.quantization}}`}}
+      - --bucket={{ .Values.minio.bucket }}
+      - --prefix={{`{{inputs.parameters.namespace}}`}}/{{`{{inputs.parameters.name}}`}}
+      - --out-dir=/tmp/out
+      env:
+      - {name: AWS_ACCESS_KEY_ID, value: {{ .Values.minio.rootUser | quote }}}
+      - {name: AWS_SECRET_ACCESS_KEY, value: {{ .Values.minio.rootPassword | quote }}}
+      - {name: AWS_ENDPOINT_URL, value: "http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000"}
+      - {name: AWS_DEFAULT_REGION, value: "us-east-1"}
+      resources:
+        {{- toYaml .Values.workflowTemplates.onboardResources | nindent 8 }}
     outputs:
       parameters:
-      - {name: sha256, valueFrom: {path: /tmp/sha256.txt}}
-      - {name: license, valueFrom: {path: /tmp/license.txt}}
+      - {name: sha256, valueFrom: {path: /tmp/out/sha256}}
+      - {name: license, valueFrom: {path: /tmp/out/license}}
+      - {name: uri, valueFrom: {path: /tmp/out/uri}}
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: ClusterWorkflowTemplate
@@ -56,6 +75,11 @@ metadata:
 spec:
   entrypoint: finetune
   templates:
+  # The structural fine-tune lane every kind/CI run exercises (M10b): no training, but it
+  # PUBLISHES what a fine-tune publishes — one small adapter descriptor per export at the
+  # s3 prefix the ModelBuild's exported ModelArtifacts point at — so those artifacts are
+  # onboarded and verified from real objects by the pipeline above, not from a blank prefix.
+  # The real GPU lane is aidp-finetune-unsloth-real (workflow-template-unsloth-real.yaml).
   - name: finetune
     inputs:
       parameters:
@@ -63,13 +87,29 @@ spec:
       - {name: base-artifact-ref, value: ""}
       - {name: dataset-type, value: ""}
       - {name: dataset-ref, value: ""}
+      - {name: export-prefix, value: ""}
+      - {name: export-count, value: "1"}
     container:
-      image: {{ .Values.workflowTemplates.stubImage }}
-      command: ["sh", "-c"]
+      image: {{ .Values.minio.mcImage | quote }}
+      command: ["/bin/sh", "-c"]
       args:
       - |
         set -e
-        echo "stub fine-tune: method={{`{{inputs.parameters.method}}`}} base={{`{{inputs.parameters.base-artifact-ref}}`}} dataset={{`{{inputs.parameters.dataset-type}}`}}:{{`{{inputs.parameters.dataset-ref}}`}}"
+        MC=$(command -v mc || echo /opt/bitnami/minio-client/bin/mc)
+        $MC alias set store "$AWS_ENDPOINT_URL" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null
+        i=0
+        while [ "$i" -lt "{{`{{inputs.parameters.export-count}}`}}" ]; do
+          printf '{"stub": true, "method": "%s", "base": "%s", "dataset": "%s:%s", "export": %s}\n' \
+            "{{`{{inputs.parameters.method}}`}}" "{{`{{inputs.parameters.base-artifact-ref}}`}}" \
+            "{{`{{inputs.parameters.dataset-type}}`}}" "{{`{{inputs.parameters.dataset-ref}}`}}" "$i" \
+            | $MC pipe "store/{{ .Values.minio.bucket }}/{{`{{inputs.parameters.export-prefix}}`}}/export-$i/adapter_config.json"
+          echo "published stub export $i to s3://{{ .Values.minio.bucket }}/{{`{{inputs.parameters.export-prefix}}`}}/export-$i/"
+          i=$((i + 1))
+        done
+      env:
+      - {name: AWS_ACCESS_KEY_ID, value: {{ .Values.minio.rootUser | quote }}}
+      - {name: AWS_SECRET_ACCESS_KEY, value: {{ .Values.minio.rootPassword | quote }}}
+      - {name: AWS_ENDPOINT_URL, value: "http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000"}
 ---
 # quick-start-minimal's own RBAC only covers the "argo" namespace's default ServiceAccount
 # for workflowtaskresults create/patch — every Workflow submitted into a DIFFERENT namespace

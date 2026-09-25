@@ -213,11 +213,16 @@ type ChildResourceStatus struct {
 
 // SourceRef points at a model's origin for the onboarding pipeline (ModelArtifact.spec.source).
 type SourceRef struct {
-	// type identifies the source system.
-	// +kubebuilder:validation:Enum=huggingface;oci;s3;gcs;pvc
+	// type identifies the source system. The onboarding pipeline (images/model-onboard)
+	// handles huggingface (downloaded into the platform's model store), s3 (verified where it
+	// already is — a fine-tune export) and ollama (a model of the Ollama library, verified
+	// against the registry's manifest and pulled by the engine itself); the others are
+	// reserved and fail onboarding with a plain message.
+	// +kubebuilder:validation:Enum=huggingface;oci;s3;gcs;pvc;ollama
 	// +required
 	Type string `json:"type"`
-	// ref is the source-specific reference (a HF repo id, an OCI ref, an S3/GCS URI, ...).
+	// ref is the source-specific reference: a Hugging Face repo id (for a GGUF repo,
+	// "<repo>:<quant>" picks one file), an s3:// URI, an Ollama library name ("qwen2.5:0.5b").
 	// +required
 	Ref string `json:"ref"`
 }

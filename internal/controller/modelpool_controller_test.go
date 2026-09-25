@@ -28,7 +28,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -224,6 +226,52 @@ var _ = Describe("ModelPoolReconciler", func() {
 		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(*registered).NotTo(HaveKey(want))
+	})
+
+	It("syncs an onboarded artifact from the model store into the pool's cache PVC with the store's credentials", func() {
+		artifact := newVerifiedArtifact("stored-artifact-" + randSuffix())
+		artifact.Status.URI = "s3://models/" + testDefaultNamespace + "/" + artifact.Name
+		Expect(k8sClient.Status().Update(ctx, artifact)).To(Succeed())
+
+		// The chart's credentials Secret in the system namespace, which the reconciler copies.
+		systemNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: defaultSystemNamespace}}
+		_ = k8sClient.Create(ctx, systemNS)
+		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: defaultModelStoreSecret, Namespace: defaultSystemNamespace},
+			StringData: map[string]string{"rootUser": "minioadmin", "rootPassword": "minioadmin123"}}
+		if err := k8sClient.Create(ctx, creds); err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), err.Error())
+		}
+
+		name := "stored-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Storage = &platformv1beta1.ModelPoolStorage{Cache: &platformv1beta1.ModelPoolCache{Size: resource.MustParse("5Gi")}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		reconcileTwice(name)
+
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		spec := dep.Spec.Template.Spec
+		Expect(spec.InitContainers).To(HaveLen(1))
+		Expect(spec.InitContainers[0].Command[2]).To(ContainSubstring("mc mirror --overwrite --quiet \"store/models/" + testDefaultNamespace + "/" + artifact.Name + "\""))
+		Expect(spec.Containers[0].Args).To(ContainElement("/models/"+artifact.Name), "vLLM loads the synced directory, not the Hugging Face repo")
+		var cache *corev1.Volume
+		for i := range spec.Volumes {
+			if spec.Volumes[i].Name == "model-cache" {
+				cache = &spec.Volumes[i]
+			}
+		}
+		Expect(cache).NotTo(BeNil())
+		Expect(cache.PersistentVolumeClaim.ClaimName).To(Equal(name + "-cache"))
+
+		pvc := &corev1.PersistentVolumeClaim{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-cache"}, pvc)).To(Succeed())
+		Expect(pvc.Spec.AccessModes).To(ConsistOf(corev1.ReadWriteOnce))
+		Expect(pvc.Spec.Resources.Requests.Storage().String()).To(Equal("5Gi"))
+
+		copied := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: "agentidp-model-store"}, copied)).To(Succeed())
+		Expect(string(copied.Data["rootUser"])).To(Equal("minioadmin"))
 	})
 
 	It("reports RouterDisabled instead of registering when the operator runs without LiteLLM", func() {

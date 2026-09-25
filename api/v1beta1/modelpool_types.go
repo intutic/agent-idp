@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -93,6 +94,31 @@ type ModelPoolServing struct {
 	Engine string `json:"engine,omitempty"`
 }
 
+// ModelPoolCache is the pool's persistent local storage for model files.
+type ModelPoolCache struct {
+	// size is the volume's requested capacity (e.g. "20Gi").
+	// +required
+	Size resource.Quantity `json:"size"`
+	// storageClassName selects the StorageClass; unset uses the cluster default.
+	// +optional
+	StorageClassName *string `json:"storageClassName,omitempty"`
+	// accessMode is the volume's access mode. ReadWriteOnce binds the cache to one pod, so a
+	// pool with more than one replica needs ReadWriteMany (admission refuses the mismatch).
+	// +kubebuilder:validation:Enum=ReadWriteOnce;ReadWriteMany
+	// +kubebuilder:default=ReadWriteOnce
+	// +optional
+	AccessMode string `json:"accessMode,omitempty"`
+}
+
+// ModelPoolStorage configures a pool's local storage.
+type ModelPoolStorage struct {
+	// cache, when set, backs the pool's model directory with a PersistentVolumeClaim
+	// (<pool>-cache, owned by the pool): the synced model files and the engine's own download
+	// cache survive pod restarts instead of being fetched again. Unset means an emptyDir.
+	// +optional
+	Cache *ModelPoolCache `json:"cache,omitempty"`
+}
+
 // ModelPoolSpec defines the desired state of ModelPool — a shared base model + LoRA
 // registry backing many ManagedAgents, mapping to one RayService.
 type ModelPoolSpec struct {
@@ -133,6 +159,10 @@ type ModelPoolSpec struct {
 	// for CPU-testable local/kind development).
 	// +optional
 	Serving ModelPoolServing `json:"serving,omitempty"`
+
+	// storage configures the pool's local storage (a persistent model cache).
+	// +optional
+	Storage *ModelPoolStorage `json:"storage,omitempty"`
 }
 
 // ModelPoolStatus defines the observed state of ModelPool.

@@ -88,7 +88,7 @@ var _ = Describe("M10a: pipelines core (ModelArtifact -> Argo Workflow -> Verifi
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Or(Equal("Ready"), Equal("Failed")))
 			phase = out
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		}, 5*time.Minute, 3*time.Second).Should(Succeed())
 		return phase
 	}
 
@@ -101,7 +101,7 @@ metadata:
   name: %s
   namespace: %s
 spec:
-  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B}
+  source: {type: huggingface, ref: hf-internal-testing/tiny-random-gpt2}
   format: safetensors
 `, name, testNamespace)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
@@ -119,7 +119,38 @@ spec:
 		lines := strings.Split(out, "\n")
 		Expect(lines[0]).To(Equal("TrustOnFirstUse"))
 		Expect(lines[1]).To(Equal("LicenseAllowed"))
-		Expect(lines[2]).NotTo(BeEmpty(), "the real Argo run's output checksum must be recorded, not blank")
+		Expect(lines[2]).To(MatchRegexp(`^[0-9a-f]{64}$`), "the run's manifest sha256 must be recorded")
+
+		By("the artifact now lives in the platform's model store")
+		uri, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelartifact", name, "-o", "jsonpath={.status.uri}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(uri).To(Equal("s3://models/" + testNamespace + "/" + name))
+	})
+
+	It("verifies an Ollama library model against its registry without copying it", func() {
+		name := "ollama-lib"
+		manifest := fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelArtifact
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  source: {type: ollama, ref: "qwen2.5:0.5b"}
+  format: gguf
+  provenance:
+    licenseGate: {allow: ["apache-2.0"], onViolation: block}
+`, name, testNamespace)
+		cmd := exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(manifest)
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(waitForPhase("modelartifact", name)).To(Equal("Ready"))
+		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelartifact", name,
+			"-o", `jsonpath={.status.conditions[?(@.type=="LicenseApproved")].reason}{"\n"}{.status.uri}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.Split(out, "\n")).To(Equal([]string{"LicenseAllowed", "ollama://qwen2.5:0.5b"}),
+			"the registry manifest's license layer is Apache-2.0 and the engine pulls the model itself")
 	})
 
 	It("fails Verified when the expected checksum doesn't match the observed one", func() {
@@ -131,7 +162,7 @@ metadata:
   name: %s
   namespace: %s
 spec:
-  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B}
+  source: {type: huggingface, ref: hf-internal-testing/tiny-random-gpt2}
   format: safetensors
   provenance:
     sha256: "deadbeef-not-the-real-checksum"
@@ -158,7 +189,7 @@ metadata:
   name: %s
   namespace: %s
 spec:
-  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B}
+  source: {type: huggingface, ref: hf-internal-testing/tiny-random-gpt2}
   format: safetensors
   provenance:
     licenseGate: {allow: ["apache-2.0"], onViolation: block}
@@ -171,9 +202,10 @@ spec:
 		Expect(waitForPhase("modelartifact", name)).To(Equal("Failed"))
 
 		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelartifact", name,
-			"-o", `jsonpath={.status.conditions[?(@.type=="LicenseApproved")].reason}`))
+			"-o", `jsonpath={.status.conditions[?(@.type=="LicenseApproved")].reason}{"\n"}{.status.conditions[?(@.type=="LicenseApproved")].message}`))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(out).To(Equal("LicenseBlocked"))
+		Expect(out).To(HavePrefix("LicenseBlocked\n"))
+		Expect(out).To(ContainSubstring(`"unknown"`), "the fixture repo's model card declares no license; that is the real mismatch, not a stubbed one")
 	})
 
 	It("cancels the underlying Workflow when the ModelArtifact is deleted mid-run", func() {
@@ -185,7 +217,7 @@ metadata:
   name: %s
   namespace: %s
 spec:
-  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B}
+  source: {type: huggingface, ref: hf-internal-testing/tiny-random-gpt2}
   format: safetensors
 `, name, testNamespace)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
@@ -233,7 +265,7 @@ spec:
   base: {artifactRef: tofu}
   exports:
   - {format: gguf, target: ollama}
-  pipelineRef: aidp-model-onboarding
+  pipelineRef: aidp-finetune-export-publish
 `, name, testNamespace)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(manifest)

@@ -38,6 +38,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
+	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 )
 
 // ServingPort is the port Ollama listens on; its OpenAI-compatible API is under /v1.
@@ -48,13 +49,10 @@ const ContainerName = "ollama"
 
 const appLabelKey = "app"
 
-// modelsVolumeName/modelsMountPath hold the pulled model blobs (OLLAMA_MODELS). An emptyDir
-// today — the pull repeats on every pod start; Slice F's ModelPool.spec.storage.cache turns
-// it into the pool's PVC.
-const (
-	modelsVolumeName = "models"
-	modelsMountPath  = "/models"
-)
+// ollamaStorePath is where Ollama keeps its own model blobs (OLLAMA_MODELS): on the pool's
+// model volume (pkg/backends/modelsync), so a pulled library model survives a restart when the
+// volume is the pool's PVC.
+const ollamaStorePath = modelsync.CacheMountPath + "/ollama"
 
 // containerCPULimit/containerMemoryLimit size the container for a small (≤1B parameter,
 // 4-bit) GGUF model on CPU: Ollama itself is ~200 MiB, the model ~400 MiB–1 GiB resident, and
@@ -100,24 +98,34 @@ func ModelRef(sourceType, ref string) string {
 	return ref
 }
 
-// startScript runs the server, pulls the model once the API answers, and publishes it under
-// the pool's baseModel name (`ollama cp`) so the served model name matches what the router
-// sends — the same --served-model-name the vLLM and SGLang builders pass. The readiness probe
-// below is `ollama show <baseModel>`, which only succeeds once that copy exists, so the pod
-// is Ready exactly when the model is pulled and addressable.
+// startScript runs the server and, once the API answers, makes the model addressable under
+// the pool's baseModel name — the same --served-model-name the vLLM and SGLang builders pass:
+// an artifact synced from the model store (OLLAMA_MODEL_DIR, a directory holding one GGUF
+// file) is imported with `ollama create` from a generated Modelfile; a library model is
+// pulled and copied (`ollama cp`). The readiness probe below is `ollama show <baseModel>`,
+// which only succeeds once that name exists, so the pod is Ready exactly when the model is
+// loaded and addressable.
 const startScript = `set -e
 ollama serve &
 pid=$!
 until ollama list >/dev/null 2>&1; do sleep 1; done
-ollama pull "$OLLAMA_PULL_MODEL"
-ollama cp "$OLLAMA_PULL_MODEL" "$OLLAMA_SERVED_MODEL"
+if [ -n "$OLLAMA_MODEL_DIR" ]; then
+  gguf=$(find "$OLLAMA_MODEL_DIR" -maxdepth 2 -name '*.gguf' | head -n 1)
+  [ -n "$gguf" ] || { echo "no .gguf file under $OLLAMA_MODEL_DIR" >&2; exit 1; }
+  printf 'FROM %s\n' "$gguf" > /tmp/Modelfile
+  ollama create "$OLLAMA_SERVED_MODEL" -f /tmp/Modelfile
+else
+  ollama pull "$OLLAMA_PULL_MODEL"
+  ollama cp "$OLLAMA_PULL_MODEL" "$OLLAMA_SERVED_MODEL"
+fi
 wait $pid`
 
-// BuildDeployment renders the Ollama server Deployment for pool. modelRef is what `ollama
-// pull` fetches (see ModelRef); pool.Spec.BaseModel is the name it is served under. When
-// pool.Spec.Hardware names a GPU, the container requests it (pkg/backends/hardware) and
-// Ollama uses it on its own.
-func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *appsv1.Deployment {
+// BuildDeployment renders the Ollama server Deployment for pool. load is the model's load
+// plan (pkg/backends/modelsync): a store artifact is mirrored into the model volume and
+// imported from there; otherwise load.Ref is what `ollama pull` fetches (see ModelRef).
+// pool.Spec.BaseModel is the name it is served under. When pool.Spec.Hardware names a GPU,
+// the container requests it (pkg/backends/hardware) and Ollama uses it on its own.
+func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load) *appsv1.Deployment {
 	replicas := max(pool.Spec.Autoscaling.MinReplicas, 1)
 	memoryLimit := resource.MustParse(containerMemoryLimit)
 	cpuLimit := resource.MustParse(containerCPULimit)
@@ -127,14 +135,13 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		Command: []string{"/bin/sh", "-c", startScript},
 		Env: []corev1.EnvVar{
 			{Name: "OLLAMA_HOST", Value: fmt.Sprintf("0.0.0.0:%d", ServingPort)},
-			{Name: "OLLAMA_MODELS", Value: modelsMountPath},
+			{Name: "OLLAMA_MODELS", Value: ollamaStorePath},
 			// Keep the model resident: the pool exists to answer, not to reload per request.
 			{Name: "OLLAMA_KEEP_ALIVE", Value: "-1"},
-			{Name: "OLLAMA_PULL_MODEL", Value: modelRef},
 			{Name: "OLLAMA_SERVED_MODEL", Value: pool.Spec.BaseModel},
 		},
 		Ports:        []corev1.ContainerPort{{ContainerPort: ServingPort}},
-		VolumeMounts: []corev1.VolumeMount{{Name: modelsVolumeName, MountPath: modelsMountPath}},
+		VolumeMounts: []corev1.VolumeMount{modelsync.Mount()},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: cpuLimit, corev1.ResourceMemory: memoryLimit},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: cpuLimit, corev1.ResourceMemory: memoryLimit},
@@ -156,13 +163,14 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		},
 	}
 
-	podSpec := corev1.PodSpec{
-		Containers: []corev1.Container{container},
-		Volumes: []corev1.Volume{{
-			Name:         modelsVolumeName,
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-		}},
+	if load.Synced() {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "OLLAMA_MODEL_DIR", Value: load.Ref})
+	} else {
+		container.Env = append(container.Env, corev1.EnvVar{Name: "OLLAMA_PULL_MODEL", Value: load.Ref})
 	}
+
+	podSpec := corev1.PodSpec{Containers: []corev1.Container{container}}
+	load.Attach(&podSpec)
 	hardware.Apply(&podSpec, &podSpec.Containers[0], pool.Spec.Hardware)
 
 	labels := selectorLabels(pool)

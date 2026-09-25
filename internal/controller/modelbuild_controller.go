@@ -158,7 +158,7 @@ func (r *ModelBuildReconciler) publishExports(ctx context.Context, mb *platformv
 			Spec: platformv1beta1.ModelArtifactSpec{
 				Source: platformv1beta1.SourceRef{
 					Type: "s3",
-					Ref:  fmt.Sprintf("s3://models/builds/%s/%s/export-%d", mb.Namespace, mb.Name, i),
+					Ref:  fmt.Sprintf("s3://models/%s/export-%d", exportPrefix(mb), i),
 				},
 				Format:       export.Format,
 				Quantization: quantizationForExportFormat(export.Format),
@@ -223,6 +223,10 @@ func (r *ModelBuildReconciler) submit(
 	params := map[string]string{
 		"method":            mb.Spec.Method,
 		"base-artifact-ref": mb.Spec.Base.ArtifactRef,
+		// Where the run publishes export i: s3://<bucket>/<export-prefix>/export-<i> — the same
+		// prefix publishExports points the exported ModelArtifacts at.
+		"export-prefix": exportPrefix(mb),
+		"export-count":  fmt.Sprint(len(mb.Spec.Exports)),
 	}
 	if mb.Spec.Dataset != nil {
 		params["dataset-type"] = mb.Spec.Dataset.Type
@@ -275,4 +279,10 @@ func (r *ModelBuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&platformv1beta1.ModelBuild{}).
 		Named("modelbuild").
 		Complete(r)
+}
+
+// exportPrefix is the model-store prefix (under the models bucket) a build's exports are
+// published to, agreed between the pipeline parameters and the exported ModelArtifacts.
+func exportPrefix(mb *platformv1beta1.ModelBuild) string {
+	return fmt.Sprintf("builds/%s/%s", mb.Namespace, mb.Name)
 }

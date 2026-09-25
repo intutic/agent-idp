@@ -88,5 +88,9 @@ func validateModelPool(pool *platformv1beta1.ModelPool) error {
 	case ollama && q != "" && q != "none" && q != "gguf":
 		return denyf("the ollama engine serves GGUF models only: spec.quantization must be gguf (or none for an Ollama library model), not %s", q)
 	}
+	if st := pool.Spec.Storage; st != nil && st.Cache != nil &&
+		st.Cache.AccessMode != "ReadWriteMany" && pool.Spec.Autoscaling.MinReplicas > 1 {
+		return denyf("a ReadWriteOnce storage.cache binds the pool to one pod: with autoscaling.minReplicas=%d use accessMode ReadWriteMany, or drop the cache so each replica syncs its own emptyDir", pool.Spec.Autoscaling.MinReplicas)
+	}
 	return nil
 }

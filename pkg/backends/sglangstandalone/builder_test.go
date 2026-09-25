@@ -25,6 +25,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
+	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 )
 
 const (
@@ -53,7 +54,7 @@ func argAfter(args []string, flag string) string {
 }
 
 func TestBuildDeployment_IdentityMatchesVLLMShape(t *testing.T) {
-	dep := BuildDeployment(testPool(), cpuImage, modelRef)
+	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}))
 	if dep.Kind != "Deployment" || dep.APIVersion != "apps/v1" {
 		t.Fatalf("TypeMeta = %s/%s, want Deployment/apps/v1 (SSA Apply needs this set explicitly)", dep.APIVersion, dep.Kind)
 	}
@@ -68,7 +69,7 @@ func TestBuildDeployment_IdentityMatchesVLLMShape(t *testing.T) {
 }
 
 func TestBuildDeployment_CPUArgsAndProbe(t *testing.T) {
-	dep := BuildDeployment(testPool(), cpuImage, modelRef)
+	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}))
 	c := dep.Spec.Template.Spec.Containers[0]
 	if c.Name != ContainerName || c.Image != cpuImage {
 		t.Fatalf("container = %s/%s", c.Name, c.Image)
@@ -105,7 +106,7 @@ func TestBuildDeployment_CPUArgsAndProbe(t *testing.T) {
 func TestBuildDeployment_GPUPath(t *testing.T) {
 	pool := testPool()
 	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
-	dep := BuildDeployment(pool, gpuImage, modelRef)
+	dep := BuildDeployment(pool, gpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}))
 	c := dep.Spec.Template.Spec.Containers[0]
 	if slices.Contains(c.Args, "--device") {
 		t.Errorf("GPU path must not force --device cpu: %v", c.Args)
@@ -125,14 +126,14 @@ func TestBuildDeployment_GPUPath(t *testing.T) {
 }
 
 func TestBuildDeployment_MountsSharedMemoryAndCache(t *testing.T) {
-	dep := BuildDeployment(testPool(), cpuImage, modelRef)
+	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}))
 	var shm, cache *corev1.Volume
 	for i := range dep.Spec.Template.Spec.Volumes {
 		v := &dep.Spec.Template.Spec.Volumes[i]
 		switch v.Name {
 		case shmVolumeName:
 			shm = v
-		case hfCacheVolumeName:
+		case modelsync.CacheVolumeName:
 			cache = v
 		}
 	}
@@ -150,7 +151,7 @@ func TestBuildDeployment_MountsSharedMemoryAndCache(t *testing.T) {
 
 func TestBuildService_MatchesDeploymentSelector(t *testing.T) {
 	pool := testPool()
-	svc, dep := BuildService(pool), BuildDeployment(pool, cpuImage, modelRef)
+	svc, dep := BuildService(pool), BuildDeployment(pool, cpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}))
 	if svc.Kind != "Service" || svc.APIVersion != "v1" {
 		t.Fatalf("TypeMeta = %s/%s", svc.APIVersion, svc.Kind)
 	}

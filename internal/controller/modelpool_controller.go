@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 	"github.com/intutic/agent-idp/pkg/backends/ollamastandalone"
 	"github.com/intutic/agent-idp/pkg/backends/sglangstandalone"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
@@ -88,6 +89,10 @@ const (
 	// qwen2.5:0.5b pulled in 11 s, first answer in 2.0 s). Keep in step with OLLAMA_IMAGE in
 	// hack/versions.env.
 	defaultOllamaStandaloneImage = "ollama/ollama:0.34.4"
+	// The MinIO client the model-sync init container runs; the chart's minio.mcImage.
+	defaultMCImage = "docker.io/bitnamilegacy/minio-client:2025.7.21-debian-12-r3"
+	// The chart's model store credentials Secret (templates/minio/minio.yaml).
+	defaultModelStoreSecret = "minio-credentials"
 )
 
 // ModelPoolReconciler reconciles a ModelPool object: gates on its referenced
@@ -116,9 +121,18 @@ type ModelPoolReconciler struct {
 	SGLangStandaloneImage string
 	OllamaStandaloneImage string
 
-	// SystemNamespace is where the model router (LiteLLM) runs — the one caller each pool's
-	// NetworkPolicy admits on its serving port. Empty falls back to the chart's default namespace.
+	// SystemNamespace is where the model router (LiteLLM) and the model store (MinIO) run —
+	// the one caller each pool's NetworkPolicy admits on its serving port, and where the store
+	// credentials are read from. Empty falls back to the chart's default namespace.
 	SystemNamespace string
+
+	// MCImage is the MinIO client image the model-sync init container runs; ModelStoreEndpoint
+	// the store's S3 endpoint (empty = http://minio.<SystemNamespace>.svc.cluster.local:9000);
+	// ModelStoreSecret the chart's credentials Secret in SystemNamespace (empty = the chart's
+	// default name), copied into each pool's namespace as modelsync.CredentialsSecretName.
+	MCImage            string
+	ModelStoreEndpoint string
+	ModelStoreSecret   string
 
 	// VolcanoQueue names the Volcano Queue every RayService this reconciler builds gets
 	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
@@ -135,6 +149,8 @@ type ModelPoolReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 
 func (r *ModelPoolReconciler) rayServeImage() string {
 	if r.RayServeImage != "" {
@@ -169,6 +185,76 @@ func (r *ModelPoolReconciler) systemNamespace() string {
 		return r.SystemNamespace
 	}
 	return defaultSystemNamespace
+}
+
+func (r *ModelPoolReconciler) modelStoreEndpoint() string {
+	if r.ModelStoreEndpoint != "" {
+		return r.ModelStoreEndpoint
+	}
+	return fmt.Sprintf("http://minio.%s.svc.cluster.local:%d", r.systemNamespace(), 9000)
+}
+
+func (r *ModelPoolReconciler) mcImage() string {
+	if r.MCImage != "" {
+		return r.MCImage
+	}
+	return defaultMCImage
+}
+
+// syncOptions are the platform-side inputs of a pool's model sync (pkg/backends/modelsync).
+func (r *ModelPoolReconciler) syncOptions() modelsync.Options {
+	return modelsync.Options{MCImage: r.mcImage(), Endpoint: r.modelStoreEndpoint()}
+}
+
+// ensureModelStoreSecret copies the model store's credentials into pool's namespace (owned by
+// the pool) so its sync init container and Ray Serve LLM can read them — a Secret does not
+// cross namespaces, and the pool lives wherever its tenant does.
+func (r *ModelPoolReconciler) ensureModelStoreSecret(ctx context.Context, pool *platformv1beta1.ModelPool) error {
+	name := r.ModelStoreSecret
+	if name == "" {
+		name = defaultModelStoreSecret
+	}
+	src := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: r.systemNamespace(), Name: name}, src); err != nil {
+		return fmt.Errorf("reading model store credentials %s/%s: %w", r.systemNamespace(), name, err)
+	}
+	dst := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: modelsync.CredentialsSecretName, Namespace: pool.Namespace},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       src.Data,
+	}
+	if err := r.Applier.Apply(ctx, dst, pool); err != nil {
+		return fmt.Errorf("applying model store credentials into %s: %w", pool.Namespace, err)
+	}
+	return nil
+}
+
+// ensureCachePVC applies the pool's cache PersistentVolumeClaim when spec.storage.cache asks
+// for one. A claim's storageClassName and access modes are immutable; SSA re-applies the same
+// values, and a size change grows the claim where the StorageClass allows expansion.
+func (r *ModelPoolReconciler) ensureCachePVC(ctx context.Context, pool *platformv1beta1.ModelPool) error {
+	if pool.Spec.Storage == nil || pool.Spec.Storage.Cache == nil {
+		return nil
+	}
+	cache := pool.Spec.Storage.Cache
+	mode := corev1.PersistentVolumeAccessMode(cache.AccessMode)
+	if mode == "" {
+		mode = corev1.ReadWriteOnce
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		TypeMeta:   metav1.TypeMeta{Kind: "PersistentVolumeClaim", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: modelsync.PVCName(pool), Namespace: pool.Namespace},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes:      []corev1.PersistentVolumeAccessMode{mode},
+			StorageClassName: cache.StorageClassName,
+			Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: cache.Size}},
+		},
+	}
+	if err := r.Applier.Apply(ctx, pvc, pool); err != nil {
+		return fmt.Errorf("applying cache PersistentVolumeClaim: %w", err)
+	}
+	return nil
 }
 
 // applyPoolNetworkPolicy gives pool's serving pods the one NetworkPolicy they need to work
@@ -240,7 +326,7 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	source, ready, err := r.checkArtifact(ctx, pool)
+	artifact, ready, err := r.checkArtifact(ctx, pool)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -255,27 +341,27 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if pool.Spec.Serving.Mode == servingModeStandalone {
-		return r.reconcileStandalone(ctx, pool, source)
+		return r.reconcileStandalone(ctx, pool, artifact)
 	}
-	return r.reconcileRayService(ctx, pool, source.Ref)
+	return r.reconcileRayService(ctx, pool, artifact)
 }
 
-// checkArtifact resolves pool's referenced ModelArtifact and reports ArtifactReady.
-// Returns the model source to serve (see BuildDeployment's doc for why this is the
-// artifact's spec.source.ref, not its status.uri, until M10a's onboarding stub is
-// replaced) and whether the pool may proceed to build its serving backend.
+// checkArtifact resolves pool's referenced ModelArtifact and reports ArtifactReady. Returns
+// the artifact (its status.uri is where the onboarding pipeline put it — the engines load
+// from there, see pkg/backends/modelsync — and its spec.source is the engine-side fallback)
+// and whether the pool may proceed to build its serving backend.
 func (r *ModelPoolReconciler) checkArtifact(
 	ctx context.Context, pool *platformv1beta1.ModelPool,
-) (source platformv1beta1.SourceRef, ready bool, err error) {
-	artifact := &platformv1beta1.ModelArtifact{}
+) (artifact *platformv1beta1.ModelArtifact, ready bool, err error) {
+	artifact = &platformv1beta1.ModelArtifact{}
 	getErr := r.Get(ctx, client.ObjectKey{Namespace: pool.Namespace, Name: pool.Spec.ArtifactRef}, artifact)
 	switch {
 	case apierrors.IsNotFound(getErr):
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 			metav1.ConditionFalse, "ArtifactNotFound", "ModelArtifact "+pool.Spec.ArtifactRef+" not found")
-		return platformv1beta1.SourceRef{}, false, nil
+		return nil, false, nil
 	case getErr != nil:
-		return platformv1beta1.SourceRef{}, false, getErr
+		return nil, false, getErr
 	}
 
 	verified := conditionTrue(artifact.Status.Conditions, platformv1beta1.ConditionVerified)
@@ -284,19 +370,19 @@ func (r *ModelPoolReconciler) checkArtifact(
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 			metav1.ConditionFalse, "ArtifactNotVerified",
 			fmt.Sprintf("ModelArtifact %s: verified=%v licenseApproved=%v", pool.Spec.ArtifactRef, verified, licenseApproved))
-		return platformv1beta1.SourceRef{}, false, nil
+		return nil, false, nil
 	}
 
 	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionArtifactReady,
 		metav1.ConditionTrue, "ArtifactVerified", "")
-	return artifact.Spec.Source, true, nil
+	return artifact, true, nil
 }
 
 // reconcileStandalone applies the engine's Deployment+Service (spec.serving.engine, M8b: vllm
 // or sglang — two builders with one shape, so this function never learns engine flags) and
 // polls the Deployment for readiness.
 func (r *ModelPoolReconciler) reconcileStandalone(
-	ctx context.Context, pool *platformv1beta1.ModelPool, source platformv1beta1.SourceRef,
+	ctx context.Context, pool *platformv1beta1.ModelPool, artifact *platformv1beta1.ModelArtifact,
 ) (ctrl.Result, error) {
 	var (
 		dep      *appsv1.Deployment
@@ -304,17 +390,31 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		endpoint string
 		port     int32
 	)
+	source := artifact.Spec.Source
+	sourceRef := source.Ref
+	if pool.Spec.Serving.Engine == platformv1beta1.ServingEngineOllama {
+		sourceRef = ollamastandalone.ModelRef(source.Type, source.Ref)
+	}
+	load := modelsync.Plan(pool, artifact.Name, artifact.Status.URI, sourceRef, r.syncOptions())
+	if load.Synced() {
+		if err := r.ensureModelStoreSecret(ctx, pool); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if err := r.ensureCachePVC(ctx, pool); err != nil {
+		return ctrl.Result{}, err
+	}
 	switch pool.Spec.Serving.Engine {
 	case platformv1beta1.ServingEngineSGLang:
-		dep = sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), source.Ref)
+		dep = sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), load)
 		svc = sglangstandalone.BuildService(pool)
 		endpoint, port = sglangstandalone.Endpoint(pool), sglangstandalone.ServingPort
 	case platformv1beta1.ServingEngineOllama:
-		dep = ollamastandalone.BuildDeployment(pool, r.ollamaStandaloneImage(), ollamastandalone.ModelRef(source.Type, source.Ref))
+		dep = ollamastandalone.BuildDeployment(pool, r.ollamaStandaloneImage(), load)
 		svc = ollamastandalone.BuildService(pool)
 		endpoint, port = ollamastandalone.Endpoint(pool), ollamastandalone.ServingPort
 	default: // "" (pre-M8b objects) and vllm
-		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), source.Ref)
+		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load)
 		svc = vllmstandalone.BuildService(pool)
 		endpoint, port = vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort
 	}
@@ -366,15 +466,27 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 }
 
 func (r *ModelPoolReconciler) reconcileRayService(
-	ctx context.Context, pool *platformv1beta1.ModelPool, modelSource string,
+	ctx context.Context, pool *platformv1beta1.ModelPool, artifact *platformv1beta1.ModelArtifact,
 ) (ctrl.Result, error) {
 	loraPrefix := ""
 	if len(pool.Spec.Adapters) > 0 {
 		loraPrefix = fmt.Sprintf("s3://models/loras/%s/%s/", pool.Namespace, pool.Name)
 	}
+	// Ray Serve LLM loads an s3:// model source itself (no init container): the onboarded
+	// artifact's store URI when there is one, the source reference otherwise.
+	modelSource := artifact.Spec.Source.Ref
+	if modelsync.IsS3(artifact.Status.URI) {
+		modelSource = artifact.Status.URI
+	}
+	if modelsync.IsS3(modelSource) || loraPrefix != "" {
+		if err := r.ensureModelStoreSecret(ctx, pool); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
 	rs, err := ray.BuildRayService(pool, modelSource, loraPrefix, ray.Options{
 		Image: r.rayServeImage(), RayVersion: r.rayVersion(), VolcanoQueue: r.VolcanoQueue,
+		ModelStoreEndpoint: r.modelStoreEndpoint(),
 	})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("building RayService: %w", err)

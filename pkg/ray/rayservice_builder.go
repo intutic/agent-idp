@@ -18,10 +18,12 @@ package ray
 
 import (
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 	"github.com/intutic/agent-idp/pkg/ray/serveconfig"
 	"k8s.io/utils/ptr"
 )
@@ -42,16 +44,6 @@ const (
 // ServingPort is the port Ray Serve's OpenAI-compatible application listens on (the
 // <pool>-serve-svc Service KubeRay creates), the one a pool's NetworkPolicy admits the router on.
 const ServingPort int32 = 8000
-
-// minioSecretName/minioSecretUserKey/minioSecretPasswordKey identify the credentials
-// Secret charts/agent-idp/templates/minio/minio.yaml creates in the same namespace this
-// RayService is created in — the only in-cluster S3-compatible store this adapter knows
-// how to reach the loraPrefix bucket through (see BuildRayService's doc).
-const (
-	minioSecretName        = "minio-credentials"
-	minioSecretUserKey     = "rootUser"
-	minioSecretPasswordKey = "rootPassword"
-)
 
 // Fixed resource requests/limits for the head pod (a small, constant floor cost — see
 // headGroupSpec's doc) and the worker pod's non-accelerator resources.
@@ -78,6 +70,9 @@ type Options struct {
 	// RayVersion is rayClusterConfig.rayVersion (must match the Ray version baked into
 	// Image — KubeRay does not verify this itself).
 	RayVersion string
+	// ModelStoreEndpoint is the platform's S3 model store (MinIO in the system namespace),
+	// where an onboarded artifact's s3:// model source and any LoRA registry live.
+	ModelStoreEndpoint string
 	// VolcanoQueue names the Volcano scheduling.volcano.sh Queue this RayService's worker
 	// group gang-schedules through (M12e). Empty when Volcano isn't installed/enabled —
 	// see charts/agent-idp/README.md's Kueue/Volcano section. No ray.io/scheduler-name
@@ -114,9 +109,11 @@ func BuildRayService(
 		return nil, fmt.Errorf("rendering serveConfigV2: %w", err)
 	}
 
+	// Ray Serve LLM reads an s3:// model_source (and the LoRA registry) with boto3, so the
+	// pods carry the store's endpoint and credentials whenever either points there.
 	var loraEnv []any
-	if loraPrefix != "" {
-		loraEnv = loraS3Env(pool.Namespace)
+	if loraPrefix != "" || strings.HasPrefix(modelSource, "s3://") {
+		loraEnv = s3Env(opts.ModelStoreEndpoint)
 	}
 
 	spec := map[string]any{
@@ -168,14 +165,14 @@ func headGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any)
 	}
 }
 
-// loraS3Env carries the credentials and endpoint Ray Serve LLM's dynamic LoRA loader
-// needs to resolve loraPrefix (an s3:// path) against our in-cluster MinIO instead of
-// real AWS S3 — nothing reads AWS_* by default inside the ray-llm image otherwise, so an
-// adapters-configured pool would silently try (and fail) to resolve against AWS. Standard
-// boto3 env vars, set on both head and worker: the initial serve-application build (head)
-// and the actual per-replica adapter scan (worker) can each end up resolving this path
-// depending on Ray Serve LLM's internals, so both get it rather than guessing which one
-// needs it.
+// s3Env carries the credentials and endpoint Ray Serve LLM's loaders need to resolve an
+// s3:// model source or LoRA registry against the platform's in-cluster MinIO instead of
+// real AWS S3 — nothing reads AWS_* by default inside the ray-llm image otherwise, so such
+// a pool would silently try (and fail) to resolve against AWS. Standard boto3 env vars, set
+// on both head and worker: the initial serve-application build (head) and the per-replica
+// load (worker) can each resolve these paths depending on Ray Serve LLM's internals. The
+// credentials Secret is the store's, mirrored into the pool's namespace by the ModelPool
+// reconciler (pkg/backends/modelsync.CredentialsSecretName).
 //
 // GOTCHA (unverified as of this writing — flagged for live confirmation, not assumed):
 // MinIO requires path-style bucket addressing (no wildcard-DNS virtual-hosted-style
@@ -185,16 +182,15 @@ func headGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any)
 // but this hasn't been confirmed against the specific botocore/s3fs/pyarrow version
 // bundled in the ray-llm image — if adapter resolution fails with a virtual-hosted-style
 // DNS error, that's the next thing to fix (likely a mounted ~/.aws/config, not an env var).
-func loraS3Env(namespace string) []any {
+func s3Env(endpoint string) []any {
 	secretRef := func(key string) map[string]any {
 		return map[string]any{
-			"secretKeyRef": map[string]any{"name": minioSecretName, "key": key},
+			"secretKeyRef": map[string]any{"name": modelsync.CredentialsSecretName, "key": key},
 		}
 	}
-	endpoint := fmt.Sprintf("http://minio.%s.svc.cluster.local:9000", namespace)
 	return []any{
-		map[string]any{"name": "AWS_ACCESS_KEY_ID", "valueFrom": secretRef(minioSecretUserKey)},
-		map[string]any{"name": "AWS_SECRET_ACCESS_KEY", "valueFrom": secretRef(minioSecretPasswordKey)},
+		map[string]any{"name": "AWS_ACCESS_KEY_ID", "valueFrom": secretRef(modelsync.CredentialsUserKey)},
+		map[string]any{"name": "AWS_SECRET_ACCESS_KEY", "valueFrom": secretRef(modelsync.CredentialsPassword)},
 		map[string]any{"name": "AWS_ENDPOINT_URL", "value": endpoint},
 		map[string]any{"name": "AWS_ENDPOINT_URL_S3", "value": endpoint},
 		map[string]any{"name": "AWS_DEFAULT_REGION", "value": "us-east-1"},
