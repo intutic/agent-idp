@@ -17,7 +17,7 @@ limitations under the License.
 package metering
 
 // TelemetrySettings is one ManagedAgent's resolved telemetry configuration — the wire type
-// shared between internal/controller.TelemetryReconciler (which renders one JSON-encoded
+// shared between internal/controller.TelemetryRenderReconciler (which renders one JSON-encoded
 // value per agent, keyed by KeyAlias, into the telemetry-policies ConfigMap) and
 // cmd/usage-ingest (which reads it back off that ConfigMap's mounted volume). Kept in this
 // low-dependency package rather than duplicated or defined in internal/controller, since

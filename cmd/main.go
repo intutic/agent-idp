@@ -25,8 +25,6 @@ import (
 	"strings"
 	"time"
 
-	"sigs.k8s.io/controller-runtime/pkg/manager"
-
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -379,33 +377,20 @@ func main() {
 		GatewayExtProcPodLabels: extProcPodLabels,
 		SubstrateNamespace:      os.Getenv("SUBSTRATE_NAMESPACE"),
 		Kagent:                  kagentOptions,
-		Collector:               collectorOptions,
 		Activity:                &controller.MeteringActivityProvider{Client: mgr.GetClient()},
 		MaxConcurrentReconciles: managedAgentMaxConcurrentReconciles,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "managedagent")
 		os.Exit(1)
 	}
-	if collectorOptions != nil {
-		// The collector needs its configuration before any ManagedAgent exists (see
-		// TelemetryReconciler.RenderAll); render once as soon as this replica leads.
-		startupTelemetry := &controller.TelemetryReconciler{
-			Client: mgr.GetClient(), Applier: controller.NewApplier(mgr.GetClient(), mgr.GetScheme()), Collector: collectorOptions,
-		}
-		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-			select {
-			case <-mgr.Elected():
-			case <-ctx.Done():
-				return nil
-			}
-			if err := startupTelemetry.RenderAll(ctx); err != nil {
-				setupLog.Error(err, "initial collector configuration render failed; the telemetry facet retries on the next agent reconcile")
-			}
-			return nil
-		})); err != nil {
-			setupLog.Error(err, "Failed to add the collector config renderer")
-			os.Exit(1)
-		}
+	// The telemetry-policies ConfigMap usage-ingest mounts and the collector configuration are
+	// rendered from every ManagedAgent at once, on agent and TelemetryPolicy changes (see
+	// TelemetryRenderReconciler's doc); collectorOptions is nil without metering.
+	if err := (&controller.TelemetryRenderReconciler{
+		Client: mgr.GetClient(), Applier: controller.NewApplier(mgr.GetClient(), mgr.GetScheme()), Collector: collectorOptions,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "telemetryrender")
+		os.Exit(1)
 	}
 	if err := (&controller.ModelPoolReconciler{
 		Client:                mgr.GetClient(),
