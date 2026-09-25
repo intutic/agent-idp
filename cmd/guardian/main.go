@@ -39,6 +39,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 )
 
 func main() {
@@ -86,6 +87,22 @@ func runSidecar(addr, configPath string) {
 	proxy.AgentName = os.Getenv("GUARDIAN_AGENT_NAME")
 	if proxy.ApprovalsAPIURL != "" {
 		log.Printf("guardian: durable-approval path enabled via %s", proxy.ApprovalsAPIURL)
+	}
+	// Slice G: every decision this proxy makes is logged and, when GUARDIAN_DECISION_LOG_URL
+	// is set, posted to usage-ingest, which keeps it if the agent's TelemetryPolicy asks
+	// (decisionLogs). Posting never blocks a model call (decisionlog.Sink).
+	if url := os.Getenv("GUARDIAN_DECISION_LOG_URL"); url != "" && proxy.Namespace != "" && proxy.AgentName != "" {
+		sink := decisionlog.NewSink(url)
+		defer sink.Close()
+		agent, tenant := decisionlog.AgentKey(proxy.Namespace, proxy.AgentName), os.Getenv("GUARDIAN_TENANT")
+		proxy.AuditFunc = func(e intuticshim.AuditEvent) {
+			log.Printf("guardian audit: rule=%s verdict=%s direction=%s session=%q reason=%q", e.Rule, e.Verdict, e.Direction, e.Session, e.Reason)
+			sink.Record(decisionlog.Event{
+				Tenant: tenant, Agent: agent, Session: e.Session, Source: decisionlog.SourceGuardian,
+				Direction: e.Direction, Rule: e.Rule, Verdict: e.Verdict, Reason: e.Reason,
+			})
+		}
+		log.Printf("guardian: decision logs posted to %s", url)
 	}
 	watchConfig(configPath, proxy.SetConfig)
 

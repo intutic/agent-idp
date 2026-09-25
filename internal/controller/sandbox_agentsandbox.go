@@ -87,6 +87,8 @@ type SandboxReconciler struct {
 	GuardianImage string
 	// GuardianDefaults fill the Presidio/nemo-shim endpoints a policy leaves implicit.
 	GuardianDefaults intuticshim.Defaults
+	// DecisionLogURL: see guardianRenderer.DecisionLogURL.
+	DecisionLogURL string
 	// Catalog resolves a catalog harness type to its platform-built image (HARNESS_CATALOG).
 	Catalog harness.Catalog
 
@@ -273,7 +275,7 @@ func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv
 	}
 	g := guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM,
 		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace,
-		Defaults: r.GuardianDefaults, KagentAPI: r.KagentAPI}
+		Defaults: r.GuardianDefaults, KagentAPI: r.KagentAPI, DecisionLogURL: r.DecisionLogURL}
 	configMap, keySecret, err := g.renderConfig(ctx, ma, gp)
 	if err != nil {
 		return nil, err

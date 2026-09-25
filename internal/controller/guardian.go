@@ -150,6 +150,9 @@ type guardianRenderer struct {
 	// KagentAPI decides whether the Deployment-shape proxy passes a caller's own bearer through
 	// (kagent 1.0: the actor carries its session's LiteLLM key) or always swaps (0.10.x).
 	KagentAPI kagent.API
+	// DecisionLogURL is usage-ingest's decision endpoint every guardian posts its decisions
+	// to (Slice G); empty when metering is off.
+	DecisionLogURL string
 }
 
 // config is the guardian.yaml an agent runs under: gp mapped, the platform defaults filled in,
@@ -219,6 +222,8 @@ func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platform
 		Namespace:                ma.Namespace,
 		AgentName:                ma.Name,
 		ApprovalsAPIURL:          approvalsAPIURL(g.systemNamespace()),
+		DecisionLogURL:           g.DecisionLogURL,
+		Tenant:                   ma.Spec.TenantRef,
 	}
 	if egressRequestedFor(ma, gp) {
 		opts.EgressProxyURL = GuardianEgressURL(ma)

@@ -65,6 +65,12 @@ type GuardianOptions struct {
 	// "http://agentidp-approvals-api.agentidp-system.svc.cluster.local:8090") — empty
 	// disables the durable-approval path entirely.
 	ApprovalsAPIURL string
+	// DecisionLogURL, when set, is usage-ingest's decision endpoint
+	// (http://usage-ingest.<system ns>.svc.cluster.local:4318/v1/decisions): guardian posts
+	// every decision it makes there (GUARDIAN_DECISION_LOG_URL). Tenant is the agent's
+	// tenantRef, stamped on each record (GUARDIAN_TENANT).
+	DecisionLogURL string
+	Tenant         string
 	// EgressProxyURL, when set, is the agent's guardian egress gateway
 	// (http://<agent>-guardian.<ns>.svc.cluster.local:4001); the harness container gets it as
 	// HTTP(S)_PROXY (harness.ProxyEnv). Empty when the policy asks for no egress.
@@ -96,6 +102,14 @@ func GuardianEnv(opts *GuardianOptions) []corev1.EnvVar {
 			corev1.EnvVar{Name: "GUARDIAN_NAMESPACE", Value: opts.Namespace},
 			corev1.EnvVar{Name: "GUARDIAN_AGENT_NAME", Value: opts.AgentName},
 		)
+	}
+	// Slice G: decision logs. Same omit-when-unset rule; the identity vars above are what
+	// the guardian keys its records by, so a decision-log URL without them is not rendered.
+	if opts.DecisionLogURL != "" && opts.ApprovalsAPIURL != "" {
+		env = append(env, corev1.EnvVar{Name: "GUARDIAN_DECISION_LOG_URL", Value: opts.DecisionLogURL})
+		if opts.Tenant != "" {
+			env = append(env, corev1.EnvVar{Name: "GUARDIAN_TENANT", Value: opts.Tenant})
+		}
 	}
 	return env
 }

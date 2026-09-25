@@ -132,6 +132,9 @@ type ManagedAgentReconciler struct {
 	// SubstrateNamespace: see SubReconcilerOptions.SubstrateNamespace.
 	SubstrateNamespace string
 
+	// DecisionLogURL is usage-ingest's decision endpoint the guardians post to (Slice G);
+	// empty when metering is off.
+	DecisionLogURL string
 	// GuardianDefaults are the chart's Presidio and nemo-shim endpoints (PRESIDIO_ANALYZER_URL,
 	// PRESIDIO_ANONYMIZER_URL, NEMO_SHIM_URL) a GuardrailPolicy may leave implicit.
 	GuardianDefaults intuticshim.Defaults
@@ -396,6 +399,8 @@ type SubReconcilerOptions struct {
 	GuardianImage   string
 	// GuardianDefaults: see ManagedAgentReconciler.GuardianDefaults.
 	GuardianDefaults intuticshim.Defaults
+	// DecisionLogURL: see ManagedAgentReconciler.DecisionLogURL.
+	DecisionLogURL string
 	// HarnessCatalog: see ManagedAgentReconciler.HarnessCatalog.
 	HarnessCatalog   harness.Catalog
 	GatewayName      string
@@ -458,13 +463,13 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent, LiteLLMConfigured: o.LiteLLM != nil, Catalog: o.HarnessCatalog},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, GuardianDefaults: o.GuardianDefaults,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, GuardianDefaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
 			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Catalog: o.HarnessCatalog,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
-			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults,
+			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
 			SubstrateNamespace: o.SubstrateNamespace, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API},
 		facetGateway: &GatewayReconciler{
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
@@ -480,7 +485,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
 		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
-			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, HarnessCatalog: r.HarnessCatalog,
+			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, DecisionLogURL: r.DecisionLogURL, HarnessCatalog: r.HarnessCatalog,
 			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
 			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Collector: r.Collector,

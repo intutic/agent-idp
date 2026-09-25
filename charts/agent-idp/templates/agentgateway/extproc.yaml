@@ -93,6 +93,11 @@ spec:
         {{- if .Values.guardrails.nemo.enabled }}
         - {name: NEMO_SHIM_ENABLED, value: "true"}
         {{- end }}
+        {{- if .Values.metering.enabled }}
+        # Slice G: every guardrail decision the hook makes is posted to usage-ingest, which
+        # keeps the ones the agent's TelemetryPolicy asks for (decisionLogs).
+        - {name: USAGE_INGEST_URL, value: "http://usage-ingest.{{ .Release.Namespace }}.svc.cluster.local:4318"}
+        {{- end }}
         {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
         # Item 3: the session router bridges kagent 1.0 sessions to A2A gRPC on kagent's controller.
         - {name: KAGENT_GRPC_ENDPOINT, value: "grpc://kagent-controller.{{ .Values.kagent.namespace }}.svc.cluster.local:8083"}

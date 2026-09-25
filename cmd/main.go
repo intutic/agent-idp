@@ -22,6 +22,7 @@ import (
 	"flag"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -337,6 +338,12 @@ func main() {
 		}
 	}
 
+	// Slice G: guardians post their decisions to usage-ingest whenever metering is on.
+	decisionLogURL := ""
+	if collectorOptions != nil {
+		decisionLogURL = strings.TrimRight(collectorOptions.UsageIngestEndpoint, "/") + "/v1/decisions"
+	}
+
 	// TEST_MODEL_BASE_URL_OVERRIDE is unset in production; kind/CI e2e sets it to point
 	// every ExternalAPI ManagedAgent's ModelConfig/harness env at mockllm without real
 	// provider keys. See ManagedAgentReconciler.TestModelBaseURLOverride's doc.
@@ -360,6 +367,7 @@ func main() {
 		LiteLLM:                  liteLLMClient,
 		LiteLLMBaseURL:           liteLLMBaseURL,
 		GuardianImage:            os.Getenv("GUARDIAN_IMAGE"),
+		DecisionLogURL:           decisionLogURL,
 		GuardianDefaults: intuticshim.Defaults{
 			PresidioAnalyzerURL:   os.Getenv("PRESIDIO_ANALYZER_URL"),
 			PresidioAnonymizerURL: os.Getenv("PRESIDIO_ANONYMIZER_URL"),

@@ -1,0 +1,70 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package metering
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
+)
+
+// InsertDecision appends one guardrail decision to decision_logs. Append-only, no
+// idempotency key: a decision is an observation of one evaluation, and the sink that posts
+// it does not retry, so a redelivered record cannot occur the way a redelivered span can.
+func (s *Store) InsertDecision(ctx context.Context, e decisionlog.Event) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO decision_logs (ts, tenant, agent, session, source, direction, rule, verdict, reason)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		e.Timestamp, e.Tenant, e.Agent, e.Session, e.Source, e.Direction, e.Rule, e.Verdict, e.Reason)
+	if err != nil {
+		return fmt.Errorf("insert decision_logs: %w", err)
+	}
+	return nil
+}
+
+// ListDecisions returns agent's decisions since the given time, newest first, at most limit.
+func (s *Store) ListDecisions(ctx context.Context, agent string, since time.Time, limit int) ([]decisionlog.Event, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ts, tenant, agent, session, source, direction, rule, verdict, reason
+		FROM decision_logs WHERE agent = $1 AND ts >= $2
+		ORDER BY ts DESC LIMIT $3`, agent, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list decision_logs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []decisionlog.Event
+	for rows.Next() {
+		var e decisionlog.Event
+		if err := rows.Scan(&e.Timestamp, &e.Tenant, &e.Agent, &e.Session, &e.Source, &e.Direction, &e.Rule, &e.Verdict, &e.Reason); err != nil {
+			return nil, fmt.Errorf("scan decision_logs: %w", err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// DeleteDecisionsOlderThan applies an agent's retention window to its decisions — the same
+// sweep and the same RetentionDays as usage_events (cmd/usage-ingest).
+func (s *Store) DeleteDecisionsOlderThan(ctx context.Context, agent string, before time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM decision_logs WHERE agent = $1 AND ts < $2`, agent, before)
+	if err != nil {
+		return 0, fmt.Errorf("deleting decision_logs older than %s for agent %q: %w", before.Format(time.RFC3339), agent, err)
+	}
+	return res.RowsAffected()
+}

@@ -33,6 +33,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -52,6 +53,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
+	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
 
@@ -97,10 +99,19 @@ func main() {
 		log.Fatalf("gateway-extproc: listening on %s: %v", *addr, err)
 	}
 
+	// Slice G: decision logs go to usage-ingest, which keeps them for the agents whose
+	// TelemetryPolicy asks (decisionLogs). Unset records nothing.
+	var decisions *decisionlog.Sink
+	if url := os.Getenv("USAGE_INGEST_URL"); url != "" {
+		decisions = decisionlog.NewSink(strings.TrimRight(url, "/") + "/v1/decisions")
+		defer decisions.Close()
+		log.Printf("gateway-extproc: decision logs posted to %s", url)
+	}
 	grpcServer := grpc.NewServer()
 	extprocv3.RegisterExternalProcessorServer(grpcServer, &gatewayextproc.Server{
-		Resolver: &controller.GatewayExtProcResolver{Client: k8sClient},
-		Sessions: &controller.GatewayExtProcSessionBroker{Client: k8sClient},
+		Decisions: decisions,
+		Resolver:  &controller.GatewayExtProcResolver{Client: k8sClient},
+		Sessions:  &controller.GatewayExtProcSessionBroker{Client: k8sClient},
 		// M22: serve /a2a/<ns>/<name>/.well-known/agent-card.json from the agent's AgentCard.
 		Cards: &controller.GatewayExtProcCardSource{Client: k8sClient},
 		// M18/D15: optional — unset preserves this hook's pre-M18 HOLD behavior exactly
