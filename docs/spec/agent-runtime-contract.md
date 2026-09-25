@@ -4,7 +4,7 @@
 
 This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
 
-Agent-IDP implements the platform side. Its first-party reference harnesses (`images/harness-echo`, Go, single-turn; `images/harness-claudecode`, Python, multi-turn per `contextId`) implement the harness side, and kagent-routed agents conform through kagent's own A2A server. Everything below is what those implementations do today, verified on a live cluster — not an aspiration.
+Agent-IDP implements the platform side. Its first-party reference harnesses (`images/harness-echo`, Go, single-turn; `images/harness-chat`, Python, multi-turn per `contextId`) implement the harness side, and kagent-routed agents conform through kagent's own A2A server. Everything below is what those implementations do today, verified on a live cluster — not an aspiration.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Requirements tagged **ARC-n** are checked by the conformance tool; the rest are normative but not yet machine-checked.
 
@@ -64,6 +64,19 @@ The platform configures the harness only through environment variables. A harnes
 
 Credentials for the model are never in the environment: the model base URL is a platform-controlled proxy that holds them.
 
+**Catalog harnesses.** `spec.harness.type` names a framework (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`,
+`MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`); the platform resolves the type
+to an image through the chart's `harnessCatalog` (one entry per type, digest-pinnable, delivered to the
+operator as `HARNESS_CATALOG`) and reports `HarnessImageUnresolved` when an entry is missing. Every catalog
+image is written to this contract on the shared `images/arc-shim` server: the framework adapter implements one
+`reply` and the shim does discovery, `message/send`, `message/stream`, the error codes, `contextId`
+continuity and the §5 header. A model base URL is all a framework gets, so a CLI-shaped harness (Claude Code,
+Goose, Aider, SWE-agent, OpenHands) points its own provider setting at it: Claude Code speaks the Anthropic
+Messages API, which the platform's LiteLLM serves at `/v1/messages` behind the same guardian (sent as
+`Authorization: Bearer` via `ANTHROPIC_AUTH_TOKEN`, the header the guardian replaces; LiteLLM v1.97 bridges
+it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend behind LiteLLM must serve
+`/v1/responses` — OpenAI and vLLM do, and so does `images/mockllm`).
+
 > **kagent 1.0 note (2026-09-24).** kagent's own `byo` Harness is a different contract: A2A **gRPC** on
 > port 80, readiness HTTP `/readyz` on 8081, a digest-pinned image, and no credentials in env. No image
 > written to this contract satisfies it, so on kagent 1.0 — the platform's default path — **Custom
@@ -91,7 +104,7 @@ A harness conforms when every MUST requirement passes against it — directly, o
 go run ./cmd/agent-conformance --url http://<gateway>/a2a/<namespace>/<agent>/
 ```
 
-Agent-IDP's e2e suite (`M25:` gate) runs the checker against a kagent-routed agent and both reference harnesses (sandboxed), all through the live gateway.
+Agent-IDP's e2e suite runs the checker through the live gateway against a kagent-routed agent, both reference harnesses (`harness-echo`, `harness-chat`; sandboxed) and the five light catalog harnesses (`M25:`), and against the five coding-agent catalog harnesses in the nightly lane (`M25b:`). Before an image joins either matrix it passes the same checker locally against mockllm (`make harness-conformance`; CI `harness-conformance.yml`).
 
 ## Annex A (legacy): `/v1/tasks`
 

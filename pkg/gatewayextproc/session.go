@@ -134,7 +134,7 @@ func injectContextID(body []byte, contextID string) []byte {
 // upstream agent that mints its OWN context ID independently of the request (found live,
 // Aug 2026: kagent's ADK backend always stamps its own contextId into the response,
 // regardless of whether the inbound request supplied one — a genuinely different behavior
-// from images/harness-echo and harness-claudecode, which only ever carry whatever this hook
+// from images/harness-echo and harness-chat, which only ever carry whatever this hook
 // injects). ok is false for anything this can't parse as the expected envelope, or where
 // contextId is absent/empty — both mean "nothing authoritative to read back."
 func responseContextID(body []byte) (contextID string, ok bool) {

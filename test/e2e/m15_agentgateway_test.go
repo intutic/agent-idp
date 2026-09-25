@@ -40,7 +40,7 @@ const curlPodNameM15 = "e2e-m15-curl"
 // M15's milestone-closing scenario (D14): agentgateway is the ONE A2A traffic plane every
 // ManagedAgent invocation crosses, regardless of harness type — this suite is the first
 // place all three harness shapes (kagent-routed Declarative, sandboxed Custom, and the BYO
-// harness-claudecode demo vehicle) are invoked through the SAME shared gateway A2A URL
+// harness-chat demo vehicle) are invoked through the SAME shared gateway A2A URL
 // rather than each other's own direct address, proving GatewayReconciler's "gateway URL
 // always" claim (see internal/controller/gateway_agentgateway.go's doc) actually holds for
 // every shape, not just the one M15.1-M15.6 development happened to exercise most.
@@ -252,7 +252,7 @@ spec:
 		Expect(out).To(ContainSubstring(`"contextId":"ctx-stream"`))
 	})
 
-	It("invokes the BYO harness-claudecode agent via the gateway URL with multi-turn contextId continuity — exactly one session per contextId", func() {
+	It("invokes the BYO harness-chat agent via the gateway URL with multi-turn contextId continuity — exactly one session per contextId", func() {
 		agentName := "byo-claudecode"
 		applyManifestM15(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
@@ -263,7 +263,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: ghcr.io/intutic/harness-claudecode:dev
+    image: ghcr.io/intutic/harness-chat:dev
   model:
     backend: ExternalAPI
     provider: openai

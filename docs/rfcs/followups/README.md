@@ -43,7 +43,7 @@ Two conforming reference harnesses, both small and self-contained:
 - **Go** — `images/harness-echo/main.go` (~270 lines). Serves the card and `message/send`,
   echoes the prompt. This is the one to send when someone wants "the smallest thing that
   satisfies the contract".
-- **Python** — `images/harness-claudecode/main.py`. A demo harness, not a coding agent;
+- **Python** — `images/harness-chat/main.py`. A demo harness, not a coding agent;
   send it only when asked specifically about a non-Go implementation.
 
 Both are single files with no framework. Read before sending, in case a path or an internal
