@@ -98,6 +98,18 @@ type Server struct {
 	// either direction (Slice G decision logs; usage-ingest keeps the ones the agent's
 	// TelemetryPolicy asks for). Nil records nothing. Recording never blocks the stream.
 	Decisions *decisionlog.Sink
+
+	// Wake resumes a suspended sandbox on the first request for it — see Waker.
+	Wake Waker
+}
+
+// Waker is asked, on every POST to an agent path, whether the agent's sandbox is suspended
+// (spec.sandbox.hibernation=Suspend past its idle deadline). An implementation records the
+// request as the agent's resume signal and answers true while the sandbox is not Ready; the
+// hook then answers 503 with Retry-After instead of forwarding to a Service with no
+// endpoints. Nil never holds anything back.
+type Waker interface {
+	Wake(ctx context.Context, namespace, name string) bool
 }
 
 // TenantResolver is what a PolicyResolver may additionally offer: the agent's tenant, so a
@@ -185,6 +197,12 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 				// the response phase can scan it. A client asking for text/event-stream keeps
 				// the chart's default (unbuffered) so message/stream flows event by event.
 				resp = continueHeadersBufferingResponse()
+			}
+			if s.Wake != nil && state.agentPath && headerValue(r.RequestHeaders, ":method") == "POST" &&
+				s.Wake.Wake(stream.Context(), state.namespace, state.name) {
+				// The request already did its job: it is the resume signal. Nothing upstream
+				// could answer it yet (the Sandbox has no pod), so say so and when to retry.
+				resp = resumingResponse()
 			}
 			if s.Cards != nil && state.agentPath && isCardRequest(headerValue(r.RequestHeaders, ":method"), path) {
 				doc, ok, err := s.Cards.Card(stream.Context(), state.namespace, state.name)

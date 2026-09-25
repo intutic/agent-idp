@@ -41,6 +41,14 @@ func conditionTrue(conditions []metav1.Condition, condType string) bool {
 }
 
 // conditionStatus returns the current status of the named condition, or empty if absent.
+// conditionReason returns condType's reason, or "" when the condition is absent.
+func conditionReason(conditions []metav1.Condition, condType string) string {
+	if c := meta.FindStatusCondition(conditions, condType); c != nil {
+		return c.Reason
+	}
+	return ""
+}
+
 func conditionStatus(conditions []metav1.Condition, condType string) metav1.ConditionStatus {
 	c := meta.FindStatusCondition(conditions, condType)
 	if c == nil {

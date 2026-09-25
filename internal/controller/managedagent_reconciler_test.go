@@ -235,6 +235,43 @@ var _ = Describe("ManagedAgentReconciler", func() {
 		}
 	})
 
+	It("reports Hibernated, not Failed, while the sandbox facet says its sandbox is suspended or resuming", func() {
+		ma := newAgent(key.Name)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		hibernating := recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))
+		hibernating[facetSandbox] = recordingSubReconciler{
+			name: facetSandbox, condType: platformv1beta1.ConditionSandboxReady, calls: &calls,
+			outcome: subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonSandboxSuspended, Message: "idle"},
+		}
+		r := &ManagedAgentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), SubReconcilers: hibernating}
+		for range 2 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		got := &platformv1beta1.ManagedAgent{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseHibernated))
+		Expect(conditionReason(got.Status.Conditions, platformv1beta1.ConditionReady)).To(Equal(reasonSandboxSuspended))
+
+		By("resuming keeps the phase until the claim is Ready again")
+		hibernating[facetSandbox] = recordingSubReconciler{
+			name: facetSandbox, condType: platformv1beta1.ConditionSandboxReady, calls: &calls,
+			outcome: subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonSandboxResuming, Message: "waking"},
+		}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseHibernated))
+
+		r.SubReconcilers = recordingSubReconcilers(&calls, subreconcilers.Reconciled("Ok"))
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
+	})
+
 	It("reports Failed via anySubConditionFailed without blocking recovery", func() {
 		ma := newAgent(key.Name)
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())

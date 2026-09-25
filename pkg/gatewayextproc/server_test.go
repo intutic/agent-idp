@@ -28,6 +28,7 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocmodev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"google.golang.org/grpc/metadata"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -583,5 +584,65 @@ func TestServer_Process_BlocksTheReplyWithAJSONRPCError(t *testing.T) {
 	}
 	if strings.Contains(got, "sk-SECRET") {
 		t.Errorf("the blocked reply must not leak the original text: %s", got)
+	}
+}
+
+// fakeWaker answers Wake from a fixed set of hibernated agents and records the asks.
+type fakeWaker struct {
+	hibernated map[string]bool
+	asked      []string
+}
+
+func (f *fakeWaker) Wake(_ context.Context, namespace, name string) bool {
+	f.asked = append(f.asked, namespace+"/"+name)
+	return f.hibernated[namespace+"/"+name]
+}
+
+func TestServer_Process_AnswersResumingForAHibernatedAgent(t *testing.T) {
+	waker := &fakeWaker{hibernated: map[string]bool{"default/sleepy": true}}
+	s := &Server{Resolver: &fakeResolver{ok: false}, Wake: waker}
+
+	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
+		headersRequestWith("/a2a/default/sleepy/", ":method", "POST"),
+	}}
+	if err := s.Process(stream); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	imm, ok := stream.sent[0].Response.(*extprocv3.ProcessingResponse_ImmediateResponse)
+	if !ok {
+		t.Fatalf("want an immediate response for a hibernated agent, got %T", stream.sent[0].Response)
+	}
+	if imm.ImmediateResponse.Status.Code != typev3.StatusCode_ServiceUnavailable {
+		t.Errorf("status = %v, want 503", imm.ImmediateResponse.Status.Code)
+	}
+	var retryAfter string
+	for _, h := range imm.ImmediateResponse.Headers.SetHeaders {
+		if h.Header.Key == "retry-after" {
+			retryAfter = string(h.Header.RawValue)
+		}
+	}
+	if retryAfter == "" {
+		t.Error("want a Retry-After header on the resuming answer")
+	}
+	if !strings.Contains(string(imm.ImmediateResponse.Body), "resuming") {
+		t.Errorf("body = %s, want a JSON-RPC error naming the resume", imm.ImmediateResponse.Body)
+	}
+
+	// A GET (the agent card), an awake agent and a non-agent path all pass through.
+	for _, req := range []*extprocv3.ProcessingRequest{
+		headersRequestWith("/a2a/default/sleepy/.well-known/agent-card.json", ":method", "GET"),
+		headersRequestWith("/a2a/default/awake/", ":method", "POST"),
+		headersRequestWith("/mcp/default/some-tool", ":method", "POST"),
+	} {
+		stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{req}}
+		if err := s.Process(stream); err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		if _, ok := stream.sent[0].Response.(*extprocv3.ProcessingResponse_ImmediateResponse); ok {
+			t.Errorf("%s was answered immediately, want passthrough", headerValue(req.GetRequestHeaders(), ":path"))
+		}
+	}
+	if len(waker.asked) != 2 {
+		t.Errorf("Wake asked %v, want only the two agent POSTs", waker.asked)
 	}
 }

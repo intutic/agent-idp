@@ -325,12 +325,3 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		Expect(conditionStatus(got.Status.Conditions, conditionMemoryBindingProvisioned)).To(Equal(metav1.ConditionTrue))
 	})
 })
-
-func conditionReason(conditions []metav1.Condition, condType string) string {
-	for _, c := range conditions {
-		if c.Type == condType {
-			return c.Reason
-		}
-	}
-	return ""
-}

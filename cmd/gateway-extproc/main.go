@@ -112,6 +112,9 @@ func main() {
 		Decisions: decisions,
 		Resolver:  &controller.GatewayExtProcResolver{Client: k8sClient},
 		Sessions:  &controller.GatewayExtProcSessionBroker{Client: k8sClient},
+		// A request for an agent whose sandbox is suspended (spec.sandbox.hibernation=Suspend)
+		// is its resume signal; the hook answers 503 + Retry-After until it is Ready again.
+		Wake: &controller.GatewayExtProcWaker{Client: k8sClient},
 		// M22: serve /a2a/<ns>/<name>/.well-known/agent-card.json from the agent's AgentCard.
 		Cards: &controller.GatewayExtProcCardSource{Client: k8sClient},
 		// M18/D15: optional — unset preserves this hook's pre-M18 HOLD behavior exactly

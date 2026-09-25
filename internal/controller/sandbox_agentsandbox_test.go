@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -266,6 +267,91 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(upstreamBaseURL).To(Equal(srv.URL), "must not carry the /v1 suffix LiteLLMBaseURL uses for kagent")
 	})
 
+	It("hibernation=Suspend: no claim lifecycle, a workspace volume, suspends the Sandbox past the idle deadline and resumes on the gateway's stamp", func() {
+		ma := newSandboxTestAgent("sandbox-suspend-" + randSuffix())
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, TTLSeconds: 60,
+			Hibernation: platformv1beta1.SandboxHibernationSuspend,
+			Workspace:   &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("1Gi")}}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		clock := time.Now()
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+			Catalog: harness.Catalog{}, Now: func() time.Time { return clock }}
+
+		outcome, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SandboxClaimNotReady"))
+		Expect(ma.Status.SandboxTTLDeadline).To(BeNil(), "a suspending sandbox's deadline follows activity, not the claim's creation")
+
+		template := &unstructured.Unstructured{}
+		template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.TemplateName(ma)}, template)).To(Succeed())
+		vcts, _, _ := unstructured.NestedSlice(template.Object, "spec", "volumeClaimTemplates")
+		Expect(vcts).To(HaveLen(1), "the workspace renders as the template's volume claim")
+
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.ClaimName(ma)}, live)).To(Succeed())
+		_, found, _ := unstructured.NestedMap(live.Object, "spec", "lifecycle")
+		Expect(found).To(BeFalse(), "a shutdownTime would delete the Sandbox at the deadline")
+
+		By("the adopted Sandbox is Ready: the deadline is ttl after its creation")
+		simulateSandboxAdoption(live, "sandbox-suspend.default.svc.cluster.local")
+		sandboxName, _ := sandbox.ClaimSandboxName(live)
+		sb := &unstructured.Unstructured{}
+		sb.SetGroupVersionKind(sandbox.SandboxGVK)
+		sbKey := client.ObjectKey{Namespace: ma.Namespace, Name: sandboxName}
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SandboxClaimReady"))
+		Expect(k8sClient.Get(ctx, sbKey, sb)).To(Succeed())
+		Expect(ma.Status.SandboxTTLDeadline.Time).To(BeTemporally("~", sb.GetCreationTimestamp().Add(60*time.Second), 2*time.Second))
+		Expect(ma.Status.Endpoint).To(ContainSubstring("sandbox-suspend.default.svc.cluster.local"))
+
+		By("past the deadline the Sandbox is set Suspended under the hibernation field manager")
+		clock = sb.GetCreationTimestamp().Add(2 * time.Minute)
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal(reasonSandboxSuspended))
+		Expect(ma.Status.SandboxTTLDeadline).To(BeNil())
+		Expect(k8sClient.Get(ctx, sbKey, sb)).To(Succeed())
+		Expect(sandbox.SandboxOperatingMode(sb)).To(Equal(sandbox.OperatingModeSuspended))
+
+		By("once the claim controller reports Suspended, the facet keeps saying so")
+		suspendedAt := clock.Add(5 * time.Second)
+		Expect(unstructured.SetNestedSlice(sb.Object, []any{map[string]any{
+			"type": "Suspended", "status": "True", "reason": "PodTerminated", "message": "suspended",
+			"lastTransitionTime": suspendedAt.UTC().Format(time.RFC3339),
+		}}, "status", "conditions")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
+		clock = suspendedAt.Add(time.Minute)
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal(reasonSandboxSuspended))
+		Expect(k8sClient.Get(ctx, sbKey, sb)).To(Succeed())
+		Expect(sandbox.SandboxOperatingMode(sb)).To(Equal(sandbox.OperatingModeSuspended))
+
+		By("the gateway's last-activity stamp, newer than the suspension, sets it Running again")
+		wake := suspendedAt.Add(2 * time.Minute)
+		ma.Annotations = map[string]string{platformv1beta1.AnnotationLastActivity: wake.UTC().Format(time.RFC3339)}
+		clock = wake.Add(time.Second)
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal(reasonSandboxResuming))
+		Expect(k8sClient.Get(ctx, sbKey, sb)).To(Succeed())
+		Expect(sandbox.SandboxOperatingMode(sb)).To(Equal(sandbox.OperatingModeRunning))
+
+		By("Ready again: the next deadline is ttl after the resume")
+		Expect(unstructured.SetNestedSlice(sb.Object, []any{}, "status", "conditions")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SandboxClaimReady"))
+		Expect(ma.Status.SandboxTTLDeadline.Time).To(BeTemporally("~", wake.Add(60*time.Second), 2*time.Second))
+	})
+
 	It("session scope: owns the pool but no claim, sizes the pool from warmReplicas, and requires the router (M5b)", func() {
 		ma := newSandboxTestAgent("sandbox-session-" + randSuffix())
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession, WarmReplicas: 2}
@@ -418,5 +504,41 @@ var _ = Describe("SandboxGCSweeper", func() {
 		Consistently(func() error {
 			return k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.WarmPoolName(ma)}, pool)
 		}, 2*time.Second, 500*time.Millisecond).Should(Succeed())
+	})
+})
+
+var _ = Describe("GatewayExtProcWaker", func() {
+	It("stamps last-activity only for agents that suspend on idle, throttled, and answers true only while hibernated", func() {
+		waker := &GatewayExtProcWaker{Client: k8sClient}
+
+		plain := newSandboxTestAgent("waker-plain-" + randSuffix())
+		plain.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		Expect(k8sClient.Create(ctx, plain)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, plain) })
+		Expect(waker.Wake(ctx, plain.Namespace, plain.Name)).To(BeFalse())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(plain), plain)).To(Succeed())
+		Expect(plain.Annotations).NotTo(HaveKey(platformv1beta1.AnnotationLastActivity), "a Delete-mode sandbox is not stamped")
+
+		napper := newSandboxTestAgent("waker-napper-" + randSuffix())
+		napper.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Hibernation: platformv1beta1.SandboxHibernationSuspend}
+		Expect(k8sClient.Create(ctx, napper)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, napper) })
+		Expect(waker.Wake(ctx, napper.Namespace, napper.Name)).To(BeFalse(), "awake: the request goes upstream")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(napper), napper)).To(Succeed())
+		first := napper.Annotations[platformv1beta1.AnnotationLastActivity]
+		Expect(first).NotTo(BeEmpty(), "but the request is activity for the idle deadline")
+		Expect(waker.Wake(ctx, napper.Namespace, napper.Name)).To(BeFalse())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(napper), napper)).To(Succeed())
+		Expect(napper.Annotations[platformv1beta1.AnnotationLastActivity]).To(Equal(first), "throttled while awake")
+
+		By("hibernated: a stale stamp is refreshed and the request is held back")
+		stale := time.Now().Add(-agentResumeStampInterval - time.Second).UTC().Format(time.RFC3339)
+		napper.Annotations[platformv1beta1.AnnotationLastActivity] = stale
+		Expect(k8sClient.Update(ctx, napper)).To(Succeed())
+		napper.Status.Phase = platformv1beta1.PhaseHibernated
+		Expect(k8sClient.Status().Update(ctx, napper)).To(Succeed())
+		Expect(waker.Wake(ctx, napper.Namespace, napper.Name)).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(napper), napper)).To(Succeed())
+		Expect(napper.Annotations[platformv1beta1.AnnotationLastActivity]).NotTo(Equal(stale))
 	})
 })
