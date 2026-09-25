@@ -1,5 +1,5 @@
 {{- if .Values.kyverno.enabled }}
-# Kyverno baseline (M11 follow-up): Audit by default (values.kyverno.validationFailureAction),
+# Kyverno baseline: Audit by default (values.kyverno.validationFailureAction),
 # Enforce in CI. Kyverno itself is a genuine third-party upstream (like cert-manager/Cilium)
 # — installed separately, not by this chart; see hack/kind/bootstrap.sh.
 #

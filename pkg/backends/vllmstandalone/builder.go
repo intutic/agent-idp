@@ -64,8 +64,10 @@ const appLabelKey = "app"
 
 // shmVolumeName/shmMountPath/shmSizeLimitValue back the /dev/shm fix documented on
 // BuildDeployment's container — see that doc comment for the live-caught failure this
-// avoids. 1Gi comfortably covers a 0.5B model; larger models would need this scaled with
-// them, a follow-up once this path serves anything bigger.
+// avoids. 1Gi covers the single-process shape this Standalone engine serves (one replica,
+// no tensor parallelism — vLLM's shared memory here is its multiprocessing IPC, not model
+// weights); tensor-parallel serving is the RayService engine's job (pkg/ray), whose workers
+// size their own.
 const (
 	shmVolumeName     = "shm"
 	shmMountPath      = "/dev/shm"

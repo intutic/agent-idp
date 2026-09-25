@@ -148,17 +148,11 @@ spec:
 			"pod/"+curlPodNameM16, "--timeout=30s"))
 		Expect(err).NotTo(HaveOccurred())
 
-		// Found live building this test: a Declarative (kagent-routed) harness is the WRONG
-		// shape here. Its model calls leave the kagent/Substrate runtime without our
-		// X-AgentIDP-Session header, so even the per-agent guardian Deployment such an agent
-		// has since Slice A1 cannot inject spend_logs_metadata for a session (see
-		// pkg/guardrails/intuticshim/proxy.go's injectSessionMetadata; per-session attribution
-		// on that path is Part 1 S4's apiKeyPassthrough work). Session attribution
-		// (M16.4/M16.5) is wired through the guardian sidecar that fronts a sandboxed
-		// Custom-harness agent's own outbound model calls, so this suite uses the SAME
-		// sandboxed harness-echo shape m15_agentgateway_test.go's "sandboxed-echo" spec does.
-		// Session attribution for kagent-routed agents remains a real, undocumented-until-now
-		// gap; not in scope for this milestone to close.
+		// This suite uses the sandboxed harness-echo shape (the same one
+		// m15_agentgateway_test.go's "sandboxed-echo" spec does): its sessions are attributed
+		// through the guardian sidecar's spend_logs_metadata, and the decision-log spec below
+		// needs that sidecar's rows. Declarative (kagent-routed) agents attribute sessions
+		// through the per-session LiteLLM key instead (Part 1 S4); M9 asserts that path.
 		By("applying the ManagedAgent (no telemetry.policyRef — must resolve to the namespace default above)")
 		applyManifestM16(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1

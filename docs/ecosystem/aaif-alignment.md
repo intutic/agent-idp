@@ -28,7 +28,7 @@ Agent-IDP does not reimplement any of them. It is the Kubernetes control plane t
 | Memory as a tool | `MemoryBinding` provisions per-agent storage and exposes it through the `memory-mcp` MCP server (`memory_write`/`memory_read`/`memory_search`), with DLP on writes. |
 | Tool traffic | Through agentgateway on the SPIFFE path; the gateway's backend leg authenticates to the tool with mTLS. |
 
-**Version status — a real gap:** the MCP specification's **2026-07-28** release made the protocol stateless: it removed the `initialize` handshake and `Mcp-Session-Id`, added `server/discover`, and made `resultType` a required field on results. `memory-mcp` implements the earlier session model (`initialize`, `tools/list`, `tools/call`), as does the kagent 0.9.x client that calls it. They interoperate with each other, but not with a strict 2026-07-28 peer. Updating both is follow-up work, gated on kagent's client.
+**Version status — a real gap:** the MCP specification's **2026-07-28** release made the protocol stateless: it removed the `initialize` handshake and `Mcp-Session-Id`, added `server/discover`, and made `resultType` a required field on results. `memory-mcp` implements the earlier session model (`initialize`, `tools/list`, `tools/call`), as does the kagent 0.9.x client that calls it. They interoperate with each other, but not with a strict 2026-07-28 peer. Both move together when kagent's MCP client adopts the stateless revision; until then the session model is the contract, and the kagent client version is the trigger.
 
 ### agentgateway — the traffic plane
 

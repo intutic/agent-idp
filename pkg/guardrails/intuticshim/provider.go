@@ -61,8 +61,9 @@ var _ guardrails.Provider = (*Intutic)(nil)
 
 func (p *Intutic) Name() string { return ProviderName }
 
-// RenderSidecar returns the native-sidecar container spec for gp — the pod-mutating
-// webhook (internal/webhook/v1beta1/guardian_injector.go) appends this to a pod's
+// RenderSidecar returns the native-sidecar container spec for gp — the operator's guardian
+// renderers (pkg/sandbox.applyGuardian for the per-agent pool's SandboxTemplate,
+// internal/controller/guardian.go for the per-agent Deployment) append this to a pod's
 // initContainers with restartPolicy Always, per the implementation plan's D2 decision.
 // Callers own setting UPSTREAM_BASE_URL/UPSTREAM_API_KEY on the returned container (the
 // webhook resolves those per-pod; this method has no pod context to derive them from).

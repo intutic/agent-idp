@@ -220,6 +220,20 @@ func (r *ModelBuildReconciler) submitQueueName(ctx context.Context, mb *platform
 func (r *ModelBuildReconciler) submit(
 	ctx context.Context, mb *platformv1beta1.ModelBuild, owner pipelinerunner.OwnerRef,
 ) (ctrl.Result, error) {
+	base := &platformv1beta1.ModelArtifact{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: mb.Namespace, Name: mb.Spec.Base.ArtifactRef}, base); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		// A dangling base is the author's to fix, not a failed build: report it and look again.
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
+			metav1.ConditionFalse, reasonBaseArtifactNotFound,
+			fmt.Sprintf("base ModelArtifact %q not found in namespace %s", mb.Spec.Base.ArtifactRef, mb.Namespace))
+		if err := r.Status().Update(ctx, mb); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
+	}
 	params := map[string]string{
 		"method":            mb.Spec.Method,
 		"base-artifact-ref": mb.Spec.Base.ArtifactRef,
@@ -227,6 +241,12 @@ func (r *ModelBuildReconciler) submit(
 		// prefix publishExports points the exported ModelArtifacts at.
 		"export-prefix": exportPrefix(mb),
 		"export-count":  fmt.Sprint(len(mb.Spec.Exports)),
+		// The real fine-tune template (aidp-finetune-unsloth-real) trains from the base
+		// artifact's source — a Hugging Face repo id — and uploads its adapter to
+		// <s3-prefix>/<adapter-name>/, which is export 0's location above.
+		"base-model":   base.Spec.Source.Ref,
+		"adapter-name": "export-0",
+		"s3-prefix":    exportPrefix(mb),
 	}
 	if mb.Spec.Dataset != nil {
 		params["dataset-type"] = mb.Spec.Dataset.Type
@@ -280,6 +300,10 @@ func (r *ModelBuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("modelbuild").
 		Complete(r)
 }
+
+// reasonBaseArtifactNotFound is TrainingComplete's reason while spec.base.artifactRef names
+// no ModelArtifact in the build's namespace.
+const reasonBaseArtifactNotFound = "BaseArtifactNotFound"
 
 // exportPrefix is the model-store prefix (under the models bucket) a build's exports are
 // published to, agreed between the pipeline parameters and the exported ModelArtifacts.

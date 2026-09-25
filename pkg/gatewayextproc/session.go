@@ -23,10 +23,11 @@ import (
 	"fmt"
 )
 
-// SessionHeader is the request header this hook injects once a session is resolved —
-// guardian (pkg/guardrails/intuticshim) forwards it into LiteLLM's request metadata,
-// completed into real per-session usage attribution in a future milestone (M16); this
-// milestone's job is only minting the AgentSession object and propagating its identity.
+// SessionHeader is the request header this hook injects once a session is resolved. The
+// guardian sidecar (pkg/guardrails/intuticshim) forwards it into LiteLLM's
+// spend_logs_metadata, which pkg/metering reads back as the session on every usage row; on
+// kagent 1.0 the session travels in the per-session key's alias instead (Part 1 S4), and
+// the session router uses the header to pick the session's instance.
 const SessionHeader = "x-agentidp-session"
 
 // AgentHeader is set alongside SessionHeader (M5b): "<namespace>/<agent name>", the identity

@@ -193,10 +193,12 @@ user's decision.** What shipped, and where it differs from the sketch below:
   ended** — it never re-claims, so a client cannot silently continue an old conversation in a fresh,
   empty sandbox. Sandbox NetworkPolicies already admitted the operator namespace, so no policy
   change on the sandbox side.
-- **Not done, on purpose.** Shared-pool sessions inherit the pool's fixed template — no guardian,
-  no `TOOL_*` env — the pre-existing shared-pool gap, now warned at admission. Re-claiming an
-  expired contextId is a follow-up. The TTL anchor only advances through LiteLLM-attributed usage
-  (the auto-pool path), so an unattributed session ends `ttl` after creation.
+- **Decided since.** A shared pool's template is fixed (no guardian, no `TOOL_*` env), so admission
+  refuses `sandbox.warmPool` together with guardrails, tools, a model or per-session scope
+  (Slice A2, 2026-09-24) instead of warning. An expired contextId answers 410 by design: re-claiming
+  would hand a client an empty sandbox under an id it believes stateful. The TTL anchor advances on
+  LiteLLM-attributed usage and on the router's `platform.agentidp.io/last-activity` stamp, so an
+  unattributed session that is still talking stays alive (Slice E).
 - **Gate** (`test/e2e/m5b_session_sandbox_test.go`): a Custom harness-echo agent with
   `scope: session` reports `SandboxClaimsPerSession` and has no agent-level claim; two contextIds
   through the gateway are answered by two different pods (harness-echo now reports its hostname in

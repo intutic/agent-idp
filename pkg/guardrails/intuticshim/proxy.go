@@ -56,13 +56,12 @@ import (
 // on RE2 matching, not a ReDoS safety requirement).
 const maxBufferedBody = dlpMaxPayload
 
-// defaultHoldTimeout is how long a HOLD verdict (DLP/loopBurn action=approve) waits before
-// resolving to a fail-closed denial, when Proxy.HoldTimeout is unset. There is no durable
-// ApprovalRequest object for a human to actually approve against yet (that's M18) — every
-// hold today times out unconditionally, so this value is a placeholder chosen to be
-// obviously non-instant without stalling a real agent's HTTP client indefinitely; M18
-// replaces the unconditional sleep this constant bounds with a real wait-for-approval
-// signal.
+// defaultHoldTimeout bounds a HOLD verdict (DLP/loopBurn action=approve) when
+// Proxy.HoldTimeout is unset: with the approvals API configured it is how long the proxy
+// polls the ApprovalRequest for a decision before failing closed; without it (or when the
+// request could not be created) it is how long the hold waits before the fail-closed
+// denial. 30 s is short enough not to stall an agent's HTTP client, long enough for an
+// approver who is already watching the inbox.
 const defaultHoldTimeout = 30 * time.Second
 
 // sessionHeader is the request header the M15 gateway ext-proc hook sets on a harness's
@@ -414,7 +413,7 @@ func injectSessionMetadata(payload []byte, sessionID string) []byte {
 // resolveHold is the single entry point every HOLD call site in this file uses (D15's tri-
 // state: DLP/loopBurn action=approve). It blocks until the hold resolves — durably via a
 // real ApprovalRequest (M18) when ApprovalsAPIURL/Namespace/AgentName are all set, falling
-// back to the pre-M18 interim "wait out HoldTimeout, then fail closed" behavior otherwise
+// back to "wait out HoldTimeout, then fail closed" otherwise
 // (unconfigured, or the durable path's own create call fails for any reason — a network
 // error, the operator unreachable, or no ApprovalPolicy matching this hold at all; guardian
 // has no way to distinguish those cases from here, and none of them warrant a HARD error
