@@ -45,7 +45,13 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
+	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 )
+
+// hfHomePath keeps vLLM's own Hugging Face cache on the pool's model volume, so a pool that
+// loads a repo id the engine fetches itself keeps the download across restarts when the
+// volume is the pool's PVC.
+const hfHomePath = modelsync.CacheMountPath + "/hf-cache"
 
 // ServingPort is the port vLLM's OpenAI-compatible server listens on.
 const ServingPort = 8000
@@ -110,14 +116,11 @@ func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
 // GPU, the container requests it and tolerates the GPU-node taint (pkg/backends/hardware);
 // the CPU sizing constants below still apply to the container's host-side memory, and
 // --kv-cache-memory-bytes stays as the absolute budget (on a GPU it caps the device KV cache
-// the same way — vLLM treats the flag identically for both). modelRef is the resolved
-// model reference passed to vLLM's own --model flag — a Hugging Face repo id or a local/
-// mounted path vLLM's loader understands directly (NOT ModelArtifact.status.uri today:
-// M10a's onboarding pipeline is a documented stub that fabricates a placeholder S3 URI,
-// not a real download, so the caller resolves this from the ModelArtifact's own
-// spec.source.ref instead — see ModelPoolReconciler's doc for exactly where this switches
-// once a real onboarding pipeline lands).
-func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *appsv1.Deployment {
+// the same way — vLLM treats the flag identically for both). load is the model's load plan
+// (pkg/backends/modelsync): an onboarded artifact is mirrored from the model store into the
+// pool's model volume by an init container and load.Ref is that local directory; otherwise
+// load.Ref is the source reference vLLM fetches itself.
+func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load) *appsv1.Deployment {
 	replicas := pool.Spec.Autoscaling.MinReplicas
 	// Standalone has no autoscaler of its own; never deploy zero replicas.
 	replicas = max(replicas, 1)
@@ -128,7 +131,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		Name:  ContainerName,
 		Image: image,
 		Args: []string{
-			"--model", modelRef,
+			"--model", load.Ref,
 			"--served-model-name", pool.Spec.BaseModel,
 			"--port", fmt.Sprintf("%d", ServingPort),
 			// vLLM's CPU backend's default (--gpu-memory-utilization, yes that flag name
@@ -143,6 +146,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 			// total node memory.
 			"--kv-cache-memory-bytes", kvCacheMemoryBytes,
 		},
+		Env:   []corev1.EnvVar{{Name: "HF_HOME", Value: hfHomePath}},
 		Ports: []corev1.ContainerPort{{ContainerPort: ServingPort}},
 		// vLLM's multiprocess engine needs real shared memory for its inter-process ring
 		// buffer — verified live (Aug 2026): with no volume here, Kubernetes' default
@@ -150,7 +154,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		// /dev/shm: 160 MiB required, 64 MiB free", even for a 0.5B model on CPU. Standard
 		// fix (matches vLLM's own Docker docs recommendation of --shm-size/--ipc=host,
 		// translated to the Kubernetes equivalent): an explicit medium=Memory emptyDir.
-		VolumeMounts: []corev1.VolumeMount{{Name: shmVolumeName, MountPath: shmMountPath}},
+		VolumeMounts: []corev1.VolumeMount{{Name: shmVolumeName, MountPath: shmMountPath}, modelsync.Mount()},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: cpuLimit, corev1.ResourceMemory: memoryLimit},
 			Limits:   corev1.ResourceList{corev1.ResourceCPU: cpuLimit, corev1.ResourceMemory: memoryLimit},
@@ -177,6 +181,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 			},
 		}},
 	}
+	load.Attach(&podSpec)
 	hardware.Apply(&podSpec, &podSpec.Containers[0], pool.Spec.Hardware)
 
 	labels := selectorLabels(pool)

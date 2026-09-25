@@ -175,11 +175,12 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
-		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-abc", outputKeyLicense: "mit"}, "")
+		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-abc", outputKeyLicense: "mit", outputKeyURI: "s3://models/" + ma.Namespace + "/" + ma.Name}, "")
 
 		got := reconcileUntilTerminal(r, name)
 		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
 		Expect(got.Status.ObservedSHA256).To(Equal("observed-abc"))
+		Expect(got.Status.URI).To(Equal("s3://models/"+ma.Namespace+"/"+ma.Name), "the run's reported location, not a placeholder")
 		verified := apimeta.FindStatusCondition(got.Status.Conditions, platformv1beta1.ConditionVerified)
 		Expect(verified).NotTo(BeNil())
 		Expect(verified.Status).To(Equal(metav1.ConditionTrue))
@@ -199,7 +200,7 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		_, _ = r.Reconcile(ctx, req)
 
 		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
-		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-different", outputKeyLicense: "mit"}, "")
+		runner.setResult(owner, map[string]string{outputKeySHA256: "observed-different", outputKeyLicense: "mit", outputKeyURI: "s3://models/x/y"}, "")
 
 		got := reconcileUntilTerminal(r, name)
 		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
@@ -223,7 +224,7 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		_, _ = r.Reconcile(ctx, req)
 
 		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
-		runner.setResult(owner, map[string]string{outputKeySHA256: "abc", outputKeyLicense: "gpl-3.0"}, "")
+		runner.setResult(owner, map[string]string{outputKeySHA256: "abc", outputKeyLicense: "gpl-3.0", outputKeyURI: "s3://models/x/y"}, "")
 
 		got := reconcileUntilTerminal(r, name)
 		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))

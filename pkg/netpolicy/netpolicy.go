@@ -144,8 +144,15 @@ const (
 	labelModelPool = "platform.agentidp.io/model-pool"
 )
 
-// liteLLMPodLabels is how the chart labels the model router's pods (templates/litellm).
-var liteLLMPodLabels = map[string]string{"app": "litellm"}
+// liteLLMPodLabels and minioPodLabels are how the chart labels the model router's and the
+// model store's pods (templates/litellm, templates/minio).
+var (
+	liteLLMPodLabels = map[string]string{"app": "litellm"}
+	minioPodLabels   = map[string]string{"app": "minio"}
+)
+
+// modelStorePort is the model store's S3 port.
+const modelStorePort = 9000
 
 // ModelPoolPolicyName is the name of the policy over a ModelPool's serving pods.
 func ModelPoolPolicyName(pool string) string { return "agentidp-modelpool-" + pool }
@@ -160,12 +167,13 @@ func ModelPoolPodLabels(pool string) map[string]string {
 // works in a namespace under the platform's default deny: ingress on servingPort from the model
 // router in systemNamespace (the only caller an agent's traffic arrives through) and from the
 // pool's own namespace (a tenant's probe), plus any traffic between the pool's own pods (a Ray
-// head and its workers); egress to DNS, to the pool's own pods, and to the public internet on
-// 80/443 for the model pull (Hugging Face, the Ollama library) — never to the rest of the cluster.
+// head and its workers); egress to DNS, to the pool's own pods, to the model store in
+// systemNamespace (the synced weights, pkg/backends/modelsync) and to the public internet on
+// 80/443 for an engine-side pull (an Ollama library model) — never to the rest of the cluster.
 func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servingPort int32) *networkingv1.NetworkPolicy {
 	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
 	dns, serving := intstr.FromInt32(dnsPort), intstr.FromInt32(servingPort)
-	https, http := intstr.FromInt32(443), intstr.FromInt32(80)
+	https, http, store := intstr.FromInt32(443), intstr.FromInt32(80), intstr.FromInt32(modelStorePort)
 	self := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: ModelPoolPodLabels(pool)}}
 	router := networkingv1.NetworkPolicyPeer{
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceMetadataNameLabel: systemNamespace}},
@@ -190,6 +198,13 @@ func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servin
 					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
 				},
 				{To: []networkingv1.NetworkPolicyPeer{self}},
+				{
+					To: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceMetadataNameLabel: systemNamespace}},
+						PodSelector:       &metav1.LabelSelector{MatchLabels: minioPodLabels},
+					}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &store}},
+				},
 				{
 					To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{
 						CIDR:   "0.0.0.0/0",

@@ -384,6 +384,13 @@ minio:
   rootUser: minioadmin
   rootPassword: minioadmin123
   bucket: models
+  # persistence backs /data with a PersistentVolumeClaim (the model store survives a pod
+  # restart). Off by default so the chart installs on a cluster without a default
+  # StorageClass; dev-values.yaml turns it on for kind (local-path).
+  persistence:
+    enabled: false
+    size: 20Gi
+    storageClassName: ""
   # Deliberately NOT wired into this chart: pointing Argo's own artifactRepository at this
   # MinIO instance means patching workflow-controller-configmap in Argo's own namespace —
   # Argo itself is a genuine third-party upstream this chart doesn't install (D7), so
@@ -397,9 +404,15 @@ minio:
 
 workflowTemplates:
   enabled: true
-  # busybox stub steps standing in for the real Unsloth/model-tools pipelines — M12,
-  # GPU-cluster-only scope. See templates/argo-integration/workflow-templates.yaml's doc.
-  stubImage: busybox:1.36
+  # onboardImage runs the aidp-model-onboarding step (images/model-onboard): Hugging Face
+  # download into the model store, S3 verification, Ollama registry lookup. Built and loaded
+  # by hack/kind/bootstrap.sh for kind; pin a digest for a reproducible install.
+  onboardImage: ghcr.io/intutic/model-onboard:dev
+  # A 0.5B safetensors download fits comfortably; raise for multi-GB artifacts (the files are
+  # staged on the pod's ephemeral disk before upload).
+  onboardResources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "2", memory: 2Gi}
   pipelinesNamespace: agentidp-pipelines
   # unslothReal: a SEPARATE ClusterWorkflowTemplate (aidp-finetune-unsloth-real), not a
   # modification of the aidp-finetune-export-publish stub above — ModelBuild.spec.pipelineRef

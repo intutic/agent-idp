@@ -114,7 +114,10 @@ func TestBuildModelPoolNetworkPolicy(t *testing.T) {
 	if router.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "agentidp-system" || router.PodSelector.MatchLabels["app"] != "litellm" {
 		t.Fatalf("first ingress peer must be the router: %+v", router)
 	}
-	if len(np.Spec.Egress) != 3 || np.Spec.Egress[2].To[0].IPBlock == nil || len(np.Spec.Egress[2].Ports) != 2 {
-		t.Fatalf("egress must be DNS, the pool itself and the internet on 80/443: %+v", np.Spec.Egress)
+	if len(np.Spec.Egress) != 4 || np.Spec.Egress[3].To[0].IPBlock == nil || len(np.Spec.Egress[3].Ports) != 2 {
+		t.Fatalf("egress must be DNS, the pool itself, the model store and the internet on 80/443: %+v", np.Spec.Egress)
+	}
+	if store := np.Spec.Egress[2]; store.To[0].PodSelector.MatchLabels["app"] != "minio" || store.Ports[0].Port.IntValue() != 9000 {
+		t.Fatalf("third egress rule must be the model store on 9000: %+v", store)
 	}
 }

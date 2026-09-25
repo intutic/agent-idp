@@ -72,7 +72,7 @@ var _ = Describe("M10b: fine-tune pipeline (ModelBuild -> aidp-finetune-export-p
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Or(Equal("Ready"), Equal("Failed")))
 			phase = out
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		}, 5*time.Minute, 3*time.Second).Should(Succeed())
 		return phase
 	}
 
@@ -86,7 +86,7 @@ metadata:
   name: %s
   namespace: %s
 spec:
-  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B}
+  source: {type: huggingface, ref: hf-internal-testing/tiny-random-gpt2}
   format: safetensors
 `, baseName, testNamespace)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")

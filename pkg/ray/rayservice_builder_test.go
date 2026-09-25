@@ -27,7 +27,7 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-var testOptions = Options{Image: "ray:test", RayVersion: "2.56.0"}
+var testOptions = Options{Image: "ray:test", RayVersion: "2.56.0", ModelStoreEndpoint: "http://minio.agentidp-system.svc.cluster.local:9000"}
 
 const testModelSource = "s3://models/default/qwen-0.5b"
 
@@ -218,18 +218,34 @@ func TestBuildRayService_LoraPrefixWiresMinIOEnv(t *testing.T) {
 	}
 }
 
-func TestBuildRayService_NoAdaptersOmitsS3Env(t *testing.T) {
+// A pool whose model source is not in the store (a Hugging Face repo id Ray fetches itself)
+// and that has no LoRA registry gets no store credentials at all.
+func TestBuildRayService_NoStoreOmitsS3Env(t *testing.T) {
 	pool := testPool("qwen-pool")
-	rs, err := BuildRayService(pool, testModelSource, "", testOptions)
+	rs, err := BuildRayService(pool, "Qwen/Qwen2.5-0.5B-Instruct", "", testOptions)
 	if err != nil {
 		t.Fatalf("BuildRayService: %v", err)
 	}
 
 	if _, found := headContainer(t, rs)["env"]; found {
-		t.Fatal("head container has an env key with no adapters configured, want none")
+		t.Fatal("head container has an env key with nothing in the store, want none")
 	}
 	if _, found := workerContainer(t, rs)["env"]; found {
-		t.Fatal("worker container has an env key with no adapters configured, want none")
+		t.Fatal("worker container has an env key with nothing in the store, want none")
+	}
+}
+
+// An onboarded artifact's s3:// model source needs the store's credentials even without
+// adapters: Ray Serve LLM loads the weights from the store itself.
+func TestBuildRayService_StoreModelSourceCarriesS3Env(t *testing.T) {
+	pool := testPool("qwen-pool")
+	rs, err := BuildRayService(pool, testModelSource, "", testOptions)
+	if err != nil {
+		t.Fatalf("BuildRayService: %v", err)
+	}
+	env := containerEnv(t, workerContainer(t, rs))
+	if env["AWS_ENDPOINT_URL"] != testOptions.ModelStoreEndpoint || env["AWS_ACCESS_KEY_ID"] != "<valueFrom>" {
+		t.Fatalf("worker env = %v", env)
 	}
 }
 

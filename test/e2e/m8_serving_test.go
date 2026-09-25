@@ -93,7 +93,9 @@ var _ = Describe("M8: serving (ModelPool -> RayService/Standalone vLLM)", Ordere
 		}
 	})
 
-	applyVerifiedArtifact := func(name string) {
+	// applyVerifiedArtifact onboards a real artifact through the pipeline (images/model-onboard):
+	// the structural specs use a tiny repo; the real-token specs a real model.
+	applyVerifiedArtifact := func(name, sourceType, ref, format string) {
 		manifest := fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
@@ -101,9 +103,9 @@ metadata:
   name: %s
   namespace: %s
 spec:
-  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B-Instruct}
-  format: safetensors
-`, name, testNamespace)
+  source: {type: %s, ref: %q}
+  format: %s
+`, name, testNamespace, sourceType, ref, format)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(manifest)
 		_, err := utils.Run(cmd)
@@ -114,7 +116,10 @@ spec:
 				"-o", "jsonpath={.status.phase}"))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("Ready"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		}, 10*time.Minute, 5*time.Second).Should(Succeed())
+	}
+	tinyArtifact := func(name string) {
+		applyVerifiedArtifact(name, "huggingface", "hf-internal-testing/tiny-random-gpt2", "safetensors")
 	}
 
 	It("blocks RayService creation until the referenced ModelArtifact is Verified/LicenseApproved", func() {
@@ -151,7 +156,7 @@ spec:
 
 	It("builds a real RayService once verified, and KubeRay actually starts reconciling it", func() {
 		artifactName := "ray-artifact"
-		applyVerifiedArtifact(artifactName)
+		tinyArtifact(artifactName)
 
 		poolName := "ray-pool"
 		manifest := fmt.Sprintf(`
@@ -176,7 +181,9 @@ spec:
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "rayservice", poolName,
 				"-o", "jsonpath={.spec.serveConfigV2}"))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(ContainSubstring("Qwen/Qwen2.5-0.5B-Instruct"))
+			// Ray Serve LLM loads the onboarded artifact from the platform's model store, not
+			// from Hugging Face: the model source is the artifact's status.uri (Slice F).
+			g.Expect(out).To(ContainSubstring("model_source: s3://models/" + testNamespace + "/" + artifactName))
 			g.Expect(out).To(ContainSubstring("ray.serve.llm:build_openai_app"))
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 
@@ -200,7 +207,7 @@ spec:
 
 	It("blocks a ModelPool's deletion while a ManagedAgent still references it (PoolInUse)", func() {
 		artifactName := "inuse-artifact"
-		applyVerifiedArtifact(artifactName)
+		tinyArtifact(artifactName)
 
 		poolName := "inuse-pool"
 		poolManifest := fmt.Sprintf(`
@@ -284,7 +291,7 @@ spec:
 		}
 
 		artifactName := "standalone-artifact"
-		applyVerifiedArtifact(artifactName)
+		applyVerifiedArtifact(artifactName, "huggingface", "Qwen/Qwen2.5-0.5B-Instruct", "safetensors")
 
 		poolName := "standalone-pool"
 		manifest := fmt.Sprintf(`
@@ -298,6 +305,7 @@ spec:
   artifactRef: %s
   autoscaling: {minReplicas: 1, maxReplicas: 1, targetQueueDepth: 4}
   serving: {mode: Standalone, engine: %s}
+  storage: {cache: {size: 5Gi}}
 %s`, poolName, testNamespace, artifactName, engine, hardware)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(manifest)
@@ -312,6 +320,15 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("true"))
 		}, 15*time.Minute, 15*time.Second).Should(Succeed())
+
+		By("confirming the weights came from the model store into the pool's cache PVC, not from the internet")
+		synced, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pods", "-l", "app="+poolName+"-standalone",
+			"-o", `jsonpath={.items[0].status.initContainerStatuses[?(@.name=="model-sync")].state.terminated.reason}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(synced).To(Equal("Completed"))
+		pvc, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pvc", poolName+"-cache", "-o", "jsonpath={.status.phase}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pvc).To(Equal("Bound"))
 
 		By("confirming ModelPool.status reflects the real ready Deployment")
 		Eventually(func(g Gomega) {
@@ -354,22 +371,7 @@ spec:
 			agentName       = "ollama-agent"
 			policyName      = "ollama-guardrails"
 		)
-		applyManifestM15(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1beta1
-kind: ModelArtifact
-metadata:
-  name: %s
-  namespace: %s
-spec:
-  source: {type: huggingface, ref: "qwen2.5:0.5b"}
-  format: gguf
-`, artifactName, testNamespace))
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelartifact", artifactName,
-				"-o", "jsonpath={.status.phase}"))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("Ready"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		applyVerifiedArtifact(artifactName, "ollama", "qwen2.5:0.5b", "gguf")
 
 		applyManifestM15(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1

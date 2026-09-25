@@ -409,6 +409,8 @@ func main() {
 		SGLangStandaloneImage: os.Getenv("SGLANG_STANDALONE_IMAGE"),
 		OllamaStandaloneImage: os.Getenv("OLLAMA_STANDALONE_IMAGE"),
 		LiteLLM:               liteLLMClient,
+		MCImage:               os.Getenv("MINIO_CLIENT_IMAGE"),
+		ModelStoreEndpoint:    os.Getenv("MODEL_STORE_ENDPOINT"),
 		VolcanoQueue:          os.Getenv("VOLCANO_QUEUE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelpool")

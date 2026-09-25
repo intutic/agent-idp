@@ -19,6 +19,11 @@ sandboxPool:
       repository: ghcr.io/intutic/harness-echo
       tag: dev
 
+minio:
+  persistence:
+    enabled: true
+    size: 20Gi
+
 operator:
   env:
     # Multi-arch on purpose — see defaultVLLMStandaloneImage in modelpool_controller.go.

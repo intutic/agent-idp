@@ -57,6 +57,11 @@ const outputKeyLicense = "license"
 // observed checksum, evaluated against spec.provenance.sha256.
 const outputKeySHA256 = "sha256"
 
+// outputKeyURI is the onboarding Workflow's output-parameter name carrying where the
+// artifact is loaded from (s3://<store prefix>, or ollama://<name:tag>), recorded as
+// status.uri for the serving engines (pkg/backends/modelsync).
+const outputKeyURI = "uri"
+
 // ModelArtifactReconciler reconciles a ModelArtifact object: submits the model-onboarding
 // Argo Workflow, then verifies its output checksum against spec.provenance.sha256
 // (trust-on-first-use when unset) and evaluates spec.provenance.licenseGate against the
@@ -146,6 +151,9 @@ func (r *ModelArtifactReconciler) submit(
 		"source-ref":   ma.Spec.Source.Ref,
 		"format":       ma.Spec.Format,
 		"quantization": ma.Spec.Quantization,
+		// The store prefix the run uploads to: <namespace>/<name> under the model bucket.
+		"namespace": ma.Namespace,
+		"name":      ma.Name,
 	}
 	// SubmitOptions{} deliberately empty: model-onboarding pipelines aren't scoped to a
 	// specific tenant's own quota in v1 (M12e) — only ModelBuild's fine-tune pipeline is,
@@ -185,7 +193,15 @@ func (r *ModelArtifactReconciler) reconcileVerification(
 	observedSHA256 := outputs[outputKeySHA256]
 	license := outputs[outputKeyLicense]
 	ma.Status.ObservedSHA256 = observedSHA256
-	ma.Status.URI = fmt.Sprintf("s3://models/%s/%s", ma.Namespace, ma.Name)
+	if uri := outputs[outputKeyURI]; uri != "" {
+		ma.Status.URI = uri
+	} else {
+		// A run that reported no location did not onboard anything the engines can load.
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionVerified,
+			metav1.ConditionFalse, "OnboardingIncomplete", "the onboarding run reported no artifact location (uri output)")
+		ma.Status.Phase = platformv1beta1.PhaseFailed
+		return ctrl.Result{}, r.Status().Update(ctx, ma)
+	}
 
 	expected := ma.Spec.Provenance.SHA256
 	switch expected {

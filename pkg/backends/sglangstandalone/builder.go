@@ -50,6 +50,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
+	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 )
 
 // ServingPort is the port SGLang's server listens on — its own default, kept rather than
@@ -66,8 +67,8 @@ const (
 	shmMountPath      = "/dev/shm"
 	shmSizeLimitValue = "2Gi"
 
-	hfCacheVolumeName = "hf-cache"
-	hfCacheMountPath  = "/root/.cache/huggingface"
+	// hfCacheMountPath keeps SGLang's Hugging Face cache on the pool's model volume.
+	hfCacheMountPath = modelsync.CacheMountPath + "/hf-cache"
 )
 
 // Container sizing per device class. GPU: the model lives on the device; host memory holds
@@ -116,13 +117,13 @@ func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
 	return labels
 }
 
-// BuildDeployment renders the SGLang server Deployment for pool. modelRef is the Hugging Face
-// repo id (or a path SGLang's loader understands) passed to --model-path — resolved by the
-// caller from the ModelArtifact's spec.source.ref, exactly as vllmstandalone does. The device
+// BuildDeployment renders the SGLang server Deployment for pool. load is the model's load
+// plan (pkg/backends/modelsync): the mirrored local directory or the source reference,
+// passed to --model-path, exactly as vllmstandalone does. The device
 // is read from pool.Spec.Hardware: an accelerated pool gets the GPU request, the GPU-node
 // toleration and GPU sizing; anything else is treated as CPU (which also requires a CPU
 // image, the caller's responsibility — see the package doc).
-func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *appsv1.Deployment {
+func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load) *appsv1.Deployment {
 	replicas := max(pool.Spec.Autoscaling.MinReplicas, 1) // Standalone has no autoscaler; never zero pods
 
 	gpu := hardware.Accelerated(pool.Spec.Hardware)
@@ -131,7 +132,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		cpuLimit, memoryLimit, memFraction = gpuCPULimit, gpuMemoryLimit, memFractionGPU
 	}
 	args := []string{
-		"--model-path", modelRef,
+		"--model-path", load.Ref,
 		"--served-model-name", pool.Spec.BaseModel,
 		"--host", "0.0.0.0",
 		"--port", fmt.Sprintf("%d", ServingPort),
@@ -153,7 +154,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 		Ports:   []corev1.ContainerPort{{ContainerPort: ServingPort}},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: shmVolumeName, MountPath: shmMountPath},
-			{Name: hfCacheVolumeName, MountPath: hfCacheMountPath},
+			modelsync.Mount(),
 		},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: cpuQty, corev1.ResourceMemory: memQty},
@@ -180,11 +181,11 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image, modelRef string) *a
 			{Name: shmVolumeName, VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: &shmSizeLimit},
 			}},
-			// Same no-persistent-cache posture as vllmstandalone: the model is downloaded on
-			// every pod start. A PVC-backed cache is a documented gap for both engines.
-			{Name: hfCacheVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 	}
+	// The model volume (pkg/backends/modelsync): the synced artifact and, via HF_HOME below,
+	// SGLang's own download cache — the pool's PVC when spec.storage.cache is set.
+	load.Attach(&podSpec)
 	hardware.Apply(&podSpec, &podSpec.Containers[0], pool.Spec.Hardware)
 
 	labels := selectorLabels(pool)
