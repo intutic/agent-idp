@@ -12,8 +12,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -173,7 +175,81 @@ func writeStream(w http.ResponseWriter, resp chatCompletionResponse) {
 
 func handleModels(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"mockllm","object":"model"}]}`))
+	_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"mockllm","object":"model"},{"id":"mockllm-embed","object":"model"}]}`))
+}
+
+// embeddingDimension is the width of mockllm's deterministic embeddings (M20b): a
+// bag-of-words hash of the lowercased tokens into embeddingDimension buckets, L2-normalised.
+// Two texts sharing words are close regardless of word order; a substring match is not what
+// ranks them — which is what a vector-search gate needs from a test double.
+const embeddingDimension = 64
+
+type embeddingsRequest struct {
+	Model string          `json:"model"`
+	Input json.RawMessage `json:"input"`
+}
+
+// handleEmbeddings answers the OpenAI embeddings shape for a string or a list of strings.
+func handleEmbeddings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req embeddingsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, fmt.Sprintf("bad request: %v", err), http.StatusBadRequest)
+		return
+	}
+	var inputs []string
+	var one string
+	if err := json.Unmarshal(req.Input, &one); err == nil {
+		inputs = []string{one}
+	} else if err := json.Unmarshal(req.Input, &inputs); err != nil {
+		http.Error(w, "input must be a string or a list of strings", http.StatusBadRequest)
+		return
+	}
+	data := make([]map[string]any, len(inputs))
+	tokens := 0
+	for i, text := range inputs {
+		vec, n := embed(text)
+		tokens += n
+		data[i] = map[string]any{"object": "embedding", "index": i, "embedding": vec}
+	}
+	model := req.Model
+	if model == "" {
+		model = "mockllm-embed"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"object": "list", "data": data, "model": model,
+		"usage": map[string]int{"prompt_tokens": tokens, "total_tokens": tokens},
+	})
+}
+
+// embed hashes each lowercased token into a bucket and normalises the counts.
+func embed(text string) ([]float64, int) {
+	vec := make([]float64, embeddingDimension)
+	fields := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+	for _, tok := range fields {
+		h := uint32(2166136261)
+		for i := 0; i < len(tok); i++ {
+			h = (h ^ uint32(tok[i])) * 16777619
+		}
+		vec[h%embeddingDimension]++
+	}
+	var norm float64
+	for _, v := range vec {
+		norm += v * v
+	}
+	if norm > 0 {
+		norm = math.Sqrt(norm)
+		for i := range vec {
+			vec[i] /= norm
+		}
+	}
+	return vec, len(fields)
 }
 
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {
@@ -191,6 +267,7 @@ func main() {
 	mux.HandleFunc("/v1/chat/completions", handleChatCompletions)
 	mux.HandleFunc("/v1/messages", handleAnthropicMessages)
 	mux.HandleFunc("/v1/responses", handleResponses)
+	mux.HandleFunc("/v1/embeddings", handleEmbeddings)
 	mux.HandleFunc("/v1/models", handleModels)
 	mux.HandleFunc("/healthz", handleHealthz)
 	// A logged 404, so a client that speaks an API this double lacks names the path it wanted.

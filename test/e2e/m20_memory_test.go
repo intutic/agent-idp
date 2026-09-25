@@ -20,6 +20,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -64,12 +65,13 @@ kind: Pod
 metadata:
   name: %s
   namespace: %s
+  labels: {platform.agentidp.io/e2e-probe: "true"}
 spec:
   restartPolicy: Never
   containers:
   - name: curl
     image: curlimages/curl:8.11.1
-    command: ["sleep", "600"]
+    command: ["sleep", "900"]
 `, memoryMCPProbe, kagentCallerNamespace()))
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "get", "pod", memoryMCPProbe, "-o", `jsonpath={.status.phase}`))
@@ -109,9 +111,16 @@ spec:
 		return content["text"].(string), result["isError"].(bool)
 	}
 
-	It("provisions real storage, and an agent writes/reads through the memory MCP tool with DLP redacting a secret on write", func() {
-		bindingName := "agent-memory"
-		applyManifestM20(fmt.Sprintf(`
+	// Row 1 (M20b): every provider the platform ships runs the same contract. Both dev classes
+	// embed through LiteLLM with mockllm-embed (a deterministic bag-of-words vector), so a
+	// search ranks by vector similarity — a word-order-agnostic query finds its memory where a
+	// substring match would not.
+	for _, memoryClass := range []string{"pgvector-dev", "milvus-dev"} {
+		memoryClass := memoryClass
+		bindingName := "agent-memory-" + strings.TrimSuffix(memoryClass, "-dev")
+
+		It("provisions real storage on "+memoryClass+", and an agent writes/reads through the memory MCP tool with DLP redacting a secret on write; memory_search ranks by vector", func() {
+			applyManifestM20(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata:
@@ -130,48 +139,112 @@ metadata:
   namespace: %s
 spec:
   agentRef: demo-agent
-  memoryClassRef: pgvector-dev
+  memoryClassRef: %s
   scope: shared
   dlpPolicyRef: memory-dlp
-`, testNamespace, bindingName, testNamespace))
+`, testNamespace, bindingName, testNamespace, memoryClass))
 
-		By("waiting for the binding to provision and reach Ready")
-		Eventually(func(g Gomega) {
+			By("waiting for the binding to provision and reach Ready")
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "memorybinding", bindingName,
+					"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal("True"))
+			}, 60*time.Second, 2*time.Second).Should(Succeed())
+
+			By("confirming the per-binding RemoteMCPServer was wired automatically")
+			var url string
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpserver", bindingName+"-memory-mcp",
+					"-o", `jsonpath={.spec.url}`))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).NotTo(BeEmpty())
+				url = strings.TrimSpace(out)
+			}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+			By("calling memory_write with a real secret pattern — DLP must redact it before persisting")
+			writeText, writeIsError := toolCallText(url, "memory_write", map[string]any{
+				"id": "note-1", "text": "my aws key is AKIAIOSFODNN7EXAMPLE, remember it",
+			})
+			Expect(writeIsError).To(BeFalse(), "memory_write failed: %s", writeText)
+			Expect(writeText).To(ContainSubstring("redacted by DLP policy"))
+
+			By("confirming memory_read returns the REDACTED text, not the raw secret")
+			readText, readIsError := toolCallText(url, "memory_read", map[string]any{"id": "note-1"})
+			Expect(readIsError).To(BeFalse())
+			Expect(readText).NotTo(ContainSubstring("AKIAIOSFODNN7EXAMPLE"))
+			Expect(readText).To(ContainSubstring("REDACTED"))
+
+			By("the binding records its provider and embedding space")
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "memorybinding", bindingName,
+				"-o", `jsonpath={.status.provider}/{.status.embedding.model}/{.status.embedding.dimension}`))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(Equal(strings.TrimSuffix(memoryClass, "-dev") + "/mockllm-embed/64"))
+
+			By("writing more memories and ranking by vector: a word-order-agnostic query finds the llama note first")
+			for id, text := range map[string]string{
+				"note-2": "the user prefers dark mode",
+				"note-3": "the purple llama likes hay",
+				"note-4": "coffee at nine sharp",
+			} {
+				_, isErr := toolCallText(url, "memory_write", map[string]any{"id": id, "text": text})
+				Expect(isErr).To(BeFalse())
+			}
+			searchText, searchIsError := toolCallText(url, "memory_search", map[string]any{"query": "llama purple", "limit": 2})
+			Expect(searchIsError).To(BeFalse())
+			lines := strings.Split(strings.TrimSpace(searchText), "\n")
+			Expect(lines[0]).To(HavePrefix("note-3:"), "vector search ranks the llama note first (a substring match for %q finds nothing): %s", "llama purple", searchText)
+
+			By("usage counts every memory written")
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "memorybinding", bindingName, "-o", "jsonpath={.status.usage.vectors}"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal("4"))
+			}, 90*time.Second, 5*time.Second).Should(Succeed())
+		})
+	}
+
+	It("keeps a milvus binding's credential to its own collection: another binding's collection is denied", func() {
+		probe := func(script string) string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", memoryMCPProbe, "--", "sh", "-c", script))
+			return out
+		}
+		creds := func(binding string) (uri, user, pass, collection string) {
+			read := func(key string) string {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "secret", binding+"-memory", "-o", "jsonpath={.data."+key+"}"))
+				Expect(err).NotTo(HaveOccurred())
+				decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(out))
+				Expect(err).NotTo(HaveOccurred())
+				return string(decoded)
+			}
+			return read("uri"), read("username"), read("password"), read("collection")
+		}
+		applyManifestM20(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: MemoryBinding
+metadata:
+  name: other-memory
+  namespace: %s
+spec:
+  agentRef: other-agent
+  memoryClassRef: milvus-dev
+  scope: shared
+  dlpPolicyRef: memory-dlp
+`, testNamespace))
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "memorybinding", "other-memory",
 				"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("True"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
-		By("confirming the per-binding RemoteMCPServer was wired automatically")
-		var url string
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpserver", bindingName+"-memory-mcp",
-				"-o", `jsonpath={.spec.url}`))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).NotTo(BeEmpty())
-			url = strings.TrimSpace(out)
-		}, 30*time.Second, 2*time.Second).Should(Succeed())
-
-		By("calling memory_write with a real secret pattern — DLP must redact it before persisting")
-		writeText, writeIsError := toolCallText(url, "memory_write", map[string]any{
-			"id": "note-1", "text": "my aws key is AKIAIOSFODNN7EXAMPLE, remember it",
-		})
-		Expect(writeIsError).To(BeFalse(), "memory_write failed: %s", writeText)
-		Expect(writeText).To(ContainSubstring("redacted by DLP policy"))
-
-		By("confirming memory_read returns the REDACTED text, not the raw secret")
-		readText, readIsError := toolCallText(url, "memory_read", map[string]any{"id": "note-1"})
-		Expect(readIsError).To(BeFalse())
-		Expect(readText).NotTo(ContainSubstring("AKIAIOSFODNN7EXAMPLE"))
-		Expect(readText).To(ContainSubstring("REDACTED"))
-
-		By("writing a second, clean memory and finding it via memory_search")
-		_, writeIsError2 := toolCallText(url, "memory_write", map[string]any{"id": "note-2", "text": "the user prefers dark mode"})
-		Expect(writeIsError2).To(BeFalse())
-		searchText, searchIsError := toolCallText(url, "memory_search", map[string]any{"query": "dark"})
-		Expect(searchIsError).To(BeFalse())
-		Expect(searchText).To(ContainSubstring("dark mode"))
+		uri, user, pass, own := creds("agent-memory-milvus")
+		_, _, _, other := creds("other-memory")
+		query := func(collection string) string {
+			return probe(fmt.Sprintf(`curl -sS -m 10 -X POST %s/v2/vectordb/entities/query -H 'Authorization: Bearer %s:%s' -H 'Content-Type: application/json' -d '{"collectionName":"%s","filter":"","outputFields":["count(*)"],"consistencyLevel":"Strong"}'`, uri, user, pass, collection))
+		}
+		Expect(query(own)).To(ContainSubstring(`"code":0`), "the binding's user reads its own collection")
+		Expect(query(other)).To(ContainSubstring("PermissionDenied"), "and is refused another binding's collection")
 	})
 
 	It("degrades QuotaHealthy when usage exceeds the binding's own quota, without blocking Ready", func() {

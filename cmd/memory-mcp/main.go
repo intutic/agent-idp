@@ -80,7 +80,7 @@ func main() {
 		return &intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}
 	})
 
-	store := &memoryStore{client: k8sClient, conns: map[string]*pooledConn{}}
+	store := &memoryStore{client: k8sClient, conns: map[string]*bindingConn{}}
 	defer store.closeAll()
 
 	mux := http.NewServeMux()

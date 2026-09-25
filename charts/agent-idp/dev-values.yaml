@@ -97,3 +97,9 @@ externalSecrets:
 guardrails:
   presidio:
     enabled: true
+
+# Row 1 (M20b): the Milvus dev standalone and its MemoryClass, so M20 runs against both
+# providers.
+memory:
+  milvus:
+    enabled: true

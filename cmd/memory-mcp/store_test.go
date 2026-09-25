@@ -49,7 +49,7 @@ func newFakeK8sClient(t *testing.T, objs ...runtime.Object) *memoryStore {
 		t.Fatalf("adding scheme: %v", err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objs...).Build()
-	return &memoryStore{client: c, conns: map[string]*pooledConn{}}
+	return &memoryStore{client: c, conns: map[string]*bindingConn{}}
 }
 
 func TestApplyDLP_BypassesWhenNoSecretsConfigured(t *testing.T) {
@@ -172,14 +172,14 @@ func TestResolve_ReopensPoolWhenBindingRecreated(t *testing.T) {
 	}
 	store := &memoryStore{
 		client: fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(mb, secret).Build(),
-		conns:  map[string]*pooledConn{},
+		conns:  map[string]*bindingConn{},
 	}
-	openStale := func(uid types.UID) *pooledConn {
+	openStale := func(uid types.UID) *bindingConn {
 		db, err := sql.Open("pgx", "postgres://u:p@127.0.0.1:1/db")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &pooledConn{db: db, schema: "mb_abc", uid: uid}
+		return &bindingConn{backend: &pgvectorBackend{db: db, schema: "mb_abc"}, uid: uid}
 	}
 
 	same := openStale("current")

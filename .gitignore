@@ -51,3 +51,9 @@ images/*/mock-mcp
 images/*/harness-echo
 images/*/mockllm
 images/*/nemo-shim
+/memory-mcp
+/manager
+/mock-billing
+/gateway-extproc
+/controller
+/model-onboard

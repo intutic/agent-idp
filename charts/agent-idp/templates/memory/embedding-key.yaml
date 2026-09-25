@@ -1,0 +1,15 @@
+{{- if .Values.memory.enabled }}
+# The bearer memory-mcp embeds with (MemoryClass parameter embeddingApiKeySecret). For the
+# dev/e2e classes it is LiteLLM's master key; a production install points it at a virtual key
+# minted for memory-mcp.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: memory-embedding-key
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  api-key: {{ .Values.memory.embedding.apiKey | default .Values.litellm.masterKey | quote }}
+{{- end }}

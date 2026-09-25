@@ -382,6 +382,24 @@ memory:
     image:
       repository: ghcr.io/intutic/memory-mcp
       tag: dev
+  # embedding: how the dev/e2e MemoryClasses embed (row 1, M20b). memory-mcp embeds every
+  # write and search query through endpoint (LiteLLM in this namespace when empty) with model,
+  # authenticating with apiKey (LiteLLM's master key when empty) via the memory-embedding-key
+  # Secret. mockllm-embed is images/mockllm's deterministic 64-d embedding (testDoubles).
+  embedding:
+    endpoint: ""
+    model: mockllm-embed
+    dimension: 64
+    apiKey: ""
+  # milvus: a dev/e2e Milvus standalone (embedded etcd, local storage, auth on) plus the
+  # MemoryClass milvus-dev. Off by default: the image is ~1.4 GB. dev-values turns it on.
+  milvus:
+    enabled: false
+    image: milvusdb/milvus:v2.6.24
+    rootPassword: Milvus
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {memory: 3Gi}
 
 minio:
   enabled: true

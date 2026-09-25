@@ -1,0 +1,108 @@
+{{- if and .Values.memory.enabled .Values.memory.milvus.enabled }}
+# Milvus standalone for dev/e2e (row 1, M20b): embedded etcd, local storage, authorization
+# on — the single-container shape milvus's own standalone_embed.sh runs. One replica, an
+# emptyDir: a fixture, not a production Milvus. The MemoryClass milvus-dev below provisions a
+# collection, a role granting CollectionReadWrite on exactly it, and a user per MemoryBinding
+# (pkg/memory/milvus).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: milvus-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+data:
+  embedEtcd.yaml: |
+    listen-client-urls: http://0.0.0.0:2379
+    advertise-client-urls: http://0.0.0.0:2379
+    quota-backend-bytes: 4294967296
+    auto-compaction-mode: revision
+    auto-compaction-retention: '1000'
+  user.yaml: |
+    common:
+      security:
+        authorizationEnabled: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: milvus
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: milvus}
+  template:
+    metadata:
+      labels: {app: milvus}
+    spec:
+      containers:
+      - name: milvus
+        image: {{ .Values.memory.milvus.image | quote }}
+        command: ["milvus", "run", "standalone"]
+        env:
+        - {name: ETCD_USE_EMBED, value: "true"}
+        - {name: ETCD_DATA_DIR, value: /var/lib/milvus/etcd}
+        - {name: ETCD_CONFIG_PATH, value: /milvus/configs/embedEtcd.yaml}
+        - {name: COMMON_STORAGETYPE, value: local}
+        - {name: DEPLOY_MODE, value: STANDALONE}
+        ports: [{containerPort: 19530}, {containerPort: 9091}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 9091}
+          initialDelaySeconds: 20
+          periodSeconds: 10
+        resources:
+          {{- toYaml .Values.memory.milvus.resources | nindent 10 }}
+        volumeMounts:
+        - {name: data, mountPath: /var/lib/milvus}
+        - {name: config, mountPath: /milvus/configs/embedEtcd.yaml, subPath: embedEtcd.yaml}
+        - {name: config, mountPath: /milvus/configs/user.yaml, subPath: user.yaml}
+      volumes:
+      - {name: data, emptyDir: {}}
+      - {name: config, configMap: {name: milvus-config}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: milvus
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: milvus}
+  ports:
+  - {name: api, port: 19530, targetPort: 19530}
+  - {name: health, port: 9091, targetPort: 9091}
+---
+# The root credential the MemoryClass provisions with; the image's default until the first
+# password change, which this fixture does not make.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: milvus-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  username: root
+  password: {{ .Values.memory.milvus.rootPassword | quote }}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: MemoryClass
+metadata:
+  name: milvus-dev
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  provider: milvus
+  provisioner:
+    endpoint: http://milvus.{{ .Release.Namespace }}.svc.cluster.local:19530
+    adminSecretRef:
+      name: milvus-admin
+      namespace: {{ .Release.Namespace }}
+  reclaimPolicy: Delete
+  {{- include "agent-idp.memoryEmbeddingParameters" . | nindent 2 }}
+{{- end }}

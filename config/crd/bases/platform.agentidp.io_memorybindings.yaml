@@ -117,7 +117,7 @@ spec:
               collection:
                 description: |-
                   collection names the provisioned schema/collection this binding writes to
-                  (provider-specific: a Postgres schema name for pgvector).
+                  (provider-specific: a Postgres schema name for pgvector, a collection for milvus).
                 type: string
               conditions:
                 description: |-
@@ -187,6 +187,29 @@ spec:
                 description: |-
                   credentialSecret names the Secret (in this namespace) holding this binding's own
                   least-privilege provider credential.
+                type: string
+              embedding:
+                description: |-
+                  embedding is how this binding's memories are embedded; nil means memory_search is a
+                  text match.
+                properties:
+                  dimension:
+                    description: dimension is the vector width the collection was
+                      created with.
+                    format: int32
+                    type: integer
+                  endpoint:
+                    description: endpoint is the OpenAI-compatible base URL memory-mcp
+                      calls /embeddings on.
+                    type: string
+                  model:
+                    description: model is the embedding model requested there.
+                    type: string
+                type: object
+              provider:
+                description: |-
+                  provider is the MemoryClass provider this binding was provisioned against, set once;
+                  memory-mcp selects its backend from it.
                 type: string
               usage:
                 description: usage mirrors this binding's own observed storage footprint
