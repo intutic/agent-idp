@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -488,5 +490,82 @@ func TestBuildSandboxTemplate_GuardianEgressProxyEnv(t *testing.T) {
 	to := last["to"].([]any)[0].(map[string]any)
 	if to["podSelector"] == nil {
 		t.Errorf("the embedded policy must admit egress to the namespace's guardian pods: %+v", last)
+	}
+}
+
+func TestBuildSandboxTemplate_Workspace(t *testing.T) {
+	ma := testAgent()
+	class := "fast"
+	ma.Spec.Sandbox.Workspace = &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("2Gi"), StorageClassName: &class}
+	build := func() *unstructured.Unstructured {
+		u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://mockllm:8000/v1", ma.Spec.Model.Model,
+			"default", "kagent", "agentidp-system", nil, nil, "", nil)
+		if err != nil {
+			t.Fatalf("BuildSandboxTemplate: %v", err)
+		}
+		return u
+	}
+
+	u := build()
+	vcts, _, _ := unstructured.NestedSlice(u.Object, "spec", "volumeClaimTemplates")
+	if len(vcts) != 1 {
+		t.Fatalf("volumeClaimTemplates = %v, want one", vcts)
+	}
+	vct := vcts[0].(map[string]any)
+	if name, _, _ := unstructured.NestedString(vct, "metadata", "name"); name != WorkspaceVolumeName {
+		t.Errorf("claim template name = %q, want %q", name, WorkspaceVolumeName)
+	}
+	if storage, _, _ := unstructured.NestedString(vct, "spec", "resources", "requests", "storage"); storage != "2Gi" {
+		t.Errorf("storage = %q, want 2Gi", storage)
+	}
+	if sc, _, _ := unstructured.NestedString(vct, "spec", "storageClassName"); sc != "fast" {
+		t.Errorf("storageClassName = %q, want fast", sc)
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	mounts, _, _ := unstructured.NestedSlice(containers[0].(map[string]any), "volumeMounts")
+	if len(mounts) != 1 {
+		t.Fatalf("volumeMounts = %v, want the workspace mount", mounts)
+	}
+	mount := mounts[0].(map[string]any)
+	if mount["name"] != WorkspaceVolumeName || mount["mountPath"] != DefaultWorkspaceMountPath {
+		t.Errorf("mount = %v, want %s at %s", mount, WorkspaceVolumeName, DefaultWorkspaceMountPath)
+	}
+
+	ma.Spec.Sandbox.Workspace.MountPath = "/srv/work"
+	u = build()
+	containers, _, _ = unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	mounts, _, _ = unstructured.NestedSlice(containers[0].(map[string]any), "volumeMounts")
+	if mounts[0].(map[string]any)["mountPath"] != "/srv/work" {
+		t.Errorf("mountPath = %v, want /srv/work", mounts[0])
+	}
+
+	ma.Spec.Sandbox.Workspace = nil
+	u = build()
+	if _, found, _ := unstructured.NestedSlice(u.Object, "spec", "volumeClaimTemplates"); found {
+		t.Error("no workspace must render no volumeClaimTemplates")
+	}
+}
+
+func TestSandboxOperatingModeAndSuspension(t *testing.T) {
+	u := BuildOperatingModePatch("ns", "agent-sandbox", OperatingModeSuspended)
+	if u.GetKind() != "Sandbox" || u.GetName() != "agent-sandbox" || u.GetNamespace() != "ns" {
+		t.Fatalf("patch identity = %s/%s %s", u.GetNamespace(), u.GetName(), u.GetKind())
+	}
+	if SandboxOperatingMode(u) != OperatingModeSuspended {
+		t.Errorf("operatingMode = %q, want Suspended", SandboxOperatingMode(u))
+	}
+	if SandboxOperatingMode(&unstructured.Unstructured{Object: map[string]any{}}) != OperatingModeRunning {
+		t.Error("an unset operatingMode must read as Running, the API default")
+	}
+	if _, ok := SandboxSuspendedSince(u); ok {
+		t.Error("no Suspended condition must read as not settled")
+	}
+	_ = unstructured.SetNestedSlice(u.Object, []any{
+		map[string]any{"type": "Ready", "status": "False", "lastTransitionTime": "2026-09-25T21:07:09Z"},
+		map[string]any{"type": "Suspended", "status": "True", "lastTransitionTime": "2026-09-25T21:07:09Z"},
+	}, "status", "conditions")
+	since, ok := SandboxSuspendedSince(u)
+	if !ok || since.UTC().Format(time.RFC3339) != "2026-09-25T21:07:09Z" {
+		t.Errorf("SandboxSuspendedSince = %v %v", since, ok)
 	}
 }

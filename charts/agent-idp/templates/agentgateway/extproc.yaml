@@ -22,6 +22,11 @@ rules:
 - apiGroups: [platform.agentidp.io]
   resources: [managedagents, guardrailpolicies]
   verbs: [get, list, watch]
+# The hook stamps platform.agentidp.io/resume on a hibernated ManagedAgent (a metadata-only
+# merge patch) so its suspended sandbox resumes on the first request for it.
+- apiGroups: [platform.agentidp.io]
+  resources: [managedagents]
+  verbs: [patch]
 # M22: agentcards read-only, to serve each agent's A2A discovery document from its card.
 - apiGroups: [platform.agentidp.io]
   resources: [agentcards]

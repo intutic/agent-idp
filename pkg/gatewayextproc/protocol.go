@@ -167,6 +167,25 @@ func blockResponse(reason string) *extprocv3.ProcessingResponse {
 	}
 }
 
+// resumingResponse answers a request for an agent whose sandbox is resuming from
+// hibernation: 503 with Retry-After, a JSON-RPC error body (the id is unknown at the headers
+// phase), so an A2A client retries the same message once the sandbox is Ready.
+func resumingResponse() *extprocv3.ProcessingResponse {
+	return &extprocv3.ProcessingResponse{
+		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
+			ImmediateResponse: &extprocv3.ImmediateResponse{
+				Status: &typev3.HttpStatus{Code: typev3.StatusCode_ServiceUnavailable},
+				Headers: &extprocv3.HeaderMutation{SetHeaders: []*corev3.HeaderValueOption{
+					{Header: &corev3.HeaderValue{Key: "retry-after", RawValue: []byte("5")}},
+					{Header: &corev3.HeaderValue{Key: "content-type", RawValue: []byte("application/json")}},
+				}},
+				Body:    jsonRPCErrorBody(nil, "agent is resuming from hibernation; retry after a few seconds"),
+				Details: "agentidp-gatewayextproc",
+			},
+		},
+	}
+}
+
 // passthroughFor returns the phase-matching empty (CONTINUE) response for any
 // ProcessingRequest phase neither this hook's guardrail check nor its session broker acts
 // on — response headers and trailers (response_body is handled explicitly by Process/

@@ -454,6 +454,9 @@ func sharedPoolConflict(ma *platformv1beta1.ManagedAgent) string {
 	if len(ma.Spec.Tools) > 0 {
 		conflicts = append(conflicts, "tools (no TOOL_* env in a shared template)")
 	}
+	if ma.Spec.Sandbox.Workspace != nil {
+		conflicts = append(conflicts, "sandbox.workspace (a shared template mounts no volume)")
+	}
 	if ma.Spec.Sandbox.SessionScoped() {
 		conflicts = append(conflicts, "sandbox.scope=session (every session would run the bare pool template)")
 	}

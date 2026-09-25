@@ -65,6 +65,57 @@ func SandboxServiceFQDN(u *unstructured.Unstructured) (string, bool) {
 	return fqdn, true
 }
 
+// Sandbox.spec.operatingMode values (agent-sandbox v1beta1).
+const (
+	OperatingModeRunning   = "Running"
+	OperatingModeSuspended = "Suspended"
+)
+
+// SandboxOperatingMode reads spec.operatingMode off a live Sandbox; unset reads as Running,
+// the API default.
+func SandboxOperatingMode(u *unstructured.Unstructured) string {
+	mode, found, err := unstructured.NestedString(u.Object, "spec", "operatingMode")
+	if err != nil || !found || mode == "" {
+		return OperatingModeRunning
+	}
+	return mode
+}
+
+// SandboxSuspendedSince reads when a live Sandbox's controller reported it Suspended (the
+// Suspended condition's lastTransitionTime). false while it is not suspended, or before the
+// controller has acted on operatingMode=Suspended.
+func SandboxSuspendedSince(u *unstructured.Unstructured) (time.Time, bool) {
+	conditions, found, err := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if err != nil || !found {
+		return time.Time{}, false
+	}
+	for _, c := range conditions {
+		m, ok := c.(map[string]any)
+		if !ok || m["type"] != "Suspended" || m["status"] != "True" {
+			continue
+		}
+		raw, _ := m["lastTransitionTime"].(string)
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return time.Time{}, false
+		}
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// BuildOperatingModePatch renders the partial Sandbox carrying only spec.operatingMode, for
+// a server-side apply under the hibernation field manager: the claim controller owns the
+// rest of the spec and, verified live on v0.5.5, leaves this field to whoever set it.
+func BuildOperatingModePatch(namespace, sandboxName, mode string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(SandboxGVK)
+	u.SetName(sandboxName)
+	u.SetNamespace(namespace)
+	_ = unstructured.SetNestedField(u.Object, mode, "spec", "operatingMode")
+	return u
+}
+
 // BuildTTLPatch renders the minimal partial SandboxClaim carrying only
 // spec.lifecycle.shutdownTime/shutdownPolicy, applied under a distinct field manager (see
 // this package's BuildClaim doc) so bootstrapping or refreshing the deadline never

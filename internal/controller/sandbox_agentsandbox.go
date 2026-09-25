@@ -42,6 +42,19 @@ import (
 // additionalPodMetadata — see pkg/sandbox.BuildClaim's doc.
 const ttlFieldManager = "agentidp-ttl"
 
+// hibernationFieldManager owns exactly Sandbox.spec.operatingMode (spec.sandbox.hibernation=
+// Suspend). Its own manager for the same reason as ttlFieldManager: the Sandbox is the claim
+// controller's object, and a partial apply under the shared manager would claim the whole
+// spec and strip what it omits (see ssa.go's doc).
+const hibernationFieldManager = "agentidp-hibernation"
+
+// Sandbox facet condition reasons for a suspended sandbox. The phase machine maps
+// reasonSandboxSuspended and reasonSandboxResuming to phase Hibernated rather than Failed.
+const (
+	reasonSandboxSuspended = "SandboxSuspended"
+	reasonSandboxResuming  = "SandboxResuming"
+)
+
 // defaultSandboxTTL applies when ManagedAgent.spec.sandbox.ttlSeconds is 0. The CRD defaults
 // the field to 1800 (the same value), so this is reached only for objects admitted without
 // defaulting or with an explicit 0; Go's int32 zero value makes "unset" and "explicitly 0"
@@ -50,7 +63,7 @@ const ttlFieldManager = "agentidp-ttl"
 const defaultSandboxTTL = 30 * time.Minute
 
 // +kubebuilder:rbac:groups=extensions.agents.x-k8s.io,resources=sandboxtemplates;sandboxwarmpools;sandboxclaims,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
 // SandboxReconciler implements the sandbox sub-reconciler for ManagedAgent.spec.sandbox by
@@ -113,6 +126,20 @@ type SandboxReconciler struct {
 	// sandbox. Required for sandbox.scope=session agents: without it there is no way to reach
 	// a per-session pod through the gateway, so the facet reports that instead of claiming.
 	SessionRouterAddr string
+
+	// Activity anchors the idle deadline of a sandbox that suspends instead of deleting
+	// (spec.sandbox.hibernation=Suspend): ttlSeconds after the agent's last activity. Nil
+	// counts only the sandbox's own creation and resume times.
+	Activity ActivityProvider
+	// Now is the clock the idle deadline is judged against; nil is time.Now (tests set it).
+	Now func() time.Time
+}
+
+func (r *SandboxReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 var _ subreconcilers.SubReconciler = (*SandboxReconciler)(nil)
@@ -183,6 +210,10 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	live.SetGroupVersionKind(sandbox.SandboxClaimGVK)
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("reading back SandboxClaim: %w", err)
+	}
+
+	if ma.Spec.Sandbox.SuspendsOnIdle() {
+		return r.reconcileSuspend(ctx, ma, live)
 	}
 
 	deadline, err := r.reconcileTTL(ctx, ma, live)
@@ -326,6 +357,88 @@ func (r *SandboxReconciler) reconcileTTL(ctx context.Context, ma *platformv1beta
 	}
 	t := metav1.NewTime(deadline)
 	return &t, nil
+}
+
+// reconcileSuspend is the agent-scoped path for spec.sandbox.hibernation=Suspend. The claim
+// carries no lifecycle (a shutdownTime would delete the Sandbox); instead the idle deadline is
+// ttlSeconds after the latest of the Sandbox's creation, the agent's sessions' activity and the
+// gateway's last-activity stamp on the agent, recomputed every pass and mirrored to
+// status.sandboxTTLDeadline. Past
+// it, the Sandbox is set operatingMode=Suspended (pod gone, Service and workspace PVC kept) and
+// the facet reports False/SandboxSuspended — phase Hibernated. Activity newer than the
+// suspension sets it Running again (False/SandboxResuming until the claim is Ready).
+func (r *SandboxReconciler) reconcileSuspend(ctx context.Context, ma *platformv1beta1.ManagedAgent, claim *unstructured.Unstructured) (subreconcilers.Outcome, error) {
+	sandboxName, ok := sandbox.ClaimSandboxName(claim)
+	if !ok {
+		ma.Status.SandboxTTLDeadline = nil
+		_, msg := sandbox.ClaimReady(claim)
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxClaimNotReady", Message: msg}, nil
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(sandbox.SandboxGVK)
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandboxName}, live); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("reading Sandbox %s: %w", sandboxName, err)
+	}
+
+	now := r.now()
+	lastActivity := live.GetCreationTimestamp().Time
+	if r.Activity != nil {
+		if a := r.Activity.Activity(ma); a.LastActivity != nil && a.LastActivity.After(lastActivity) {
+			lastActivity = a.LastActivity.Time
+		}
+	}
+	// The gateway stamps every request for a suspending agent (GatewayExtProcWaker): the
+	// signal that keeps a busy agent awake and wakes a suspended one.
+	if stamp, err := time.Parse(time.RFC3339, ma.Annotations[platformv1beta1.AnnotationLastActivity]); err == nil && stamp.After(lastActivity) {
+		lastActivity = stamp
+	}
+	ttl := time.Duration(ma.Spec.Sandbox.TTLSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = defaultSandboxTTL
+	}
+
+	setMode := func(mode string) error {
+		return r.Client.Patch(ctx, sandbox.BuildOperatingModePatch(ma.Namespace, sandboxName, mode), client.Apply, //nolint:staticcheck // see Applier.Apply
+			client.FieldOwner(hibernationFieldManager), client.ForceOwnership)
+	}
+
+	if sandbox.SandboxOperatingMode(live) == sandbox.OperatingModeSuspended {
+		ma.Status.SandboxTTLDeadline = nil
+		suspendedAt, settled := sandbox.SandboxSuspendedSince(live)
+		if settled && lastActivity.After(suspendedAt) {
+			if err := setMode(sandbox.OperatingModeRunning); err != nil {
+				return subreconcilers.Outcome{}, fmt.Errorf("resuming Sandbox %s: %w", sandboxName, err)
+			}
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonSandboxResuming,
+				Message: "sandbox resuming from hibernation on a request at " + lastActivity.UTC().Format(time.RFC3339)}, nil
+		}
+		if ready, _ := sandbox.ClaimReady(claim); ready && !settled {
+			// Told to suspend, not yet acted on by the claim controller: still Ready.
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonSandboxResuming, Message: "sandbox suspension in progress"}, nil
+		}
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonSandboxSuspended,
+			Message: fmt.Sprintf("sandbox suspended since %s after %s idle; the next request through the gateway resumes it",
+				suspendedAt.UTC().Format(time.RFC3339), ttl)}, nil
+	}
+
+	deadline := metav1.NewTime(lastActivity.Add(ttl))
+	ma.Status.SandboxTTLDeadline = &deadline
+	ready, msg := sandbox.ClaimReady(claim)
+	if !ready {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxClaimNotReady", Message: msg}, nil
+	}
+	if now.After(deadline.Time) {
+		if err := setMode(sandbox.OperatingModeSuspended); err != nil {
+			return subreconcilers.Outcome{}, fmt.Errorf("suspending Sandbox %s: %w", sandboxName, err)
+		}
+		ma.Status.SandboxTTLDeadline = nil
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonSandboxSuspended,
+			Message: fmt.Sprintf("sandbox idle since %s, suspending; the next request through the gateway resumes it", lastActivity.UTC().Format(time.RFC3339))}, nil
+	}
+	if err := r.resolveEndpoint(ctx, ma, claim); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("resolving Sandbox endpoint: %w", err)
+	}
+	return subreconcilers.Reconciled("SandboxClaimReady"), nil
 }
 
 // resolveEndpoint fetches the Sandbox live adopted or cold-created for claim and, once its

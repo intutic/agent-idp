@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,6 +102,24 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			err = k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("sandbox.scope=session"))
+
+			ma = minimalAgent(uniqueName("sharedpool-workspace"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName,
+				Workspace: &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("1Gi")}}
+			ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: "none", PromptInjection: "none"}
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("sandbox.workspace"), "a shared template mounts no volume")
+
+			// Suspend keeps an agent-scoped sandbox; a session sandbox ends with its session (CRD rule).
+			ma = minimalAgent(uniqueName("suspend-session"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession,
+				Hibernation: platformv1beta1.SandboxHibernationSuspend}
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("hibernation=Suspend applies to scope=agent"))
 
 			// The CRD defaults guardrails on, so a shared pool takes an explicit opt-out.
 			ma = minimalAgent(uniqueName("sharedpool-plain"), testNamespace)

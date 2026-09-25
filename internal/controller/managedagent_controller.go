@@ -222,9 +222,14 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	allReady := allSubConditionsReady(ma.Status.Conditions)
 	anyFailed := anySubConditionFailed(ma.Status.Conditions)
+	sandboxReason := conditionReason(ma.Status.Conditions, platformv1beta1.ConditionSandboxReady)
+	hibernated := sandboxReason == reasonSandboxSuspended || sandboxReason == reasonSandboxResuming
 	switch {
 	case allReady:
 		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionReady, metav1.ConditionTrue, "AllSubReconcilersReady", "")
+	case hibernated:
+		// A suspended sandbox is the agent's own idle policy at work, not a failure.
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionReady, metav1.ConditionFalse, sandboxReason, "sandbox is hibernated; the next request resumes it")
 	case anyFailed:
 		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionReady, metav1.ConditionFalse, "SubReconcilerFailed", "one or more sub-reconcilers reported an error")
 	default:
@@ -232,7 +237,11 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	activity := r.activityProvider().Activity(ma)
-	ma.Status.Phase = computePhase(ma.Status.Phase, false, allReady, anyFailed, activity, sandboxTTLDeadline(ma), r.now())
+	if hibernated {
+		ma.Status.Phase = platformv1beta1.PhaseHibernated
+	} else {
+		ma.Status.Phase = computePhase(ma.Status.Phase, false, allReady, anyFailed, activity, sandboxTTLDeadline(ma), r.now())
+	}
 	ma.Status.ObservedGeneration = ma.Generation
 
 	if err := r.Status().Update(ctx, ma); err != nil {
@@ -390,9 +399,11 @@ func (o KagentOptions) harnessInputs() kagent.HarnessInputs {
 // new facet knob is one field, not a signature change at every call site.
 type SubReconcilerOptions struct {
 	BaseURLOverride string
-	LiteLLM         *litellm.Client
-	LiteLLMBaseURL  string
-	GuardianImage   string
+	// Activity anchors a suspending sandbox's idle deadline (SandboxReconciler.Activity).
+	Activity       ActivityProvider
+	LiteLLM        *litellm.Client
+	LiteLLMBaseURL string
+	GuardianImage  string
 	// GuardianDefaults: see ManagedAgentReconciler.GuardianDefaults.
 	GuardianDefaults intuticshim.Defaults
 	// DecisionLogURL: see ManagedAgentReconciler.DecisionLogURL.
@@ -460,7 +471,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, GuardianDefaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
-			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Catalog: o.HarnessCatalog,
+			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Catalog: o.HarnessCatalog, Activity: o.Activity,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
@@ -482,7 +493,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, DecisionLogURL: r.DecisionLogURL, HarnessCatalog: r.HarnessCatalog,
 			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
-			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent,
+			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Activity: r.Activity,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles

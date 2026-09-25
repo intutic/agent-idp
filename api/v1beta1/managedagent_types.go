@@ -169,8 +169,40 @@ const (
 	SandboxScopeSession SandboxScope = "session"
 )
 
+// SandboxHibernation is what happens to an agent-scoped sandbox when its idle TTL passes.
+// +kubebuilder:validation:Enum=Delete;Suspend
+type SandboxHibernation string
+
+const (
+	// SandboxHibernationDelete removes the Sandbox at the deadline; the next request cold-starts
+	// a fresh filesystem.
+	SandboxHibernationDelete SandboxHibernation = "Delete"
+	// SandboxHibernationSuspend scales the Sandbox to zero and keeps its Service and workspace
+	// volume; the next request through the gateway resumes it.
+	SandboxHibernationSuspend SandboxHibernation = "Suspend"
+)
+
+// SandboxWorkspace is a persistent volume the harness keeps across sandbox suspend/resume.
+type SandboxWorkspace struct {
+	// size is the volume's capacity. Fixed once the sandbox exists (agent-sandbox makes a
+	// Sandbox's volume claims immutable); change it by recreating the agent.
+	// +kubebuilder:validation:Required
+	Size resource.Quantity `json:"size"`
+
+	// storageClassName selects the StorageClass; empty takes the cluster default.
+	// +optional
+	StorageClassName *string `json:"storageClassName,omitempty"`
+
+	// mountPath is where the harness container sees the volume.
+	// +kubebuilder:default="/workspace"
+	// +kubebuilder:validation:Pattern=`^/.+`
+	// +optional
+	MountPath string `json:"mountPath,omitempty"`
+}
+
 // SandboxSpec configures isolated execution for the agent's harness process.
 // +kubebuilder:validation:XValidation:rule="!has(self.scope) || self.scope != 'session' || (has(self.enabled) && self.enabled)",message="sandbox.scope=session requires sandbox.enabled=true"
+// +kubebuilder:validation:XValidation:rule="!has(self.hibernation) || self.hibernation != 'Suspend' || !has(self.scope) || self.scope == 'agent'",message="sandbox.hibernation=Suspend applies to scope=agent; a session sandbox ends with its session"
 type SandboxSpec struct {
 	// enabled requests an agent-sandbox Sandbox as the harness's execution environment,
 	// instead of running the harness directly inside a kagent-managed pod.
@@ -215,6 +247,30 @@ type SandboxSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	TTLSeconds int32 `json:"ttlSeconds,omitempty"`
+
+	// hibernation decides what the idle deadline does to an agent-scoped sandbox. Delete
+	// (the default) removes the Sandbox; the next request cold-starts a fresh filesystem.
+	// Suspend keeps the Sandbox object, its Service and its workspace volume and scales the
+	// pod to zero (agent-sandbox operatingMode=Suspended); the deadline then follows the
+	// agent's last activity (ttlSeconds after the last routed turn or metered call), the
+	// agent reports phase Hibernated, and the first request through the gateway resumes it
+	// — that request is answered 503 with Retry-After until the sandbox is Ready again.
+	// +kubebuilder:default=Delete
+	// +optional
+	Hibernation SandboxHibernation `json:"hibernation,omitempty"`
+
+	// workspace mounts a persistent volume into the harness container, created with the
+	// sandbox and deleted with the agent. With hibernation=Suspend it is what survives a
+	// pause: files under mountPath are there when the sandbox resumes. Needs the per-agent
+	// pool (empty warmPool): a shared pool's template mounts nothing.
+	// +optional
+	Workspace *SandboxWorkspace `json:"workspace,omitempty"`
+}
+
+// SuspendsOnIdle reports whether the agent-scoped sandbox is suspended, not deleted, at
+// its idle deadline.
+func (s SandboxSpec) SuspendsOnIdle() bool {
+	return s.Enabled && s.Hibernation == SandboxHibernationSuspend && !s.SessionScoped()
 }
 
 // SessionScoped reports whether every AgentSession of this agent gets its own SandboxClaim.

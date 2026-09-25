@@ -43,6 +43,21 @@ func WarmPoolName(ma *platformv1beta1.ManagedAgent) string { return ma.Name + "-
 // this adapter builds — used to target it in additionalPodMetadata/env by convention.
 const harnessContainerName = "harness"
 
+// WorkspaceVolumeName is the volume claim template (and pod volume) carrying
+// spec.sandbox.workspace; agent-sandbox names the PVC "<WorkspaceVolumeName>-<sandbox>".
+const WorkspaceVolumeName = "workspace"
+
+// DefaultWorkspaceMountPath is where the workspace is mounted when spec.sandbox.workspace
+// leaves mountPath empty (the CRD defaults it to the same value).
+const DefaultWorkspaceMountPath = "/workspace"
+
+func workspaceMountPath(w *platformv1beta1.SandboxWorkspace) string {
+	if w.MountPath != "" {
+		return w.MountPath
+	}
+	return DefaultWorkspaceMountPath
+}
+
 // BuildClaim renders a SandboxClaim referencing warmPoolName. Deliberately never sets
 // spec.env: doing so would force this claim to always cold-start (see this package's doc
 // comment) and, for the shared-pool path, would still only override the *values* on the
@@ -134,6 +149,13 @@ func BuildSandboxTemplate(
 	if len(env) > 0 {
 		container["env"] = env
 	}
+	workspace := ma.Spec.Sandbox.Workspace
+	if workspace != nil {
+		// StatefulSet semantics: the mount names the claim template, and agent-sandbox
+		// creates the PVC (<name>-<sandbox>) and injects the volume. The PVC belongs to the
+		// Sandbox object, so it survives operatingMode=Suspended and goes with the agent.
+		container["volumeMounts"] = []any{map[string]any{jsonKeyName: WorkspaceVolumeName, "mountPath": workspaceMountPath(workspace)}}
+	}
 
 	podSpec := map[string]any{
 		"containers":                   []any{container},
@@ -172,6 +194,19 @@ func BuildSandboxTemplate(
 		"podTemplate":   podTemplate,
 		"service":       true,
 		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace, systemIngress),
+	}
+	if workspace != nil {
+		claim := map[string]any{
+			"accessModes": []any{"ReadWriteOnce"},
+			"resources":   map[string]any{"requests": map[string]any{"storage": workspace.Size.String()}},
+		}
+		if workspace.StorageClassName != nil {
+			claim["storageClassName"] = *workspace.StorageClassName
+		}
+		spec["volumeClaimTemplates"] = []any{map[string]any{
+			"metadata": map[string]any{jsonKeyName: WorkspaceVolumeName},
+			"spec":     claim,
+		}}
 	}
 
 	u := &unstructured.Unstructured{}

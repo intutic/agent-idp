@@ -135,10 +135,13 @@ const (
 
 // Well-known annotations.
 const (
-	// AnnotationLastActivity, on an AgentSession, is the RFC 3339 time the gateway's session
-	// router last routed a turn to it (stamped by the ext-proc pod, throttled to about once a
-	// minute). Together with status.usage.lastEventTime it anchors the session sandbox's idle
-	// TTL (spec.sandbox.ttlSeconds) and the agent's activity signal.
+	// AnnotationLastActivity is the RFC 3339 time the gateway last saw traffic for the object,
+	// stamped by the ext-proc pod and throttled to about once a minute. On an AgentSession it
+	// is the session router's last routed turn; together with status.usage.lastEventTime it
+	// anchors the session sandbox's idle TTL (spec.sandbox.ttlSeconds) and the agent's activity
+	// signal. On a ManagedAgent whose sandbox suspends on idle (spec.sandbox.hibernation=
+	// Suspend) it is the last request for the agent: it anchors the idle deadline and, once
+	// newer than the suspension, resumes the Sandbox.
 	AnnotationLastActivity = "platform.agentidp.io/last-activity"
 )
 
