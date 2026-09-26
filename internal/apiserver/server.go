@@ -23,7 +23,9 @@ limitations under the License.
 // — store data is released only after the impersonated read of the owning object succeeded.
 // The console (a static Preact app embedded in the binary) is served at /console/ and calls
 // the API with the bearer token the user pastes (kubectl create token, kubelogin); OIDC
-// PKCE is phase 2, the chart ships no identity provider.
+// PKCE is phase 2, the chart ships no identity provider. The same API is also a gRPC service
+// (grpc.go, proto/agentidp/platform/v1) on the same port — gRPC, gRPC-Web and Connect — with
+// the same authentication and one thing JSON cannot do well: a watch of the approval inbox.
 package apiserver
 
 import (
@@ -46,6 +48,7 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/grpcreflect"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -56,6 +59,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/platformpb/platformpbconnect"
 )
 
 // DefaultPort is where the API listens (TLS).
@@ -162,6 +166,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants", s.authed(s.handleTenants))
 	mux.HandleFunc("GET /api/v1/approvals", s.authed(s.handleApprovals))
 	mux.HandleFunc("POST /api/v1/approvals/{namespace}/{name}/decision", s.authed(s.handleDecision))
+	path, grpcHandler := s.grpcHandler()
+	mux.Handle(path, grpcHandler)
+	mux.Handle(grpcreflect.NewHandlerV1(grpcreflect.NewStaticReflector(platformpbconnect.PlatformServiceName)))
+	mux.Handle(grpcreflect.NewHandlerV1Alpha(grpcreflect.NewStaticReflector(platformpbconnect.PlatformServiceName)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("GET /console/", http.StripPrefix("/console/", s.consoleHandler()))
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/console/", http.StatusFound) })
@@ -171,7 +179,7 @@ func (s *Server) Handler() http.Handler {
 // caller is one authenticated request's identity and impersonating client.
 type caller struct {
 	user   *User
-	client client.Client
+	client client.WithWatch
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, c *caller)
@@ -179,26 +187,48 @@ type handlerFunc func(w http.ResponseWriter, r *http.Request, c *caller)
 // authed authenticates the bearer token and builds the caller's impersonating client.
 func (s *Server) authed(next handlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer"))
-		if token == "" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="agent-idp"`)
-			writeError(w, http.StatusUnauthorized, "a bearer token is required (kubectl create token <serviceaccount>, or your kubeconfig's token)")
-			return
-		}
-		user, err := s.authenticate(r.Context(), token)
+		c, err := s.callerFor(r)
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="agent-idp", error="invalid_token"`)
-			writeError(w, http.StatusUnauthorized, "token rejected: "+err.Error())
+			var re *requestError
+			if errors.As(err, &re) && re.status == http.StatusUnauthorized {
+				w.Header().Set("WWW-Authenticate", re.challenge)
+			}
+			writeFailure(w, err)
 			return
 		}
-		c, err := s.clientFor(user)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "building the caller's client: "+err.Error())
-			return
-		}
-		next(w, r, &caller{user: user, client: c})
+		next(w, r, c)
 	}
 }
+
+// callerFor authenticates the request's bearer token and builds the caller's impersonating
+// client — shared by the JSON handlers and the gRPC/Connect service.
+func (s *Server) callerFor(r *http.Request) (*caller, error) {
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer"))
+	if token == "" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		return nil, &requestError{status: http.StatusUnauthorized, challenge: `Bearer realm="agent-idp"`,
+			msg: "a bearer token is required (kubectl create token <serviceaccount>, or your kubeconfig's token)"}
+	}
+	user, err := s.authenticate(r.Context(), token)
+	if err != nil {
+		return nil, &requestError{status: http.StatusUnauthorized, challenge: `Bearer realm="agent-idp", error="invalid_token"`,
+			msg: "token rejected: " + err.Error()}
+	}
+	c, err := s.clientFor(user)
+	if err != nil {
+		return nil, &requestError{status: http.StatusInternalServerError, msg: "building the caller's client: " + err.Error()}
+	}
+	return &caller{user: user, client: c}, nil
+}
+
+// requestError is a failure the API itself decides (bad input, conflict, no token), as
+// opposed to an impersonated call's Kubernetes error.
+type requestError struct {
+	status    int
+	msg       string
+	challenge string // WWW-Authenticate, for a 401
+}
+
+func (e *requestError) Error() string { return e.msg }
 
 func (s *Server) authenticate(ctx context.Context, token string) (*User, error) {
 	if s.Authenticate != nil {
@@ -253,10 +283,10 @@ func (s *Server) kubeClient() (kubernetes.Interface, error) {
 
 // clientFor is an uncached controller-runtime client acting as user (name, UID, groups): the
 // kube-apiserver applies the user's own RBAC to every call.
-func (s *Server) clientFor(user *User) (client.Client, error) {
+func (s *Server) clientFor(user *User) (client.WithWatch, error) {
 	cfg := rest.CopyConfig(s.Config)
 	cfg.Impersonate = rest.ImpersonationConfig{UserName: user.Name, UID: user.UID, Groups: user.Groups}
-	return client.New(cfg, client.Options{Scheme: s.Scheme, Mapper: s.Mapper})
+	return client.NewWithWatch(cfg, client.Options{Scheme: s.Scheme, Mapper: s.Mapper})
 }
 
 func (s *Server) now() time.Time {
@@ -286,6 +316,16 @@ func writeKubeError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusBadGateway, err.Error())
+}
+
+// writeFailure answers a core method's error: the API's own status, or the Kubernetes one.
+func writeFailure(w http.ResponseWriter, err error) {
+	var re *requestError
+	if errors.As(err, &re) {
+		writeError(w, re.status, re.msg)
+		return
+	}
+	writeKubeError(w, err)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

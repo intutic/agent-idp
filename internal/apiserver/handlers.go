@@ -231,19 +231,27 @@ func (s *Server) listAgents(ctx context.Context, c *caller, namespace string) ([
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request, c *caller) {
-	agents, err := s.listAgents(r.Context(), c, r.URL.Query().Get("namespace"))
+	out, err := s.agentSummaries(r.Context(), c, r.URL.Query().Get("namespace"))
 	if err != nil {
-		writeKubeError(w, err)
+		writeFailure(w, err)
 		return
+	}
+	writeJSON(w, map[string]any{"agents": out})
+}
+
+func (s *Server) agentSummaries(ctx context.Context, c *caller, namespace string) ([]AgentSummary, error) {
+	agents, err := s.listAgents(ctx, c, namespace)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]AgentSummary, 0, len(agents))
 	for i := range agents {
-		out = append(out, s.summarize(r.Context(), c, &agents[i]))
+		out = append(out, s.summarize(ctx, c, &agents[i]))
 	}
 	slices.SortFunc(out, func(a, b AgentSummary) int {
 		return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)
 	})
-	writeJSON(w, map[string]any{"agents": out})
+	return out, nil
 }
 
 // summarize joins the agent with its card (read as the caller) and its usage (released only
@@ -284,30 +292,37 @@ func (s *Server) summarize(ctx context.Context, c *caller, ma *platformv1beta1.M
 }
 
 func (s *Server) handleAgent(w http.ResponseWriter, r *http.Request, c *caller) {
-	ma := &platformv1beta1.ManagedAgent{}
-	if err := c.client.Get(r.Context(), client.ObjectKey{Namespace: r.PathValue("namespace"), Name: r.PathValue("name")}, ma); err != nil {
-		writeKubeError(w, err)
+	detail, err := s.agentDetail(r.Context(), c, r.PathValue("namespace"), r.PathValue("name"))
+	if err != nil {
+		writeFailure(w, err)
 		return
 	}
-	detail := AgentDetail{AgentSummary: s.summarize(r.Context(), c, ma), Conditions: ma.Status.Conditions, Sessions: []SessionSummary{}, Anomalies: []Anomaly{}}
+	writeJSON(w, detail)
+}
+
+func (s *Server) agentDetail(ctx context.Context, c *caller, namespace, name string) (*AgentDetail, error) {
+	ma := &platformv1beta1.ManagedAgent{}
+	if err := c.client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {
+		return nil, err
+	}
+	detail := &AgentDetail{AgentSummary: s.summarize(ctx, c, ma), Conditions: ma.Status.Conditions, Sessions: []SessionSummary{}, Anomalies: []Anomaly{}}
 	card := &platformv1beta1.AgentCard{}
-	if err := c.client.Get(r.Context(), client.ObjectKeyFromObject(ma), card); err == nil {
+	if err := c.client.Get(ctx, client.ObjectKeyFromObject(ma), card); err == nil {
 		detail.Card = &card.Status
 	}
-	sessions, err := s.listSessions(r.Context(), c, ma.Namespace, ma.Name)
+	sessions, err := s.listSessions(ctx, c, ma.Namespace, ma.Name)
 	if err != nil && !apierrors.IsForbidden(err) {
-		writeKubeError(w, err)
-		return
+		return nil, err
 	}
 	detail.Sessions = sessions
 	if s.Store != nil {
-		if rows, err := s.Store.ListAnomaliesSince(r.Context(), litellm.KeyAlias(ma.Namespace, ma.Name), s.now().Add(-windowMonth), anomaliesLimit); err == nil {
+		if rows, err := s.Store.ListAnomaliesSince(ctx, litellm.KeyAlias(ma.Namespace, ma.Name), s.now().Add(-windowMonth), anomaliesLimit); err == nil {
 			for _, a := range rows {
 				detail.Anomalies = append(detail.Anomalies, Anomaly{Metric: a.Metric, BucketStart: a.BucketStart, Value: a.Value, Baseline: a.Baseline, Std: a.Std, Z: a.Z, Model: a.Model})
 			}
 		}
 	}
-	writeJSON(w, detail)
+	return detail, nil
 }
 
 func (s *Server) listSessions(ctx context.Context, c *caller, namespace, agent string) ([]SessionSummary, error) {
@@ -342,31 +357,40 @@ func (s *Server) listSessions(ctx context.Context, c *caller, namespace, agent s
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request, c *caller) {
-	namespace := r.URL.Query().Get("namespace")
-	if namespace == "" {
-		writeError(w, http.StatusBadRequest, "namespace is required")
-		return
-	}
-	sessions, err := s.listSessions(r.Context(), c, namespace, r.URL.Query().Get("agent"))
+	sessions, err := s.sessions(r.Context(), c, r.URL.Query().Get("namespace"), r.URL.Query().Get("agent"))
 	if err != nil {
-		writeKubeError(w, err)
+		writeFailure(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"sessions": sessions})
 }
 
+func (s *Server) sessions(ctx context.Context, c *caller, namespace, agent string) ([]SessionSummary, error) {
+	if namespace == "" {
+		return nil, &requestError{status: http.StatusBadRequest, msg: "namespace is required"}
+	}
+	return s.listSessions(ctx, c, namespace, agent)
+}
+
 // handleTenants lists Tenants as the caller; each carries the count of the caller's visible
 // agents that name it and the tenant's usage (its LiteLLM team is the tenant name).
 func (s *Server) handleTenants(w http.ResponseWriter, r *http.Request, c *caller) {
-	var list platformv1beta1.TenantList
-	if err := c.client.List(r.Context(), &list); err != nil {
-		writeKubeError(w, err)
+	out, err := s.tenants(r.Context(), c)
+	if err != nil {
+		writeFailure(w, err)
 		return
 	}
-	agents, err := s.listAgents(r.Context(), c, "")
+	writeJSON(w, map[string]any{"tenants": out})
+}
+
+func (s *Server) tenants(ctx context.Context, c *caller) ([]TenantSummary, error) {
+	var list platformv1beta1.TenantList
+	if err := c.client.List(ctx, &list); err != nil {
+		return nil, err
+	}
+	agents, err := s.listAgents(ctx, c, "")
 	if err != nil && !apierrors.IsForbidden(err) {
-		writeKubeError(w, err)
-		return
+		return nil, err
 	}
 	counts := map[string]int{}
 	for i := range agents {
@@ -378,11 +402,11 @@ func (s *Server) handleTenants(w http.ResponseWriter, r *http.Request, c *caller
 		t := &list.Items[i]
 		sum := TenantSummary{Name: t.Name, Residency: t.Spec.Residency, Isolation: t.Spec.IsolationMode, Quotas: t.Spec.Quotas, Conditions: t.Status.Conditions, Agents: counts[t.Name]}
 		if s.Store != nil {
-			if u, err := s.Store.SumByTenantSince(r.Context(), litellm.TeamID(t.Name), now.Add(-windowDay)); err == nil {
+			if u, err := s.Store.SumByTenantSince(ctx, litellm.TeamID(t.Name), now.Add(-windowDay)); err == nil {
 				day := usageOf(u)
 				sum.Usage24h = &day
 			}
-			if u, err := s.Store.SumByTenantSince(r.Context(), litellm.TeamID(t.Name), now.Add(-windowMonth)); err == nil {
+			if u, err := s.Store.SumByTenantSince(ctx, litellm.TeamID(t.Name), now.Add(-windowMonth)); err == nil {
 				month := usageOf(u)
 				sum.Usage30d = &month
 			}
@@ -390,14 +414,21 @@ func (s *Server) handleTenants(w http.ResponseWriter, r *http.Request, c *caller
 		out = append(out, sum)
 	}
 	slices.SortFunc(out, func(a, b TenantSummary) int { return strings.Compare(a.Name, b.Name) })
-	writeJSON(w, map[string]any{"tenants": out})
+	return out, nil
 }
 
 // handleApprovals is the inbox: ApprovalRequests the caller may list, optionally one
 // namespace and one phase (Pending by default; "all" for every phase).
 func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request, c *caller) {
-	namespace := r.URL.Query().Get("namespace")
-	phase := r.URL.Query().Get("phase")
+	out, err := s.approvals(r.Context(), c, r.URL.Query().Get("namespace"), r.URL.Query().Get("phase"))
+	if err != nil {
+		writeFailure(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"approvals": out})
+}
+
+func (s *Server) approvals(ctx context.Context, c *caller, namespace, phase string) ([]ApprovalSummary, error) {
 	if phase == "" {
 		phase = platformv1beta1.ApprovalPhasePending
 	}
@@ -405,31 +436,27 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request, c *call
 	var list platformv1beta1.ApprovalRequestList
 	switch {
 	case namespace != "":
-		if err := c.client.List(r.Context(), &list, client.InNamespace(namespace)); err != nil {
-			writeKubeError(w, err)
-			return
+		if err := c.client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+			return nil, err
 		}
 		items = list.Items
 	default:
-		if err := c.client.List(r.Context(), &list); err == nil {
+		if err := c.client.List(ctx, &list); err == nil {
 			items = list.Items
 		} else if !apierrors.IsForbidden(err) {
-			writeKubeError(w, err)
-			return
+			return nil, err
 		} else {
-			namespaces, err := s.permittedNamespaces(r.Context(), c)
+			namespaces, err := s.permittedNamespaces(ctx, c)
 			if err != nil {
-				writeKubeError(w, err)
-				return
+				return nil, err
 			}
 			for _, ns := range namespaces {
 				var l platformv1beta1.ApprovalRequestList
-				if err := c.client.List(r.Context(), &l, client.InNamespace(ns)); err != nil {
+				if err := c.client.List(ctx, &l, client.InNamespace(ns)); err != nil {
 					if apierrors.IsForbidden(err) {
 						continue
 					}
-					writeKubeError(w, err)
-					return
+					return nil, err
 				}
 				items = append(items, l.Items...)
 			}
@@ -437,17 +464,20 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request, c *call
 	}
 	out := make([]ApprovalSummary, 0, len(items))
 	for i := range items {
-		ar := &items[i]
-		if phase != "all" && ar.Status.Phase != phase {
+		if phase != "all" && items[i].Status.Phase != phase {
 			continue
 		}
-		out = append(out, ApprovalSummary{
-			Namespace: ar.Namespace, Name: ar.Name, Agent: ar.Spec.AgentRef, Policy: ar.Spec.PolicyRef, Phase: ar.Status.Phase,
-			Subject: ar.Spec.Subject, ExpiresAt: ar.Spec.ExpiresAt, Decisions: ar.Status.Decisions, Created: ar.CreationTimestamp,
-		})
+		out = append(out, approvalSummary(&items[i]))
 	}
 	slices.SortFunc(out, func(a, b ApprovalSummary) int { return b.Created.Compare(a.Created.Time) })
-	writeJSON(w, map[string]any{"approvals": out})
+	return out, nil
+}
+
+func approvalSummary(ar *platformv1beta1.ApprovalRequest) ApprovalSummary {
+	return ApprovalSummary{
+		Namespace: ar.Namespace, Name: ar.Name, Agent: ar.Spec.AgentRef, Policy: ar.Spec.PolicyRef, Phase: ar.Status.Phase,
+		Subject: ar.Spec.Subject, ExpiresAt: ar.Spec.ExpiresAt, Decisions: ar.Status.Decisions, Created: ar.CreationTimestamp,
+	}
 }
 
 // handleDecision records the caller's verdict on an ApprovalRequest — an impersonated status
@@ -459,35 +489,36 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request, c *calle
 		writeError(w, http.StatusBadRequest, "decoding the decision: "+err.Error())
 		return
 	}
-	if d.Verdict != "Approve" && d.Verdict != "Deny" {
-		writeError(w, http.StatusBadRequest, `verdict must be "Approve" or "Deny"`)
+	out, err := s.decide(r.Context(), c, client.ObjectKey{Namespace: r.PathValue("namespace"), Name: r.PathValue("name")}, d)
+	if err != nil {
+		writeFailure(w, err)
 		return
 	}
-	key := client.ObjectKey{Namespace: r.PathValue("namespace"), Name: r.PathValue("name")}
+	writeJSON(w, out)
+}
+
+func (s *Server) decide(ctx context.Context, c *caller, key client.ObjectKey, d Decision) (*ApprovalSummary, error) {
+	if d.Verdict != "Approve" && d.Verdict != "Deny" {
+		return nil, &requestError{status: http.StatusBadRequest, msg: `verdict must be "Approve" or "Deny"`}
+	}
 	ar := &platformv1beta1.ApprovalRequest{}
-	if err := c.client.Get(r.Context(), key, ar); err != nil {
-		writeKubeError(w, err)
-		return
+	if err := c.client.Get(ctx, key, ar); err != nil {
+		return nil, err
 	}
 	if ar.Status.Phase != platformv1beta1.ApprovalPhasePending {
-		writeError(w, http.StatusConflict, "the request is "+ar.Status.Phase+", not Pending")
-		return
+		return nil, &requestError{status: http.StatusConflict, msg: "the request is " + ar.Status.Phase + ", not Pending"}
 	}
 	for _, prior := range ar.Status.Decisions {
 		if prior.By == c.user.Name {
-			writeError(w, http.StatusConflict, "you have already decided this request")
-			return
+			return nil, &requestError{status: http.StatusConflict, msg: "you have already decided this request"}
 		}
 	}
 	ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
 		By: c.user.Name, Verdict: d.Verdict, DecidedAt: metav1.NewTime(s.now()), Comment: d.Comment,
 	})
-	if err := c.client.Status().Update(r.Context(), ar); err != nil {
-		writeKubeError(w, err)
-		return
+	if err := c.client.Status().Update(ctx, ar); err != nil {
+		return nil, err
 	}
-	writeJSON(w, ApprovalSummary{
-		Namespace: ar.Namespace, Name: ar.Name, Agent: ar.Spec.AgentRef, Policy: ar.Spec.PolicyRef, Phase: ar.Status.Phase,
-		Subject: ar.Spec.Subject, ExpiresAt: ar.Spec.ExpiresAt, Decisions: ar.Status.Decisions, Created: ar.CreationTimestamp,
-	})
+	out := approvalSummary(ar)
+	return &out, nil
 }

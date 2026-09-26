@@ -112,6 +112,12 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 console: ## Build the console (Node) into internal/apiserver/console/dist for go:embed; the container build does this itself.
 	cd console && npm ci --no-audit --no-fund && npm run build
 
+.PHONY: proto
+proto: ## Regenerate pkg/platformpb (the platform API's gRPC/Connect service) from proto/; needs protoc.
+	GOBIN="$(LOCALBIN)" go install google.golang.org/protobuf/cmd/protoc-gen-go
+	GOBIN="$(LOCALBIN)" go install connectrpc.com/connect/cmd/protoc-gen-connect-go
+	hack/gen-platform-proto.sh
+
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go

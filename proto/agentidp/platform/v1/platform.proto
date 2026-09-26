@@ -1,0 +1,240 @@
+// Copyright 2026 Agent-IDP Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The platform API over gRPC, gRPC-Web and Connect: the same aggregation the JSON API at
+// /api/v1/ serves (internal/apiserver), on the same port, behind the same TokenReview and
+// impersonation — send the bearer token as the `authorization` metadata. Regenerate with
+// hack/gen-platform-proto.sh.
+syntax = "proto3";
+
+package agentidp.platform.v1;
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/intutic/agent-idp/pkg/platformpb;platformpb";
+
+service PlatformService {
+  // GetMe is the authenticated caller, as TokenReview reports it.
+  rpc GetMe(GetMeRequest) returns (User);
+  // ListNamespaces lists the namespaces the caller may list ManagedAgents in.
+  rpc ListNamespaces(ListNamespacesRequest) returns (ListNamespacesResponse);
+  rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
+  rpc GetAgent(GetAgentRequest) returns (AgentDetail);
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse);
+  rpc ListApprovals(ListApprovalsRequest) returns (ListApprovalsResponse);
+  // DecideApproval records the caller's verdict, attributed to the authenticated user.
+  rpc DecideApproval(DecideApprovalRequest) returns (Approval);
+  // WatchApprovals streams the approvals the caller may watch in one namespace: every current
+  // one first, then each change, until the caller hangs up.
+  rpc WatchApprovals(WatchApprovalsRequest) returns (stream ApprovalEvent);
+}
+
+message GetMeRequest {}
+
+message User {
+  string username = 1;
+  string uid = 2;
+  repeated string groups = 3;
+  map<string, StringList> extra = 4;
+}
+
+message StringList {
+  repeated string values = 1;
+}
+
+message ListNamespacesRequest {}
+
+message ListNamespacesResponse {
+  repeated string namespaces = 1;
+}
+
+message Usage {
+  int64 tokens_in = 1;
+  int64 tokens_out = 2;
+  double usd_cost = 3;
+  int64 sandbox_seconds = 4;
+}
+
+message Condition {
+  string type = 1;
+  string status = 2;
+  string reason = 3;
+  string message = 4;
+  google.protobuf.Timestamp last_transition_time = 5;
+}
+
+message AgentSummary {
+  string namespace = 1;
+  string name = 2;
+  string phase = 3;
+  bool ready = 4;
+  string harness = 5;
+  string model = 6;
+  bool sandboxed = 7;
+  string tenant = 8;
+  string endpoint = 9;
+  int32 risk_score = 10;
+  repeated string risk_factors = 11;
+  // Unset when the metering store is not configured.
+  Usage usage_24h = 12;
+  Usage usage_30d = 13;
+  optional int32 anomalies_24h = 14;
+  google.protobuf.Timestamp created = 15;
+}
+
+message ListAgentsRequest {
+  // Empty lists every namespace the caller may list.
+  string namespace = 1;
+}
+
+message ListAgentsResponse {
+  repeated AgentSummary agents = 1;
+}
+
+message GetAgentRequest {
+  string namespace = 1;
+  string name = 2;
+}
+
+message Anomaly {
+  string metric = 1;
+  google.protobuf.Timestamp bucket_start = 2;
+  double value = 3;
+  double baseline = 4;
+  double std = 5;
+  double z = 6;
+  string model = 7;
+  // Each feature's share of a multivariate model's score (iforest, autoencoder).
+  map<string, double> attribution = 8;
+}
+
+message AgentDetail {
+  AgentSummary summary = 1;
+  repeated Condition conditions = 2;
+  // The AgentCard's status, as its JSON.
+  google.protobuf.Struct card = 3;
+  repeated Session sessions = 4;
+  repeated Anomaly anomalies = 5;
+}
+
+message Session {
+  string namespace = 1;
+  string name = 2;
+  string agent = 3;
+  string context_id = 4;
+  string phase = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp ended_at = 7;
+  int64 tokens_in = 8;
+  int64 tokens_out = 9;
+  string usd_cost = 10;
+}
+
+message ListSessionsRequest {
+  string namespace = 1;
+  // Empty lists every agent's sessions.
+  string agent = 2;
+}
+
+message ListSessionsResponse {
+  repeated Session sessions = 1;
+}
+
+message TenantQuotas {
+  int32 max_agents = 1;
+  int32 max_gpus = 2;
+  string max_usd_per_day = 3;
+}
+
+message Tenant {
+  string name = 1;
+  string residency = 2;
+  string isolation_mode = 3;
+  TenantQuotas quotas = 4;
+  repeated Condition conditions = 5;
+  int32 agents = 6;
+  Usage usage_24h = 7;
+  Usage usage_30d = 8;
+}
+
+message ListTenantsRequest {}
+
+message ListTenantsResponse {
+  repeated Tenant tenants = 1;
+}
+
+message ApprovalSubject {
+  string kind = 1;
+  string tool = 2;
+  string estimated_usd = 3;
+  string workflow_ref = 4;
+  string step = 5;
+  repeated string risk_classes = 6;
+  string summary = 7;
+}
+
+message ApprovalDecision {
+  string by = 1;
+  string verdict = 2;
+  google.protobuf.Timestamp decided_at = 3;
+  string comment = 4;
+}
+
+message Approval {
+  string namespace = 1;
+  string name = 2;
+  string agent = 3;
+  string policy = 4;
+  string phase = 5;
+  ApprovalSubject subject = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  repeated ApprovalDecision decisions = 8;
+  google.protobuf.Timestamp created = 9;
+}
+
+message ListApprovalsRequest {
+  // Empty lists every namespace the caller may list.
+  string namespace = 1;
+  // Pending when empty; "all" for every phase.
+  string phase = 2;
+}
+
+message ListApprovalsResponse {
+  repeated Approval approvals = 1;
+}
+
+message DecideApprovalRequest {
+  string namespace = 1;
+  string name = 2;
+  // "Approve" or "Deny".
+  string verdict = 3;
+  string comment = 4;
+}
+
+message WatchApprovalsRequest {
+  string namespace = 1;
+}
+
+message ApprovalEvent {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    TYPE_ADDED = 1;
+    TYPE_MODIFIED = 2;
+    TYPE_DELETED = 3;
+  }
+  Type type = 1;
+  Approval approval = 2;
+}
