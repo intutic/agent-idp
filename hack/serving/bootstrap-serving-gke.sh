@@ -112,12 +112,28 @@ kc apply --server-side --force-conflicts -n argo -f \
 kc -n argo wait --for=condition=Available --timeout=300s deployment --all
 kc apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
 
+# KAITO (row 2, M20c): WITH_KAITO=1 installs the ragengine controller so the M20c spec can run
+# here — the service image is amd64-only and 3.35 GB, which is why kind never runs it. The chart's
+# cloudProviderName stays at its azure default: the controller exits on a name it has no SKU
+# handler for and there is no gcp one, and the no-compute RAGEngine shape this operator builds
+# never asks it to provision a node (docs/lanes/live-gke-lanes.md, M20).
+KAITO_VALUES=()
+if [[ "${WITH_KAITO:-0}" == "1" ]]; then
+  log "4b/5: KAITO ragengine ${KAITO_VERSION}"
+  helm repo add kaito https://kaito-project.github.io/kaito/charts/kaito --kubeconfig "${LANE_KUBECONFIG}" >/dev/null 2>&1 || true
+  helm repo update kaito --kubeconfig "${LANE_KUBECONFIG}" >/dev/null
+  helm upgrade --install kaito-ragengine kaito/ragengine --kubeconfig "${LANE_KUBECONFIG}" \
+    -n kaito-ragengine --create-namespace --version "${KAITO_VERSION#v}" --wait --timeout 10m
+  KAITO_VALUES=(--set memory.kaitoRAG.enabled=true)
+fi
+
 log "5/5: operator (serving profile: GPU images for both engines)"
 helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}" \
   -n "${NS}" --create-namespace -f "${ROOT_DIR}/hack/serving/gke-serving-values.yaml" \
   --set operator.image.repository="${IMAGE_REPO}" --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.env.vllmStandaloneImage="${VLLM_GPU_IMAGE}" \
   --set operator.env.sglangStandaloneImage="${SGLANG_GPU_IMAGE}" \
+  "${KAITO_VALUES[@]}" \
   --wait --timeout 10m
 kc -n "${NS}" get deploy
 

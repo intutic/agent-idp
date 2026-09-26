@@ -51,7 +51,11 @@ const (
 // cadence for a class/provider that isn't resolvable yet) — there is no watch on the
 // provider's own storage, matching every other "poll an external system" controller in this
 // codebase (e.g. sessionMeteringRequeueInterval).
-const memoryBindingRequeueInterval = 60 * time.Second
+const (
+	memoryBindingRequeueInterval = 60 * time.Second
+	// memoryBindingProvisioningRequeue polls a backend that reports memory.ErrProvisioning.
+	memoryBindingProvisioningRequeue = 15 * time.Second
+)
 
 // memoryCredentialSecretName is the deterministic name of a MemoryBinding's own projected
 // credential Secret — "<binding>-memory" per the M20 plan's own naming.
@@ -87,6 +91,7 @@ type MemoryBindingReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=memorybindings/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=memoryclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kagent.dev,resources=remotemcpservers,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=kaito.sh,resources=ragengines,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
@@ -159,6 +164,10 @@ func (r *MemoryBindingReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 		return ctrl.Result{}, err
 	}
+	if conditionReason(mb.Status.Conditions, conditionMemoryBindingProvisioned) == "Provisioning" {
+		// A backend still coming up (a KAITO RAGEngine pulling its image) is polled, not waited a minute for.
+		return ctrl.Result{RequeueAfter: memoryBindingProvisioningRequeue}, nil
+	}
 	return ctrl.Result{RequeueAfter: memoryBindingRequeueInterval}, nil
 }
 
@@ -178,11 +187,9 @@ func (r *MemoryBindingReconciler) reconcileProvision(
 
 	result, err := provisioner.Provision(ctx, class, mb)
 	if err != nil {
-		if errors.Is(err, memory.ErrNotImplemented) {
-			setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingProvisioned,
-				metav1.ConditionUnknown, "ProviderDeferred", fmt.Sprintf("provider %q has no real integration yet", class.Spec.Provider))
-			setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingCredentialReady,
-				metav1.ConditionUnknown, "ProviderDeferred", "")
+		if errors.Is(err, memory.ErrProvisioning) {
+			setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingProvisioned, metav1.ConditionFalse, "Provisioning", err.Error())
+			setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingCredentialReady, metav1.ConditionFalse, "Provisioning", "")
 			return
 		}
 		setCondition(&mb.Status.Conditions, mb.Generation, conditionMemoryBindingProvisioned, metav1.ConditionFalse, "ProvisionFailed", err.Error())

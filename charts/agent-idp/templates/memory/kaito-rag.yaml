@@ -1,0 +1,37 @@
+{{- if .Values.memory.kaitoRAG.enabled }}
+# Row 2 (M20c): the MemoryClass whose bindings each get a KAITO RAGEngine of their own
+# (pkg/memory/kaitorag) — in the binding's namespace, no GPU, embedding locally with
+# BAAI/bge-small-en-v1.5, the one embedder KAITO v0.12.0 honours (MemoryClass admission refuses
+# any other). KAITO itself (its ragengine controller and CRD) is a cluster-wide install this
+# chart does not ship — hack/serving/bootstrap-serving-gke.sh WITH_KAITO=1 does it for the GKE
+# lane; the service image is amd64-only and 3.35 GB, so kind does not run it. The provisioner
+# needs no administrative credential: it creates engines through the Kubernetes API, and the
+# admin Secret every MemoryClass must name is an empty placeholder.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kaito-rag-admin
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+type: Opaque
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: MemoryClass
+metadata:
+  name: kaito-rag-dev
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  provider: kaito-rag
+  provisioner:
+    # Engines are created per binding; no shared endpoint exists.
+    endpoint: kaito.sh/ragengines
+    adminSecretRef:
+      name: kaito-rag-admin
+      namespace: {{ .Release.Namespace }}
+  reclaimPolicy: Delete
+  parameters:
+    embeddingModel: BAAI/bge-small-en-v1.5
+    dimension: "384"
+{{- end }}

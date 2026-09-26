@@ -105,9 +105,23 @@ FLEET_KUBECONFIG=$KUBECONFIG FLEET_CONTEXT_PREFIX=gke- E2E_SKIP_MANAGER_BUILD=tr
   go test -tags=e2e ./test/e2e/ -ginkgo.focus="M23: fleet"
 ```
 
-## M20 — KAITO, and why `kaito-rag` stays deferred
+## M20 — KAITO: what the lane found, and the shape `kaito-rag` was then built in
 
-`MemoryClass.spec.provider` accepts `kaito-rag`, registered as a `DeferredProvisioner`. The lane
+**Update 2026-09-25 (row 2, M20c).** `kaito-rag` is a real provider now — `pkg/memory/kaitorag`
+— built in exactly the shape the findings below bound: one RAGEngine per MemoryBinding in the
+binding's namespace, no `spec.compute`, `embedding.local.modelID: BAAI/bge-small-en-v1.5`, and
+MemoryClass admission (CEL) refusing `embeddingEndpoint` and any other `embeddingModel`/`dimension`
+for this provider, so `status.embedding` names the model that really embedded the data. memory-mcp
+indexes and retrieves through the engine's own API (`/index`, `/retrieve`, `/indexes/{name}/documents`);
+a NetworkPolicy admits only memory-mcp's namespace to the engine, which has no authentication of
+its own. `KAITO_VERSION=v0.12.0` pins the vendored CRD and the ragengine chart the serving lane
+installs with `WITH_KAITO=1` (`hack/serving/bootstrap-serving-gke.sh`); the M20c spec runs there and
+skips wherever the RAGEngine CRD is not served (kind: the image is amd64-only). The allowlist widens
+when a KAITO release carries the fix for the finding below on both paths.
+
+The original lane, kept as written:
+
+`MemoryClass.spec.provider` accepts `kaito-rag`, at the time registered as a `DeferredProvisioner`. The lane
 asked one question: could that stub become a real provider? It was run against KAITO v0.12.0 on
 one of the fleet clusters (reusing it rather than creating a fourth), on an ordinary
 `e2-standard-2` node with **no GPU**.
@@ -151,8 +165,9 @@ Three findings, all reproduced live:
    contacted, and nothing in the RAGEngine's status says so. Documents are embedded by a
    different model than the one the resource declares, and the resource reports success.
 
-**Conclusion: `kaito-rag` stays a `DeferredProvisioner`.** A governed memory provider cannot be
-built on finding 3. Agent-IDP's whole claim about memory is that a MemoryBinding says exactly
+**Conclusion at the time: `kaito-rag` stays a `DeferredProvisioner`.** A governed memory provider cannot be
+built on finding 3 as declared — which is why the provider that was later built pins the one embedder
+the finding shows KAITO actually loads, and refuses to declare any other. Agent-IDP's whole claim about memory is that a MemoryBinding says exactly
 what an agent's memory is and where it lives; a backend that accepts a declared embedder,
 quietly substitutes another, and reports Ready would make that claim false in a way no condition
 on our side could detect. Findings 1 and 2 bound what a future implementation could look like:

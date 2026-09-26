@@ -17,11 +17,15 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -37,6 +41,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/memory"
 	"github.com/intutic/agent-idp/pkg/memory/embedding"
+	"github.com/intutic/agent-idp/pkg/memory/kaitorag"
 	"github.com/intutic/agent-idp/pkg/memory/milvus"
 )
 
@@ -172,6 +177,19 @@ func openBinding(ctx context.Context, mb *platformv1beta1.MemoryBinding, data ma
 			client: &milvus.Client{URI: string(data[milvus.CredentialKeyURI]), Username: string(data[milvus.CredentialKeyUsername]),
 				Password: string(data[milvus.CredentialKeyPassword]), Database: string(data[milvus.CredentialKeyDatabase])},
 			collection: string(data[milvus.CredentialKeyCollection]),
+		}
+	case platformv1beta1.MemoryProviderKaitoRAG:
+		for _, k := range []string{kaitorag.CredentialKeyURL, kaitorag.CredentialKeyIndex} {
+			if len(data[k]) == 0 {
+				return nil, fmt.Errorf("credential Secret %s/%s has no %q key", mb.Namespace, mb.Status.CredentialSecret, k)
+			}
+		}
+		// The engine embeds; memory-mcp sends text (the credential carries the model for status only).
+		conn.embedder = nil
+		conn.backend = &kaitoBackend{
+			client: &http.Client{Timeout: 60 * time.Second},
+			base:   string(data[kaitorag.CredentialKeyURL]),
+			index:  string(data[kaitorag.CredentialKeyIndex]),
 		}
 	default:
 		return nil, fmt.Errorf("MemoryBinding %s/%s: memory-mcp has no backend for provider %q", mb.Namespace, mb.Name, provider)
@@ -408,4 +426,130 @@ func (b *milvusBackend) search(ctx context.Context, _ string, vector []float32, 
 		out[i] = hit{id: h.ID, payload: []byte(h.Payload)}
 	}
 	return out, nil
+}
+
+// kaitoBackend is one binding's index in its KAITO RAGEngine, spoken to over the engine's own
+// HTTP API (no authentication — the engine's NetworkPolicy admits memory-mcp only). The engine
+// embeds every document itself, so vectors are never passed; a memory's id travels as document
+// metadata because the engine derives its own document ids from the text.
+type kaitoBackend struct {
+	client *http.Client
+	base   string
+	index  string
+}
+
+const kaitoMemoryIDKey = "memory_id"
+
+func (b *kaitoBackend) close() {}
+
+func (b *kaitoBackend) do(ctx context.Context, method, path string, body any, out any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(b.base, "/")+path, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("kaito-rag %s %s: %w", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("kaito-rag %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(raw)))
+	}
+	if out != nil {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+// kaitoDocument is the engine's Document: the memory's text plus its id in metadata.
+type kaitoDocument struct {
+	DocID    string            `json:"doc_id,omitempty"`
+	Text     string            `json:"text"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+func (b *kaitoBackend) write(ctx context.Context, id string, _ []float32, payload []byte) error {
+	var p memoryPayload
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return fmt.Errorf("decoding payload: %w", err)
+	}
+	// A rewrite of the same id replaces the earlier document: the engine keys documents by
+	// text, so the old one is deleted first.
+	if old, found, err := b.lookup(ctx, id); err != nil {
+		return err
+	} else if found {
+		deletePath := "/indexes/" + url.PathEscape(b.index) + "/documents/delete"
+		if err := b.do(ctx, http.MethodPost, deletePath, map[string]any{"doc_ids": []string{old.DocID}}, nil); err != nil {
+			return err
+		}
+	}
+	return b.do(ctx, http.MethodPost, "/index", map[string]any{
+		"index_name": b.index,
+		"documents":  []kaitoDocument{{Text: p.Text, Metadata: map[string]string{kaitoMemoryIDKey: id}}},
+	}, nil)
+}
+
+// lookup finds the document carrying a memory id; a missing index means nothing was written yet.
+func (b *kaitoBackend) lookup(ctx context.Context, id string) (kaitoDocument, bool, error) {
+	filter, _ := json.Marshal(map[string]string{kaitoMemoryIDKey: id})
+	var out struct {
+		Documents []kaitoDocument `json:"documents"`
+	}
+	path := "/indexes/" + url.PathEscape(b.index) + "/documents?limit=1&metadata_filter=" + url.QueryEscape(string(filter))
+	if err := b.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		if strings.Contains(err.Error(), "404") {
+			return kaitoDocument{}, false, nil
+		}
+		return kaitoDocument{}, false, err
+	}
+	if len(out.Documents) == 0 {
+		return kaitoDocument{}, false, nil
+	}
+	return out.Documents[0], true, nil
+}
+
+func (b *kaitoBackend) read(ctx context.Context, id string) ([]byte, bool, error) {
+	doc, found, err := b.lookup(ctx, id)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	raw, err := json.Marshal(memoryPayload{Text: doc.Text})
+	return raw, true, err
+}
+
+func (b *kaitoBackend) search(ctx context.Context, query string, _ []float32, limit int) ([]hit, error) {
+	var out struct {
+		Results []struct {
+			Text     string            `json:"text"`
+			Metadata map[string]string `json:"metadata"`
+		} `json:"results"`
+	}
+	err := b.do(ctx, http.MethodPost, "/retrieve", map[string]any{"index_name": b.index, "query": query, "max_node_count": limit}, &out)
+	if err != nil {
+		if strings.Contains(err.Error(), "404") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	hits := make([]hit, 0, len(out.Results))
+	for _, r := range out.Results {
+		payload, err := json.Marshal(memoryPayload{Text: r.Text})
+		if err != nil {
+			continue
+		}
+		hits = append(hits, hit{id: r.Metadata[kaitoMemoryIDKey], payload: payload})
+	}
+	return hits, nil
 }
