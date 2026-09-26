@@ -163,6 +163,7 @@ func (p *platformService) GetAgent(ctx context.Context, req *connect.Request[pla
 	for _, a := range d.Anomalies {
 		out.Anomalies = append(out.Anomalies, &platformpb.Anomaly{
 			Metric: a.Metric, BucketStart: timestamppb.New(a.BucketStart), Value: a.Value, Baseline: a.Baseline, Std: a.Std, Z: a.Z, Model: a.Model,
+			Attribution: a.Attribution,
 		})
 	}
 	return connect.NewResponse(out), nil

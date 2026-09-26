@@ -22,6 +22,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 )
 
 // These tests need a real Postgres — no in-process fake exists for the driver we use, and
@@ -218,7 +220,7 @@ func TestStore_Buckets(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("Buckets = %+v, want minutes 0 and 2 only", got)
 	}
-	if !got[0].Start.Equal(from) || got[0].Calls != 2 || got[0].Tokens != 170 || got[0].USD != 0.25 {
+	if !got[0].Start.Equal(from) || got[0].Calls != 2 || got[0].Tokens != 170 || got[0].USD != 0.25 || got[0].TokensIn != 150 || got[0].TokensOut != 20 {
 		t.Errorf("minute 0 = %+v", got[0])
 	}
 	if !got[1].Start.Equal(at(2, 0)) || got[1].Calls != 1 || got[1].Tokens != 10 {
@@ -247,5 +249,41 @@ func TestStore_RecordAnomalyIsIdempotent(t *testing.T) {
 		if n, err := s.CountAnomaliesSince(ctx, agent, since); err != nil || n != want {
 			t.Errorf("CountAnomaliesSince(%s) = %d, %v; want %d", since, n, err, want)
 		}
+	}
+
+	// A multivariate verdict carries its attribution through the store.
+	a.Metric, a.Model, a.Attribution = "tokens_out_per_call", "iforest", map[string]float64{"tokens_out_per_call": 0.7, "usd_per_call": 0.3}
+	a.BucketStart = bucket.Add(time.Minute)
+	if _, err := s.RecordAnomaly(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListAnomaliesSince(ctx, agent, bucket, 10)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("ListAnomaliesSince = %+v, %v", rows, err)
+	}
+	if rows[0].Model != "iforest" || rows[0].Attribution["tokens_out_per_call"] != 0.7 || rows[1].Attribution != nil {
+		t.Errorf("attribution round trip: %+v", rows)
+	}
+}
+
+func TestStore_BlockBuckets(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	agent := fmt.Sprintf("test-agent-%d", time.Now().UnixNano())
+	from := time.Date(2026, 9, 18, 10, 0, 0, 0, time.UTC)
+	for i, verdict := range []string{"KILL", "HOLD_DENIED", "ENHANCE", "HIJACK"} {
+		e := decisionlog.Event{Timestamp: from.Add(time.Duration(i*20) * time.Second), Agent: agent,
+			Source: decisionlog.SourceGateway, Direction: "request", Verdict: verdict}
+		if err := s.InsertDecision(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.BlockBuckets(ctx, agent, from, from.Add(2*time.Minute), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 0s KILL, 20s HOLD_DENIED, 40s ENHANCE (not a block) in minute 0; 60s HIJACK in minute 1.
+	if len(got) != 2 || got[0].Blocks != 2 || got[1].Blocks != 1 {
+		t.Errorf("BlockBuckets = %+v", got)
 	}
 }

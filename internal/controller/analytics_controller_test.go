@@ -32,6 +32,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/analytics"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 )
@@ -42,6 +43,11 @@ type fakeAnalyticsStore struct {
 	override  map[time.Time]metering.Bucket
 	anomalies map[string]metering.Anomaly
 	queried   []string
+	// vary gives each minute a deterministic wobble (1-4 calls, ±20% per-call sizes, split
+	// 200 in / 100 out per call) — a multivariate model cannot learn a week that never moves.
+	vary bool
+	// idleBefore makes every minute before it idle (a young agent).
+	idleBefore time.Time
 }
 
 func (f *fakeAnalyticsStore) Buckets(_ context.Context, agent string, from, to time.Time, width time.Duration) ([]metering.Bucket, error) {
@@ -49,13 +55,29 @@ func (f *fakeAnalyticsStore) Buckets(_ context.Context, agent string, from, to t
 	var out []metering.Bucket
 	perBucket := float64(width / time.Minute) // 2 calls/300 tokens a minute, whatever the width
 	for t := from; t.Before(to); t = t.Add(width) {
-		b := metering.Bucket{Start: t, Calls: int64(2 * perBucket), Tokens: 300 * perBucket}
-		if o, ok := f.override[t]; ok {
-			b = o
+		b := metering.Bucket{Start: t, Calls: int64(2 * perBucket), Tokens: 300 * perBucket, TokensIn: 200 * perBucket, TokensOut: 100 * perBucket}
+		if f.vary && width == time.Minute {
+			i := t.Unix() / 60
+			calls := float64(1 + i%4)
+			size := 1 + 0.2*float64(i%7-3)/3
+			b = metering.Bucket{Start: t, Calls: int64(calls), TokensIn: calls * 200 * size, TokensOut: calls * 100 * (2 - size)}
+			b.Tokens = b.TokensIn + b.TokensOut
+		}
+		for at, o := range f.override { // by instant: t is in the reconciler's zone
+			if at.Equal(t) {
+				b = o
+			}
+		}
+		if t.Before(f.idleBefore) {
+			continue
 		}
 		out = append(out, b)
 	}
 	return out, nil
+}
+
+func (f *fakeAnalyticsStore) BlockBuckets(context.Context, string, time.Time, time.Time, time.Duration) ([]metering.BlockBucket, error) {
+	return nil, nil
 }
 
 func (f *fakeAnalyticsStore) RecordAnomaly(_ context.Context, a metering.Anomaly) (bool, error) {
@@ -165,6 +187,74 @@ var _ = Describe("AnalyticsReconciler", func() {
 			Expect(a.Baseline).To(BeNumerically(">", 0))
 		}
 		Expect(drain(rec)).To(ContainElement(ContainSubstring("model seasonal)")))
+	})
+
+	It("judges a minute's shape with an isolation forest fitted to the agent's week, explaining the verdict", func() {
+		ns := newNamespace()
+		Expect(k8sClient.Create(ctx, &platformv1beta1.TelemetryPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "shape", Namespace: ns},
+			Spec:       platformv1beta1.TelemetryPolicySpec{Default: true, Analytics: platformv1beta1.TelemetryAnalyticsSpec{Model: "iforest"}},
+		})).To(Succeed())
+		ma := newAgent(ns, nil)
+		store := &fakeAnalyticsStore{override: map[time.Time]metering.Bucket{}, anomalies: map[string]metering.Anomaly{}, vary: true}
+		rec := record.NewFakeRecorder(10)
+		// The operator's clock is not UTC (its pod's Local), while the store's minutes are:
+		// found live, a minute keyed by time.Time never matched across the two.
+		r := &AnalyticsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Store: store, Recorder: rec,
+			Now: func() time.Time { return now.In(time.FixedZone("CET", 3600)) }}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: ma.Name}}
+
+		By("an ordinary week: nothing")
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.anomalies).To(BeEmpty())
+		Expect(drain(rec)).To(BeEmpty())
+
+		By("replies five times their usual length at the usual call rate: one anomaly, attributed to reply size")
+		store.override[lastComplete] = metering.Bucket{Start: lastComplete, Calls: 2, TokensIn: 400, TokensOut: 1000, Tokens: 1400}
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.anomalies).To(HaveLen(1))
+		for _, a := range store.anomalies {
+			Expect(a.Model).To(Equal("iforest"))
+			Expect(a.Metric).To(Equal("tokens_out_per_call"))
+			Expect(a.Value).To(Equal(500.0))
+			Expect(a.Baseline).To(BeNumerically("~", 100, 20))
+			Expect(a.Attribution["tokens_out_per_call"]).To(BeNumerically(">", 0.5))
+		}
+		Expect(drain(rec)).To(ConsistOf(And(
+			ContainSubstring("unlike the agent's last week"),
+			ContainSubstring("model iforest"),
+			ContainSubstring("tokens_out_per_call was 500 tokens against a median of 100 tokens"),
+		)))
+
+		By("per-metric, the same minute is ordinary: ewma sees nothing")
+		ewma := &AnalyticsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Store: store, Recorder: rec, Now: func() time.Time { return now }}
+		found, err := ewma.detect(ctx, litellm.KeyAlias(ns, ma.Name), analytics.New(analytics.ModelEWMA), analytics.ConfigFor("medium"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(BeEmpty())
+	})
+
+	It("judges a young agent by ewma until it has enough history, and says so", func() {
+		ns := newNamespace()
+		Expect(k8sClient.Create(ctx, &platformv1beta1.TelemetryPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "young", Namespace: ns},
+			Spec:       platformv1beta1.TelemetryPolicySpec{Default: true, Analytics: platformv1beta1.TelemetryAnalyticsSpec{Model: "autoencoder"}},
+		})).To(Succeed())
+		ma := newAgent(ns, nil)
+		store := &fakeAnalyticsStore{override: map[time.Time]metering.Bucket{}, anomalies: map[string]metering.Anomaly{},
+			idleBefore: now.Add(-90 * time.Minute)}
+		store.override[lastComplete] = metering.Bucket{Start: lastComplete, Calls: 40, Tokens: 6000, TokensIn: 4000, TokensOut: 2000}
+		rec := record.NewFakeRecorder(10)
+		r := &AnalyticsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Store: store, Recorder: rec,
+			Now: func() time.Time { return now }}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: ma.Name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.anomalies).To(HaveLen(2))
+		for _, a := range store.anomalies {
+			Expect(a.Model).To(Equal("ewma"))
+		}
+		Expect(drain(rec)).To(ContainElement(MatchRegexp(`autoencoder needs 240 active minutes of history, has \d+; judged by ewma`)))
 	})
 
 	It("does nothing when the agent's TelemetryPolicy disables analytics", func() {

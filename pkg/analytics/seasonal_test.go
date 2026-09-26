@@ -71,6 +71,21 @@ func TestSeasonal(t *testing.T) {
 	}
 }
 
+// The hourly series ends at the last complete hour, so it rarely starts at midnight: the fit's
+// seasonal positions must be read as hours from where the series starts (found live — a week
+// starting at 17:00 UTC read nine o'clock's expectation from two in the morning's).
+func TestSeasonal_SeriesNotStartingAtMidnight(t *testing.T) {
+	week := diurnal(SeasonDays+1, office)[17 : 17+SeasonDays*SeasonPeriod] // 17:00 seven days ago onwards
+	s := Series{History: hour(0.5, 0, 1, 0.5), Hourly: week, HourOfDay: 9, HourlyStart: 17}
+	if got := New(ModelSeasonal).Detect(MetricCalls, s, 12, ConfigFor(SensitivityMedium)); got.Anomalous || got.Baseline < 6 {
+		t.Fatalf("nine o'clock is busy whatever hour the series starts at: %+v", got)
+	}
+	s.HourOfDay = 2
+	if got := New(ModelSeasonal).Detect(MetricCalls, s, 12, ConfigFor(SensitivityMedium)); !got.Anomalous {
+		t.Fatalf("two in the morning is quiet: %+v", got)
+	}
+}
+
 // The seasonal model exists for exactly this contrast: the same nine o'clock minute after a
 // quiet night is a burst to the EWMA model and routine to the seasonal one.
 func TestSeasonal_ContrastWithEWMA(t *testing.T) {

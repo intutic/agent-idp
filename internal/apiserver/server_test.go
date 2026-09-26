@@ -62,7 +62,9 @@ func (f *fakeStore) CountAnomaliesSince(_ context.Context, agent string, _ time.
 }
 func (f *fakeStore) ListAnomaliesSince(_ context.Context, agent string, _ time.Time, _ int) ([]metering.Anomaly, error) {
 	if _, ok := f.usage[agent]; ok {
-		return []metering.Anomaly{{Agent: agent, Metric: "calls", Value: 40, Baseline: 2, Std: 2, Z: 19, Model: "ewma"}}, nil
+		return []metering.Anomaly{{Agent: agent, Metric: "calls", Value: 40, Baseline: 2, Std: 2, Z: 19, Model: "ewma"},
+			{Agent: agent, Metric: "tokens_out_per_call", Value: 1000, Baseline: 200, Std: 40, Z: 0.81, Model: "iforest",
+				Attribution: map[string]float64{"tokens_out_per_call": 0.6, "usd_per_call": 0.4}}}, nil
 	}
 	return nil, nil
 }
@@ -192,7 +194,8 @@ var _ = Describe("API server", func() {
 		By("the detail joins conditions, sessions and anomalies")
 		status, body = get(srv, "tok-"+viewer, "/api/v1/agents/"+nsA+"/"+agentA.Name)
 		Expect(status).To(Equal(http.StatusOK))
-		Expect(body["anomalies"].([]any)).To(HaveLen(1))
+		Expect(body["anomalies"].([]any)).To(HaveLen(2))
+		Expect(body["anomalies"].([]any)[1].(map[string]any)["attribution"]).To(HaveKeyWithValue("tokens_out_per_call", 0.6))
 		Expect(body["sessions"]).NotTo(BeNil())
 
 		By("a caller with no roles sees nothing, and no error")

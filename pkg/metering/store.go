@@ -19,6 +19,7 @@ package metering
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS agent_anomalies (
 	PRIMARY KEY (agent, metric, bucket_start)
 );
 ALTER TABLE agent_anomalies ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT 'ewma';
+ALTER TABLE agent_anomalies ADD COLUMN IF NOT EXISTS attribution JSONB;
 CREATE TABLE IF NOT EXISTS decision_logs (
 	id        BIGSERIAL PRIMARY KEY,
 	ts        TIMESTAMPTZ NOT NULL,
@@ -303,6 +305,8 @@ type Bucket struct {
 	Calls  int64 // LLM calls: one tokens_in row per LiteLLM request
 	Tokens float64
 	USD    float64
+	// TokensIn and TokensOut split Tokens, for the multivariate models' per-call sizes.
+	TokensIn, TokensOut float64
 }
 
 // Buckets returns agent's per-width activity for [from, to), one entry per bucket that has
@@ -313,7 +317,9 @@ func (s *Store) Buckets(ctx context.Context, agent string, from, to time.Time, w
 		SELECT date_bin(make_interval(secs => $4), ts, $2::timestamptz) AS bucket,
 			COUNT(*) FILTER (WHERE meter = $5),
 			COALESCE(SUM(value) FILTER (WHERE meter IN ($5, $6)), 0),
-			COALESCE(SUM(value) FILTER (WHERE meter = $7), 0)
+			COALESCE(SUM(value) FILTER (WHERE meter = $7), 0),
+			COALESCE(SUM(value) FILTER (WHERE meter = $5), 0),
+			COALESCE(SUM(value) FILTER (WHERE meter = $6), 0)
 		FROM usage_events
 		WHERE agent = $1 AND ts >= $2 AND ts < $3 AND source = $8
 		GROUP BY bucket ORDER BY bucket`,
@@ -325,7 +331,7 @@ func (s *Store) Buckets(ctx context.Context, agent string, from, to time.Time, w
 	var out []Bucket
 	for rows.Next() {
 		var b Bucket
-		if err := rows.Scan(&b.Start, &b.Calls, &b.Tokens, &b.USD); err != nil {
+		if err := rows.Scan(&b.Start, &b.Calls, &b.Tokens, &b.USD, &b.TokensIn, &b.TokensOut); err != nil {
 			return nil, fmt.Errorf("scanning bucket: %w", err)
 		}
 		out = append(out, b)
@@ -334,23 +340,33 @@ func (s *Store) Buckets(ctx context.Context, agent string, from, to time.Time, w
 }
 
 // Anomaly is one detected behavioral anomaly (M24): metric's value in the bucket starting at
-// BucketStart deviated from the agent's baseline by Z standard deviations.
+// BucketStart deviated from the agent's baseline by Z standard deviations — or, for a
+// multivariate model, Metric is the feature with the largest share of the score, Z is the
+// score, and Attribution is every feature's share.
 type Anomaly struct {
 	Agent, Metric           string
 	BucketStart             time.Time
 	Value, Baseline, Std, Z float64
-	// Model is the detector that judged (pkg/analytics ModelEWMA or ModelSeasonal).
-	Model string
+	// Model is the detector that judged (a pkg/analytics Model* name).
+	Model       string
+	Attribution map[string]float64
 }
 
 // RecordAnomaly stores a, reporting whether it is new. The (agent, metric, bucket) key makes
 // re-detecting the same bucket on a later pass a no-op, so callers can alert exactly once.
 func (s *Store) RecordAnomaly(ctx context.Context, a Anomaly) (bool, error) {
+	var attribution []byte
+	if a.Attribution != nil {
+		var err error
+		if attribution, err = json.Marshal(a.Attribution); err != nil {
+			return false, err
+		}
+	}
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO agent_anomalies (agent, metric, bucket_start, value, baseline, stddev, zscore, model)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO agent_anomalies (agent, metric, bucket_start, value, baseline, stddev, zscore, model, attribution)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (agent, metric, bucket_start) DO NOTHING`,
-		a.Agent, a.Metric, a.BucketStart, a.Value, a.Baseline, a.Std, a.Z, a.Model)
+		a.Agent, a.Metric, a.BucketStart, a.Value, a.Baseline, a.Std, a.Z, a.Model, attribution)
 	if err != nil {
 		return false, fmt.Errorf("insert agent_anomalies: %w", err)
 	}
@@ -361,7 +377,7 @@ func (s *Store) RecordAnomaly(ctx context.Context, a Anomaly) (bool, error) {
 // ListAnomaliesSince returns agent's anomalies since since, newest first, at most limit.
 func (s *Store) ListAnomaliesSince(ctx context.Context, agent string, since time.Time, limit int) ([]Anomaly, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT metric, bucket_start, value, baseline, stddev, zscore, model
+		SELECT metric, bucket_start, value, baseline, stddev, zscore, model, attribution
 		FROM agent_anomalies WHERE agent = $1 AND bucket_start >= $2
 		ORDER BY bucket_start DESC LIMIT $3`, agent, since, limit)
 	if err != nil {
@@ -371,8 +387,14 @@ func (s *Store) ListAnomaliesSince(ctx context.Context, agent string, since time
 	var out []Anomaly
 	for rows.Next() {
 		a := Anomaly{Agent: agent}
-		if err := rows.Scan(&a.Metric, &a.BucketStart, &a.Value, &a.Baseline, &a.Std, &a.Z, &a.Model); err != nil {
+		var attribution []byte
+		if err := rows.Scan(&a.Metric, &a.BucketStart, &a.Value, &a.Baseline, &a.Std, &a.Z, &a.Model, &attribution); err != nil {
 			return nil, fmt.Errorf("scanning agent_anomalies: %w", err)
+		}
+		if attribution != nil {
+			if err := json.Unmarshal(attribution, &a.Attribution); err != nil {
+				return nil, fmt.Errorf("decoding agent_anomalies.attribution: %w", err)
+			}
 		}
 		out = append(out, a)
 	}

@@ -165,14 +165,21 @@ function AgentPage({ namespace, name }: { namespace: string; name: string }) {
       <h3>Anomalies, last 30 days <span class="count">{a.anomalies.length}</span></h3>
       {a.anomalies.length === 0 ? <p class="muted">None.</p> : (
         <table>
-          <thead><tr><th>Minute</th><th>Metric</th><th>Value</th><th>Baseline</th><th>z</th><th>Model</th></tr></thead>
+          <thead><tr><th>Minute</th><th>Metric</th><th>Value</th><th>Baseline</th><th>z / score</th><th>Model</th><th>Attribution</th></tr></thead>
           <tbody>{a.anomalies.map((x) => (
-            <tr key={`${x.metric}${x.bucketStart}`}><td>{when(x.bucketStart)}</td><td>{x.metric}</td><td class="num">{x.value.toFixed(1)}</td><td class="num">{x.baseline.toFixed(1)}</td><td class="num">{x.z.toFixed(1)}</td><td>{x.model}</td></tr>
+            <tr key={`${x.metric}${x.bucketStart}`}><td>{when(x.bucketStart)}</td><td>{x.metric}</td><td class="num">{x.value.toFixed(1)}</td><td class="num">{x.baseline.toFixed(1)}</td><td class="num">{x.attribution ? x.z.toFixed(3) : x.z.toFixed(1)}</td><td>{x.model}</td><td>{shares(x.attribution)}</td></tr>
           ))}</tbody>
         </table>
       )}
     </section>
   );
+}
+
+// shares renders a multivariate verdict's top three feature shares: "tokens_out_per_call 71%, …".
+function shares(attribution?: Record<string, number>): string {
+  if (!attribution) return "";
+  return Object.entries(attribution).sort((a, b) => b[1] - a[1]).slice(0, 3)
+    .map(([name, share]) => `${name} ${Math.round(100 * share)}%`).join(", ");
 }
 
 function Approvals({ me }: { me: Me }) {

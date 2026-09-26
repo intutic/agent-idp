@@ -19,6 +19,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
+	"slices"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -53,14 +56,16 @@ const (
 // AnalyticsStore is the subset of *metering.Store the detector needs.
 type AnalyticsStore interface {
 	Buckets(ctx context.Context, agent string, from, to time.Time, width time.Duration) ([]metering.Bucket, error)
+	BlockBuckets(ctx context.Context, agent string, from, to time.Time, width time.Duration) ([]metering.BlockBucket, error)
 	RecordAnomaly(ctx context.Context, a metering.Anomaly) (bool, error)
 }
 
 // AnalyticsReconciler is M24's behavioral anomaly detector: once a minute, for every
 // ManagedAgent whose TelemetryPolicy enables analytics, it compares the agent's latest complete
-// minutes of LLM activity (calls, tokens, cost) with the policy's model of its baseline — an
-// EWMA of the preceding hour, or a seasonal fit of the preceding week (pkg/analytics) — records
-// each anomaly once with the model that judged, and emits a Warning AnomalyDetected Event on the
+// minutes of LLM activity (calls, tokens, cost, and guardrail blocks) with the policy's model of
+// its normal — an EWMA of the preceding hour, a seasonal fit of the preceding week, or an
+// isolation forest or autoencoder fitted to the week's minutes (pkg/analytics) — records each
+// anomaly once with the model that judged, and emits a Warning AnomalyDetected Event on the
 // agent. AgentCardReconciler folds recent anomalies into the agent's risk score.
 //
 // Detection informs; it never blocks. Enforcement stays with guardrails and human approval.
@@ -70,6 +75,17 @@ type AnalyticsReconciler struct {
 	Store    AnalyticsStore
 	Recorder record.EventRecorder
 	Now      func() time.Time
+
+	// training caches each agent's week of active minutes for the hour, so a multivariate
+	// model is refitted each pass (milliseconds, and seeded, so the same rows give the same
+	// model) without a week-long query each minute or a fitted forest per agent held in memory.
+	mu       sync.Mutex
+	training map[string]trainingWeek
+}
+
+type trainingWeek struct {
+	hour time.Time
+	rows [][]float64
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch
@@ -95,8 +111,13 @@ func (r *AnalyticsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: analyticsInterval}, nil
 	}
 
-	anomalies, err := r.detect(ctx, litellm.KeyAlias(ma.Namespace, ma.Name), analytics.New(settings.AnalyticsModel),
-		analytics.ConfigFor(settings.AnalyticsSensitivity))
+	agent, cfg := litellm.KeyAlias(ma.Namespace, ma.Name), analytics.ConfigFor(settings.AnalyticsSensitivity)
+	var anomalies []detectedAnomaly
+	if analytics.IsVector(settings.AnalyticsModel) {
+		anomalies, err = r.detectVector(ctx, agent, settings.AnalyticsModel, cfg)
+	} else {
+		anomalies, err = r.detect(ctx, agent, analytics.New(settings.AnalyticsModel), cfg)
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -105,7 +126,12 @@ func (r *AnalyticsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if isNew {
+		if isNew && a.Attribution != nil {
+			r.Recorder.Eventf(ma, corev1.EventTypeWarning, EventReasonAnomalyDetected,
+				"the minute from %s is unlike the agent's last week: score %.3f against a threshold of %.3f (sensitivity %s, model %s); %s; %s was %s against a median of %s",
+				a.BucketStart.UTC().Format("15:04Z"), a.Z, a.Threshold, settings.AnalyticsSensitivity, a.Model,
+				analytics.Explain(a.Attribution), a.Metric, formatMetric(a.Metric, a.Value), formatMetric(a.Metric, a.Baseline))
+		} else if isNew {
 			judged := a.Model
 			if a.Reason != "" {
 				judged += " (" + a.Reason + ")"
@@ -123,6 +149,111 @@ func (r *AnalyticsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 type detectedAnomaly struct {
 	metering.Anomaly
 	Reason string
+	// Threshold is a multivariate verdict's score threshold.
+	Threshold float64
+}
+
+// detectVector judges the last analyticsLookback complete minutes for agent with a
+// multivariate model fitted to the preceding week's active minutes. With less than
+// analytics.MinActiveMinutes of history it judges by ewma instead, and says so.
+func (r *AnalyticsReconciler) detectVector(ctx context.Context, agent, model string, cfg analytics.Config) ([]detectedAnomaly, error) {
+	end := r.now().Truncate(analyticsBucket)
+	judgeFrom := end.Add(-analyticsLookback * analyticsBucket)
+	rows, err := r.trainingRows(ctx, agent, judgeFrom)
+	if err != nil {
+		return nil, err
+	}
+	seed := fnv.New64a()
+	_, _ = seed.Write([]byte(agent))
+	profile, err := analytics.Fit(model, rows, seed.Sum64())
+	if err != nil {
+		out, derr := r.detect(ctx, agent, analytics.New(analytics.ModelEWMA), cfg)
+		for i := range out {
+			out[i].Reason = err.Error() + "; judged by ewma"
+		}
+		return out, derr
+	}
+	minutes, err := r.vectors(ctx, agent, judgeFrom, end)
+	if err != nil {
+		return nil, err
+	}
+	var out []detectedAnomaly
+	for i := range analyticsLookback {
+		start := judgeFrom.Add(time.Duration(i) * analyticsBucket)
+		x, ok := minutes[start.Unix()]
+		if !ok {
+			continue
+		}
+		res := profile.Judge(x, cfg)
+		if !res.Anomalous {
+			continue
+		}
+		out = append(out, detectedAnomaly{Anomaly: metering.Anomaly{
+			Agent: agent, Metric: res.Top, BucketStart: start,
+			Value: res.Value, Baseline: res.Baseline, Std: res.Std, Z: res.Score, Model: res.Model, Attribution: res.Attribution,
+		}, Threshold: res.Threshold})
+	}
+	return out, nil
+}
+
+// trainingRows is agent's active minutes over the analytics.SeasonDays before to, from the
+// hour's cache. Only a week long enough to fit is cached: a young agent's query is small, and
+// its history should count as soon as it exists, not an hour later.
+func (r *AnalyticsReconciler) trainingRows(ctx context.Context, agent string, to time.Time) ([][]float64, error) {
+	hour := to.Truncate(time.Hour)
+	r.mu.Lock()
+	cached, ok := r.training[agent]
+	r.mu.Unlock()
+	if ok && cached.hour.Equal(hour) {
+		return cached.rows, nil
+	}
+	minutes, err := r.vectors(ctx, agent, to.Add(-analytics.SeasonDays*24*time.Hour), to)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([][]float64, 0, len(minutes))
+	for _, x := range minutes {
+		rows = append(rows, x)
+	}
+	// Map order is random; the fit samples rows by index, so sort for a reproducible model.
+	slices.SortFunc(rows, func(a, b []float64) int { return slices.Compare(a, b) })
+	if len(rows) >= analytics.MinActiveMinutes {
+		r.mu.Lock()
+		if r.training == nil {
+			r.training = map[string]trainingWeek{}
+		}
+		r.training[agent] = trainingWeek{hour: hour, rows: rows}
+		r.mu.Unlock()
+	}
+	return rows, nil
+}
+
+// vectors is agent's active minutes in [from, to) as analytics.Vectors, keyed by the minute's
+// Unix time — never by time.Time, whose map key includes its Location: the store's UTC
+// minutes and the operator's Local clock are the same instants but different keys.
+func (r *AnalyticsReconciler) vectors(ctx context.Context, agent string, from, to time.Time) (map[int64][]float64, error) {
+	buckets, err := r.Store.Buckets(ctx, agent, from, to, analyticsBucket)
+	if err != nil {
+		return nil, err
+	}
+	blocks, err := r.Store.BlockBuckets(ctx, agent, from, to, analyticsBucket)
+	if err != nil {
+		return nil, err
+	}
+	blocked := map[int64]float64{}
+	for _, b := range blocks {
+		blocked[b.Start.Unix()] = float64(b.Blocks)
+	}
+	out := map[int64][]float64{}
+	for _, b := range buckets {
+		start := b.Start.Unix()
+		out[start] = analytics.Vector(float64(b.Calls), b.TokensIn, b.TokensOut, b.USD, blocked[start])
+		delete(blocked, start)
+	}
+	for start, n := range blocked {
+		out[start] = analytics.Vector(0, 0, 0, 0, n)
+	}
+	return out, nil
 }
 
 // detect judges the last analyticsLookback complete buckets for agent with detector, each
@@ -136,9 +267,11 @@ func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, detector
 		return nil, err
 	}
 	hourly := map[string][]float64{}
+	hourlyStart := 0
 	if detector.Name() == analytics.ModelSeasonal {
 		hourEnd := end.Truncate(time.Hour) // the current hour is incomplete
 		hourFrom := hourEnd.Add(-analytics.SeasonDays * analytics.SeasonPeriod * time.Hour)
+		hourlyStart = hourFrom.UTC().Hour()
 		hours, err := r.Store.Buckets(ctx, agent, hourFrom, hourEnd, time.Hour)
 		if err != nil {
 			return nil, err
@@ -180,7 +313,8 @@ func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, detector
 		start := from.Add(time.Duration(i) * analyticsBucket)
 		for _, m := range analytics.Metrics {
 			s := series[m.Name]
-			res := detector.Detect(m, analytics.Series{History: s[i-analyticsHistory : i], Hourly: hourly[m.Name], HourOfDay: start.UTC().Hour()}, s[i], cfg)
+			res := detector.Detect(m, analytics.Series{History: s[i-analyticsHistory : i], Hourly: hourly[m.Name],
+				HourOfDay: start.UTC().Hour(), HourlyStart: hourlyStart}, s[i], cfg)
 			if !res.Anomalous {
 				continue
 			}
@@ -195,10 +329,14 @@ func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, detector
 
 func formatMetric(metric string, v float64) string {
 	switch metric {
-	case analytics.MetricUSD.Name:
+	case analytics.MetricUSD.Name, "usd_per_call":
 		return fmt.Sprintf("$%.4f", v)
 	case analytics.MetricCalls.Name:
 		return fmt.Sprintf("%.1f calls", v)
+	case "tokens_in_per_call", "tokens_out_per_call":
+		return fmt.Sprintf("%.0f tokens", v)
+	case "guardrail_blocks":
+		return fmt.Sprintf("%.0f blocks", v)
 	default:
 		return fmt.Sprintf("%.0f %s", v, metric)
 	}
