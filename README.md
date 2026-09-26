@@ -141,9 +141,32 @@ grpcurl -insecure -H "authorization: Bearer $TOKEN" -d '{"namespace":"my-team"}'
   agentidp-api.agentidp-system.svc:8091 agentidp.platform.v1.PlatformService/WatchApprovals
 ```
 
-The console at `/console/` (Agents, agent detail, Approvals inbox, Tenants) asks for a token and
-keeps it in the browser session only. OIDC sign-in is a later phase; the chart ships no identity
-provider. Build it locally with `make console` (Node); the container build does it itself.
+The console at `/console/` (Agents, agent detail, Approvals inbox, Tenants) keeps its token in
+the browser session only. Build it locally with `make console` (Node); the container build does it
+itself.
+
+### Signing in with OIDC
+
+The console can sign people in with an OpenID Connect provider instead of a pasted token
+(Authorization Code + PKCE; the console is a public client). The API verifies the provider's ID
+tokens itself (signature, issuer, audience, expiry) and impersonates `oidc:<email>` in
+`oidc:<group>`, so RBAC bound to those names decides what each person sees. It works on any
+cluster, including managed control planes that take no custom OIDC issuer. Kubernetes tokens keep
+working alongside.
+
+- **Bundled Dex** (`dex.enabled`): served under `/dex` on the API's own origin, so one
+  port-forward or ingress carries the console, the API and the sign-in pages. Set
+  `apiServer.externalURL` to where browsers reach the API, and `dex.connectors` to your upstream
+  identity (GitHub, Google, LDAP, SAML, OIDC — Dex's own connector config). `dev-values.yaml`
+  adds local accounts: `alice` and `bob` (agentidp-viewer), `carol` (no roles); each password is
+  the user name.
+- **Your own provider** (Keycloak, Okta, Google...): set `apiServer.oidc.issuerURL` and
+  `apiServer.oidc.clientID`, and register `<externalURL>/console/callback` as a redirect URI.
+
+```bash
+kubectl -n agentidp-system port-forward svc/agentidp-api 8091   # then open https://localhost:8091/console/
+kubectl create clusterrolebinding alice-viewer --clusterrole=agentidp-viewer --user=oidc:alice@example.com
+```
 
 ## Project Distribution
 

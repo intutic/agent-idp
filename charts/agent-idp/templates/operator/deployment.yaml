@@ -49,6 +49,21 @@ spec:
         {{- if .Values.certManager.enabled }}
         - --api-cert-path=/tmp/k8s-api-server/serving-certs
         {{- end }}
+        {{- $oidc := .Values.apiServer.oidc }}
+        {{- $dexURL := printf "http://dex.%s.svc.cluster.local:5556" .Release.Namespace }}
+        {{- $issuer := $oidc.issuerURL | default (ternary (printf "%s/dex" (trimSuffix "/" .Values.apiServer.externalURL)) "" .Values.dex.enabled) }}
+        {{- if $issuer }}
+        - "--api-oidc-issuer-url={{ $issuer }}"
+        - "--api-oidc-client-id={{ $oidc.clientID }}"
+        - "--api-oidc-jwks-url={{ $oidc.jwksURL | default (ternary (printf "%s/dex/keys" $dexURL) "" .Values.dex.enabled) }}"
+        - "--api-oidc-username-claim={{ $oidc.usernameClaim }}"
+        - "--api-oidc-groups-claim={{ $oidc.groupsClaim }}"
+        - "--api-oidc-username-prefix={{ $oidc.usernamePrefix }}"
+        - "--api-oidc-groups-prefix={{ $oidc.groupsPrefix }}"
+        {{- end }}
+        {{- if .Values.dex.enabled }}
+        - "--api-dex-url={{ $dexURL }}"
+        {{- end }}
         {{- else }}
         - --api-bind-address=0
         {{- end }}

@@ -111,6 +111,42 @@ webhooks:
 apiServer:
   enabled: true
   port: 8091
+  # externalURL is where browsers reach the API and console (an ingress, or a port-forward:
+  # kubectl -n agentidp-system port-forward svc/agentidp-api 8091). The bundled Dex's issuer and
+  # the console's sign-in redirect are built from it.
+  externalURL: https://localhost:8091
+  # oidc lets the API accept ID tokens from an OpenID Connect provider besides Kubernetes tokens:
+  # the bundled Dex (dex.enabled fills issuerURL and jwksURL), or any issuer a deployment names
+  # here (Keycloak, Okta, Google...). The API verifies tokens itself — signature, issuer,
+  # audience, expiry — and impersonates <usernamePrefix><usernameClaim> in <groupsPrefix><group>,
+  # so RBAC bound to those names decides; the prefix keeps them from matching any Kubernetes user.
+  oidc:
+    issuerURL: ""
+    jwksURL: ""
+    clientID: agentidp-console
+    usernameClaim: email
+    groupsClaim: groups
+    usernamePrefix: "oidc:"
+    groupsPrefix: "oidc:"
+
+# dex: the chart's optional OpenID Connect provider for console sign-in, served under /dex on the
+# API's origin. Upstream identity comes from connectors (Dex's own connector config, passed
+# through: github, google, ldap, saml, oidc...). devUsers adds local accounts — development only;
+# a user with viewer: true is bound to agentidp-viewer cluster-wide when devRoleBindings is set.
+dex:
+  enabled: false
+  image:
+    repository: ghcr.io/dexidp/dex
+    tag: v2.45.1
+  # storage: kubernetes (Dex's own CRDs; survives restarts) or memory (sessions and signing
+  # keys are lost on restart, which signs everyone out).
+  storage: kubernetes
+  connectors: []
+  devUsers: []
+  devRoleBindings: false
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
 
 certManager:
   # Required for webhooks.enabled — cert-manager itself is a third-party prerequisite this

@@ -49,6 +49,7 @@ import (
 	"time"
 
 	"connectrpc.com/grpcreflect"
+	"github.com/coreos/go-oidc/v3/oidc"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -103,10 +104,15 @@ type Server struct {
 
 	// Authenticate resolves a bearer token to a user; nil uses TokenReview against Config.
 	Authenticate func(ctx context.Context, token string) (*User, error)
+	// OIDC, when set, also accepts ID tokens from that provider (oidc.go).
+	OIDC *OIDCConfig
+	// DexURL, when set, is the bundled Dex's in-cluster address, served under /dex/.
+	DexURL string
 
-	tokens sync.Map // token → cachedUser
-	mu     sync.Mutex
-	kube   kubernetes.Interface
+	tokens   sync.Map // token → cachedUser
+	mu       sync.Mutex
+	kube     kubernetes.Interface
+	verifier *oidc.IDTokenVerifier
 }
 
 // User is the authenticated caller, as TokenReview reports it.
@@ -170,6 +176,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(path, grpcHandler)
 	mux.Handle(grpcreflect.NewHandlerV1(grpcreflect.NewStaticReflector(platformpbconnect.PlatformServiceName)))
 	mux.Handle(grpcreflect.NewHandlerV1Alpha(grpcreflect.NewStaticReflector(platformpbconnect.PlatformServiceName)))
+	mux.HandleFunc("GET /api/v1/auth/config", s.handleAuthConfig)
+	if s.DexURL != "" {
+		if proxy, err := dexProxy(s.DexURL); err == nil {
+			mux.Handle("/dex/", proxy)
+		}
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("GET /console/", http.StripPrefix("/console/", s.consoleHandler()))
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/console/", http.StatusFound) })
@@ -231,15 +243,23 @@ type requestError struct {
 func (e *requestError) Error() string { return e.msg }
 
 func (s *Server) authenticate(ctx context.Context, token string) (*User, error) {
-	if s.Authenticate != nil {
-		return s.Authenticate(ctx, token)
-	}
 	now := s.now()
 	if v, ok := s.tokens.Load(token); ok {
 		if cu := v.(cachedUser); cu.expires.After(now) {
 			return cu.user, nil
 		}
 		s.tokens.Delete(token)
+	}
+	if s.fromOIDCIssuer(token) {
+		u, expiry, err := s.authenticateOIDC(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		s.tokens.Store(token, cachedUser{user: u, expires: minTime(now.Add(tokenCacheTTL), expiry)})
+		return u, nil
+	}
+	if s.Authenticate != nil {
+		return s.Authenticate(ctx, token)
 	}
 	kube, err := s.kubeClient()
 	if err != nil {
@@ -266,6 +286,13 @@ func (s *Server) authenticate(ctx context.Context, token string) (*User, error) 
 	}
 	s.tokens.Store(token, cachedUser{user: u, expires: now.Add(tokenCacheTTL)})
 	return u, nil
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 func (s *Server) kubeClient() (kubernetes.Interface, error) {
