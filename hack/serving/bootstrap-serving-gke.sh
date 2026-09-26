@@ -72,13 +72,21 @@ if ! gcloud compute routers nats describe "${NAT_NAME}" --router "${NAT_ROUTER}"
     --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges --quiet
 fi
 
+# Part 1 S7: WITH_SUBSTRATE=1 also runs kagent 1.0 on Agent Substrate here, which needs the
+# PodCertificateRequest and ClusterTrustBundle APIs — unstable on GKE, so they are enabled when
+# the cluster is created (an existing cluster without them stops the lane at step 4b).
+SUBSTRATE_CLUSTER_FLAGS=()
+if [[ "${WITH_SUBSTRATE:-0}" == "1" ]]; then
+  SUBSTRATE_CLUSTER_FLAGS=(--enable-kubernetes-unstable-apis=certificates.k8s.io/v1beta1/podcertificaterequests,certificates.k8s.io/v1beta1/clustertrustbundles)
+fi
+
 log "1/5: cluster ${CLUSTER} in ${ZONE} (e2-standard-2 default pool, private nodes)"
 if ! gcloud container clusters describe "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
   gcloud container clusters create "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
     --release-channel regular --num-nodes 1 --machine-type e2-standard-2 --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" \
     --enable-ip-alias --enable-private-nodes --master-ipv4-cidr 172.16.8.0/28 \
     --enable-master-authorized-networks --master-authorized-networks "${AUTHORIZED_CIDR:-$(curl -fsS -m 10 https://ifconfig.me)/32}" \
-    --no-enable-basic-auth --quiet
+    --no-enable-basic-auth ${SUBSTRATE_CLUSTER_FLAGS[@]+"${SUBSTRATE_CLUSTER_FLAGS[@]}"} --quiet
 fi
 
 log "2/5: Spot L4 node pool"
@@ -117,6 +125,19 @@ kc apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
 # cloudProviderName stays at its azure default: the controller exits on a name it has no SKU
 # handler for and there is no gcp one, and the no-compute RAGEngine shape this operator builds
 # never asks it to provision a node (docs/lanes/live-gke-lanes.md, M20).
+SUBSTRATE_VALUES=()
+if [[ "${WITH_SUBSTRATE:-0}" == "1" ]]; then
+  if ! kc get --raw /apis/certificates.k8s.io/v1beta1 2>/dev/null | grep -q podcertificaterequests; then
+    echo "${CLUSTER} does not serve PodCertificateRequests; delete it and rerun with WITH_SUBSTRATE=1 so it is created with them" >&2
+    exit 1
+  fi
+  log "4b/5: Agent Substrate ${SUBSTRATE_VERSION} + kagent ${KAGENT_V1_VERSION}"
+  adk_image="$(KUBECONFIG="${LANE_KUBECONFIG}" KUBE_CONTEXT="$(kc config current-context)" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" \
+    | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
+  [[ -n "${adk_image}" ]] || { echo "install-kagent-v1.sh printed no KAGENT_ADK_IMAGE" >&2; exit 1; }
+  SUBSTRATE_VALUES=(--set-string kagent.apiVersion=v1alpha3 --set-string "kagent.adkImage=${adk_image}")
+fi
+
 KAITO_VALUES=()
 if [[ "${WITH_KAITO:-0}" == "1" ]]; then
   log "4b/5: KAITO ragengine ${KAITO_VERSION}"
@@ -133,7 +154,7 @@ helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}"
   --set operator.image.repository="${IMAGE_REPO}" --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.env.vllmStandaloneImage="${VLLM_GPU_IMAGE}" \
   --set operator.env.sglangStandaloneImage="${SGLANG_GPU_IMAGE}" \
-  "${KAITO_VALUES[@]}" \
+  ${KAITO_VALUES[@]+"${KAITO_VALUES[@]}"} ${SUBSTRATE_VALUES[@]+"${SUBSTRATE_VALUES[@]}"} \
   --wait --timeout 10m
 kc -n "${NS}" get deploy
 

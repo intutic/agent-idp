@@ -1,0 +1,8 @@
+# Part 1 S7: layered over hack/fleet/spoke-values.yaml for a spoke running kagent 1.0 on Agent
+# Substrate (SUBSTRATE_SPOKES in hack/fleet/bootstrap-fleet.sh, WITH_SUBSTRATE=1 on the GKE
+# lane). The operator renders Declarative agents as AgentTemplate + Harness in each Workspace's
+# own WorkerPool; kagent.adkImage is resolved at install time (install-kagent-v1.sh prints it)
+# and passed with --set-string. One worker per pool keeps a light spoke light.
+kagent:
+  apiVersion: v1alpha3
+  workerReplicas: 1

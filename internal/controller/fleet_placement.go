@@ -254,7 +254,9 @@ func claimRequirements(p *platformv1beta1.PlacementSpec, jurisdiction string, te
 }
 
 // placementManifests is the object graph a placed agent needs on a cluster: its namespace, its
-// Tenant, the agent itself without spec.placement (a spoke runs it locally), and the policies
+// Tenant, the namespace's Workspace (so a spoke onboards the namespace exactly as the hub did —
+// on kagent 1.0 that is what gives the namespace its Substrate WorkerPool and credential-policy
+// entry), the agent itself without spec.placement (a spoke runs it locally), and the policies
 // and bindings it references. Only platform-owned kinds are carried; referenced Secrets,
 // RemoteMCPServers, and MemoryClasses are the spoke's to provide. Status, and metadata other
 // than name/namespace/labels, never cross.
@@ -289,6 +291,15 @@ func (r *ManagedAgentReconciler) placementManifests(ctx context.Context, ma *pla
 
 	if err := getAndAdd(ma.Spec.TenantRef, "Tenant", &platformv1beta1.Tenant{}); err != nil {
 		return nil, err
+	}
+	var workspaces platformv1beta1.WorkspaceList
+	if err := r.List(ctx, &workspaces, client.InNamespace(ma.Namespace)); err != nil {
+		return nil, err
+	}
+	for i := range workspaces.Items {
+		if err := add(&workspaces.Items[i], "Workspace"); err != nil {
+			return nil, err
+		}
 	}
 	spoke := ma.DeepCopy()
 	spoke.Spec.Placement = nil

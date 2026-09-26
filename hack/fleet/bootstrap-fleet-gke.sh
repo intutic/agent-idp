@@ -11,6 +11,11 @@
 #      smaller lane: the M23b gate alone needs the hub, the EU spoke and the reserved spoke;
 #   2. the operator image cross-built for linux/amd64 and pushed where those clusters can pull
 #      it, e.g. docker buildx build --platform=linux/amd64 --push -t "${IMAGE_REPO}:${IMAGE_TAG}" .
+#   3. WITH_SUBSTRATE=1 (Part 1 S7) only: the spokes named in SUBSTRATE_SPOKES (default the EU
+#      spoke) must serve PodCertificateRequests and ClusterTrustBundles, which Agent Substrate
+#      needs and GKE serves only as unstable APIs — create those clusters with
+#        --enable-kubernetes-unstable-apis=certificates.k8s.io/v1beta1/podcertificaterequests,certificates.k8s.io/v1beta1/clustertrustbundles
+#      on a version that has them (checked at run time below; the lane stops if they are absent).
 # Override PROJECT / IMAGE_REPO / IMAGE_TAG / HUB / SPOKES from the environment to run it
 # somewhere else. Delete the clusters when the gate has run; nothing here does that for you.
 #
@@ -85,10 +90,24 @@ for s in "${SPOKES[@]}"; do
   ctx="gke-${mc}"
   spokectl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}" "$@"; }
 
+  substrate_values=()
+  if [[ "${WITH_SUBSTRATE:-0}" == "1" && " ${SUBSTRATE_SPOKES:-agentidp-spoke-eu} " == *" ${mc} "* ]]; then
+    if ! spokectl get --raw /apis/certificates.k8s.io/v1beta1 2>/dev/null | grep -q podcertificaterequests; then
+      echo "${mc} does not serve PodCertificateRequests: recreate ${name} with the unstable APIs in prerequisite 3" >&2
+      exit 1
+    fi
+    log "${mc}: Agent Substrate ${SUBSTRATE_VERSION} + kagent ${KAGENT_V1_VERSION}"
+    adk_image="$(KUBECONFIG="${FLEET_KUBECONFIG}" KUBE_CONTEXT="${ctx}" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" \
+      | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
+    [[ -n "${adk_image}" ]] || { echo "${mc}: install-kagent-v1.sh printed no KAGENT_ADK_IMAGE" >&2; exit 1; }
+    substrate_values=(-f "${ROOT_DIR}/hack/fleet/spoke-values-substrate.yaml" --set-string "kagent.adkImage=${adk_image}")
+  fi
+
   log "${mc} (${name}, ${zone}): operator, spoke profile"
   spokectl apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
   helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${FLEET_KUBECONFIG}" --kube-context "${ctx}" \
     -n "${NS}" --create-namespace -f "${ROOT_DIR}/hack/fleet/spoke-values.yaml" \
+    ${substrate_values[@]+"${substrate_values[@]}"} \
     --set operator.image.repository="${IMAGE_REPO}" --set operator.image.tag="${IMAGE_TAG}" \
     --wait --timeout 10m
 

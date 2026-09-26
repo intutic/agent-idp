@@ -79,9 +79,14 @@ instance's A2A gRPC stream as A2A v0.3 server-sent events, one JSON-RPC response
 - Network isolation is per WorkerPool and namespace (the Workspace-owned NetworkPolicy over the
   pool's workers), not per agent; no SPIFFE SVID attaches to an actor — Substrate runs its own PKI
   and identity toward tools flows through the gateway's SVID (M21).
-- Making v1alpha3 the default still needs Substrate on every cluster and M23 spoke, per-namespace
-  WorkerPools/credential policies, and an Agent Runtime Contract decision on a gRPC binding
-  without env credentials. See [kagent-v1-mapping.md](../roadmap/kagent-v1-mapping.md).
+- v1alpha3 is the default since 2026-09-24 (Part 1 S1). Per-namespace WorkerPools and
+  credential-policy entries come from the Workspace reconciler (S2); Custom harnesses run in
+  agent-sandbox rather than a gRPC-bound byo Harness (S3, ARC §4). Fleet spokes run Substrate
+  where `SUBSTRATE_SPOKES` names them (`hack/fleet/bootstrap-fleet.sh`, default the EU spoke;
+  `WITH_SUBSTRATE=1` on the GKE fleet and serving lanes, which need the PodCertificateRequest and
+  ClusterTrustBundle APIs GKE serves only as unstable APIs), and a placed agent carries its
+  namespace's Workspace, so the spoke provisions the pool itself (S7, gate M23). The rest of the
+  spokes stay operator-only. See [kagent-v1-mapping.md](../roadmap/kagent-v1-mapping.md).
 
 ## Teardown
 

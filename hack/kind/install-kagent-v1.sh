@@ -20,7 +20,23 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/hack/versions.env"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
+# Target cluster: KUBE_CONTEXT in the kubeconfig KUBECONFIG names (the fleet lanes install
+# Substrate on spokes this way); both default to the ambient ones. Every kubectl, helm and
+# kubectl-ate call below passes the context explicitly, so the ambient context is read once, here.
 CONTEXT="${KUBE_CONTEXT:-$(kubectl config current-context)}"
+kc() { kubectl --context "${CONTEXT}" "$@"; }
+hc() { helm --kube-context "${CONTEXT}" "$@"; }
+# chart <oci repository> <chart> <version> prints the chart reference and its version flag: the
+# OCI chart, or — when CHARTS_DIR is set — <CHARTS_DIR>/<chart>-<version>.tgz, for installs where
+# the host's registry client cannot run (air-gapped, or Docker Desktop's credential helper stalled,
+# which also blocks helm's OCI pulls).
+chart() {
+  if [ -n "${CHARTS_DIR:-}" ]; then
+    echo "${CHARTS_DIR}/$2-$3.tgz"
+  else
+    echo "oci://$1/$2 --version $3"
+  fi
+}
 # Namespaces whose agents kagent may run: Substrate resolves an AgentTemplate's Secrets and
 # WorkerPool in the template's own namespace and refuses namespaces outside its policy.
 # Only kagent's own namespace is admitted at install time: every agent namespace is onboarded
@@ -41,8 +57,8 @@ if [ ! -x "${ATE}" ]; then
 fi
 
 log "Substrate ${SUBSTRATE_VERSION} (ate-system)"
-helm upgrade --install substrate-crds "oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds" \
-  --version "${SUBSTRATE_VERSION}" --namespace ate-system --create-namespace
+hc upgrade --install substrate-crds $(chart ghcr.io/kagent-dev/substrate/helm substrate-crds "${SUBSTRATE_VERSION}") \
+  --namespace ate-system --create-namespace
 policy_args=()
 i=0
 for ns in ${AGENT_NAMESPACES}; do
@@ -50,13 +66,13 @@ for ns in ${AGENT_NAMESPACES}; do
     --set "credentialProvider.namespacePolicies[${i}].allowedNamespaces[0]=${ns}")
   i=$((i + 1))
 done
-helm upgrade --install substrate "oci://ghcr.io/kagent-dev/substrate/helm/substrate" \
-  --version "${SUBSTRATE_VERSION}" --namespace ate-system \
+hc upgrade --install substrate $(chart ghcr.io/kagent-dev/substrate/helm substrate "${SUBSTRATE_VERSION}") \
+  --namespace ate-system \
   --set-string 'ateApi.extraArgs[0]=--template-resync-interval=250ms' \
   "${policy_args[@]}"
 
 log "CA and JWT pools"
-kubectl create namespace podcertificate-controller-system --dry-run=client -o yaml | kubectl apply -f -
+kc create namespace podcertificate-controller-system --dry-run=client -o yaml | kc apply -f -
 "${ATE}" --context "${CONTEXT}" admin make-ca-pool  --ca-id=1 --name=service-dns-ca-pool  --secret-namespace=podcertificate-controller-system || true
 "${ATE}" --context "${CONTEXT}" admin make-ca-pool  --ca-id=1 --name=pod-identity-ca-pool --secret-namespace=podcertificate-controller-system || true
 "${ATE}" --context "${CONTEXT}" admin make-jwt-pool --key-id=1 --name=actor-id-jwt-pool   --secret-namespace=ate-system || true
@@ -64,17 +80,17 @@ kubectl create namespace podcertificate-controller-system --dry-run=client -o ya
 "${ATE}" --context "${CONTEXT}" admin make-ca-pool  --ca-id=1 --name=egress-mitm-ca-pool  --secret-namespace=ate-system --key-type=ECDSAP256 || true
 # kubectl-ate returns before the Secret is readable (their own script notes this).
 for _ in $(seq 1 60); do
-  kubectl get secret actor-id-ca-pool -n ate-system >/dev/null 2>&1 && break
+  kc get secret actor-id-ca-pool -n ate-system >/dev/null 2>&1 && break
   sleep 2
 done
 
 log "actor identity CA cert + ate-api authentication"
-actor_id_ca_root="$(kubectl get secret actor-id-ca-pool -n ate-system -o jsonpath='{.data.pool}' \
+actor_id_ca_root="$(kc get secret actor-id-ca-pool -n ate-system -o jsonpath='{.data.pool}' \
   | base64 --decode | jq -r '.CAs[0].RootCertificateDER' | base64 --decode | openssl x509 -inform der -outform pem)"
-kubectl create secret generic actor-id-ca-certs -n ate-system \
-  --from-literal=ca.crt="${actor_id_ca_root}" --dry-run=client -o yaml | kubectl apply -f -
-k8s_issuer="$(kubectl get --raw /.well-known/openid-configuration | jq -r '.issuer')"
-kubectl create configmap ate-api-authentication -n ate-system \
+kc create secret generic actor-id-ca-certs -n ate-system \
+  --from-literal=ca.crt="${actor_id_ca_root}" --dry-run=client -o yaml | kc apply -f -
+k8s_issuer="$(kc get --raw /.well-known/openid-configuration | jq -r '.issuer')"
+kc create configmap ate-api-authentication -n ate-system \
   --from-literal=authentication.yaml="$(cat <<EOF
 actorIdentityJWTProvider: kubernetes
 jwtProviders:
@@ -84,15 +100,15 @@ jwtProviders:
   certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
   discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
 EOF
-)" --dry-run=client -o yaml | kubectl apply -f -
-helm upgrade substrate "oci://ghcr.io/kagent-dev/substrate/helm/substrate" \
-  --version "${SUBSTRATE_VERSION}" --namespace ate-system --reuse-values --wait --timeout "${READY_TIMEOUT}"
+)" --dry-run=client -o yaml | kc apply -f -
+hc upgrade substrate $(chart ghcr.io/kagent-dev/substrate/helm substrate "${SUBSTRATE_VERSION}") \
+  --namespace ate-system --reuse-values --wait --timeout "${READY_TIMEOUT}"
 
 log "kagent ${KAGENT_V1_VERSION} (CRDs + controller, UI scaled to 0, tools disabled, gVisor WorkerPool)"
-helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
-  -n "${KAGENT_NAMESPACE}" --create-namespace --version "${KAGENT_V1_VERSION}"
-helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
-  -n "${KAGENT_NAMESPACE}" --version "${KAGENT_V1_VERSION}" \
+hc upgrade --install kagent-crds $(chart ghcr.io/kagent-dev/kagent/helm kagent-crds "${KAGENT_V1_VERSION}") \
+  -n "${KAGENT_NAMESPACE}" --create-namespace
+hc upgrade --install kagent $(chart ghcr.io/kagent-dev/kagent/helm kagent "${KAGENT_V1_VERSION}") \
+  -n "${KAGENT_NAMESPACE}" \
   --set providers.openAI.apiKey=dummy-not-used-mockllm-only \
   --set ui.replicas=0 \
   --set kagent-tools.enabled=false \
@@ -108,6 +124,13 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --set controller.grpc.reflection=true \
   --wait --timeout "${READY_TIMEOUT}"
 
+# A caller that already knows the digest-pinned image (another cluster installed at the same
+# KAGENT_V1_VERSION) passes it as KAGENT_ADK_IMAGE; resolving it goes through the Docker CLI's
+# credential store, which can stall for minutes on Docker Desktop.
+if [ -n "${KAGENT_ADK_IMAGE:-}" ]; then
+  echo "KAGENT_ADK_IMAGE=${KAGENT_ADK_IMAGE}"
+  exit 0
+fi
 log "resolving kagent's golang-adk digest (the Harness CRD requires a digest-pinned image)"
 digest="$(docker buildx imagetools inspect "ghcr.io/kagent-dev/kagent/golang-adk:${KAGENT_V1_VERSION}" | awk '/^Digest:/{print $2; exit}')"
 [ -n "${digest}" ] || { echo "could not resolve the golang-adk digest" >&2; exit 1; }
