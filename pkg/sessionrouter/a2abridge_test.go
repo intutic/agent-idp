@@ -39,8 +39,23 @@ type fakeA2A struct {
 	a2apb.UnimplementedA2AServiceServer
 	knownInstance  string
 	answerWithTask bool
-	lastMD         metadata.MD
-	lastMsg        *a2apb.Message
+	// endWithTask ends the task stream as kagent 1.0.0-alpha4 does: with the terminal Task
+	// itself instead of a completed status update.
+	endWithTask bool
+	lastMD      metadata.MD
+	lastMsg     *a2apb.Message
+}
+
+// terminal is the stream's last event: a completed status update, or with endWithTask the
+// completed Task carrying the reply.
+func (f *fakeA2A) terminal(text string) *a2apb.StreamResponse {
+	done := &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED}
+	if f.endWithTask {
+		return &a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Task{Task: &a2apb.Task{Id: "task-1", ContextId: "kagent-ctx", Status: done,
+			Artifacts: []*a2apb.Artifact{{ArtifactId: "art-1", Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: "mockllm-echo: " + text}}}}}}}}
+	}
+	return &a2apb.StreamResponse{Payload: &a2apb.StreamResponse_StatusUpdate{StatusUpdate: &a2apb.TaskStatusUpdateEvent{TaskId: "task-1", ContextId: "kagent-ctx",
+		Status: done}}}
 }
 
 // SendStreamingMessage is what the bridge calls: either one Message event, or — as kagent's
@@ -68,8 +83,7 @@ func (f *fakeA2A) SendStreamingMessage(
 			{Payload: &a2apb.StreamResponse_ArtifactUpdate{ArtifactUpdate: &a2apb.TaskArtifactUpdateEvent{
 				TaskId: "task-1", ContextId: "kagent-ctx", Append: true, LastChunk: true,
 				Artifact: &a2apb.Artifact{ArtifactId: "art-1", Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: text.String()}}}}}}},
-			{Payload: &a2apb.StreamResponse_StatusUpdate{StatusUpdate: &a2apb.TaskStatusUpdateEvent{TaskId: "task-1", ContextId: "kagent-ctx",
-				Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED}}}},
+			f.terminal(text.String()),
 		} {
 			if err := stream.Send(ev); err != nil {
 				return err
@@ -258,6 +272,39 @@ func TestBridge_MessageStreamRelaysEventsAsSSE(t *testing.T) {
 	last := frames[3]["result"].(map[string]any)
 	if last["kind"] != "status-update" || last["final"] != true || last["status"].(map[string]any)["state"] != "completed" {
 		t.Errorf("last = %v", last)
+	}
+}
+
+// A2A v1 streams carry no `final` flag; kagent 1.0.0-alpha4 ends one with the terminal Task.
+// The v0.3 client still gets the final status-update it waits for, after the Task.
+func TestBridge_MessageStreamEndingWithATaskGetsAFinalStatusUpdate(t *testing.T) {
+	svc, addr := startFakeA2A(t)
+	svc.answerWithTask, svc.endWithTask = true, true
+	r := &Router{
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":9,"method":"message/stream",`+
+		`"params":{"message":{"contextId":"ctx-s","parts":[{"kind":"text","text":"hi"}]}}}`))
+	var kinds []string
+	var last map[string]any
+	for line := range strings.SplitSeq(rec.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var f map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &f); err != nil {
+			t.Fatalf("frame %q: %v", line, err)
+		}
+		last = f["result"].(map[string]any)
+		kinds = append(kinds, last["kind"].(string))
+	}
+	if strings.Join(kinds, ",") != "status-update,artifact-update,artifact-update,task,status-update" {
+		t.Fatalf("event kinds = %v: %s", kinds, rec.Body.String())
+	}
+	if last["final"] != true || last["status"].(map[string]any)["state"] != "completed" || last["contextId"] != "ctx-s" {
+		t.Errorf("closing event = %v", last)
 	}
 }
 

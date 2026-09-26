@@ -119,7 +119,11 @@ for spoke in "${SPOKES[@]}"; do
       --cluster-name "${name}" --force-internal-endpoint-lookup --bundle-version "${OCM_VERSION}" --wait \
       --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}"
   fi
-  "${CLUSTERADM}" accept --clusters "${name}" --wait --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+  # Accept once. On a rerun the cluster is already accepted, there is no CSR left to approve, and
+  # `accept --wait` waits for one until it times out (found re-running the fleet for kagent alpha4).
+  if [[ "$(hubctl get managedcluster "${name}" -o jsonpath='{.spec.hubAcceptsClient}' 2>/dev/null)" != "true" ]]; then
+    "${CLUSTERADM}" accept --clusters "${name}" --wait --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
+  fi
 
   log "${name}: ClusterClaims ${jurisdiction}/${region}${tenant:+ (reserved for tenant ${tenant})}"
   spokectl wait --for=condition=Established crd/clusterclaims.cluster.open-cluster-management.io --timeout=120s

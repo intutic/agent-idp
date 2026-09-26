@@ -36,7 +36,7 @@ import (
 )
 
 // M4b: the kagent 1.0 (kagent.dev/v1alpha3) lane — hack/kind/bootstrap.sh with
-// KAGENT_API_VERSION=v1alpha3 on its own kind cluster: Substrate + kagent 1.0.0-alpha2, the
+// KAGENT_API_VERSION=v1alpha3 on its own kind cluster: Substrate + kagent 1.0.0-alpha4, the
 // operator on its v1alpha3 path. What M4 proves for kagent 0.10.x this proves for kagent 1.0:
 //
 //   - a Declarative ManagedAgent renders one AgentTemplate + one Harness (no Agent), the

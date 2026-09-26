@@ -237,10 +237,10 @@ spiffe:
 # stanza only gates the objects THIS chart/operator creates against an already-installed
 # kagent: which kagent API the operator renders kagent-routed agents against, and where kagent
 # runs. kagent itself is a prerequisite this chart does not install (hack/kind/bootstrap.sh
-# installs 0.10.1; hack/kind/bootstrap-kagent-v1.sh installs 1.0.0-alpha2 with Substrate).
+# installs 0.10.1; hack/kind/bootstrap-kagent-v1.sh installs 1.0.0-alpha4 with Substrate).
 #   apiVersion: v1alpha2 — kagent 0.10.x, one Agent per ManagedAgent (the default, and what
 #                          every gate through M25 runs on);
-#               v1alpha3 — kagent 1.0.0-alpha2: AgentTemplate + Harness running as Substrate
+#               v1alpha3 — kagent 1.0.0-alpha4: AgentTemplate + Harness running as Substrate
 #                          actors. Opt-in; the three v1alpha3-only values below are then
 #                          required, and docs/roadmap/kagent-v1-mapping.md explains what is
 #                          and is not wired on that path.

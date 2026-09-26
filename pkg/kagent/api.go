@@ -27,7 +27,7 @@ import (
 //   - v1alpha2 (kagent 0.10.x, the default): one Agent per ManagedAgent, a Deployment and a
 //     per-agent Service behind it, HTTP JSON-RPC A2A on that Service. Everything this operator
 //     shipped through M25 runs on it.
-//   - v1alpha3 (kagent 1.0.0-alpha2, opt-in, KAGENT_API_VERSION=v1alpha3): Agent is gone;
+//   - v1alpha3 (kagent 1.0.0-alpha4, KAGENT_API_VERSION=v1alpha3): Agent is gone;
 //     an AgentTemplate (behaviour) is admitted by a Harness (runtime) and runs as a Substrate
 //     actor in a gVisor worker pool. No per-agent Deployment or Service exists; invocation is
 //     gRPC A2A on the kagent controller against an AgentInstance. See

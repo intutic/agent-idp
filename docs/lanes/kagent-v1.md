@@ -7,7 +7,7 @@ the dev cluster's own shape (`hack/kind/bootstrap.sh` defaults to it). The origi
 CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh
 ```
 
-runs Agent Substrate 0.2.0-beta5, kagent 1.0.0-alpha2 and this operator on its `v1alpha3` path.
+runs Agent Substrate 0.2.0-beta5, kagent 1.0.0-alpha4 and this operator on its `v1alpha3` path.
 The gate is `make e2e-fast` (M4b) (`test/e2e/m4b_kagent_v1_test.go`). The kagent 0.10.x lane is
 now the opt-in one (`KAGENT_API_VERSION=v1alpha2`); it used to be the other way round: the dev cluster stayed on
 kagent 0.10.x; the two kagent versions cannot share a cluster (single served CRD version, no
@@ -87,6 +87,27 @@ instance's A2A gRPC stream as A2A v0.3 server-sent events, one JSON-RPC response
   ClusterTrustBundle APIs GKE serves only as unstable APIs), and a placed agent carries its
   namespace's Workspace, so the spoke provisions the pool itself (S7, gate M23). The rest of the
   spokes stay operator-only. See [kagent-v1-mapping.md](../roadmap/kagent-v1-mapping.md).
+
+## Upgrading between kagent 1.0 pre-releases
+
+kagent's pre-releases edit their initial database migration in place rather than adding a new
+one (alpha4, [kagent#2939](https://github.com/kagent-dev/kagent/pull/2939): "Update the initial
+pre-release migration in place"). A fresh install gets the new schema. An upgrade does not: the
+migration counts as already applied, so the controller runs against the old tables. On the dev
+cluster's move from alpha2 to alpha4 (2026-09-26) every AgentInstance stalled with `claim runtime
+boundary: column e.published does not exist`, and sessions answered "session has no runtime yet".
+
+After `hack/kind/install-kagent-v1.sh` upgrades an existing cluster to a new 1.0 pre-release, set
+the old schema aside (kept, not dropped) and let the controller migrate a fresh one:
+
+```bash
+kubectl -n kagent exec deploy/kagent-postgresql -- psql -U kagent -d kagent \
+  -c "ALTER SCHEMA public RENAME TO public_<old-version>" -c "CREATE SCHEMA public AUTHORIZATION kagent"
+kubectl -n kagent rollout restart deploy/kagent-controller
+```
+
+kagent's instances and conversation state start over; the operator recreates an instance for
+every live AgentSession. Released versions are expected to add migrations instead.
 
 ## Teardown
 
