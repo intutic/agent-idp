@@ -175,17 +175,13 @@ var _ = Describe("SandboxReconciler hibernation=Snapshot", func() {
 		Expect(mode(h)).To(Equal(sandbox.OperatingModeRunning))
 		Expect(trigger(h).GetName()).To(Equal(t.GetName()))
 
-		By("the snapshot is Ready: suspended, and the snapshot now belongs to the agent")
+		By("the snapshot is Ready: suspended")
 		snapshot(h, t, "snap-"+h.ma.Name)
 		outcome, err = h.r.Reconcile(ctx, h.ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Reason).To(Equal(reasonSandboxSuspended))
 		Expect(mode(h)).To(Equal(sandbox.OperatingModeSuspended))
 		Expect(memory(h).Reason).To(Equal(reasonMemorySnapshotted))
-		ps := &unstructured.Unstructured{}
-		ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.ma.Namespace, Name: "snap-" + h.ma.Name}, ps)).To(Succeed())
-		Expect(ps.GetOwnerReferences()).To(ContainElement(HaveField("UID", h.ma.UID)), "deleting the agent deletes its memory images")
 
 		By("a request wakes it; GKE restores the new pod from the snapshot")
 		suspendedAt := h.clock.Add(5 * time.Second)
@@ -202,6 +198,36 @@ var _ = Describe("SandboxReconciler hibernation=Snapshot", func() {
 		Expect(outcome.Reason).To(Equal("SandboxClaimReady"))
 		Expect(memory(h).Status).To(Equal(metav1.ConditionTrue))
 		Expect(memory(h).Reason).To(Equal(reasonMemoryRestored))
+
+		By("deleting the agent deletes its memory images (GKE admits no owner reference on a PodSnapshot)")
+		Expect(h.r.Teardown(ctx, h.ma)).To(Succeed())
+		Eventually(func() bool {
+			ps := &unstructured.Unstructured{}
+			ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.ma.Namespace, Name: "snap-" + h.ma.Name}, ps))
+		}).Should(BeTrue())
+	})
+
+	It("drops the agent's snapshots when its template changes, so the new configuration is not restored away", func() {
+		h := ready("lane-gcs")
+		*h.clock = h.created.Add(2 * time.Minute)
+		_, err := h.r.Reconcile(ctx, h.ma)
+		Expect(err).NotTo(HaveOccurred())
+		snapshot(h, trigger(h), "snap-"+h.ma.Name)
+		_, err = h.r.Reconcile(ctx, h.ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(mode(h)).To(Equal(sandbox.OperatingModeSuspended))
+
+		h.ma.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "search", Kind: "Service", URL: "http://search.default.svc:9090"}}
+		Expect(k8sClient.Update(ctx, h.ma)).To(Succeed())
+		outcome, err := h.r.Reconcile(ctx, h.ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SandboxRecreating"))
+		Eventually(func() bool {
+			ps := &unstructured.Unstructured{}
+			ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
+			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.ma.Namespace, Name: "snap-" + h.ma.Name}, ps))
+		}).Should(BeTrue(), "GKE's restore ignores the environment the new template carries")
 	})
 
 	It("reports a cold start when GKE found no matching snapshot", func() {

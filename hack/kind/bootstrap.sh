@@ -51,7 +51,10 @@ KAGENT_NAMESPACE="kagent"
 # cluster that already serves the other one. hack/kind/kind-{dev,ci}.yaml carry the control-plane
 # feature gates Substrate needs.
 KAGENT_API_VERSION="${KAGENT_API_VERSION:-v1alpha3}"
-KAGENT_ADK_IMAGE=""
+# KAGENT_ADK_IMAGE: a digest-pinned golang-adk image the caller already knows skips resolving it
+# through the Docker CLI (found on the snapshot lane: one transient registry failure there stops
+# the whole bootstrap at step 4).
+KAGENT_ADK_IMAGE="${KAGENT_ADK_IMAGE:-}"
 AGENTIDP_NAMESPACE="agentidp-system"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
@@ -146,7 +149,7 @@ if kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API
 fi
 if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
   log "4/15: kagent ${KAGENT_V1_VERSION} + Agent Substrate ${SUBSTRATE_VERSION} (hack/kind/install-kagent-v1.sh)"
-  KAGENT_ADK_IMAGE="$(KAGENT_NAMESPACE="${KAGENT_NAMESPACE}" READY_TIMEOUT="${READY_TIMEOUT}" \
+  KAGENT_ADK_IMAGE="$(KAGENT_ADK_IMAGE="${KAGENT_ADK_IMAGE}" KAGENT_NAMESPACE="${KAGENT_NAMESPACE}" READY_TIMEOUT="${READY_TIMEOUT}" \
     "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
   [[ -n "${KAGENT_ADK_IMAGE}" ]] || { echo "install-kagent-v1.sh did not print KAGENT_ADK_IMAGE" >&2; exit 1; }
 else

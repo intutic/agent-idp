@@ -205,7 +205,7 @@ spec:
 	It("cold-starts, and says so, when the template changed while it slept", func() {
 		boot, _ := turn("before")
 		sleep()
-		By("changing the harness system message while suspended recreates the sandbox from a new template")
+		By("changing the harness system message while suspended recreates the sandbox from a new template, and drops the snapshot: a restored process would keep its old environment")
 		_, err := kubectl("patch", "managedagent", agentName, "--type=merge", "-p", `{"spec":{"harness":{"systemMessage":"e2e-m5d, rewritten"}}}`)
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() string {

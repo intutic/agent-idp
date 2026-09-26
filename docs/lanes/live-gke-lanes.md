@@ -289,3 +289,57 @@ What the lane found, each fixed in the tree:
 
 Cost: roughly 3.5 hours of lane time across both clusters. That is well inside the approved $2–5;
 the Spot L4 ran for about 45 minutes of it.
+
+## M5d — memory-preserving pause on GKE Pod Snapshots (2026-09-26)
+
+`sandbox.hibernation: Snapshot` checkpoints an idle sandbox's memory and root filesystem before
+suspending it, and the resumed pod is restored from the checkpoint. The only restore path that
+exists today is GKE Pod Snapshots: containerd's CRI restore is being withdrawn and Kubernetes'
+pod-level checkpoint/restore (KEP-5823) is not yet alpha. So the gate is this lane:
+
+```bash
+PROJECT=<project> CLUSTER=aidp-snap PLATFORM=full NO_GPU=1 WITH_POD_SNAPSHOTS=1 \
+  DEFAULT_MACHINE_TYPE=e2-custom-6-24576 DEFAULT_NODES=1 IMAGE_TAG=snap \
+  hack/serving/bootstrap-serving-gke.sh
+E2E_IMAGE_REGISTRY=us-central1-docker.pkg.dev/<project>/aidp-lane E2E_IMAGE_TAG=snap \
+  E2E_SKIP_MANAGER_BUILD=true go test -tags=e2e ./test/e2e/ -ginkgo.focus="M5d"
+PROJECT=<project> CLUSTER=aidp-snap hack/serving/teardown-serving-gke.sh
+```
+
+The lane is GKE 1.35.8 on the regular channel, created with `--enable-pod-snapshots` and
+Workload Identity. The platform runs on one e2-custom-6 node; a one-node GKE Sandbox pool on
+n2-standard-2 carries the sandbox pods (snapshots refuse E2). The bucket has hierarchical
+namespace and no soft delete, and IAM is granted on the bucket only: to the test namespace's
+KSAs (`tokenSource: podKSA`) and to GKE's service agent. It needs 8 vCPUs, so CPUS_ALL_REGIONS
+was raised from 12 to 16 for it.
+
+Result: M5d 2/2. An agent that handled two turns was checkpointed 90 s after its last one (the
+trigger reported `Complete`; the PodSnapshot went Checkpoint → StorageReplicated → Ready), then
+suspended with no pod. The next request through the gateway woke it, and the new pod answered
+with the same boot ID and a handled-count of 3: the same process, not a restart.
+`SandboxMemory` read `Snapshotted`, then `Restored`. Deleting the agent deleted its
+PodSnapshots, and GKE emptied the bucket (0 bytes before teardown).
+
+What the lane found:
+
+1. **GKE admits no one but its own controller to modify a PodSnapshot.** A ValidatingAdmissionPolicy
+   (`gke-pod-snapshot-validating-admission-policy`) refused the operator's owner reference, so
+   the snapshot stayed unowned and the agent's first pause stalled. Snapshots are now deleted
+   explicitly on the sandbox facet's teardown (by the names the agent's triggers recorded), and
+   the operator needs only get and delete on them.
+2. **GKE's restore match ignores environment variables.** A restored process keeps its old
+   in-memory environment (GKE writes the new one to `/proc/gvisor/spec_environ`). The model,
+   tools and system message all reach the harness as env, so a sandbox recreated for a changed
+   system message woke up as the old process with the old configuration. A template change
+   now drops the agent's snapshots before recreating the claim. The new sandbox cold-starts on
+   the new configuration and reports `ColdStarted`, which M5d's second spec now asserts.
+3. **A transient registry failure resolving kagent's ADK digest stopped the bootstrap at step
+   4.** `bootstrap.sh` now passes through a `KAGENT_ADK_IMAGE` the caller already knows.
+4. **A floating image tag doesn't redeploy on GKE.** The pushed `:snap` tag was already cached on
+   the node, so a restart kept the old operator. Redeploys to the lane pin the digest.
+
+The real CRD schemas matched what the operator writes and reads (policy grouping and retention,
+the trigger's `status.snapshotCreated.name`, the snapshot's Ready condition, `tokenSource`).
+Teardown removed the cluster, disks, bucket (and with it every grant), NAT, router and the lane's
+image registry. Cost: about 1.5 hours of a 6-vCPU E2 node and a 2-vCPU N2 node — well under the
+approved $1–3.
