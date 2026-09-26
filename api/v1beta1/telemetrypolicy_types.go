@@ -96,6 +96,19 @@ type TelemetryAnalyticsSpec struct {
 	// +kubebuilder:default=medium
 	// +optional
 	Sensitivity string `json:"sensitivity,omitempty"`
+
+	// model picks the baseline a minute is judged against. "ewma" (the default) is an
+	// exponentially weighted mean of the agent's preceding hour — blind to the time of day, so
+	// the first busy minute of every morning reads as a burst. "seasonal" is an additive
+	// Holt-Winters fit (level plus a 24-hour seasonal component) of the agent's hourly means
+	// over the preceding seven days, comparing an agent with itself at the same hour (UTC); it
+	// judges by ewma, and says so in the Event, until seven days of history exist. Both are
+	// deterministic and every flag carries the value, baseline, standard deviation and z-score
+	// that produced it (agent_anomalies.model records which model judged).
+	// +kubebuilder:validation:Enum=ewma;seasonal
+	// +kubebuilder:default=ewma
+	// +optional
+	Model string `json:"model,omitempty"`
 }
 
 // TelemetryPolicySpec defines the desired state of TelemetryPolicy — D17's enforcement

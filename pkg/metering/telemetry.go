@@ -33,9 +33,10 @@ type TelemetrySettings struct {
 	DecisionLogs    bool   `json:"decisionLogs"`
 	ExportTarget    string `json:"exportTarget"`
 	ExportEndpoint  string `json:"exportEndpoint,omitempty"`
-	// AnalyticsEnabled/AnalyticsSensitivity are M24's anomaly-detection settings.
+	// AnalyticsEnabled/AnalyticsSensitivity/AnalyticsModel are M24's anomaly-detection settings.
 	AnalyticsEnabled     bool   `json:"analyticsEnabled"`
 	AnalyticsSensitivity string `json:"analyticsSensitivity"`
+	AnalyticsModel       string `json:"analyticsModel,omitempty"`
 
 	// Billing, when set, has usage-ingest export this agent's usage rows — see BillingSettings.
 	Billing *BillingSettings `json:"billing,omitempty"`
@@ -77,5 +78,5 @@ func (b *BillingSettings) Exports(meter Meter) bool {
 // policy at all.
 var BuiltInTelemetrySettings = TelemetrySettings{
 	SamplingPercent: 100, RetentionDays: 30, ExportTarget: "UsageIngest",
-	AnalyticsEnabled: true, AnalyticsSensitivity: "medium",
+	AnalyticsEnabled: true, AnalyticsSensitivity: "medium", AnalyticsModel: "ewma",
 }

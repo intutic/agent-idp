@@ -47,8 +47,9 @@ type fakeAnalyticsStore struct {
 func (f *fakeAnalyticsStore) Buckets(_ context.Context, agent string, from, to time.Time, width time.Duration) ([]metering.Bucket, error) {
 	f.queried = append(f.queried, agent)
 	var out []metering.Bucket
+	perBucket := float64(width / time.Minute) // 2 calls/300 tokens a minute, whatever the width
 	for t := from; t.Before(to); t = t.Add(width) {
-		b := metering.Bucket{Start: t, Calls: 2, Tokens: 300}
+		b := metering.Bucket{Start: t, Calls: int64(2 * perBucket), Tokens: 300 * perBucket}
 		if o, ok := f.override[t]; ok {
 			b = o
 		}
@@ -133,6 +134,37 @@ var _ = Describe("AnalyticsReconciler", func() {
 		reconcileOnce()
 		Expect(store.anomalies).To(HaveLen(2))
 		Expect(drain(rec)).To(BeEmpty())
+	})
+
+	It("judges with the seasonal model when the policy asks for it, recording the model (row 4, M24b)", func() {
+		ns := newNamespace()
+		model := "seasonal"
+		Expect(k8sClient.Create(ctx, &platformv1beta1.TelemetryPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "rhythm", Namespace: ns},
+			Spec:       platformv1beta1.TelemetryPolicySpec{Default: true, Analytics: platformv1beta1.TelemetryAnalyticsSpec{Model: model}},
+		})).To(Succeed())
+		ma := newAgent(ns, nil)
+		store := &fakeAnalyticsStore{override: map[time.Time]metering.Bucket{}, anomalies: map[string]metering.Anomaly{}}
+		rec := record.NewFakeRecorder(10)
+		r := &AnalyticsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Store: store, Recorder: rec,
+			Now: func() time.Time { return now }}
+
+		By("steady traffic against a steady week: nothing")
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: ma.Name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.anomalies).To(BeEmpty())
+		Expect(drain(rec)).To(BeEmpty())
+
+		By("a burst: recorded and reported as judged by the seasonal model")
+		store.override[lastComplete] = metering.Bucket{Start: lastComplete, Calls: 40, Tokens: 6000}
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: ma.Name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.anomalies).To(HaveLen(2))
+		for _, a := range store.anomalies {
+			Expect(a.Model).To(Equal(model))
+			Expect(a.Baseline).To(BeNumerically(">", 0))
+		}
+		Expect(drain(rec)).To(ContainElement(ContainSubstring("model seasonal)")))
 	})
 
 	It("does nothing when the agent's TelemetryPolicy disables analytics", func() {

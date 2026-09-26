@@ -57,6 +57,21 @@ spec:
                       enabled turns anomaly detection on. A pointer so an explicit false survives typed-client
                       round trips (an omitempty bool with a true default would silently re-enable).
                     type: boolean
+                  model:
+                    default: ewma
+                    description: |-
+                      model picks the baseline a minute is judged against. "ewma" (the default) is an
+                      exponentially weighted mean of the agent's preceding hour — blind to the time of day, so
+                      the first busy minute of every morning reads as a burst. "seasonal" is an additive
+                      Holt-Winters fit (level plus a 24-hour seasonal component) of the agent's hourly means
+                      over the preceding seven days, comparing an agent with itself at the same hour (UTC); it
+                      judges by ewma, and says so in the Event, until seven days of history exist. Both are
+                      deterministic and every flag carries the value, baseline, standard deviation and z-score
+                      that produced it (agent_anomalies.model records which model judged).
+                    enum:
+                    - ewma
+                    - seasonal
+                    type: string
                   sensitivity:
                     default: medium
                     description: |-

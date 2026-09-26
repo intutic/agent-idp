@@ -156,6 +156,9 @@ func settingsFrom(tp *platformv1beta1.TelemetryPolicy) TelemetrySettings {
 	if tp.Spec.Analytics.Sensitivity != "" {
 		s.AnalyticsSensitivity = tp.Spec.Analytics.Sensitivity
 	}
+	if tp.Spec.Analytics.Model != "" {
+		s.AnalyticsModel = tp.Spec.Analytics.Model
+	}
 	return s
 }
 
