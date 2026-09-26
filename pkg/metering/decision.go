@@ -59,6 +59,38 @@ func (s *Store) ListDecisions(ctx context.Context, agent string, since time.Time
 	return out, rows.Err()
 }
 
+// BlockVerdicts are the decisions that stopped a request or response outright.
+var BlockVerdicts = []string{"KILL", "HIJACK", "HOLD_DENIED"}
+
+// BlockBucket is one time bucket's count of blocking decisions for an agent.
+type BlockBucket struct {
+	Start  time.Time
+	Blocks int64
+}
+
+// BlockBuckets returns agent's per-width counts of BlockVerdicts for [from, to), one entry per
+// bucket that has any, aligned to from like Buckets.
+func (s *Store) BlockBuckets(ctx context.Context, agent string, from, to time.Time, width time.Duration) ([]BlockBucket, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT date_bin(make_interval(secs => $4), ts, $2::timestamptz) AS bucket, COUNT(*)
+		FROM decision_logs
+		WHERE agent = $1 AND ts >= $2 AND ts < $3 AND verdict = ANY($5)
+		GROUP BY bucket ORDER BY bucket`, agent, from, to, width.Seconds(), BlockVerdicts)
+	if err != nil {
+		return nil, fmt.Errorf("bucketing decision_logs for agent %q: %w", agent, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []BlockBucket
+	for rows.Next() {
+		var b BlockBucket
+		if err := rows.Scan(&b.Start, &b.Blocks); err != nil {
+			return nil, fmt.Errorf("scanning decision bucket: %w", err)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // DeleteDecisionsOlderThan applies an agent's retention window to its decisions — the same
 // sweep and the same RetentionDays as usage_events (cmd/usage-ingest).
 func (s *Store) DeleteDecisionsOlderThan(ctx context.Context, agent string, before time.Time) (int64, error) {

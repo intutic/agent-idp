@@ -21,10 +21,9 @@ import (
 	"math"
 )
 
-// Models, matching TelemetryPolicy.spec.analytics.model. Both are deterministic and explain
-// every verdict with the same value/baseline/std/z numbers; they differ in what "baseline"
-// means. Isolation forests and their kin are recorded as a decision, not a model: a flag with
-// no baseline behind it cannot be explained in an Event (docs/roadmap/deferred.md).
+// The per-metric models, matching TelemetryPolicy.spec.analytics.model (the multivariate ones
+// are in multivariate.go). Both are deterministic and explain every verdict with the same
+// value/baseline/std/z numbers; they differ in what "baseline" means.
 const (
 	// ModelEWMA judges a minute against an exponentially weighted mean of the preceding hour
 	// (the M24 detector). It is blind to the time of day: the first busy minute of every
@@ -53,6 +52,9 @@ type Series struct {
 	Hourly []float64
 	// HourOfDay is the judged bucket's hour (0-23, UTC), indexing the seasonal component.
 	HourOfDay int
+	// HourlyStart is Hourly[0]'s hour of day (0-23, UTC). The fit indexes its seasonal
+	// component by position in the series, so this is what ties a position to an hour.
+	HourlyStart int
 }
 
 // Detector judges one value of one metric against a Series.
@@ -108,7 +110,9 @@ func (seasonalDetector) Detect(m Metric, s Series, value float64, cfg Config) Re
 	}
 
 	level, season, residualStd := holtWinters(hourly, cfg.Alpha, cfg.Gamma)
-	baseline := math.Max(level+season[s.HourOfDay%SeasonPeriod], 0)
+	// season[i] is the hour that is i hours after the (trimmed) series' first.
+	first := (s.HourlyStart + len(s.Hourly) - need) % SeasonPeriod
+	baseline := math.Max(level+season[((s.HourOfDay-first)%SeasonPeriod+SeasonPeriod)%SeasonPeriod], 0)
 	std := math.Max(residualStd, m.MinStd)
 	std = math.Max(std, cfg.RelativeFloor*baseline)
 	if m.Counting {

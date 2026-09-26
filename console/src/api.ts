@@ -13,7 +13,7 @@ export type Session = {
   namespace: string; name: string; agent: string; contextId?: string; phase: string; startedAt?: string; endedAt?: string;
   tokensIn: number; tokensOut: number; usdCost?: string;
 };
-export type Anomaly = { metric: string; bucketStart: string; value: number; baseline: number; std: number; z: number; model: string };
+export type Anomaly = { metric: string; bucketStart: string; value: number; baseline: number; std: number; z: number; model: string; attribution?: Record<string, number> };
 export type AgentDetail = Agent & { conditions: Condition[]; card?: Record<string, unknown>; sessions: Session[]; anomalies: Anomaly[] };
 export type Tenant = {
   name: string; residency?: string; isolationMode?: string; quotas: Record<string, unknown>; conditions: Condition[];

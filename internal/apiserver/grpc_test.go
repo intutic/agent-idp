@@ -157,7 +157,8 @@ var _ = Describe("API server over gRPC and Connect", func() {
 			withToken("tok-" + viewer)(detail.Header())
 			d, err := c.GetAgent(ctx, detail)
 			Expect(err).NotTo(HaveOccurred(), proto)
-			Expect(d.Msg.GetAnomalies()).To(HaveLen(1))
+			Expect(d.Msg.GetAnomalies()).To(HaveLen(2))
+			Expect(d.Msg.GetAnomalies()[1].GetAttribution()).To(HaveKeyWithValue("tokens_out_per_call", 0.6))
 
 			other := connect.NewRequest(&platformpb.GetAgentRequest{Namespace: nsB, Name: "beta"})
 			withToken("tok-" + viewer)(other.Header())

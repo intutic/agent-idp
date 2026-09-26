@@ -108,6 +108,8 @@ type Anomaly struct {
 	Std         float64   `json:"std"`
 	Z           float64   `json:"z"`
 	Model       string    `json:"model"`
+	// Attribution is each feature's share of a multivariate model's score (Z is the score).
+	Attribution map[string]float64 `json:"attribution,omitempty"`
 }
 
 // TenantSummary is one Tenant with its agents and usage.
@@ -318,7 +320,7 @@ func (s *Server) agentDetail(ctx context.Context, c *caller, namespace, name str
 	if s.Store != nil {
 		if rows, err := s.Store.ListAnomaliesSince(ctx, litellm.KeyAlias(ma.Namespace, ma.Name), s.now().Add(-windowMonth), anomaliesLimit); err == nil {
 			for _, a := range rows {
-				detail.Anomalies = append(detail.Anomalies, Anomaly{Metric: a.Metric, BucketStart: a.BucketStart, Value: a.Value, Baseline: a.Baseline, Std: a.Std, Z: a.Z, Model: a.Model})
+				detail.Anomalies = append(detail.Anomalies, Anomaly{Metric: a.Metric, BucketStart: a.BucketStart, Value: a.Value, Baseline: a.Baseline, Std: a.Std, Z: a.Z, Model: a.Model, Attribution: a.Attribution})
 			}
 		}
 	}

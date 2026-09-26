@@ -17,15 +17,16 @@ limitations under the License.
 // Package analytics is M24's behavioral anomaly detection: deterministic, dependency-free
 // detectors that compare an agent's latest per-minute activity with a baseline of its own
 // history — an exponentially weighted mean of the last hour (ModelEWMA), or an additive
-// Holt-Winters fit of its daily rhythm (ModelSeasonal, seasonal.go). No ML: every verdict is
-// reproducible from the numbers, which is what makes a detection explainable in an Event and
-// testable in a table.
+// Holt-Winters fit of its daily rhythm (ModelSeasonal, seasonal.go) — plus two multivariate
+// models that learn the shape of a normal minute from the agent's last week (ModelIForest,
+// ModelAutoencoder, multivariate.go). Every verdict is reproducible from the numbers (the
+// learned models are seeded), and every one is explained: the per-metric models by value,
+// baseline and z, the multivariate ones by each feature's share of the score.
 //
-// Signals, stated plainly: v1 scores what the platform actually records per agent — LLM
-// calls, tokens, and cost from usage_events. Guardrail verdict mix and egress destinations
-// are not scored: guardian's audit trail is still log lines, not queryable rows, and nothing
-// records egress destinations per agent. A Metric is just a named series, so those join by
-// adding a series once they are recorded.
+// Signals, stated plainly: the per-metric models score what usage_events records per agent —
+// LLM calls, tokens, and cost; the multivariate models add tokens in and out per call and
+// guardrail blocks from decision_logs (recorded only where a TelemetryPolicy sets
+// decisionLogs). Egress destinations are not scored: nothing records them per agent.
 package analytics
 
 import (
@@ -74,6 +75,9 @@ type Config struct {
 	Warmup int
 	// Gamma is the seasonal model's smoothing factor for its hourly seasonal indices.
 	Gamma float64
+	// Quantile and Extension set a multivariate model's threshold from its own training
+	// scores: the Quantile, pushed Extension × (quantile − median) further out.
+	Quantile, Extension float64
 }
 
 // Sensitivity levels, matching TelemetryPolicy.spec.analytics.sensitivity.
@@ -88,12 +92,12 @@ func ConfigFor(sensitivity string) Config {
 	c := Config{MinRatio: 2, RelativeFloor: 0.25, Alpha: 0.1, Warmup: 5, Gamma: 0.3}
 	switch sensitivity {
 	case SensitivityHigh:
-		c.Threshold = 4
+		c.Threshold, c.Quantile, c.Extension = 4, 0.995, 0.1
 	case SensitivityLow:
-		c.Threshold = 7
+		c.Threshold, c.Quantile, c.Extension = 7, 0.9999, 0.5
 		c.MinRatio = 3
 	default:
-		c.Threshold = 5
+		c.Threshold, c.Quantile, c.Extension = 5, 0.999, 0.25
 	}
 	return c
 }

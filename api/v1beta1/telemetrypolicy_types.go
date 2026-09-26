@@ -105,7 +105,15 @@ type TelemetryAnalyticsSpec struct {
 	// judges by ewma, and says so in the Event, until seven days of history exist. Both are
 	// deterministic and every flag carries the value, baseline, standard deviation and z-score
 	// that produced it (agent_anomalies.model records which model judged).
-	// +kubebuilder:validation:Enum=ewma;seasonal
+	// "iforest" (an isolation forest) and "autoencoder" (a small dense autoencoder) judge each
+	// minute as one vector — calls, tokens in and out per call, cost per call, guardrail blocks
+	// — against a model fitted to the agent's active minutes of the preceding seven days, so
+	// they catch a change of shape no single series shows (replies five times longer at the
+	// usual call rate). Each flag carries the score, its threshold and every feature's share
+	// of the score (agent_anomalies.attribution); both judge by ewma, and say so, until 240
+	// active minutes of history exist. The autoencoder also sees a first-ever value of a
+	// feature that never varied (a first guardrail block); the forest cannot split on it.
+	// +kubebuilder:validation:Enum=ewma;seasonal;iforest;autoencoder
 	// +kubebuilder:default=ewma
 	// +optional
 	Model string `json:"model,omitempty"`
