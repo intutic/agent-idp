@@ -77,7 +77,8 @@ func init() {
 // nolint:gocyclo
 func main() {
 	var metricsAddr string
-	var apiAddr, apiCertPath string
+	var apiAddr, apiCertPath, apiDexURL string
+	var apiOIDC apiserver.OIDCConfig
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var enableLeaderElection bool
@@ -98,6 +99,16 @@ func main() {
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.StringVar(&apiAddr, "api-bind-address", ":8091", "The address the platform API + console (row 5) binds to; \"0\" disables it.")
 	flag.StringVar(&apiCertPath, "api-cert-path", "", "The directory that contains the platform API's tls.crt/tls.key; empty generates a self-signed pair.")
+	flag.StringVar(&apiOIDC.IssuerURL, "api-oidc-issuer-url", "",
+		"An OpenID Connect issuer whose ID tokens the platform API accepts besides Kubernetes tokens; empty disables OIDC sign-in.")
+	flag.StringVar(&apiOIDC.ClientID, "api-oidc-client-id", "agentidp-console", "The audience OIDC ID tokens must carry.")
+	flag.StringVar(&apiOIDC.JWKSURL, "api-oidc-jwks-url", "",
+		"Where to fetch the issuer's signing keys (its in-cluster address); empty discovers them from the issuer.")
+	flag.StringVar(&apiOIDC.UsernameClaim, "api-oidc-username-claim", "email", "The ID token claim that names the impersonated user.")
+	flag.StringVar(&apiOIDC.GroupsClaim, "api-oidc-groups-claim", "groups", "The ID token claim that lists the impersonated groups.")
+	flag.StringVar(&apiOIDC.UsernamePrefix, "api-oidc-username-prefix", "oidc:", "Prefixed to OIDC user names, so none can be taken for a Kubernetes user.")
+	flag.StringVar(&apiOIDC.GroupsPrefix, "api-oidc-groups-prefix", "oidc:", "Prefixed to OIDC group names.")
+	flag.StringVar(&apiDexURL, "api-dex-url", "", "The bundled Dex's in-cluster URL, served under /dex/ on the API's origin; empty serves none.")
 	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
 	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
 	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
@@ -239,7 +250,10 @@ func main() {
 	if apiAddr != "0" {
 		platformAPI = &apiserver.Server{
 			Config: mgr.GetConfig(), Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper(),
-			Addr: apiAddr, CertDir: apiCertPath, Console: console.FS(),
+			Addr: apiAddr, CertDir: apiCertPath, Console: console.FS(), DexURL: apiDexURL,
+		}
+		if apiOIDC.IssuerURL != "" {
+			platformAPI.OIDC = &apiOIDC
 		}
 		if err := mgr.Add(platformAPI); err != nil {
 			setupLog.Error(err, "Failed to register the platform API server")

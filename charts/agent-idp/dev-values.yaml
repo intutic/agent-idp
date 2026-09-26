@@ -108,3 +108,15 @@ memory:
 # installs Argo Events itself.
 argoEvents:
   enabled: true
+
+# Console sign-in: the bundled Dex with local dev accounts (never in production — use
+# dex.connectors). alice and bob are agentidp-viewer everywhere; carol has no roles. The M28c
+# spec grants bob the approver Role in its own namespace. Passwords are the user names.
+dex:
+  enabled: true
+  storage: memory
+  devRoleBindings: true
+  devUsers:
+  - {username: alice, email: alice@example.com, password: alice, viewer: true}
+  - {username: bob, email: bob@example.com, password: bob, viewer: true}
+  - {username: carol, email: carol@example.com, password: carol}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, ApiError, getToken, setToken, type Agent, type AgentDetail, type Approval, type Me, type Tenant, type Usage } from "./api";
+import { authConfig, completeSignIn, signIn, type AuthConfig } from "./auth";
 
 type Route = { page: "agents" } | { page: "agent"; namespace: string; name: string } | { page: "approvals" } | { page: "tenants" };
 
@@ -32,9 +33,16 @@ export function App() {
   const route = useRoute();
 
   useEffect(() => {
+    completeSignIn().then((done) => { if (done) setTokenState(getToken()); }).catch((e: Error) => setAuthError(e.message));
+  }, []);
+
+  useEffect(() => {
     if (!token) { setMe(null); return; }
     setToken(token);
-    api.me().then((m) => { setMe(m); setAuthError(""); }).catch((e: ApiError) => { setMe(null); setAuthError(e.message); });
+    api.me().then((m) => { setMe(m); setAuthError(""); }).catch((e: ApiError) => {
+      setMe(null);
+      setAuthError(e.status === 401 ? "Your session has expired or the token was refused. Sign in again." : e.message);
+    });
   }, [token]);
 
   if (!me) return <SignIn token={token} onToken={setTokenState} error={authError} />;
@@ -63,16 +71,26 @@ export function App() {
 
 function SignIn({ token, onToken, error }: { token: string; onToken: (t: string) => void; error: string }) {
   const [draft, setDraft] = useState(token);
+  const [provider, setProvider] = useState<AuthConfig | null>(null);
+  const [redirectError, setRedirectError] = useState("");
+  useEffect(() => { authConfig().then(setProvider).catch(() => setProvider(null)); }, []);
   return (
     <div class="signin">
       <h1>Agent-IDP</h1>
+      {provider && (
+        <>
+          <p>Sign in with your organisation's account. Everything you see is what your account may read; every decision you take is recorded under your name.</p>
+          <button type="button" onClick={() => { signIn(provider).catch((e: Error) => setRedirectError(e.message)); }}>Sign in with {new URL(provider.issuerURL).host}</button>
+          <p class="muted">Or use a Kubernetes token instead:</p>
+        </>
+      )}
       <p>Paste a Kubernetes bearer token. Everything you see is what this token may read; every decision you take is recorded under its name.</p>
       <pre>kubectl create token &lt;serviceaccount&gt; -n &lt;namespace&gt; --duration=1h</pre>
       <form onSubmit={(e) => { e.preventDefault(); onToken(draft.trim()); }}>
         <input type="password" value={draft} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} placeholder="eyJhbGciOi…" autofocus />
         <button type="submit">Sign in</button>
       </form>
-      {error && <p class="error">{error}</p>}
+      {(redirectError || error) && <p class="error">{redirectError || error}</p>}
     </div>
   );
 }
