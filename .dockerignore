@@ -9,3 +9,9 @@
 # Re-include Go module files
 !go.mod
 !go.sum
+
+# Re-include the console sources and the embedded placeholder (row 5); the container build
+# compiles the console itself, so node_modules and a local build stay out.
+!console/**
+console/node_modules
+!internal/apiserver/console/dist/**

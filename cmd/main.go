@@ -41,6 +41,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/internal/apiserver"
+	"github.com/intutic/agent-idp/internal/apiserver/console"
 	"github.com/intutic/agent-idp/internal/controller"
 	webhookv1beta1 "github.com/intutic/agent-idp/internal/webhook/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
@@ -75,6 +77,7 @@ func init() {
 // nolint:gocyclo
 func main() {
 	var metricsAddr string
+	var apiAddr, apiCertPath string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var enableLeaderElection bool
@@ -93,6 +96,8 @@ func main() {
 			"Enabling this will ensure there is only one active controller manager.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
+	flag.StringVar(&apiAddr, "api-bind-address", ":8091", "The address the platform API + console (row 5) binds to; \"0\" disables it.")
+	flag.StringVar(&apiCertPath, "api-cert-path", "", "The directory that contains the platform API's tls.crt/tls.key; empty generates a self-signed pair.")
 	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
 	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
 	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
@@ -227,6 +232,19 @@ func main() {
 	if err := mgr.Add(&controller.ApprovalsAPIServer{Client: mgr.GetClient()}); err != nil {
 		setupLog.Error(err, "Failed to register the approvals API server")
 		os.Exit(1)
+	}
+	// Row 5 (M28): the platform API + console. Authenticates with TokenReviews and impersonates
+	// the caller for every Kubernetes call; the metering store is attached below once opened.
+	var platformAPI *apiserver.Server
+	if apiAddr != "0" {
+		platformAPI = &apiserver.Server{
+			Config: mgr.GetConfig(), Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper(),
+			Addr: apiAddr, CertDir: apiCertPath, Console: console.FS(),
+		}
+		if err := mgr.Add(platformAPI); err != nil {
+			setupLog.Error(err, "Failed to register the platform API server")
+			os.Exit(1)
+		}
 	}
 
 	// Register the first-party guardian shim as the "intutic" GuardrailProvider. Must run
@@ -480,6 +498,9 @@ func main() {
 	}
 	// Row 3: the operator's own meter — sandbox_seconds per running sandbox per minute — is
 	// written straight into usage_events by the leader.
+	if usageStore != nil && platformAPI != nil {
+		platformAPI.Store = usageStore
+	}
 	if usageStore != nil {
 		if err := mgr.Add(&controller.SandboxMeter{Client: mgr.GetClient(), Store: usageStore}); err != nil {
 			setupLog.Error(err, "Failed to add the sandbox meter")

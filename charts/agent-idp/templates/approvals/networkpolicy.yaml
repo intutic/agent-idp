@@ -55,4 +55,11 @@ spec:
   - ports:
     - {protocol: TCP, port: 8081}
     - {protocol: TCP, port: 8443}
+  {{- if .Values.apiServer.enabled }}
+  # The platform API + console (row 5, internal/apiserver): its callers are people's tokens and
+  # in-cluster clients anywhere; the API authenticates every request itself (TokenReview) and
+  # impersonates the caller, so the network admits it from anywhere like the webhook port.
+  - ports:
+    - {protocol: TCP, port: {{ .Values.apiServer.port }}}
+  {{- end }}
 {{- end }}

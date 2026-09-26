@@ -105,6 +105,13 @@ webhooks:
   # deliberately relax it during an incident, per the runbook escape hatch.
   failurePolicy: Fail
 
+# apiServer: the platform API + console (row 5, M28) the operator serves with TLS — TokenReview
+# authentication, every Kubernetes call impersonating the caller (see README). cert-manager
+# issues its certificate when enabled; otherwise the operator generates a self-signed one.
+apiServer:
+  enabled: true
+  port: 8091
+
 certManager:
   # Required for webhooks.enabled — cert-manager itself is a third-party prerequisite this
   # chart does not install (see hack/kind/bootstrap.sh step 3/20).

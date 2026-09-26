@@ -1,0 +1,35 @@
+{{- if .Values.apiServer.enabled }}
+# Row 5 (M28): the platform API + console the operator serves on 8091 (internal/apiserver).
+# TLS from cert-manager when it is enabled; the operator generates a self-signed certificate
+# otherwise (development only).
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentidp-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  ports:
+  - {name: https, port: {{ .Values.apiServer.port }}, protocol: TCP, targetPort: api}
+  selector:
+    {{- include "agent-idp.operator.selectorLabels" . | nindent 4 }}
+{{- if .Values.certManager.enabled }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agentidp-api-cert
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  dnsNames:
+  - agentidp-api.{{ .Release.Namespace }}.svc
+  - agentidp-api.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: agentidp-selfsigned-issuer
+  secretName: agentidp-api-cert
+{{- end }}
+{{- end }}

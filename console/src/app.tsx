@@ -1,0 +1,250 @@
+import { useEffect, useState } from "preact/hooks";
+import { api, ApiError, getToken, setToken, type Agent, type AgentDetail, type Approval, type Me, type Tenant, type Usage } from "./api";
+
+type Route = { page: "agents" } | { page: "agent"; namespace: string; name: string } | { page: "approvals" } | { page: "tenants" };
+
+function parseRoute(hash: string): Route {
+  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  if (parts[0] === "agents" && parts.length === 3) return { page: "agent", namespace: parts[1], name: parts[2] };
+  if (parts[0] === "approvals") return { page: "approvals" };
+  if (parts[0] === "tenants") return { page: "tenants" };
+  return { page: "agents" };
+}
+
+function useRoute(): Route {
+  const [route, setRoute] = useState<Route>(parseRoute(location.hash));
+  useEffect(() => {
+    const onChange = () => setRoute(parseRoute(location.hash));
+    addEventListener("hashchange", onChange);
+    return () => removeEventListener("hashchange", onChange);
+  }, []);
+  return route;
+}
+
+function usd(v: number | undefined) { return v === undefined ? "–" : `$${v.toFixed(4)}`; }
+function tokens(u: Usage | undefined) { return u ? (u.tokensIn + u.tokensOut).toLocaleString() : "–"; }
+function when(s: string | undefined) { return s ? new Date(s).toLocaleString() : "–"; }
+
+export function App() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [authError, setAuthError] = useState<string>("");
+  const [token, setTokenState] = useState(getToken());
+  const route = useRoute();
+
+  useEffect(() => {
+    if (!token) { setMe(null); return; }
+    setToken(token);
+    api.me().then((m) => { setMe(m); setAuthError(""); }).catch((e: ApiError) => { setMe(null); setAuthError(e.message); });
+  }, [token]);
+
+  if (!me) return <SignIn token={token} onToken={setTokenState} error={authError} />;
+
+  return (
+    <div class="shell">
+      <header>
+        <a class="brand" href="#/agents">Agent-IDP</a>
+        <nav>
+          <a href="#/agents" class={route.page === "agents" || route.page === "agent" ? "on" : ""}>Agents</a>
+          <a href="#/approvals" class={route.page === "approvals" ? "on" : ""}>Approvals</a>
+          <a href="#/tenants" class={route.page === "tenants" ? "on" : ""}>Tenants</a>
+        </nav>
+        <span class="who" title={(me.groups ?? []).join(", ")}>{me.username}</span>
+        <button class="ghost" onClick={() => { setToken(""); setTokenState(""); }}>Sign out</button>
+      </header>
+      <main>
+        {route.page === "agents" && <Agents />}
+        {route.page === "agent" && <AgentPage namespace={route.namespace} name={route.name} />}
+        {route.page === "approvals" && <Approvals me={me} />}
+        {route.page === "tenants" && <Tenants />}
+      </main>
+    </div>
+  );
+}
+
+function SignIn({ token, onToken, error }: { token: string; onToken: (t: string) => void; error: string }) {
+  const [draft, setDraft] = useState(token);
+  return (
+    <div class="signin">
+      <h1>Agent-IDP</h1>
+      <p>Paste a Kubernetes bearer token. Everything you see is what this token may read; every decision you take is recorded under its name.</p>
+      <pre>kubectl create token &lt;serviceaccount&gt; -n &lt;namespace&gt; --duration=1h</pre>
+      <form onSubmit={(e) => { e.preventDefault(); onToken(draft.trim()); }}>
+        <input type="password" value={draft} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} placeholder="eyJhbGciOi…" autofocus />
+        <button type="submit">Sign in</button>
+      </form>
+      {error && <p class="error">{error}</p>}
+    </div>
+  );
+}
+
+function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState("");
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    load().then((d) => { if (live) { setData(d); setError(""); } }).catch((e: Error) => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [...deps, tick]);
+  return { data, error, reload: () => setTick((t) => t + 1) };
+}
+
+function Agents() {
+  const { data, error } = useLoad(() => api.agents(), []);
+  if (error) return <p class="error">{error}</p>;
+  if (!data) return <p class="muted">Loading…</p>;
+  const agents: Agent[] = data.agents;
+  return (
+    <section>
+      <h2>Agents <span class="count">{agents.length}</span></h2>
+      {agents.length === 0 && <p class="muted">No agents are visible to this token.</p>}
+      <table>
+        <thead><tr><th>Agent</th><th>State</th><th>Harness</th><th>Model</th><th>Risk</th><th>Tokens 24h</th><th>Cost 24h</th><th>Cost 30d</th><th>Anomalies 24h</th></tr></thead>
+        <tbody>
+          {agents.map((a) => (
+            <tr key={`${a.namespace}/${a.name}`}>
+              <td><a href={`#/agents/${a.namespace}/${a.name}`}>{a.namespace}/{a.name}</a></td>
+              <td><Phase phase={a.phase} ready={a.ready} /></td>
+              <td>{a.harness}{a.sandboxed ? " · sandboxed" : ""}</td>
+              <td>{a.model}</td>
+              <td><Risk score={a.riskScore} factors={a.riskFactors} /></td>
+              <td class="num">{tokens(a.usage24h)}</td>
+              <td class="num">{usd(a.usage24h?.usdCost)}</td>
+              <td class="num">{usd(a.usage30d?.usdCost)}</td>
+              <td class="num">{a.anomalies24h ?? "–"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function Phase({ phase, ready }: { phase: string; ready: boolean }) {
+  const tone = ready ? "ok" : phase === "Failed" || phase === "Degraded" ? "bad" : "warn";
+  return <span class={`pill ${tone}`}>{phase || "Unknown"}</span>;
+}
+
+function Risk({ score, factors }: { score: number; factors?: string[] }) {
+  const tone = score >= 60 ? "bad" : score >= 30 ? "warn" : "ok";
+  return <span class={`pill ${tone}`} title={(factors ?? []).join("\n")}>{score}</span>;
+}
+
+function AgentPage({ namespace, name }: { namespace: string; name: string }) {
+  const { data, error } = useLoad(() => api.agent(namespace, name), [namespace, name]);
+  if (error) return <p class="error">{error}</p>;
+  if (!data) return <p class="muted">Loading…</p>;
+  const a: AgentDetail = data;
+  return (
+    <section>
+      <p><a href="#/agents">← Agents</a></p>
+      <h2>{a.namespace}/{a.name} <Phase phase={a.phase} ready={a.ready} /></h2>
+      <dl class="facts">
+        <dt>Harness</dt><dd>{a.harness}{a.sandboxed ? " (sandboxed)" : ""}</dd>
+        <dt>Model</dt><dd>{a.model}</dd>
+        <dt>Tenant</dt><dd>{a.tenant ?? "–"}</dd>
+        <dt>Endpoint</dt><dd>{a.endpoint ? <code>{a.endpoint}</code> : "–"}</dd>
+        <dt>Risk</dt><dd><Risk score={a.riskScore} factors={a.riskFactors} /> {(a.riskFactors ?? []).join("; ")}</dd>
+        <dt>Usage 24h</dt><dd>{tokens(a.usage24h)} tokens · {usd(a.usage24h?.usdCost)}</dd>
+        <dt>Usage 30d</dt><dd>{tokens(a.usage30d)} tokens · {usd(a.usage30d?.usdCost)}</dd>
+      </dl>
+      <h3>Conditions</h3>
+      <table>
+        <thead><tr><th>Type</th><th>Status</th><th>Reason</th><th>Message</th></tr></thead>
+        <tbody>{a.conditions.map((c) => (
+          <tr key={c.type}><td>{c.type}</td><td><span class={`pill ${c.status === "True" ? "ok" : c.status === "False" ? "bad" : "warn"}`}>{c.status}</span></td><td>{c.reason}</td><td class="wrap">{c.message}</td></tr>
+        ))}</tbody>
+      </table>
+      <h3>Sessions <span class="count">{a.sessions.length}</span></h3>
+      <table>
+        <thead><tr><th>Session</th><th>Phase</th><th>Started</th><th>Ended</th><th>Tokens</th><th>Cost</th></tr></thead>
+        <tbody>{a.sessions.map((s) => (
+          <tr key={s.name}><td>{s.name}</td><td>{s.phase}</td><td>{when(s.startedAt)}</td><td>{when(s.endedAt)}</td><td class="num">{(s.tokensIn + s.tokensOut).toLocaleString()}</td><td class="num">{s.usdCost ?? "–"}</td></tr>
+        ))}</tbody>
+      </table>
+      <h3>Anomalies, last 30 days <span class="count">{a.anomalies.length}</span></h3>
+      {a.anomalies.length === 0 ? <p class="muted">None.</p> : (
+        <table>
+          <thead><tr><th>Minute</th><th>Metric</th><th>Value</th><th>Baseline</th><th>z</th><th>Model</th></tr></thead>
+          <tbody>{a.anomalies.map((x) => (
+            <tr key={`${x.metric}${x.bucketStart}`}><td>{when(x.bucketStart)}</td><td>{x.metric}</td><td class="num">{x.value.toFixed(1)}</td><td class="num">{x.baseline.toFixed(1)}</td><td class="num">{x.z.toFixed(1)}</td><td>{x.model}</td></tr>
+          ))}</tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+function Approvals({ me }: { me: Me }) {
+  const [phase, setPhase] = useState("Pending");
+  const { data, error, reload } = useLoad(() => api.approvals(phase), [phase]);
+  const [busy, setBusy] = useState("");
+  const [failure, setFailure] = useState("");
+  const decide = async (a: Approval, verdict: "Approve" | "Deny") => {
+    setBusy(`${a.namespace}/${a.name}`); setFailure("");
+    try { await api.decide(a.namespace, a.name, verdict, ""); reload(); }
+    catch (e) { setFailure((e as Error).message); }
+    finally { setBusy(""); }
+  };
+  return (
+    <section>
+      <h2>Approvals</h2>
+      <div class="bar">
+        {["Pending", "Approved", "Denied", "Expired", "all"].map((p) => (
+          <button key={p} class={phase === p ? "on" : "ghost"} onClick={() => setPhase(p)}>{p}</button>
+        ))}
+      </div>
+      {error && <p class="error">{error}</p>}
+      {failure && <p class="error">{failure}</p>}
+      {!data && !error && <p class="muted">Loading…</p>}
+      {data && data.approvals.length === 0 && <p class="muted">Nothing here.</p>}
+      {data && data.approvals.length > 0 && (
+        <table>
+          <thead><tr><th>Request</th><th>Agent</th><th>Subject</th><th>Expires</th><th>Decisions</th><th></th></tr></thead>
+          <tbody>{data.approvals.map((a) => (
+            <tr key={`${a.namespace}/${a.name}`}>
+              <td>{a.namespace}/{a.name}<br /><span class="muted">{a.policy}</span></td>
+              <td><a href={`#/agents/${a.namespace}/${a.agent}`}>{a.agent}</a></td>
+              <td class="wrap">{a.subject.kind}{a.subject.tool ? ` · ${a.subject.tool}` : ""}{a.subject.summary ? ` — ${a.subject.summary}` : ""}{a.subject.estimatedUSD ? ` · est. $${a.subject.estimatedUSD}` : ""}</td>
+              <td>{when(a.expiresAt)}</td>
+              <td class="wrap">{(a.decisions ?? []).map((d) => `${d.verdict} by ${d.by}`).join("; ") || "–"}</td>
+              <td class="actions">
+                {a.phase === "Pending" && !(a.decisions ?? []).some((d) => d.by === me.username) && (
+                  <>
+                    <button disabled={busy !== ""} onClick={() => decide(a, "Approve")}>Approve</button>
+                    <button class="danger" disabled={busy !== ""} onClick={() => decide(a, "Deny")}>Deny</button>
+                  </>
+                )}
+              </td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+function Tenants() {
+  const { data, error } = useLoad(() => api.tenants(), []);
+  if (error) return <p class="error">{error}</p>;
+  if (!data) return <p class="muted">Loading…</p>;
+  const tenants: Tenant[] = data.tenants;
+  return (
+    <section>
+      <h2>Tenants <span class="count">{tenants.length}</span></h2>
+      <table>
+        <thead><tr><th>Tenant</th><th>Residency</th><th>Isolation</th><th>Agents</th><th>Tokens 24h</th><th>Cost 24h</th><th>Cost 30d</th><th>Ready</th></tr></thead>
+        <tbody>{tenants.map((t) => {
+          const ready = t.conditions.find((c) => c.type === "Ready");
+          return (
+            <tr key={t.name}>
+              <td>{t.name}</td><td>{t.residency ?? "–"}</td><td>{t.isolationMode ?? "–"}</td><td class="num">{t.agents}</td>
+              <td class="num">{tokens(t.usage24h)}</td><td class="num">{usd(t.usage24h?.usdCost)}</td><td class="num">{usd(t.usage30d?.usdCost)}</td>
+              <td><span class={`pill ${ready?.status === "True" ? "ok" : "warn"}`}>{ready?.status ?? "Unknown"}</span></td>
+            </tr>
+          );
+        })}</tbody>
+      </table>
+    </section>
+  );
+}

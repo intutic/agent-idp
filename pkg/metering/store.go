@@ -161,6 +161,14 @@ func (s *Store) SumByAgentSince(ctx context.Context, agent string, since time.Ti
 	return s.sum(ctx, "agent = $1 AND ts >= $8", []any{agent, since}, fmt.Sprintf("agent %q since %s", agent, since.Format(time.RFC3339)))
 }
 
+// SumByTenantSince sums usage_events for one tenant at or after since — the tenant column
+// is the LiteLLM team the agent's key belongs to (pkg/metering/mapper.go), so this is every
+// agent of the tenant at once. Same source-authority restriction as SumByAgent. Read by the
+// platform API (internal/apiserver) for the tenants view.
+func (s *Store) SumByTenantSince(ctx context.Context, tenant string, since time.Time) (AgentUsage, error) {
+	return s.sum(ctx, "tenant = $1 AND ts >= $8", []any{tenant, since}, fmt.Sprintf("tenant %q since %s", tenant, since.Format(time.RFC3339)))
+}
+
 // sum is SumByAgent/SumBySession/SumByAgentSince's shared query — whereClause names the
 // scoping predicate over usage_events (referencing placeholder $1, and $8 for
 // SumByAgentSince's extra "since" bound); scopeArgs supplies $1 followed by any further
@@ -348,6 +356,27 @@ func (s *Store) RecordAnomaly(ctx context.Context, a Anomaly) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// ListAnomaliesSince returns agent's anomalies since since, newest first, at most limit.
+func (s *Store) ListAnomaliesSince(ctx context.Context, agent string, since time.Time, limit int) ([]Anomaly, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT metric, bucket_start, value, baseline, stddev, zscore, model
+		FROM agent_anomalies WHERE agent = $1 AND bucket_start >= $2
+		ORDER BY bucket_start DESC LIMIT $3`, agent, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent_anomalies for agent %q: %w", agent, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Anomaly
+	for rows.Next() {
+		a := Anomaly{Agent: agent}
+		if err := rows.Scan(&a.Metric, &a.BucketStart, &a.Value, &a.Baseline, &a.Std, &a.Z, &a.Model); err != nil {
+			return nil, fmt.Errorf("scanning agent_anomalies: %w", err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // CountAnomaliesSince counts agent's anomalous buckets since since (any metric).
