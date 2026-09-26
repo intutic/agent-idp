@@ -400,6 +400,11 @@ memory:
     resources:
       requests: {cpu: 250m, memory: 1Gi}
       limits: {memory: 3Gi}
+  # kaitoRAG: the MemoryClass kaito-rag-dev (row 2, M20c) — a KAITO RAGEngine per binding.
+  # Needs KAITO's ragengine controller installed cluster-wide (amd64 only; the GKE lane does
+  # it with WITH_KAITO=1). Off by default and off on kind.
+  kaitoRAG:
+    enabled: false
 
 minio:
   enabled: true

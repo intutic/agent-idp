@@ -52,6 +52,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/kagent/instance"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/memory"
+	"github.com/intutic/agent-idp/pkg/memory/kaitorag"
 	"github.com/intutic/agent-idp/pkg/memory/milvus"
 	"github.com/intutic/agent-idp/pkg/memory/pgvector"
 	"github.com/intutic/agent-idp/pkg/metering"
@@ -261,20 +262,20 @@ func main() {
 		})
 	}
 
-	// M20: pgvector is this milestone's reference memory.Provisioner, registered
-	// unconditionally (like intutic above — it only talks to the Kubernetes API and
-	// whatever Postgres endpoint a MemoryClass itself names, no operator-level config
-	// gate). milvus/kaito-rag register the same ProviderDeferred stub (every method
-	// returns memory.ErrNotImplemented, mapped by MemoryBindingReconciler to
-	// Provisioned=Unknown/ProviderDeferred) so a MemoryClass naming either provider is a
-	// recognized-but-deferred capability, not a silent registry miss.
+	// M20: the memory providers, registered unconditionally (each only talks to the
+	// Kubernetes API and whatever endpoint a MemoryClass itself names, no operator-level
+	// config gate): pgvector (a schema + role per binding), milvus (a collection + user per
+	// binding, M20b) and kaito-rag (a RAGEngine per binding in the binding's namespace, M20c;
+	// its NetworkPolicy admits memory-mcp's namespace).
 	memory.Register(platformv1beta1.MemoryProviderPgvector, func() memory.Provisioner {
 		return &pgvector.Provisioner{Client: mgr.GetClient()}
 	})
 	memory.Register(platformv1beta1.MemoryProviderMilvus, func() memory.Provisioner {
 		return &milvus.Provisioner{Client: mgr.GetClient()}
 	})
-	memory.Register(platformv1beta1.MemoryProviderKaitoRAG, func() memory.Provisioner { return memory.DeferredProvisioner{} })
+	memory.Register(platformv1beta1.MemoryProviderKaitoRAG, func() memory.Provisioner {
+		return &kaitorag.Provisioner{Client: mgr.GetClient(), MemoryMCPNamespace: envOr("MEMORY_MCP_NAMESPACE", "agentidp-system")}
+	})
 
 	// LITELLM_BASE_URL/LITELLM_MASTER_KEY are unset unless the M7 provider router is
 	// deployed (hack/kind/bootstrap.sh sets both in dev/e2e). Nil client = every

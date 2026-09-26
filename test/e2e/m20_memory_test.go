@@ -93,22 +93,8 @@ spec:
 		}
 	})
 
-	mcpCall := func(url, method string, params any) map[string]any {
-		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
-		Expect(err).NotTo(HaveOccurred())
-		out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", memoryMCPProbe, "--",
-			"curl", "-sS", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)))
-		Expect(err).NotTo(HaveOccurred())
-		var resp map[string]any
-		Expect(json.Unmarshal([]byte(out), &resp)).To(Succeed(), "response was not valid JSON: %s", out)
-		return resp
-	}
-
 	toolCallText := func(url, tool string, args map[string]any) (string, bool) {
-		resp := mcpCall(url, "tools/call", map[string]any{"name": tool, "arguments": args})
-		result := resp["result"].(map[string]any)
-		content := result["content"].([]any)[0].(map[string]any)
-		return content["text"].(string), result["isError"].(bool)
+		return toolCallTextFrom(memoryMCPProbe, url, tool, args)
 	}
 
 	// Row 1 (M20b): every provider the platform ships runs the same contract. Both dev classes
@@ -366,4 +352,25 @@ func applyManifestM20(manifest string) {
 	cmd.Stdin = strings.NewReader(manifest)
 	_, err := utils.Run(cmd)
 	Expect(err).NotTo(HaveOccurred())
+}
+
+// mcpCallFrom posts one JSON-RPC call to a memory-mcp URL from a probe pod in the kagent caller
+// namespace (memory-mcp's real ingress source) and decodes the reply.
+func mcpCallFrom(probe, url, method string, params any) map[string]any {
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
+	Expect(err).NotTo(HaveOccurred())
+	out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", probe, "--",
+		"curl", "-sS", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)))
+	Expect(err).NotTo(HaveOccurred())
+	var resp map[string]any
+	Expect(json.Unmarshal([]byte(out), &resp)).To(Succeed(), "response was not valid JSON: %s", out)
+	return resp
+}
+
+// toolCallTextFrom calls one MCP tool and returns its first text content and isError.
+func toolCallTextFrom(probe, url, tool string, args map[string]any) (string, bool) {
+	resp := mcpCallFrom(probe, url, "tools/call", map[string]any{"name": tool, "arguments": args})
+	result := resp["result"].(map[string]any)
+	content := result["content"].([]any)[0].(map[string]any)
+	return content["text"].(string), result["isError"].(bool)
 }

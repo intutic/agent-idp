@@ -16,9 +16,8 @@ limitations under the License.
 
 // Package memory defines the Provisioner interface each MemoryClassSpec.Provider value
 // implements, plus the registry used to look one up by name — the same Register/Get/Names
-// shape pkg/backends and pkg/guardrails both already use. pgvector (pkg/memory/pgvector) and
-// milvus (pkg/memory/milvus) are real; kaito-rag registers a ProviderDeferred stub (see
-// ErrNotImplemented's doc) until its own row lands. The embedding configuration every
+// shape pkg/backends and pkg/guardrails both already use: pgvector (pkg/memory/pgvector), milvus
+// (pkg/memory/milvus) and kaito-rag (pkg/memory/kaitorag). The embedding configuration every
 // provider shares lives here (Embedding, EmbeddingFromClass, WithEmbedding).
 package memory
 
@@ -119,13 +118,17 @@ func EmbeddingFromClass(ctx context.Context, c client.Client, class *platformv1b
 }
 
 // WithEmbedding adds the provider name and the embedding configuration to a provisioner's
-// credential map, so memory-mcp finds everything it needs in one Secret.
+// credential map, so memory-mcp finds everything it needs in one Secret. An Embedding without
+// an endpoint (kaito-rag: the engine embeds) records the model for status only — memory-mcp
+// builds an embedder of its own only when both endpoint and model are present.
 func WithEmbedding(credential map[string][]byte, provider string, e *Embedding) map[string][]byte {
 	credential[CredentialKeyProvider] = []byte(provider)
 	if e == nil {
 		return credential
 	}
-	credential[CredentialKeyEmbeddingEndpoint] = []byte(e.Endpoint)
+	if e.Endpoint != "" {
+		credential[CredentialKeyEmbeddingEndpoint] = []byte(e.Endpoint)
+	}
 	credential[CredentialKeyEmbeddingModel] = []byte(e.Model)
 	credential[CredentialKeyEmbeddingDimension] = []byte(strconv.Itoa(int(e.Dimension)))
 	if e.APIKey != "" {
@@ -186,7 +189,7 @@ func Names() []string {
 	return names
 }
 
-// ErrNotImplemented is returned by every method of a ProviderDeferred stub (milvus,
-// kaito-rag) — the controller maps it to Provisioned=Unknown/ProviderDeferred, never
-// False, matching ToolBinding's own SpiffeDeferred idiom: deferred is not broken.
-var ErrNotImplemented = errors.New("memory: provider not implemented")
+// ErrProvisioning is returned (wrapped) by a Provision call whose backend exists but is not
+// serving yet — a KAITO RAGEngine pulling its image, say. The controller reports
+// Provisioned=False/Provisioning and retries soon; it is not a failure.
+var ErrProvisioning = errors.New("memory: provider is still provisioning")

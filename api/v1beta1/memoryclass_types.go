@@ -71,10 +71,13 @@ type MemoryClassProvisioner struct {
 // same "just a reference" posture Kubernetes' own StorageClass/IngressClass/RuntimeClass take.
 //
 // +kubebuilder:validation:XValidation:rule="self.provider == oldSelf.provider",message="provider is immutable: bindings already provisioned against it record it in status.provider"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'kaito-rag' || !has(self.parameters) || (!('embeddingEndpoint' in self.parameters) && (!('embeddingModel' in self.parameters) || self.parameters['embeddingModel'] == 'BAAI/bge-small-en-v1.5') && (!('dimension' in self.parameters) || self.parameters['dimension'] == '384'))",message="kaito-rag embeds locally with BAAI/bge-small-en-v1.5 (384 dimensions), the one embedder KAITO v0.12.0 honours: embeddingEndpoint is not accepted and embeddingModel/dimension may only name it"
 type MemoryClassSpec struct {
 	// provider selects which memory backend this class provisions collections against:
 	// pgvector (pkg/memory/pgvector, a schema + role per binding), milvus (pkg/memory/milvus,
-	// a collection + user + role per binding over Milvus's REST API) or kaito-rag. Immutable.
+	// a collection + user + role per binding over Milvus's REST API) or kaito-rag
+	// (pkg/memory/kaitorag, a KAITO RAGEngine per binding in the binding's namespace, which
+	// embeds locally — see parameters). Immutable.
 	// +kubebuilder:validation:Enum=pgvector;milvus;kaito-rag
 	// +required
 	Provider string `json:"provider"`
@@ -106,7 +109,12 @@ type MemoryClassSpec struct {
 	// Secret in provisioner.adminSecretRef's namespace whose "api-key" key is the bearer for
 	// that endpoint). With an endpoint and a model, writes are embedded and memory_search
 	// ranks by vector similarity; without, memory_search is a text match. Milvus keys:
-	// "database" (default "default").
+	// "database" (default "default"). kaito-rag keys: the engine embeds every document itself
+	// with BAAI/bge-small-en-v1.5 — the only embedder KAITO v0.12.0 loads (its controller and
+	// service disagree on the variable names carrying any other choice, kaito#2365) — so
+	// admission refuses "embeddingEndpoint" and accepts "embeddingModel"/"dimension" only when
+	// they name that model and 384; "persistentVolumeClaim" (a PVC in each binding's namespace)
+	// persists the engine's index, otherwise it lives in the engine's memory.
 	// +optional
 	Parameters map[string]string `json:"parameters,omitempty"`
 }
@@ -118,6 +126,7 @@ const (
 	MemoryParamEmbeddingModel        = "embeddingModel"
 	MemoryParamEmbeddingAPIKeySecret = "embeddingApiKeySecret"
 	MemoryParamDatabase              = "database"
+	MemoryParamPersistentVolumeClaim = "persistentVolumeClaim"
 )
 
 // +kubebuilder:object:root=true
