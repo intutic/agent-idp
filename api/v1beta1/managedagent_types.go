@@ -268,10 +268,12 @@ type SandboxSpec struct {
 	// need GKE Sandbox — runtime gvisor — on a non-E2 node pool, and the chart's
 	// sandboxSnapshots values), then the pod is scaled to zero; the resumed pod is restored
 	// from the checkpoint, mid-conversation. The SandboxMemory condition reports what
-	// happened: Snapshotted, Restored, ColdStarted (GKE found no matching snapshot — after a
-	// template change, say — and started fresh), or SnapshotUnavailable (no Pod Snapshots on
-	// this cluster: the agent suspends as with Suspend). The workspace volume is kept either
-	// way; snapshots never include volumes.
+	// happened: Snapshotted, Restored, ColdStarted (no Ready snapshot matched, so the pod
+	// started fresh — a template change drops the agent's snapshots on purpose, because a
+	// restored process keeps its old environment and so its old model, tools and system
+	// message), SnapshotFailed, or SnapshotUnavailable (no Pod Snapshots on this cluster: the
+	// agent suspends as with Suspend). The workspace volume is kept either way; snapshots
+	// never include volumes.
 	// +kubebuilder:default=Delete
 	// +optional
 	Hibernation SandboxHibernation `json:"hibernation,omitempty"`

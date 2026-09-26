@@ -90,7 +90,7 @@ const defaultSandboxTTL = 30 * time.Minute
 // Read uncached, as unstructured (no informers): a Sandbox's pod, and GKE's snapshot objects.
 // +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshotpolicies,verbs=get;create;patch
 // +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshotmanualtriggers,verbs=get;list;create
-// +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshots,verbs=get;patch;delete
+// +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshots,verbs=get;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
@@ -250,6 +250,13 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		switch err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), current); {
 		case err == nil:
 			if have := current.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]; have != "" && have != templateHash {
+				// A snapshotted process would wake with its old configuration: GKE's restore
+				// match ignores environment variables (found on the lane), and the model, tools
+				// and system message all reach the harness as env. Dropping the agent's snapshots
+				// makes the recreated sandbox start fresh on the new template.
+				if err := r.deleteSnapshots(ctx, ma); err != nil {
+					return subreconcilers.Outcome{}, err
+				}
 				if err := r.Client.Delete(ctx, current); err != nil && !apierrors.IsNotFound(err) {
 					return subreconcilers.Outcome{}, fmt.Errorf("recreating SandboxClaim for the changed template: %w", err)
 				}
@@ -582,11 +589,6 @@ func (r *SandboxReconciler) snapshotBeforeSuspend(ctx context.Context, ma *platf
 		ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
 		switch err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: snap}, ps); {
 		case err == nil && sandbox.PodSnapshotReady(ps):
-			// Owned by the agent from here: deleting the agent deletes its memory images (and
-			// GKE deletes their Cloud Storage objects with them).
-			if err := r.own(ctx, ma, ps); err != nil {
-				return false, err
-			}
 			setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionTrue, reasonMemorySnapshotted,
 				fmt.Sprintf("memory snapshot %s taken after %s idle; the resumed sandbox is restored from it", snap, r.now().Sub(idleSince).Round(time.Second)))
 			return true, nil
@@ -638,7 +640,7 @@ func (r *SandboxReconciler) reportRestore(ctx context.Context, ma *platformv1bet
 			"the sandbox resumed from its memory snapshot: processes, memory and root filesystem as they were when it was suspended")
 	default:
 		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionFalse, reasonMemoryColdStarted,
-			"the sandbox resumed without its memory: GKE found no snapshot matching the new pod (a changed template, node series or GKE Sandbox version) and started it fresh; the workspace volume is intact")
+			"the sandbox resumed without its memory: no Ready snapshot matched the new pod, so GKE started it fresh (the template changed, which drops the agent's snapshots so the new configuration takes effect; or a snapshot expired or was deleted; or the node series or GKE Sandbox version changed); the workspace volume is intact")
 	}
 	return nil
 }
@@ -651,19 +653,31 @@ func (r *SandboxReconciler) snapshotsAvailable() bool {
 	return err == nil
 }
 
-// own adds ma as a (non-controller) owner of obj.
-func (r *SandboxReconciler) own(ctx context.Context, ma *platformv1beta1.ManagedAgent, obj *unstructured.Unstructured) error {
-	for _, ref := range obj.GetOwnerReferences() {
-		if ref.UID == ma.UID {
-			return nil
+// deleteSnapshots deletes the memory images a hibernation=Snapshot agent's triggers created
+// (GKE deletes their Cloud Storage objects with them). Explicitly, not by owner reference: GKE's
+// admission policy lets only its own controller modify a PodSnapshot (found on the lane), and
+// the triggers that name them are garbage-collected with the agent, so this runs first.
+func (r *SandboxReconciler) deleteSnapshots(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	if ma.Spec.Sandbox.Hibernation != platformv1beta1.SandboxHibernationSnapshot || !r.snapshotsAvailable() {
+		return nil
+	}
+	triggers := &unstructured.UnstructuredList{}
+	triggers.SetGroupVersionKind(sandbox.PodSnapshotManualTriggerGVK)
+	if err := r.Client.List(ctx, triggers, client.InNamespace(ma.Namespace), client.MatchingLabels{platformv1beta1.LabelAgent: ma.Name}); err != nil {
+		return fmt.Errorf("listing PodSnapshotManualTriggers: %w", err)
+	}
+	for i := range triggers.Items {
+		snap, ok := sandbox.TriggerSnapshotName(&triggers.Items[i])
+		if !ok {
+			continue
 		}
-	}
-	base := obj.DeepCopy()
-	if err := controllerutil.SetOwnerReference(ma, obj, r.Client.Scheme()); err != nil {
-		return err
-	}
-	if err := r.Client.Patch(ctx, obj, client.MergeFrom(base)); err != nil {
-		return fmt.Errorf("owning %s %s: %w", obj.GetKind(), obj.GetName(), err)
+		ps := &unstructured.Unstructured{}
+		ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
+		ps.SetNamespace(ma.Namespace)
+		ps.SetName(snap)
+		if err := client.IgnoreNotFound(r.Client.Delete(ctx, ps)); err != nil {
+			return fmt.Errorf("deleting PodSnapshot %s: %w", snap, err)
+		}
 	}
 	return nil
 }
@@ -711,6 +725,9 @@ func (r *SandboxReconciler) resolveEndpoint(ctx context.Context, ma *platformv1b
 func (r *SandboxReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	if !ma.Spec.Sandbox.Enabled {
 		return nil
+	}
+	if err := r.deleteSnapshots(ctx, ma); err != nil {
+		return err
 	}
 
 	claim := &unstructured.Unstructured{}

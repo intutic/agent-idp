@@ -384,7 +384,6 @@ rules:
   verbs:
   - delete
   - get
-  - patch
 - apiGroups:
   - ray.io
   resources:
