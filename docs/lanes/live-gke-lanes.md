@@ -117,7 +117,9 @@ a NetworkPolicy admits only memory-mcp's namespace to the engine, which has no a
 its own. `KAITO_VERSION=v0.12.0` pins the vendored CRD and the ragengine chart the serving lane
 installs with `WITH_KAITO=1` (`hack/serving/bootstrap-serving-gke.sh`); the M20c spec runs there and
 skips wherever the RAGEngine CRD is not served (kind: the image is amd64-only). The allowlist widens
-when a KAITO release carries the fix for the finding below on both paths.
+when a KAITO release carries the fix for the finding below on both paths. The closing lane
+(2026-09-26, last section) moved the engines' vectors from KAITO's default FAISS store to Qdrant,
+after finding that v0.12.0's FAISS path ranks retrieve results farthest-first.
 
 The original lane, kept as written:
 
@@ -234,3 +236,56 @@ What the lane changed in the tree, all found by running it:
 
 Cost: the default pool and NAT ran about four hours across the retries, the L4 node about 40
 minutes; roughly $2. Torn down the same night; the throwaway `aidp-lane` registry was deleted too.
+
+## The closing lane — the whole platform on GKE (2026-09-26)
+
+The debt-closure plan ended with one lane that ran the kind gates unchanged against real cloud
+infrastructure. The project had 6 vCPUs of `CPUS_ALL_REGIONS` free, the rest held by unrelated
+workloads, and the G2 node alone takes 4. So the lane ran as two clusters in turn, both in
+`us-central1-a` with private nodes behind a lane NAT, each torn down the same session with the
+`aidp-lane` registry deleted at the end.
+
+- **Platform phase**: `PLATFORM=full NO_GPU=1 WITH_KAITO=1 hack/serving/bootstrap-serving-gke.sh`
+  on one `e2-custom-6-24576` node with Dataplane V2, which runs `hack/kind/bootstrap.sh TARGET=gke`
+  and cross-builds every image to the lane registry. **M4b, M26, M9 and M20c passed**: kagent 1.0
+  on Agent Substrate, Workspace onboarding, per-session metering, and kaito-rag memory.
+- **GPU phase**: `hack/serving/bootstrap-serving-gke.sh` (serving profile) plus a Spot L4. **M8's
+  vLLM spec passed**: a model onboarded into MinIO on a PVC was mirrored (953 MiB) into the pool's
+  cache PVC on pd-standard, and vLLM served real tokens from it. The Spot node was preempted once
+  mid-run and came back on its own.
+
+What the lane found, each fixed in the tree:
+
+1. **Substrate runs on GKE** with the PodCertificateRequest and ClusterTrustBundle APIs enabled as
+   unstable APIs at cluster creation. Nothing else was needed; this was the plan's open spike 0.6.
+2. **GKE's default StorageClass is pd-balanced**, which counts against `SSD_TOTAL_GB`, already over
+   its limit in the region. Both lane modes make `standard` (pd-standard) the default on the
+   throwaway cluster.
+3. **GKE admits `system-*-critical` priority pods only where a ResourceQuota scopes them in.**
+   Volcano's admission job was refused. The GKE target gives each upstream namespace the same
+   allowance `kube-system` has.
+4. **GKE serves no CiliumNetworkPolicy.** The chart's API-server egress allowance for the gateway
+   ext-proc and memory-mcp now renders either way (`networkPolicy.apiServerEgress.mode`): Cilium
+   `toEntities` on kind, or a plain NetworkPolicy to the control plane's endpoint IPs on GKE.
+5. **GKE reserves RuntimeClass `gvisor` for GKE Sandbox nodes.** The dev profile's runc stand-in
+   installs under `sandboxPool.runtimeClass.dummyName`, and the operator maps `sandbox.runtime:
+   gvisor` to it (`SANDBOX_RUNTIME_CLASS_NAMES`).
+6. **Non-root images can't write fresh block volumes.** Both the MinIO server and the model-sync
+   init container hit this, because kind's local-path volumes are world-writable and hid it. Both
+   pods now set `fsGroup` 1001.
+7. **KAITO's real shapes**: the engine's pods carry `kaito.sh/ragengine=<engine>`, and its
+   Deployment is unlabelled and named after the engine. The provisioner's lookup and its
+   NetworkPolicy had used another label, so the policy selected nothing.
+8. **KAITO ranks FAISS results farthest-first on v0.12.0.** Its hybrid retriever adds FAISS's L2
+   distance to a BM25 bonus and keeps the highest scores. "What does the llama eat" ranked the
+   llama note last at every top-k, and truncation returned the farthest documents. kaito-rag
+   therefore stores into Qdrant: `vectorDBURL` is required by admission, the chart ships one
+   Qdrant that only engines may reach, and engines egress only to DNS, Qdrant and HTTPS. On
+   Qdrant the same queries ranked the right note first, including a paraphrase.
+9. **Smaller fixes**: memory-mcp needed an egress pinhole to engines. Index names use the
+   identifier alphabet memory-mcp accepts. Deleting a cluster orphaned five PVC disks, so the
+   teardown now releases PVCs first and sweeps unattached disks labelled with the cluster's name.
+   The serving lane drops Argo's quick-start MinIO, whose quay.io image no longer pulls.
+
+Cost: roughly 3.5 hours of lane time across both clusters. That is well inside the approved $2–5;
+the Spot L4 ran for about 45 minutes of it.

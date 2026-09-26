@@ -87,9 +87,15 @@ var _ = Describe("M8: serving (ModelPool -> RayService/Standalone vLLM)", Ordere
 
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
-			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get",
-				"modelpools,modelartifacts,rayservices", "-o", "yaml"))
-			_, _ = fmt.Fprintf(GinkgoWriter, "ModelPool/ModelArtifact/RayService objects:\n%s\n", out)
+			// One kind per call: a cluster without KubeRay (the GKE serving lane) serves no
+			// rayservices, and a combined get would print nothing at all.
+			for _, kind := range []string{"modelpools", "modelartifacts", "rayservices", "pods", "pvc", "events"} {
+				out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kind, "-o", "yaml"))
+				_, _ = fmt.Fprintf(GinkgoWriter, "%s:\n%s\n", kind, out)
+			}
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "logs", "-l", "app.kubernetes.io/component=standalone",
+				"--all-containers", "--tail=40", "--prefix"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "serving pod logs:\n%s\n", out)
 		}
 	})
 
@@ -234,9 +240,9 @@ metadata:
   name: consumer
   namespace: %s
 spec:
-  harness: {type: Custom, image: ghcr.io/intutic/harness-echo:dev}
+  harness: {type: Custom, image: %s}
   model: {backend: VLLM, modelPoolRef: %s, hardware: {accelerator: none}}
-`, testNamespace, poolName)
+`, testNamespace, e2eImage("harness-echo"), poolName)
 		cmd = exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(agentManifest)
 		_, err = utils.Run(cmd)
@@ -404,7 +410,7 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: ghcr.io/intutic/harness-chat:dev
+    image: %s
     systemMessage: "Answer in one short sentence."
   sandbox:
     enabled: true
@@ -413,7 +419,7 @@ spec:
     modelPoolRef: %s
   guardrails:
     policyRef: %s
-`, poolName, testNamespace, artifactName, policyName, testNamespace, agentName, testNamespace, poolName, policyName))
+`, poolName, testNamespace, artifactName, policyName, testNamespace, agentName, testNamespace, e2eImage("harness-chat"), poolName, policyName))
 
 		By("the agent reports it is waiting on the pool, not an error")
 		Eventually(func(g Gomega) {

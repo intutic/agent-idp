@@ -68,3 +68,20 @@ func TestPlanLeavesOllamaAndUnstoredModelsToTheEngine(t *testing.T) {
 		t.Fatalf("an artifact without a store URI is loaded by the engine from its source: %+v", load)
 	}
 }
+
+func TestAttach_CachePVCIsHandedToTheSyncGroup(t *testing.T) {
+	cached := &platformv1beta1.ModelPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns"},
+		Spec: platformv1beta1.ModelPoolSpec{Storage: &platformv1beta1.ModelPoolStorage{Cache: &platformv1beta1.ModelPoolCache{Size: resource.MustParse("5Gi")}}}}
+	var spec corev1.PodSpec
+	Plan(cached, "a", "s3://models/ns/a", "org/model", Options{MCImage: "mc", Endpoint: "http://minio:9000"}).Attach(&spec)
+	if spec.SecurityContext == nil || spec.SecurityContext.FSGroup == nil || *spec.SecurityContext.FSGroup != 1001 {
+		t.Fatalf("a synced cache PVC must be handed to the sync image's group: %+v", spec.SecurityContext)
+	}
+	uncached := cached.DeepCopy()
+	uncached.Spec.Storage = nil
+	var plain corev1.PodSpec
+	Plan(uncached, "a", "s3://models/ns/a", "org/model", Options{MCImage: "mc", Endpoint: "http://minio:9000"}).Attach(&plain)
+	if plain.SecurityContext != nil {
+		t.Fatalf("an emptyDir needs no fsGroup: %+v", plain.SecurityContext)
+	}
+}

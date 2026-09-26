@@ -80,6 +80,8 @@ var teardownOrder = []string{facetGuardrail, facetNetwork, facetGateway, facetSa
 
 // ManagedAgentReconciler reconciles a ManagedAgent object
 type ManagedAgentReconciler struct {
+	// RuntimeClassNames: see SubReconcilerOptions.RuntimeClassNames.
+	RuntimeClassNames map[string]string
 	client.Client
 	Scheme *runtime.Scheme
 
@@ -398,7 +400,11 @@ func (o KagentOptions) harnessInputs() kagent.HarnessInputs {
 // a struct rather than the positional list it replaced (eight parameters and growing), so a
 // new facet knob is one field, not a signature change at every call site.
 type SubReconcilerOptions struct {
-	BaseURLOverride string
+	// RuntimeClassNames maps a ManagedAgent sandbox.runtime value to the RuntimeClass the
+	// cluster provides under a different name (SANDBOX_RUNTIME_CLASS_NAMES); unmapped values
+	// name their RuntimeClass directly.
+	RuntimeClassNames map[string]string
+	BaseURLOverride   string
 	// Activity anchors a suspending sandbox's idle deadline (SandboxReconciler.Activity).
 	Activity       ActivityProvider
 	LiteLLM        *litellm.Client
@@ -472,6 +478,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
 			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Catalog: o.HarnessCatalog, Activity: o.Activity,
+			RuntimeClassNames: o.RuntimeClassNames,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
@@ -494,6 +501,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
 			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Activity: r.Activity,
+			RuntimeClassNames: r.RuntimeClassNames,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles

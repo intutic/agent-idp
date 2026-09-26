@@ -1,5 +1,7 @@
 # Build the nemo-shim binary — same pattern as Dockerfile.guardian.
-FROM golang:1.26 AS builder
+# Cross-compiles on the build platform (CGO off): a linux/amd64 image built on an arm64 host
+# runs the Go toolchain natively instead of under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 

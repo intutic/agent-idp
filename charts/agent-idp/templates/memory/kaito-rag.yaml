@@ -34,4 +34,91 @@ spec:
   parameters:
     embeddingModel: BAAI/bge-small-en-v1.5
     dimension: "384"
+    vectorDBURL: http://qdrant.{{ .Release.Namespace }}.svc.cluster.local:6333
+---
+# The vector store every kaito-rag-dev binding's engine keeps its index in (one collection per
+# binding): KAITO v0.12.0's default in-pod FAISS store ranks retrieve results farthest-first, its
+# Qdrant path ranks by similarity (verified live, 2026-09-26). Qdrant has no per-collection
+# authentication, so only engine pods may reach it (the NetworkPolicy below) and only memory-mcp
+# may reach an engine (pkg/memory/kaitorag).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qdrant-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.memory.kaitoRAG.qdrant.size }}
+  {{- with .Values.memory.kaitoRAG.qdrant.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qdrant
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: qdrant}
+  template:
+    metadata:
+      labels: {app: qdrant}
+    spec:
+      containers:
+      - name: qdrant
+        image: {{ .Values.memory.kaitoRAG.qdrant.image }}
+        ports:
+        - {name: http, containerPort: 6333}
+        readinessProbe:
+          httpGet: {path: /readyz, port: http}
+        resources:
+          {{- toYaml .Values.memory.kaitoRAG.qdrant.resources | nindent 10 }}
+        volumeMounts:
+        - {name: data, mountPath: /qdrant/storage}
+      volumes:
+      - name: data
+        persistentVolumeClaim: {claimName: qdrant-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qdrant
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: qdrant}
+  ports:
+  - {name: http, port: 6333, targetPort: http}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-qdrant-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: qdrant}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - {key: kaito.sh/ragengine, operator: Exists}
+    ports:
+    - {protocol: TCP, port: 6333}
+{{- end }}
 {{- end }}

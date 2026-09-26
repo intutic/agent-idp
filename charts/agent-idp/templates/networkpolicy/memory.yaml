@@ -88,4 +88,30 @@ spec:
     ports:
     - {protocol: TCP, port: 19530}
 {{- end }}
+{{- if .Values.memory.kaitoRAG.enabled }}
+---
+# memory-mcp → each kaito-rag binding's RAGEngine (row 2, M20c), which runs in the binding's own
+# namespace: KAITO labels an engine's pods kaito.sh/ragengine=<engine>, and the engine's own
+# NetworkPolicy (pkg/memory/kaitorag) admits this namespace on the same port. Found live on GKE:
+# without this memory-mcp's default-deny egress timed every engine call out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-memory-mcp-kaito-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: memory-mcp}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - {key: kaito.sh/ragengine, operator: Exists}
+    ports:
+    - {protocol: TCP, port: 5000}
+{{- end }}
 {{- end }}

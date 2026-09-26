@@ -27,6 +27,12 @@ spec:
     metadata:
       labels: {app: minio}
     spec:
+      # The image runs as a non-root user (Bitnami: 1001); a freshly provisioned block volume is
+      # root-owned, so the kubelet must hand it to that group or /data is not writable (found live
+      # on GKE pd-standard, 2026-09-26 — kind's local-path volumes are world-writable and hid it).
+      securityContext:
+        fsGroup: {{ .Values.minio.fsGroup }}
+        fsGroupChangePolicy: OnRootMismatch
       containers:
       - name: minio
         image: {{ .Values.minio.image }}

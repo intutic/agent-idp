@@ -1,5 +1,5 @@
 # Build the console (row 5): a static Preact app the manager embeds and serves at /console/.
-FROM node:22-alpine AS console
+FROM --platform=$BUILDPLATFORM node:22-alpine AS console
 WORKDIR /console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -7,7 +7,9 @@ COPY console/ ./
 RUN npm run build
 
 # Build the manager binary
-FROM golang:1.26 AS builder
+# Cross-compiles on the build platform (CGO off): a linux/amd64 image built on an arm64 host
+# runs the Go toolchain natively instead of under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 

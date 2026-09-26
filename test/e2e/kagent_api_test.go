@@ -20,6 +20,7 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -145,4 +146,19 @@ spec:
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(out).To(HavePrefix("True|"), "Workspace %s/default not onboarded yet: %s", namespace, out)
 	}, 5*time.Minute, 5*time.Second).Should(Succeed())
+}
+
+// e2eImage is one of this project's images as the cluster under test can pull it:
+// ghcr.io/intutic/<name>:dev on kind (loaded by hack/kind/bootstrap.sh), or the lane registry's
+// copy on GKE — hack/kind/bootstrap.sh TARGET=gke pushes them to E2E_IMAGE_REGISTRY:E2E_IMAGE_TAG
+// (the same IMAGE_REGISTRY/IMAGE_TAG the lane was bootstrapped with).
+func e2eImage(name string) string {
+	registry, tag := os.Getenv("E2E_IMAGE_REGISTRY"), os.Getenv("E2E_IMAGE_TAG")
+	if registry == "" {
+		registry = "ghcr.io/intutic"
+	}
+	if tag == "" {
+		tag = "dev"
+	}
+	return registry + "/" + name + ":" + tag
 }

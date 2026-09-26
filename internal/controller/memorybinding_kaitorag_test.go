@@ -63,8 +63,8 @@ var _ = Describe("kaito-rag provisioner", func() {
 	It("renders the engine and its policy, waits for readiness, then hands out the engine's URL and index", func() {
 		suffix := randSuffix()
 		class := newKaitoClass("mc-kaito-"+suffix, map[string]string{
-			platformv1beta1.MemoryParamEmbeddingModel:        kaitorag.EmbeddingModel,
-			platformv1beta1.MemoryParamPersistentVolumeClaim: "memory-index",
+			platformv1beta1.MemoryParamEmbeddingModel: kaitorag.EmbeddingModel,
+			platformv1beta1.MemoryParamVectorDBURL:    "http://qdrant.agentidp-system.svc.cluster.local:6333",
 		})
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
@@ -75,7 +75,17 @@ var _ = Describe("kaito-rag provisioner", func() {
 		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
 
-		p := &kaitorag.Provisioner{Client: k8sClient, MemoryMCPNamespace: mcpNamespace}
+		// A fake engine answers the index deletion Deprovision sends before removing the engine.
+		var deleted []string
+		fakeEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				deleted = append(deleted, r.URL.Path)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		DeferCleanup(fakeEngine.Close)
+		p := &kaitorag.Provisioner{Client: k8sClient, MemoryMCPNamespace: mcpNamespace, HTTPClient: fakeEngine.Client(),
+			EngineURL: func(*platformv1beta1.MemoryBinding) string { return fakeEngine.URL }}
 
 		By("first pass: the engine exists but is not ready")
 		_, err := p.Provision(ctx, class, mb)
@@ -88,8 +98,9 @@ var _ = Describe("kaito-rag provisioner", func() {
 		Expect(k8sClient.Get(ctx, key, engine)).To(Succeed())
 		model, _, _ := unstructured.NestedString(engine.Object, "spec", "embedding", "local", "modelID")
 		Expect(model).To(Equal(kaitorag.EmbeddingModel))
-		pvc, _, _ := unstructured.NestedString(engine.Object, "spec", "storage", "persistentVolume", "persistentVolumeClaim")
-		Expect(pvc).To(Equal("memory-index"))
+		vectorDB, _, _ := unstructured.NestedStringMap(engine.Object, "spec", "storage", "vectorDB")
+		Expect(vectorDB).To(Equal(map[string]string{"engine": "qdrant", "url": "http://qdrant.agentidp-system.svc.cluster.local:6333"}),
+			"never KAITO's in-pod FAISS store, which ranks farthest-first")
 		_, hasCompute, _ := unstructured.NestedMap(engine.Object, "spec", "compute")
 		Expect(hasCompute).To(BeFalse(), "the no-compute shape is the only portable one")
 		Expect(engine.GetOwnerReferences()).To(HaveLen(1))
@@ -97,10 +108,13 @@ var _ = Describe("kaito-rag provisioner", func() {
 
 		policy := &networkingv1.NetworkPolicy{}
 		Expect(k8sClient.Get(ctx, key, policy)).To(Succeed())
-		Expect(policy.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue("ragengine.kaito.io/name", kaitorag.EngineName(mb)))
+		Expect(policy.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue("kaito.sh/ragengine", kaitorag.EngineName(mb)))
 		Expect(policy.Spec.Ingress).To(HaveLen(1))
 		Expect(policy.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue(corev1.LabelMetadataName, mcpNamespace))
-		Expect(policy.Spec.PolicyTypes).To(Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeIngress}))
+		Expect(policy.Spec.PolicyTypes).To(Equal([]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}))
+		Expect(policy.Spec.Egress).To(HaveLen(3), "DNS, the Qdrant pods, HTTPS outside the cluster (the model download)")
+		Expect(policy.Spec.Egress[1].To[0].PodSelector.MatchLabels).To(HaveKeyWithValue("app", "qdrant"))
+		Expect(policy.Spec.Egress[2].To[0].IPBlock.Except).To(ContainElement("10.0.0.0/8"))
 
 		By("KAITO's conditions alone are not enough: the pod must be available")
 		Expect(unstructured.SetNestedSlice(engine.Object, []any{
@@ -113,7 +127,7 @@ var _ = Describe("kaito-rag provisioner", func() {
 		Expect(err.Error()).To(ContainSubstring("no Deployment"))
 
 		deploy := &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: kaitorag.EngineName(mb), Namespace: testDefaultNamespace, Labels: map[string]string{"ragengine.kaito.io/name": kaitorag.EngineName(mb)}},
+			ObjectMeta: metav1.ObjectMeta{Name: kaitorag.EngineName(mb), Namespace: testDefaultNamespace},
 			Spec: appsv1.DeploymentSpec{
 				Replicas: ptr.To[int32](1),
 				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "rag-" + suffix}},
@@ -138,6 +152,7 @@ var _ = Describe("kaito-rag provisioner", func() {
 		result, err := p.Provision(ctx, class, mb)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Collection).To(Equal(kaitorag.IndexName(mb)))
+		Expect(result.Collection).To(MatchRegexp(`^[a-z0-9_]+$`), "memory-mcp accepts only identifier characters in status.collection")
 		Expect(string(result.Credential[kaitorag.CredentialKeyURL])).To(Equal("http://" + kaitorag.EngineName(mb) + "." + testDefaultNamespace + ".svc.cluster.local:80"))
 		Expect(string(result.Credential[kaitorag.CredentialKeyIndex])).To(Equal(kaitorag.IndexName(mb)))
 		Expect(string(result.Credential[memory.CredentialKeyProvider])).To(Equal(platformv1beta1.MemoryProviderKaitoRAG))
@@ -145,8 +160,9 @@ var _ = Describe("kaito-rag provisioner", func() {
 		Expect(result.Credential).NotTo(HaveKey(memory.CredentialKeyEmbeddingEndpoint), "the engine embeds; memory-mcp must not")
 		Expect(result.Embedding.Dimension).To(Equal(int32(kaitorag.EmbeddingDimension)))
 
-		By("deprovisioning removes the engine and the policy")
+		By("deprovisioning deletes the index through the engine, then the engine and the policy")
 		Expect(p.Deprovision(ctx, class, mb)).To(Succeed())
+		Expect(deleted).To(Equal([]string{"/indexes/" + kaitorag.IndexName(mb)}))
 		Expect(k8sClient.Get(ctx, key, engine)).NotTo(Succeed())
 		Expect(k8sClient.Get(ctx, key, policy)).NotTo(Succeed())
 	})
@@ -169,21 +185,25 @@ var _ = Describe("kaito-rag provisioner", func() {
 		Expect(n).To(BeZero(), "an index nothing was written to counts zero")
 	})
 
-	It("refuses a kaito-rag MemoryClass naming any other embedder (CEL)", func() {
+	It("refuses a kaito-rag MemoryClass naming any other embedder, or no Qdrant (CEL)", func() {
 		suffix := randSuffix()
+		q := "http://qdrant.agentidp-system.svc.cluster.local:6333"
 		for _, params := range []map[string]string{
-			{platformv1beta1.MemoryParamEmbeddingEndpoint: "http://litellm:4000/v1", platformv1beta1.MemoryParamEmbeddingModel: kaitorag.EmbeddingModel},
-			{platformv1beta1.MemoryParamEmbeddingModel: "text-embedding-3-small"},
-			{platformv1beta1.MemoryParamDimension: "1536"},
+			{platformv1beta1.MemoryParamVectorDBURL: q, platformv1beta1.MemoryParamEmbeddingEndpoint: "http://litellm:4000/v1", platformv1beta1.MemoryParamEmbeddingModel: kaitorag.EmbeddingModel},
+			{platformv1beta1.MemoryParamVectorDBURL: q, platformv1beta1.MemoryParamEmbeddingModel: "text-embedding-3-small"},
+			{platformv1beta1.MemoryParamVectorDBURL: q, platformv1beta1.MemoryParamDimension: "1536"},
+			{platformv1beta1.MemoryParamEmbeddingModel: kaitorag.EmbeddingModel}, // no Qdrant: FAISS ranks farthest-first
+			nil,
 		} {
 			class := newKaitoClass("mc-kaito-bad-"+suffix, params)
 			Expect(k8sClient.Create(ctx, class)).NotTo(Succeed(), "params %v", params)
 		}
-		ok := newKaitoClass("mc-kaito-ok-"+suffix, map[string]string{platformv1beta1.MemoryParamEmbeddingModel: kaitorag.EmbeddingModel, platformv1beta1.MemoryParamDimension: "384"})
+		ok := newKaitoClass("mc-kaito-ok-"+suffix, map[string]string{platformv1beta1.MemoryParamVectorDBURL: q,
+			platformv1beta1.MemoryParamEmbeddingModel: kaitorag.EmbeddingModel, platformv1beta1.MemoryParamDimension: "384"})
 		Expect(k8sClient.Create(ctx, ok)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ok) })
-		bare := newKaitoClass("mc-kaito-bare-"+suffix, nil)
-		Expect(k8sClient.Create(ctx, bare)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, bare) })
+		minimal := newKaitoClass("mc-kaito-minimal-"+suffix, map[string]string{platformv1beta1.MemoryParamVectorDBURL: q})
+		Expect(k8sClient.Create(ctx, minimal)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, minimal) })
 	})
 })

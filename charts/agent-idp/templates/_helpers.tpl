@@ -31,3 +31,49 @@ parameters:
   embeddingModel: {{ .Values.memory.embedding.model | quote }}
   embeddingApiKeySecret: memory-embedding-key
 {{- end }}
+
+{{/*
+agent-idp.apiServerEgress renders the egress allowance a pod behind the chart's default-deny needs
+to reach the Kubernetes API server. Args: (dict "ctx" $ "name" <policy name> "app" <pod app label>).
+networkPolicy.apiServerEgress.mode "cilium" (default, kind) is a CiliumNetworkPolicy toEntities
+kube-apiserver: under Cilium a plain NetworkPolicy ipBlock does not match API-server traffic after
+DNAT. Mode "cidr" is a plain NetworkPolicy to networkPolicy.apiServerEgress.cidrs on port 443 — GKE
+Dataplane V2 serves no CiliumNetworkPolicy and matches the control-plane endpoint IP this way
+(`kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes`).
+*/}}
+{{- define "agent-idp.apiServerEgress" -}}
+{{- $np := .ctx.Values.networkPolicy.apiServerEgress | default dict -}}
+{{- if eq ($np.mode | default "cilium") "cidr" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .name }}
+  namespace: {{ .ctx.Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" .ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: {{ .app }}}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    {{- range $np.cidrs }}
+    - ipBlock: {cidr: {{ . | quote }}}
+    {{- end }}
+    ports:
+    - {protocol: TCP, port: {{ $np.port | default 443 }}}
+{{- else }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .name }}
+  namespace: {{ .ctx.Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" .ctx | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels: {app: {{ .app }}}
+  egress:
+  - toEntities: [kube-apiserver]
+{{- end }}
+{{- end }}

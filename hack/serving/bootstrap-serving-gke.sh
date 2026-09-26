@@ -55,6 +55,24 @@ DEFAULT_DISK_TYPE="${DEFAULT_DISK_TYPE:-pd-standard}"
 GPU_DISK_TYPE="${GPU_DISK_TYPE:-hyperdisk-balanced}"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 NS=agentidp-system
+# PLATFORM=full (the closing lane) stands the WHOLE dev platform up on this cluster — gateway,
+# LiteLLM, metering, sandboxes, kagent 1.0 on Substrate, test doubles — through
+# hack/kind/bootstrap.sh's GKE target, so the kind gates (M4b, M26, M9, M8's GPU nightly, M20c)
+# run unchanged against real cloud infrastructure. It sizes the default pool for that (two
+# e2-standard-4), turns on Dataplane V2 for NetworkPolicy, and implies WITH_SUBSTRATE. Our images
+# are cross-built and pushed to IMAGE_REGISTRY by the bootstrap itself.
+PLATFORM="${PLATFORM:-serving}"
+IMAGE_REGISTRY="${IMAGE_REGISTRY:-us-central1-docker.pkg.dev/${PROJECT}/aidp-lane}"
+if [[ "${PLATFORM}" == "full" ]]; then
+  WITH_SUBSTRATE=1
+  DEFAULT_MACHINE_TYPE="${DEFAULT_MACHINE_TYPE:-e2-standard-4}"
+  DEFAULT_NODES="${DEFAULT_NODES:-2}"
+  PLATFORM_CLUSTER_FLAGS=(--enable-dataplane-v2)
+else
+  DEFAULT_MACHINE_TYPE="${DEFAULT_MACHINE_TYPE:-e2-standard-2}"
+  DEFAULT_NODES="${DEFAULT_NODES:-1}"
+  PLATFORM_CLUSTER_FLAGS=()
+fi
 
 log() { printf '\n==> %s\n' "$*"; }
 kc() { kubectl --kubeconfig "${LANE_KUBECONFIG}" "$@"; }
@@ -80,26 +98,38 @@ if [[ "${WITH_SUBSTRATE:-0}" == "1" ]]; then
   SUBSTRATE_CLUSTER_FLAGS=(--enable-kubernetes-unstable-apis=certificates.k8s.io/v1beta1/podcertificaterequests,certificates.k8s.io/v1beta1/clustertrustbundles)
 fi
 
-log "1/5: cluster ${CLUSTER} in ${ZONE} (e2-standard-2 default pool, private nodes)"
+log "1/5: cluster ${CLUSTER} in ${ZONE} (${DEFAULT_NODES}x ${DEFAULT_MACHINE_TYPE} default pool, private nodes)"
 if ! gcloud container clusters describe "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
   gcloud container clusters create "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
-    --release-channel regular --num-nodes 1 --machine-type e2-standard-2 --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" \
+    --release-channel regular --num-nodes "${DEFAULT_NODES}" --machine-type "${DEFAULT_MACHINE_TYPE}" --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" \
+    ${PLATFORM_CLUSTER_FLAGS[@]+"${PLATFORM_CLUSTER_FLAGS[@]}"} \
     --enable-ip-alias --enable-private-nodes --master-ipv4-cidr 172.16.8.0/28 \
     --enable-master-authorized-networks --master-authorized-networks "${AUTHORIZED_CIDR:-$(curl -fsS -m 10 https://ifconfig.me)/32}" \
     --no-enable-basic-auth ${SUBSTRATE_CLUSTER_FLAGS[@]+"${SUBSTRATE_CLUSTER_FLAGS[@]}"} --quiet
 fi
 
+# NO_GPU=1 skips the L4 pool (the closing lane's platform phase: CPUS_ALL_REGIONS leaves 6 vCPUs,
+# and the G2 node alone takes 4 of them, so the platform and the GPU run as two lanes in turn).
+if [[ "${NO_GPU:-0}" != "1" ]]; then
 log "2/5: Spot L4 node pool"
 if ! gcloud container node-pools describe l4-spot --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
   gcloud container node-pools create l4-spot --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
     --machine-type g2-standard-4 --accelerator type=nvidia-l4,count=1,gpu-driver-version=default \
     --num-nodes 1 --spot --disk-size 100 --disk-type "${GPU_DISK_TYPE}" --quiet
 fi
+fi
 
 log "3/5: kubeconfig ${LANE_KUBECONFIG}"
 rm -f "${LANE_KUBECONFIG}"
 KUBECONFIG="${LANE_KUBECONFIG}" gcloud container clusters get-credentials "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null
 kc get nodes -o wide
+# Default StorageClass → pd-standard (found planning the closing lane, 2026-09-26): GKE's default
+# standard-rwo provisions pd-balanced, which counts against SSD_TOTAL_GB — already over its limit in
+# us-central1 by unrelated workloads — so every PVC here would fail to provision. "standard" is
+# pd-standard (DISKS_TOTAL_GB, plenty free). A cluster-local change on the throwaway lane cluster.
+kc annotate storageclass standard-rwo storageclass.kubernetes.io/is-default-class=false --overwrite >/dev/null
+kc annotate storageclass standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
+if [[ "${NO_GPU:-0}" != "1" ]]; then
 log "waiting for the GPU node to advertise nvidia.com/gpu"
 for _ in $(seq 1 60); do
   gpus="$(kc get nodes -o jsonpath='{range .items[*]}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' | grep -c '^[1-9]' || true)"
@@ -107,6 +137,31 @@ for _ in $(seq 1 60); do
   sleep 10
 done
 [[ "${gpus}" -ge 1 ]] || { echo "no node advertises nvidia.com/gpu after 10 minutes (driver install failed?)" >&2; exit 1; }
+fi
+
+# KAITO (row 2, M20c): WITH_KAITO=1 installs the ragengine controller (see the note at step 4b).
+install_kaito() {
+  KAITO_VALUES=()
+  if [[ "${WITH_KAITO:-0}" == "1" ]]; then
+    log "4b/5: KAITO ragengine ${KAITO_VERSION}"
+    helm repo add kaito https://kaito-project.github.io/kaito/charts/kaito >/dev/null 2>&1 || true
+    helm repo update kaito >/dev/null
+    helm upgrade --install kaito-ragengine kaito/ragengine --kubeconfig "${LANE_KUBECONFIG}" \
+      -n kaito-ragengine --create-namespace --version "${KAITO_VERSION#v}" --wait --timeout 10m
+    KAITO_VALUES=(--set memory.kaitoRAG.enabled=true)
+  fi
+}
+
+if [[ "${PLATFORM}" == "full" ]]; then
+  install_kaito
+  log "4-5/5: the full platform via hack/kind/bootstrap.sh TARGET=gke (images pushed to ${IMAGE_REGISTRY}, tag ${IMAGE_TAG})"
+  TARGET=gke LANE_KUBECONFIG="${LANE_KUBECONFIG}" IMAGE_REGISTRY="${IMAGE_REGISTRY}" IMAGE_TAG="${IMAGE_TAG}" \
+    READY_TIMEOUT="${READY_TIMEOUT:-600s}" \
+    CHART_EXTRA_ARGS="--set-string operator.env.vllmStandaloneImage=${VLLM_GPU_IMAGE} --set-string operator.env.sglangStandaloneImage=${SGLANG_GPU_IMAGE} ${KAITO_VALUES[*]+${KAITO_VALUES[*]}}" \
+    "${ROOT_DIR}/hack/kind/bootstrap.sh"
+  log "full platform lane ready — KUBECONFIG=${LANE_KUBECONFIG}"
+  exit 0
+fi
 
 log "4/5: cert-manager ${CERT_MANAGER_VERSION}, Argo Workflows ${ARGO_WORKFLOWS_VERSION}, CRDs"
 kc apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
@@ -117,6 +172,11 @@ kc -n cert-manager wait --for=condition=Available --timeout=300s deployment --al
 kc create ns argo --dry-run=client -o yaml | kc apply -f - >/dev/null
 kc apply --server-side --force-conflicts -n argo -f \
   "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml" >/dev/null
+# quick-start-minimal's bundled MinIO pulls from quay.io, which stopped serving anonymous pulls on
+# 2026-09-24, and its httpbin demo is unused: dropped as in hack/kind/bootstrap.sh step 10 (the
+# artifact repository is pointed at the chart's MinIO below).
+kc -n argo delete deployment minio httpbin --ignore-not-found >/dev/null
+kc -n argo delete service minio httpbin --ignore-not-found >/dev/null
 kc -n argo wait --for=condition=Available --timeout=300s deployment --all
 kc apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
 
@@ -138,15 +198,7 @@ if [[ "${WITH_SUBSTRATE:-0}" == "1" ]]; then
   SUBSTRATE_VALUES=(--set-string kagent.apiVersion=v1alpha3 --set-string "kagent.adkImage=${adk_image}")
 fi
 
-KAITO_VALUES=()
-if [[ "${WITH_KAITO:-0}" == "1" ]]; then
-  log "4b/5: KAITO ragengine ${KAITO_VERSION}"
-  helm repo add kaito https://kaito-project.github.io/kaito/charts/kaito --kubeconfig "${LANE_KUBECONFIG}" >/dev/null 2>&1 || true
-  helm repo update kaito --kubeconfig "${LANE_KUBECONFIG}" >/dev/null
-  helm upgrade --install kaito-ragengine kaito/ragengine --kubeconfig "${LANE_KUBECONFIG}" \
-    -n kaito-ragengine --create-namespace --version "${KAITO_VERSION#v}" --wait --timeout 10m
-  KAITO_VALUES=(--set memory.kaitoRAG.enabled=true)
-fi
+install_kaito
 
 log "5/5: operator (serving profile: GPU images for both engines)"
 helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}" \
@@ -154,6 +206,8 @@ helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}"
   --set operator.image.repository="${IMAGE_REPO}" --set operator.image.tag="${IMAGE_TAG}" \
   --set operator.env.vllmStandaloneImage="${VLLM_GPU_IMAGE}" \
   --set operator.env.sglangStandaloneImage="${SGLANG_GPU_IMAGE}" \
+  --set-string workflowTemplates.onboardImage="${IMAGE_REGISTRY}/model-onboard:${IMAGE_TAG}" \
+  --set minio.persistence.enabled=true \
   ${KAITO_VALUES[@]+"${KAITO_VALUES[@]}"} ${SUBSTRATE_VALUES[@]+"${SUBSTRATE_VALUES[@]}"} \
   --wait --timeout 10m
 kc -n "${NS}" get deploy
