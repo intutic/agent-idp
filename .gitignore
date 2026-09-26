@@ -57,3 +57,9 @@ images/*/nemo-shim
 /gateway-extproc
 /controller
 /model-onboard
+
+# Console (row 5): sources live in console/, the build lands in the embedded dist/ of which only
+# the placeholder index.html is committed.
+console/node_modules/
+internal/apiserver/console/dist/*
+!internal/apiserver/console/dist/index.html

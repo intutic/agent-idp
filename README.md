@@ -96,6 +96,41 @@ the webhooks does not open that specific compliance gap. Re-apply
 `config/webhook`/`config/certmanager` (or redeploy via Helm) once the operator is healthy
 again.
 
+## Platform API and console
+
+The Kubernetes API is the platform's write API and its authority; the operator also serves a
+read/aggregation API and a console for people who are not living in `kubectl`. Both come from the
+operator binary (`internal/apiserver`, the console under `console/` embedded at build time) on
+port 8091 with TLS (the chart's cert-manager `Certificate`; a self-signed certificate without it).
+
+Every request carries a Kubernetes bearer token. The API authenticates it with a `TokenReview`
+and then **impersonates the caller** for every read and for the one write it offers, so what a
+token sees is exactly what its RBAC allows and nothing the API grants: a ServiceAccount bound to
+`agentidp-viewer` in one namespace lists that namespace's agents, a token with no roles lists
+nothing, a decision on an ApprovalRequest needs M18's approver Role and is recorded under the
+caller's own name. Usage and anomalies from the metering store are attached to an agent only
+after the impersonated read of that agent succeeded.
+
+```bash
+TOKEN=$(kubectl create token my-viewer -n my-team --duration=1h)
+curl -sk -H "Authorization: Bearer $TOKEN" https://agentidp-api.agentidp-system.svc:8091/api/v1/agents
+```
+
+| Endpoint | What it returns |
+| --- | --- |
+| `GET /api/v1/me` | the authenticated identity |
+| `GET /api/v1/namespaces` | namespaces the caller may list agents in |
+| `GET /api/v1/agents[?namespace=]` | agents with card risk, endpoint, 24 h / 30 d usage, anomaly count |
+| `GET /api/v1/agents/{ns}/{name}` | the agent with conditions, card, sessions and anomalies |
+| `GET /api/v1/sessions?namespace=[&agent=]` | sessions |
+| `GET /api/v1/tenants` | tenants with agent counts and usage |
+| `GET /api/v1/approvals[?namespace=][&phase=]` | the approvals inbox (Pending by default) |
+| `POST /api/v1/approvals/{ns}/{name}/decision` | `{"verdict":"Approve"\|"Deny","comment":""}`, attributed to the caller |
+
+The console at `/console/` (Agents, agent detail, Approvals inbox, Tenants) asks for a token and
+keeps it in the browser session only. OIDC sign-in is a later phase; the chart ships no identity
+provider. Build it locally with `make console` (Node); the container build does it itself.
+
 ## Project Distribution
 
 Following the options to release and provide this solution to the users.

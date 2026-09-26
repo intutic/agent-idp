@@ -43,6 +43,14 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - groups
+  - serviceaccounts
+  - users
+  verbs:
+  - impersonate
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   verbs:
   - get
@@ -117,6 +125,18 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - uids
+  verbs:
+  - impersonate
 - apiGroups:
   - cluster.open-cluster-management.io
   resources:

@@ -108,6 +108,10 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 
 ##@ Build
 
+.PHONY: console
+console: ## Build the console (Node) into internal/apiserver/console/dist for go:embed; the container build does this itself.
+	cd console && npm ci --no-audit --no-fund && npm run build
+
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go

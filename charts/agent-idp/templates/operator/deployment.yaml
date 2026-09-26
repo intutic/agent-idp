@@ -44,6 +44,14 @@ spec:
         {{- if .Values.webhooks.enabled }}
         - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
         {{- end }}
+        {{- if .Values.apiServer.enabled }}
+        - --api-bind-address=:{{ .Values.apiServer.port }}
+        {{- if .Values.certManager.enabled }}
+        - --api-cert-path=/tmp/k8s-api-server/serving-certs
+        {{- end }}
+        {{- else }}
+        - --api-bind-address=0
+        {{- end }}
         - --kube-api-qps={{ .Values.operator.kubeAPIQPS }}
         - --kube-api-burst={{ .Values.operator.kubeAPIBurst }}
         - --managedagent-max-concurrent-reconciles={{ .Values.operator.managedAgentMaxConcurrentReconciles }}
@@ -51,6 +59,9 @@ spec:
         - {containerPort: 8081, name: health, protocol: TCP}
         - {containerPort: 8443, name: metrics, protocol: TCP}
         - {containerPort: 8090, name: approvals-api, protocol: TCP}
+        {{- if .Values.apiServer.enabled }}
+        - {containerPort: {{ .Values.apiServer.port }}, name: api, protocol: TCP}
+        {{- end }}
         {{- if .Values.webhooks.enabled }}
         - {containerPort: 9443, name: webhook-server, protocol: TCP}
         {{- end }}
@@ -199,12 +210,23 @@ spec:
         {{- if not .Values.webhooks.enabled }}
         - {name: ENABLE_WEBHOOKS, value: "false"}
         {{- end }}
-        {{- if .Values.webhooks.enabled }}
+        {{- if or .Values.webhooks.enabled (and .Values.apiServer.enabled .Values.certManager.enabled) }}
         volumeMounts:
+        {{- if .Values.webhooks.enabled }}
         - {mountPath: /tmp/k8s-webhook-server/serving-certs, name: webhook-certs, readOnly: true}
         {{- end }}
-      {{- if .Values.webhooks.enabled }}
+        {{- if and .Values.apiServer.enabled .Values.certManager.enabled }}
+        - {mountPath: /tmp/k8s-api-server/serving-certs, name: api-certs, readOnly: true}
+        {{- end }}
+        {{- end }}
+      {{- if or .Values.webhooks.enabled (and .Values.apiServer.enabled .Values.certManager.enabled) }}
       volumes:
+      {{- if .Values.webhooks.enabled }}
       - name: webhook-certs
         secret: {secretName: webhook-server-cert}
+      {{- end }}
+      {{- if and .Values.apiServer.enabled .Values.certManager.enabled }}
+      - name: api-certs
+        secret: {secretName: agentidp-api-cert}
+      {{- end }}
       {{- end }}

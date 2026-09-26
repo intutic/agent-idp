@@ -1,3 +1,11 @@
+# Build the console (row 5): a static Preact app the manager embeds and serves at /console/.
+FROM node:22-alpine AS console
+WORKDIR /console
+COPY console/package.json console/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY console/ ./
+RUN npm run build
+
 # Build the manager binary
 FROM golang:1.26 AS builder
 ARG TARGETOS
@@ -13,6 +21,8 @@ RUN go mod download
 
 # Copy the Go source (relies on .dockerignore to filter)
 COPY . .
+# The built console replaces the committed placeholder before go:embed picks it up.
+COPY --from=console /internal/apiserver/console/dist/ internal/apiserver/console/dist/
 
 # Build
 # the GOARCH has no default value to allow the binary to be built according to the host where the command
