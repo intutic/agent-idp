@@ -174,7 +174,7 @@ const (
 )
 
 // SandboxHibernation is what happens to an agent-scoped sandbox when its idle TTL passes.
-// +kubebuilder:validation:Enum=Delete;Suspend
+// +kubebuilder:validation:Enum=Delete;Suspend;Snapshot
 type SandboxHibernation string
 
 const (
@@ -184,6 +184,10 @@ const (
 	// SandboxHibernationSuspend scales the Sandbox to zero and keeps its Service and workspace
 	// volume; the next request through the gateway resumes it.
 	SandboxHibernationSuspend SandboxHibernation = "Suspend"
+	// SandboxHibernationSnapshot is Suspend that also keeps the process: the pod's memory and
+	// root filesystem are checkpointed (GKE Pod Snapshots) before it is scaled to zero, and the
+	// resumed pod is restored from the checkpoint instead of starting fresh.
+	SandboxHibernationSnapshot SandboxHibernation = "Snapshot"
 )
 
 // SandboxWorkspace is a persistent volume the harness keeps across sandbox suspend/resume.
@@ -206,7 +210,7 @@ type SandboxWorkspace struct {
 
 // SandboxSpec configures isolated execution for the agent's harness process.
 // +kubebuilder:validation:XValidation:rule="!has(self.scope) || self.scope != 'session' || (has(self.enabled) && self.enabled)",message="sandbox.scope=session requires sandbox.enabled=true"
-// +kubebuilder:validation:XValidation:rule="!has(self.hibernation) || self.hibernation != 'Suspend' || !has(self.scope) || self.scope == 'agent'",message="sandbox.hibernation=Suspend applies to scope=agent; a session sandbox ends with its session"
+// +kubebuilder:validation:XValidation:rule="!has(self.hibernation) || self.hibernation == 'Delete' || !has(self.scope) || self.scope == 'agent'",message="sandbox.hibernation=Suspend or Snapshot applies to scope=agent; a session sandbox ends with its session"
 type SandboxSpec struct {
 	// enabled requests an agent-sandbox Sandbox as the harness's execution environment,
 	// instead of running the harness directly inside a kagent-managed pod.
@@ -259,6 +263,15 @@ type SandboxSpec struct {
 	// agent's last activity (ttlSeconds after the last routed turn or metered call), the
 	// agent reports phase Hibernated, and the first request through the gateway resumes it
 	// — that request is answered 503 with Retry-After until the sandbox is Ready again.
+	// Snapshot is Suspend that keeps the running process too: at the deadline the pod's
+	// memory and root filesystem are checkpointed to Cloud Storage (GKE Pod Snapshots, which
+	// need GKE Sandbox — runtime gvisor — on a non-E2 node pool, and the chart's
+	// sandboxSnapshots values), then the pod is scaled to zero; the resumed pod is restored
+	// from the checkpoint, mid-conversation. The SandboxMemory condition reports what
+	// happened: Snapshotted, Restored, ColdStarted (GKE found no matching snapshot — after a
+	// template change, say — and started fresh), or SnapshotUnavailable (no Pod Snapshots on
+	// this cluster: the agent suspends as with Suspend). The workspace volume is kept either
+	// way; snapshots never include volumes.
 	// +kubebuilder:default=Delete
 	// +optional
 	Hibernation SandboxHibernation `json:"hibernation,omitempty"`
@@ -274,7 +287,7 @@ type SandboxSpec struct {
 // SuspendsOnIdle reports whether the agent-scoped sandbox is suspended, not deleted, at
 // its idle deadline.
 func (s SandboxSpec) SuspendsOnIdle() bool {
-	return s.Enabled && s.Hibernation == SandboxHibernationSuspend && !s.SessionScoped()
+	return s.Enabled && (s.Hibernation == SandboxHibernationSuspend || s.Hibernation == SandboxHibernationSnapshot) && !s.SessionScoped()
 }
 
 // SessionScoped reports whether every AgentSession of this agent gets its own SandboxClaim.

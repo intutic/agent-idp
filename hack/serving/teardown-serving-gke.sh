@@ -18,6 +18,12 @@ gcloud compute disks list --project "${PROJECT}" --filter="labels.goog-k8s-clust
   --format='value(name,zone.basename())' | while read -r disk zone; do
   [[ -n "${disk}" ]] && gcloud compute disks delete "${disk}" --zone "${zone}" --project "${PROJECT}" --quiet
 done
+# WITH_POD_SNAPSHOTS' bucket (bootstrap step 2b), with every memory image and every IAM grant
+# the lane made (they were granted on the bucket, never the project).
+SNAPSHOT_BUCKET="${SNAPSHOT_BUCKET:-${PROJECT}-${CLUSTER}-snapshots}"
+if gcloud storage buckets describe "gs://${SNAPSHOT_BUCKET}" --project "${PROJECT}" >/dev/null 2>&1; then
+  gcloud storage rm --recursive "gs://${SNAPSHOT_BUCKET}" --project "${PROJECT}" --quiet
+fi
 # The lane's own Cloud NAT + router (bootstrap step 0); nothing else in the project uses them.
 gcloud compute routers nats delete "${NAT_NAME:-${CLUSTER}-nat}" --router "${NAT_ROUTER:-${CLUSTER}-nat-router}" --region "${REGION}" --project "${PROJECT}" --quiet || true
 gcloud compute routers delete "${NAT_ROUTER:-${CLUSTER}-nat-router}" --region "${REGION}" --project "${PROJECT}" --quiet || true

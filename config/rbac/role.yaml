@@ -45,6 +45,12 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+- apiGroups:
   - agentgateway.dev
   resources:
   - agentgatewaybackends
@@ -355,6 +361,30 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - podsnapshot.gke.io
+  resources:
+  - podsnapshotmanualtriggers
+  verbs:
+  - create
+  - get
+  - list
+- apiGroups:
+  - podsnapshot.gke.io
+  resources:
+  - podsnapshotpolicies
+  verbs:
+  - create
+  - get
+  - patch
+- apiGroups:
+  - podsnapshot.gke.io
+  resources:
+  - podsnapshots
+  verbs:
+  - delete
+  - get
+  - patch
 - apiGroups:
   - ray.io
   resources:

@@ -24,10 +24,13 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
@@ -57,7 +60,23 @@ const hibernationFieldManager = "agentidp-hibernation"
 const (
 	reasonSandboxSuspended = "SandboxSuspended"
 	reasonSandboxResuming  = "SandboxResuming"
+	// reasonSandboxSnapshotting: past the idle deadline, checkpointing before suspending.
+	// The pod keeps serving meanwhile (postCheckpoint: resume), so the facet stays True.
+	reasonSandboxSnapshotting = "SandboxSnapshotting"
 )
+
+// SandboxMemory condition reasons (sandbox.hibernation=Snapshot).
+const (
+	reasonMemorySnapshotted = "Snapshotted"
+	reasonMemoryRestored    = "Restored"
+	reasonMemoryColdStarted = "ColdStarted"
+	reasonMemoryUnavailable = "SnapshotUnavailable"
+	reasonMemoryFailed      = "SnapshotFailed"
+)
+
+// snapshotTimeout bounds a checkpoint: past it the sandbox suspends without its memory rather
+// than stay awake (and billed) for a snapshot that is not coming.
+const snapshotTimeout = 10 * time.Minute
 
 // defaultSandboxTTL applies when ManagedAgent.spec.sandbox.ttlSeconds is 0. The CRD defaults
 // the field to 1800 (the same value), so this is reached only for objects admitted without
@@ -68,6 +87,11 @@ const defaultSandboxTTL = 30 * time.Minute
 
 // +kubebuilder:rbac:groups=extensions.agents.x-k8s.io,resources=sandboxtemplates;sandboxwarmpools;sandboxclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;patch
+// Read uncached, as unstructured (no informers): a Sandbox's pod, and GKE's snapshot objects.
+// +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshotpolicies,verbs=get;create;patch
+// +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshotmanualtriggers,verbs=get;list;create
+// +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshots,verbs=get;patch;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 
 // SandboxReconciler implements the sandbox sub-reconciler for ManagedAgent.spec.sandbox by
@@ -86,6 +110,10 @@ type SandboxReconciler struct {
 	// RuntimeClassNames maps sandbox.runtime values to this cluster's RuntimeClass names (a GKE
 	// cluster reserves "gvisor" for GKE Sandbox nodes, so a lane without them maps it elsewhere).
 	RuntimeClassNames map[string]string
+	// SnapshotStorageConfig names the cluster's PodSnapshotStorageConfig (the chart's
+	// sandboxSnapshots values). Empty, or a cluster serving no podsnapshot.gke.io API, and a
+	// sandbox.hibernation=Snapshot agent suspends without its memory, and says so.
+	SnapshotStorageConfig string
 
 	// KagentNamespace and SystemNamespace are the two in-cluster namespaces a sandboxed
 	// harness's NetworkPolicy allows egress to — see pkg/sandbox.BuildNetworkPolicy's doc.
@@ -476,7 +504,22 @@ func (r *SandboxReconciler) reconcileSuspend(ctx context.Context, ma *platformv1
 	if !ready {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxClaimNotReady", Message: msg}, nil
 	}
+	if ma.Spec.Sandbox.Hibernation == platformv1beta1.SandboxHibernationSnapshot {
+		if err := r.reportRestore(ctx, ma, sandboxName); err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+	}
 	if now.After(deadline.Time) {
+		if ma.Spec.Sandbox.Hibernation == platformv1beta1.SandboxHibernationSnapshot {
+			done, err := r.snapshotBeforeSuspend(ctx, ma, sandboxName, lastActivity)
+			if err != nil {
+				return subreconcilers.Outcome{}, err
+			}
+			if !done {
+				return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: reasonSandboxSnapshotting,
+					Message: fmt.Sprintf("sandbox idle since %s; checkpointing its memory before suspending it", lastActivity.UTC().Format(time.RFC3339))}, nil
+			}
+		}
 		if err := setMode(sandbox.OperatingModeSuspended); err != nil {
 			return subreconcilers.Outcome{}, fmt.Errorf("suspending Sandbox %s: %w", sandboxName, err)
 		}
@@ -488,6 +531,156 @@ func (r *SandboxReconciler) reconcileSuspend(ctx context.Context, ma *platformv1
 		return subreconcilers.Outcome{}, fmt.Errorf("resolving Sandbox endpoint: %w", err)
 	}
 	return subreconcilers.Reconciled("SandboxClaimReady"), nil
+}
+
+// snapshotBeforeSuspend checkpoints an idle sandbox=Snapshot agent's pod and reports whether
+// it may be suspended now: once its snapshot is Ready, when snapshots are unavailable here, or
+// when the checkpoint failed or timed out (then without its memory — and with the sandbox's
+// older snapshots deleted, so the resume cold-starts instead of waking into a stale process
+// beside a newer workspace). One trigger per idle period: its name carries the period's last
+// activity, so a request mid-checkpoint starts a new period and the stale trigger is dropped.
+func (r *SandboxReconciler) snapshotBeforeSuspend(ctx context.Context, ma *platformv1beta1.ManagedAgent, sandboxName string, idleSince time.Time) (bool, error) {
+	if !r.snapshotsAvailable() {
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionFalse, reasonMemoryUnavailable,
+			"this cluster serves no GKE Pod Snapshots (or the chart's sandboxSnapshots are off): the sandbox suspends like hibernation=Suspend, keeping its workspace but not its memory")
+		return true, nil
+	}
+	if err := r.Client.Patch(ctx, sandbox.BuildPodSnapshotPolicy(ma.Namespace, r.SnapshotStorageConfig), client.Apply, //nolint:staticcheck // see Applier.Apply
+		client.FieldOwner(hibernationFieldManager), client.ForceOwnership); err != nil {
+		return false, fmt.Errorf("applying PodSnapshotPolicy: %w", err)
+	}
+	triggers := &unstructured.UnstructuredList{}
+	triggers.SetGroupVersionKind(sandbox.PodSnapshotManualTriggerGVK)
+	if err := r.Client.List(ctx, triggers, client.InNamespace(ma.Namespace), client.MatchingLabels{platformv1beta1.LabelAgent: ma.Name}); err != nil {
+		return false, fmt.Errorf("listing PodSnapshotManualTriggers: %w", err)
+	}
+	name := snapshotTriggerName(sandboxName, idleSince)
+	var trigger *unstructured.Unstructured
+	var earlier []string // the snapshots of this sandbox's previous pauses
+	for i := range triggers.Items {
+		t := &triggers.Items[i]
+		if t.GetName() == name {
+			trigger = t
+			continue
+		}
+		if snap, ok := sandbox.TriggerSnapshotName(t); ok {
+			earlier = append(earlier, snap)
+		}
+	}
+	if trigger == nil {
+		trigger = sandbox.BuildManualTrigger(ma.Namespace, name, sandboxName, map[string]string{platformv1beta1.LabelAgent: ma.Name})
+		if err := controllerutil.SetOwnerReference(ma, trigger, r.Client.Scheme()); err != nil {
+			return false, err
+		}
+		if err := r.Client.Create(ctx, trigger); err != nil && !apierrors.IsAlreadyExists(err) {
+			return false, fmt.Errorf("creating PodSnapshotManualTrigger %s: %w", name, err)
+		}
+		return false, nil
+	}
+	if snap, ok := sandbox.TriggerSnapshotName(trigger); ok {
+		ps := &unstructured.Unstructured{}
+		ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
+		switch err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: snap}, ps); {
+		case err == nil && sandbox.PodSnapshotReady(ps):
+			// Owned by the agent from here: deleting the agent deletes its memory images (and
+			// GKE deletes their Cloud Storage objects with them).
+			if err := r.own(ctx, ma, ps); err != nil {
+				return false, err
+			}
+			setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionTrue, reasonMemorySnapshotted,
+				fmt.Sprintf("memory snapshot %s taken after %s idle; the resumed sandbox is restored from it", snap, r.now().Sub(idleSince).Round(time.Second)))
+			return true, nil
+		case err != nil && !apierrors.IsNotFound(err):
+			return false, fmt.Errorf("reading PodSnapshot %s: %w", snap, err)
+		}
+	}
+	if r.now().Sub(trigger.GetCreationTimestamp().Time) < snapshotTimeout {
+		return false, nil
+	}
+	for _, snap := range earlier {
+		ps := &unstructured.Unstructured{}
+		ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
+		ps.SetNamespace(ma.Namespace)
+		ps.SetName(snap)
+		if err := r.Client.Delete(ctx, ps); err != nil && !apierrors.IsNotFound(err) {
+			return false, fmt.Errorf("deleting stale PodSnapshot %s: %w", snap, err)
+		}
+	}
+	setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionFalse, reasonMemoryFailed,
+		fmt.Sprintf("no Ready snapshot %s after trigger %s; suspended without its memory, and the sandbox's older snapshots were deleted so it does not wake into a stale one", snapshotTimeout, name))
+	return true, nil
+}
+
+// reportRestore settles SandboxMemory after a snapshotted sandbox resumes: once its new pod is
+// Ready, GKE either restored it (the pod's PodRestored condition) or found no matching snapshot
+// and started it fresh — silently, so this is where that becomes visible.
+func (r *SandboxReconciler) reportRestore(ctx context.Context, ma *platformv1beta1.ManagedAgent, sandboxName string) error {
+	if conditionReason(ma.Status.Conditions, platformv1beta1.ConditionSandboxMemory) != reasonMemorySnapshotted {
+		return nil
+	}
+	// Unstructured, so the read is not served from (and does not start) a cluster-wide Pod cache.
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Pod"))
+	pod := &corev1.Pod{}
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandboxName}, live)
+	if err == nil {
+		err = runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, pod)
+	}
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("reading the sandbox's pod %s: %w", sandboxName, err)
+	case !podReady(pod):
+		return nil
+	case sandbox.PodRestored(pod):
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionTrue, reasonMemoryRestored,
+			"the sandbox resumed from its memory snapshot: processes, memory and root filesystem as they were when it was suspended")
+	default:
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionFalse, reasonMemoryColdStarted,
+			"the sandbox resumed without its memory: GKE found no snapshot matching the new pod (a changed template, node series or GKE Sandbox version) and started it fresh; the workspace volume is intact")
+	}
+	return nil
+}
+
+func (r *SandboxReconciler) snapshotsAvailable() bool {
+	if r.SnapshotStorageConfig == "" {
+		return false
+	}
+	_, err := r.Client.RESTMapper().RESTMapping(sandbox.PodSnapshotManualTriggerGVK.GroupKind(), sandbox.PodSnapshotManualTriggerGVK.Version)
+	return err == nil
+}
+
+// own adds ma as a (non-controller) owner of obj.
+func (r *SandboxReconciler) own(ctx context.Context, ma *platformv1beta1.ManagedAgent, obj *unstructured.Unstructured) error {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == ma.UID {
+			return nil
+		}
+	}
+	base := obj.DeepCopy()
+	if err := controllerutil.SetOwnerReference(ma, obj, r.Client.Scheme()); err != nil {
+		return err
+	}
+	if err := r.Client.Patch(ctx, obj, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("owning %s %s: %w", obj.GetKind(), obj.GetName(), err)
+	}
+	return nil
+}
+
+// snapshotTriggerName is one idle period's trigger: the Sandbox (truncated to keep the name
+// within 63 characters) and the period's last activity.
+func snapshotTriggerName(sandboxName string, idleSince time.Time) string {
+	return fmt.Sprintf("%.40s-hib-%d", sandboxName, idleSince.Unix())
+}
+
+func podReady(pod *corev1.Pod) bool {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 // resolveEndpoint fetches the Sandbox live adopted or cold-created for claim and, once its

@@ -512,6 +512,24 @@ sandboxPool:
       repository: ghcr.io/intutic/harness-echo
       tag: dev
 
+# sandboxSnapshots backs ManagedAgent sandbox.hibernation=Snapshot with GKE Pod Snapshots: an
+# idle sandbox's memory and root filesystem are checkpointed to Cloud Storage before it is
+# suspended, and the resumed pod is restored from them. GKE only (1.35.3-gke.1234000+, a cluster
+# created with --enable-pod-snapshots and Workload Identity, a GKE Sandbox node pool on a non-E2
+# machine series — sandbox pods must run the real gvisor RuntimeClass, so leave
+# sandboxPool.runtimeClass.installDummy off). The bucket needs hierarchical namespace, soft delete
+# off, the cluster's region, and IAM for each agent namespace's KSAs (tokenSource podKSA) and for
+# GKE's service agent — hack/serving/bootstrap-serving-gke.sh WITH_POD_SNAPSHOTS=1 does all of it.
+# Disabled, a Snapshot agent suspends without its memory and its SandboxMemory condition says so.
+sandboxSnapshots:
+  enabled: false
+  # storageConfigName is the cluster-scoped PodSnapshotStorageConfig this chart renders.
+  storageConfigName: agentidp-snapshots
+  bucket: ""
+  path: agentidp
+  # tokenSource: podKSA reads and writes with the snapshotted pod's own KSA (Workload Identity).
+  tokenSource: podKSA
+
 # harnessCatalog (Slice C): the platform-built image for each catalog harness type
 # (ManagedAgent.spec.harness.type other than Declarative and Custom). Handed to the operator as
 # HARNESS_CATALOG (JSON, type → image); the sandbox facet runs a catalog agent in its per-agent

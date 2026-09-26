@@ -375,9 +375,19 @@ spec:
                       agent's last activity (ttlSeconds after the last routed turn or metered call), the
                       agent reports phase Hibernated, and the first request through the gateway resumes it
                       — that request is answered 503 with Retry-After until the sandbox is Ready again.
+                      Snapshot is Suspend that keeps the running process too: at the deadline the pod's
+                      memory and root filesystem are checkpointed to Cloud Storage (GKE Pod Snapshots, which
+                      need GKE Sandbox — runtime gvisor — on a non-E2 node pool, and the chart's
+                      sandboxSnapshots values), then the pod is scaled to zero; the resumed pod is restored
+                      from the checkpoint, mid-conversation. The SandboxMemory condition reports what
+                      happened: Snapshotted, Restored, ColdStarted (GKE found no matching snapshot — after a
+                      template change, say — and started fresh), or SnapshotUnavailable (no Pod Snapshots on
+                      this cluster: the agent suspends as with Suspend). The workspace volume is kept either
+                      way; snapshots never include volumes.
                     enum:
                     - Delete
                     - Suspend
+                    - Snapshot
                     type: string
                   runtime:
                     default: gvisor
@@ -458,9 +468,9 @@ spec:
                 - message: sandbox.scope=session requires sandbox.enabled=true
                   rule: '!has(self.scope) || self.scope != ''session'' || (has(self.enabled)
                     && self.enabled)'
-                - message: sandbox.hibernation=Suspend applies to scope=agent; a session
-                    sandbox ends with its session
-                  rule: '!has(self.hibernation) || self.hibernation != ''Suspend''
+                - message: sandbox.hibernation=Suspend or Snapshot applies to scope=agent;
+                    a session sandbox ends with its session
+                  rule: '!has(self.hibernation) || self.hibernation == ''Delete''
                     || !has(self.scope) || self.scope == ''agent'''
               telemetry:
                 description: telemetry configures the telemetry policy applied to

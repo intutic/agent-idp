@@ -42,7 +42,9 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -255,6 +257,15 @@ func handleAgentCard(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(buildAgentCard())
 }
 
+// bootID and handled are in-process state and nothing else, reported in every reply's
+// metadata: a snapshot-restored process keeps both, a fresh one starts with a new ID and zero
+// — the in-band proof of a memory-preserving pause (M5d), since GKE reports nothing when it
+// cold-starts instead of restoring.
+var (
+	bootID  = newID()
+	handled atomic.Int64
+)
+
 func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
@@ -296,7 +307,7 @@ func handleA2A(w http.ResponseWriter, r *http.Request) {
 		Role:      "agent",
 		ContextID: req.Params.Message.ContextID, // ARC §3: return the contextId we were given
 		Parts:     []a2aPart{{Kind: "text", Text: reply}},
-		Metadata:  map[string]string{"servedBy": hostname()},
+		Metadata:  map[string]string{"servedBy": hostname(), "bootID": bootID, "handled": strconv.FormatInt(handled.Add(1), 10)},
 	}
 	if req.Method == "message/stream" {
 		writeSSEStream(w, req.ID, req.Params.Message.ContextID, result)
