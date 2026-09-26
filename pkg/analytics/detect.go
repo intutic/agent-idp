@@ -14,10 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package analytics is M24's behavioral anomaly detection: a deterministic, dependency-free
-// detector that compares an agent's latest per-minute activity with an exponentially
-// weighted baseline of its own recent history. No ML: every verdict is reproducible from the
-// numbers, which is what makes a detection explainable in an Event and testable in a table.
+// Package analytics is M24's behavioral anomaly detection: deterministic, dependency-free
+// detectors that compare an agent's latest per-minute activity with a baseline of its own
+// history — an exponentially weighted mean of the last hour (ModelEWMA), or an additive
+// Holt-Winters fit of its daily rhythm (ModelSeasonal, seasonal.go). No ML: every verdict is
+// reproducible from the numbers, which is what makes a detection explainable in an Event and
+// testable in a table.
 //
 // Signals, stated plainly: v1 scores what the platform actually records per agent — LLM
 // calls, tokens, and cost from usage_events. Guardrail verdict mix and egress destinations
@@ -70,6 +72,8 @@ type Config struct {
 	// Warmup is how many active (non-zero) history buckets a baseline needs before any value
 	// is judged — a brand-new agent's first traffic has nothing to deviate from.
 	Warmup int
+	// Gamma is the seasonal model's smoothing factor for its hourly seasonal indices.
+	Gamma float64
 }
 
 // Sensitivity levels, matching TelemetryPolicy.spec.analytics.sensitivity.
@@ -81,7 +85,7 @@ const (
 
 // ConfigFor returns the detector configuration for a sensitivity; unknown values get medium.
 func ConfigFor(sensitivity string) Config {
-	c := Config{MinRatio: 2, RelativeFloor: 0.25, Alpha: 0.1, Warmup: 5}
+	c := Config{MinRatio: 2, RelativeFloor: 0.25, Alpha: 0.1, Warmup: 5, Gamma: 0.3}
 	switch sensitivity {
 	case SensitivityHigh:
 		c.Threshold = 4
@@ -98,12 +102,15 @@ func ConfigFor(sensitivity string) Config {
 type Result struct {
 	Value, Baseline, Std, Z float64
 	Anomalous               bool
-	// Reason explains a non-anomalous verdict that wasn't judged at all (warmup).
+	// Reason explains a non-anomalous verdict that wasn't judged at all (warmup), or a
+	// seasonal judgement that fell back to ewma.
 	Reason string
+	// Model is the model that judged (ModelEWMA or ModelSeasonal); empty from Detect itself.
+	Model string
 }
 
-// Detect judges value against history (oldest first, one entry per bucket, zeros included —
-// idle minutes are part of an agent's normal behavior).
+// Detect is the EWMA model: it judges value against history (oldest first, one entry per
+// bucket, zeros included — idle minutes are part of an agent's normal behavior).
 func Detect(m Metric, history []float64, value float64, cfg Config) Result {
 	active := 0
 	for _, h := range history {

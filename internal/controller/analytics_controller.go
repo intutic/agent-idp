@@ -58,8 +58,9 @@ type AnalyticsStore interface {
 
 // AnalyticsReconciler is M24's behavioral anomaly detector: once a minute, for every
 // ManagedAgent whose TelemetryPolicy enables analytics, it compares the agent's latest complete
-// minutes of LLM activity (calls, tokens, cost) with an EWMA baseline of the preceding hour
-// (pkg/analytics), records each anomaly once, and emits a Warning AnomalyDetected Event on the
+// minutes of LLM activity (calls, tokens, cost) with the policy's model of its baseline — an
+// EWMA of the preceding hour, or a seasonal fit of the preceding week (pkg/analytics) — records
+// each anomaly once with the model that judged, and emits a Warning AnomalyDetected Event on the
 // agent. AgentCardReconciler folds recent anomalies into the agent's risk score.
 //
 // Detection informs; it never blocks. Enforcement stays with guardrails and human approval.
@@ -94,33 +95,68 @@ func (r *AnalyticsReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: analyticsInterval}, nil
 	}
 
-	anomalies, err := r.detect(ctx, litellm.KeyAlias(ma.Namespace, ma.Name), analytics.ConfigFor(settings.AnalyticsSensitivity))
+	anomalies, err := r.detect(ctx, litellm.KeyAlias(ma.Namespace, ma.Name), analytics.New(settings.AnalyticsModel),
+		analytics.ConfigFor(settings.AnalyticsSensitivity))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	for _, a := range anomalies {
-		isNew, err := r.Store.RecordAnomaly(ctx, a)
+		isNew, err := r.Store.RecordAnomaly(ctx, a.Anomaly)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if isNew {
+			judged := a.Model
+			if a.Reason != "" {
+				judged += " (" + a.Reason + ")"
+			}
 			r.Recorder.Eventf(ma, corev1.EventTypeWarning, EventReasonAnomalyDetected,
-				"%s: %s in the minute from %s, against a baseline of %s (z=%.1f, sensitivity %s)",
+				"%s: %s in the minute from %s, against a baseline of %s (z=%.1f, sensitivity %s, model %s)",
 				a.Metric, formatMetric(a.Metric, a.Value), a.BucketStart.UTC().Format("15:04Z"),
-				formatMetric(a.Metric, a.Baseline), a.Z, settings.AnalyticsSensitivity)
+				formatMetric(a.Metric, a.Baseline), a.Z, settings.AnalyticsSensitivity, judged)
 		}
 	}
 	return ctrl.Result{RequeueAfter: analyticsInterval}, nil
 }
 
-// detect judges the last analyticsLookback complete buckets for agent, each against the
-// analyticsHistory buckets before it, and returns the anomalous ones.
-func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, cfg analytics.Config) ([]metering.Anomaly, error) {
+// detectedAnomaly is an Anomaly with the verdict's explanation for the Event.
+type detectedAnomaly struct {
+	metering.Anomaly
+	Reason string
+}
+
+// detect judges the last analyticsLookback complete buckets for agent with detector, each
+// against the analyticsHistory buckets before it (and, for the seasonal model, the preceding
+// analytics.SeasonDays of hourly means), and returns the anomalous ones.
+func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, detector analytics.Detector, cfg analytics.Config) ([]detectedAnomaly, error) {
 	end := r.now().Truncate(analyticsBucket) // start of the current, incomplete bucket
 	from := end.Add(-time.Duration(analyticsHistory+analyticsLookback) * analyticsBucket)
 	buckets, err := r.Store.Buckets(ctx, agent, from, end, analyticsBucket)
 	if err != nil {
 		return nil, err
+	}
+	hourly := map[string][]float64{}
+	if detector.Name() == analytics.ModelSeasonal {
+		hourEnd := end.Truncate(time.Hour) // the current hour is incomplete
+		hourFrom := hourEnd.Add(-analytics.SeasonDays * analytics.SeasonPeriod * time.Hour)
+		hours, err := r.Store.Buckets(ctx, agent, hourFrom, hourEnd, time.Hour)
+		if err != nil {
+			return nil, err
+		}
+		nh := analytics.SeasonDays * analytics.SeasonPeriod
+		for _, m := range analytics.Metrics {
+			hourly[m.Name] = make([]float64, nh)
+		}
+		perMinute := float64(time.Hour / analyticsBucket)
+		for _, b := range hours {
+			i := int(b.Start.Sub(hourFrom) / time.Hour)
+			if i < 0 || i >= nh {
+				continue
+			}
+			hourly[analytics.MetricCalls.Name][i] = float64(b.Calls) / perMinute
+			hourly[analytics.MetricTokens.Name][i] = b.Tokens / perMinute
+			hourly[analytics.MetricUSD.Name][i] = b.USD / perMinute
+		}
 	}
 
 	// Dense per-metric series, idle buckets as zeros, oldest first.
@@ -139,18 +175,19 @@ func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, cfg anal
 		series[analytics.MetricUSD.Name][i] = b.USD
 	}
 
-	var out []metering.Anomaly
+	var out []detectedAnomaly
 	for i := analyticsHistory; i < n; i++ {
+		start := from.Add(time.Duration(i) * analyticsBucket)
 		for _, m := range analytics.Metrics {
 			s := series[m.Name]
-			res := analytics.Detect(m, s[i-analyticsHistory:i], s[i], cfg)
+			res := detector.Detect(m, analytics.Series{History: s[i-analyticsHistory : i], Hourly: hourly[m.Name], HourOfDay: start.UTC().Hour()}, s[i], cfg)
 			if !res.Anomalous {
 				continue
 			}
-			out = append(out, metering.Anomaly{
-				Agent: agent, Metric: m.Name, BucketStart: from.Add(time.Duration(i) * analyticsBucket),
-				Value: res.Value, Baseline: res.Baseline, Std: res.Std, Z: res.Z,
-			})
+			out = append(out, detectedAnomaly{Anomaly: metering.Anomaly{
+				Agent: agent, Metric: m.Name, BucketStart: start,
+				Value: res.Value, Baseline: res.Baseline, Std: res.Std, Z: res.Z, Model: res.Model,
+			}, Reason: res.Reason})
 		}
 	}
 	return out, nil

@@ -77,7 +77,7 @@ var _ = Describe("TelemetryReconciler", func() {
 		settings, _, _, err := r.resolve(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(settings).To(Equal(TelemetrySettings{SamplingPercent: 25, RetentionDays: 14, ExportTarget: "UsageIngest",
-			AnalyticsEnabled: true, AnalyticsSensitivity: "medium"}))
+			AnalyticsEnabled: true, AnalyticsSensitivity: "medium", AnalyticsModel: "ewma"}))
 	})
 
 	It("falls back to the namespace default TelemetryPolicy when policyRef is unset", func() {
@@ -176,7 +176,7 @@ var _ = Describe("TelemetryRenderReconciler", func() {
 
 		render()
 		Expect(renderedSettings(explicit.Namespace, explicit.Name)).To(Equal(TelemetrySettings{SamplingPercent: 25, RetentionDays: 14,
-			ExportTarget: "UsageIngest", AnalyticsEnabled: true, AnalyticsSensitivity: "medium"}))
+			ExportTarget: "UsageIngest", AnalyticsEnabled: true, AnalyticsSensitivity: "medium", AnalyticsModel: "ewma"}))
 		Expect(renderedSettings(plain.Namespace, plain.Name)).To(Equal(builtInTelemetrySettings))
 		// Found live (Aug 2026): a zero-valued entry here would tell usage-ingest to drop every
 		// event and expire every row for the agent — a typo'd ref must fail open.

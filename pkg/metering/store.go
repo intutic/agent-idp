@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS agent_anomalies (
 	detected_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
 	PRIMARY KEY (agent, metric, bucket_start)
 );
+ALTER TABLE agent_anomalies ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT 'ewma';
 CREATE TABLE IF NOT EXISTS decision_logs (
 	id        BIGSERIAL PRIMARY KEY,
 	ts        TIMESTAMPTZ NOT NULL,
@@ -330,16 +331,18 @@ type Anomaly struct {
 	Agent, Metric           string
 	BucketStart             time.Time
 	Value, Baseline, Std, Z float64
+	// Model is the detector that judged (pkg/analytics ModelEWMA or ModelSeasonal).
+	Model string
 }
 
 // RecordAnomaly stores a, reporting whether it is new. The (agent, metric, bucket) key makes
 // re-detecting the same bucket on a later pass a no-op, so callers can alert exactly once.
 func (s *Store) RecordAnomaly(ctx context.Context, a Anomaly) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO agent_anomalies (agent, metric, bucket_start, value, baseline, stddev, zscore)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO agent_anomalies (agent, metric, bucket_start, value, baseline, stddev, zscore, model)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (agent, metric, bucket_start) DO NOTHING`,
-		a.Agent, a.Metric, a.BucketStart, a.Value, a.Baseline, a.Std, a.Z)
+		a.Agent, a.Metric, a.BucketStart, a.Value, a.Baseline, a.Std, a.Z, a.Model)
 	if err != nil {
 		return false, fmt.Errorf("insert agent_anomalies: %w", err)
 	}
