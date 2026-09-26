@@ -203,6 +203,12 @@ kubectl -n argo delete deployment minio httpbin --ignore-not-found >/dev/null
 kubectl -n argo delete service minio httpbin --ignore-not-found >/dev/null
 kubectl -n argo wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
+log "10b/15: Argo Events ${ARGO_EVENTS_VERSION} (row 6, M19b — cluster-wide controller; the chart renders the EventBus + sensor ServiceAccount in the pipelines namespace)"
+kubectl create ns argo-events --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply --server-side --force-conflicts -n argo-events -f \
+  "https://github.com/argoproj/argo-events/releases/download/${ARGO_EVENTS_VERSION}/install.yaml"
+kubectl -n argo-events wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
+
 log "11/15: Kyverno ${KYVERNO_VERSION} (policy engine — M11's baseline ClusterPolicies need its CRDs live before our chart applies them)"
 helm repo add kyverno https://kyverno.github.io/kyverno/ >/dev/null 2>&1 || true
 helm repo update kyverno >/dev/null

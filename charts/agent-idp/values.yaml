@@ -431,6 +431,21 @@ minio:
   # one-time `kubectl patch`/Secret-create as a documented day-2 step (see this chart's
   # README).
 
+# argoEvents: event-driven pipeline runs (row 6, M19b). A PipelineBinding with trigger
+# argo-events gets an EventSource + Sensor in the pipelines namespace whose Kubernetes trigger
+# creates an AgentWorkflow per event. Needs Argo Events installed cluster-wide (bootstrap does);
+# the chart renders the EventBus and the sensor ServiceAccount only.
+argoEvents:
+  enabled: false
+  # jetstreamVersion is the NATS version the installed Argo Events controller ships
+  # (argo-events-controller-config lists it); v1.9.11 renders nats:2.10.29.
+  jetstreamVersion: "2.10.29"
+  # replicas of the NATS StatefulSet; the streams are created with the same replica count
+  # (JetStream refuses replicated streams on a single node, and the default stream config
+  # asks for three).
+  replicas: 1
+  sensorServiceAccount: agentidp-sensor
+
 workflowTemplates:
   enabled: true
   # onboardImage runs the aidp-model-onboarding step (images/model-onboard): Hugging Face

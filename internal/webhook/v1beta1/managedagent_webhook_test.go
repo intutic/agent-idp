@@ -551,6 +551,25 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
+		It("denies a dangling spec.pipelineBindingRef and allows one that resolves (M19b)", func() {
+			ma := minimalAgent(uniqueName("dangling-pipelinebinding"), testNamespace)
+			ma.Spec.PipelineBindingRef = "does-not-exist"
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("pipelineBindingRef"))
+
+			pb := &platformv1beta1.PipelineBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("real-pipelinebinding"), Namespace: testNamespace},
+				Spec:       platformv1beta1.PipelineBindingSpec{Trigger: "reconciler"},
+			}
+			Expect(k8sClient.Create(ctx, pb)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(pb) })
+			ma = minimalAgent(uniqueName("resolved-pipelinebinding"), testNamespace)
+			ma.Spec.PipelineBindingRef = pb.Name
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ma) })
+		})
+
 		It("denies a UTCP tool on a Declarative agent, whose kagent harness speaks MCP only (M13b)", func() {
 			ma := minimalAgent(uniqueName("declarative-utcp"), testNamespace)
 			ma.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "echo-provider", Kind: platformv1beta1.ToolKindUTCP, URL: "http://mock-utcp:8080/utcp"}}

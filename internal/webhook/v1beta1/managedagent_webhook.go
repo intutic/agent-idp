@@ -284,6 +284,11 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 			}
 		}
 	}
+	if ref := ma.Spec.PipelineBindingRef; ref != "" {
+		if err := v.Client.Get(ctx, client.ObjectKey{Namespace: ma.GetNamespace(), Name: ref}, &platformv1beta1.PipelineBinding{}); err != nil {
+			return nil, denyf("resolving pipelineBindingRef %q: %v", ref, err)
+		}
+	}
 	if err := v.validateToolBindingRefs(ctx, ma); err != nil {
 		return nil, err
 	}

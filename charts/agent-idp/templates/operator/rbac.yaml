@@ -85,6 +85,17 @@ rules:
 - apiGroups:
   - argoproj.io
   resources:
+  - clusterworkflowtemplates
+  - workflowtemplates
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - argoproj.io
+  resources:
+  - eventsources
+  - sensors
   - workflows
   verbs:
   - create
@@ -243,6 +254,7 @@ rules:
   - modelartifacts
   - modelbuilds
   - modelpools
+  - pipelinebindings
   - providerpolicies
   - tenants
   - toolbindings
@@ -266,6 +278,7 @@ rules:
   - modelartifacts/status
   - modelbuilds/status
   - modelpools/status
+  - pipelinebindings/status
   - providerpolicies/status
   - telemetrypolicies/status
   - tenants/status
@@ -285,6 +298,7 @@ rules:
   - modelartifacts/finalizers
   - modelbuilds/finalizers
   - modelpools/finalizers
+  - pipelinebindings/finalizers
   - providerpolicies/finalizers
   - tenants/finalizers
   - toolbindings/finalizers
@@ -326,6 +340,19 @@ rules:
   - ray.io
   resources:
   - rayservices
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - rolebindings
+  - roles
   verbs:
   - create
   - delete

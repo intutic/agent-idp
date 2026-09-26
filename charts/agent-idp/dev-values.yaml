@@ -103,3 +103,8 @@ guardrails:
 memory:
   milvus:
     enabled: true
+
+# Row 6 (M19b): the EventBus and sensor account for event-driven PipelineBindings; bootstrap
+# installs Argo Events itself.
+argoEvents:
+  enabled: true

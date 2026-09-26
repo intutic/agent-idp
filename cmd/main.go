@@ -564,6 +564,19 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "memorybinding")
 		os.Exit(1)
 	}
+	// Row 6: PipelineBinding — templates and a one-shot onboarding run for trigger reconciler,
+	// an EventSource + Sensor per binding for trigger argo-events.
+	if err := (&controller.PipelineBindingReconciler{
+		Client:               mgr.GetClient(),
+		Scheme:               mgr.GetScheme(),
+		Applier:              controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		Runner:               pipelineRunner,
+		PipelinesNamespace:   pipelinesNamespace,
+		SensorServiceAccount: envOr("ARGO_EVENTS_SENSOR_SERVICE_ACCOUNT", controller.DefaultSensorServiceAccount),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "pipelinebinding")
+		os.Exit(1)
+	}
 	if err := (&controller.AgentWorkflowReconciler{
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),
