@@ -4,7 +4,8 @@
 #   hub   = the kind cluster hack/kind/bootstrap.sh already built (agentidp): gains the OCM
 #           cluster manager; its operator places agents with spec.placement.
 #   spokes = three new, light kind clusters, each running the klusterlet, the operator in its
-#           spoke profile (hack/fleet/spoke-values.yaml), and ClusterClaims declaring
+#           spoke profile (hack/fleet/spoke-values.yaml) — the ones in SUBSTRATE_SPOKES (default
+#           the EU spoke) also kagent 1.0 on Agent Substrate — and ClusterClaims declaring
 #           jurisdiction.agentidp.io / region.agentidp.io: two shared spokes (EU, US) in the
 #           agentidp-fleet ClusterSet, and one RESERVED spoke (M23b) in its own ClusterSet
 #           tenant-<RESERVED_TENANT>, additionally claiming tenant.agentidp.io=<RESERVED_TENANT>
@@ -37,6 +38,12 @@ RESERVED_TENANT="${RESERVED_TENANT:-acme}"
 # jurisdiction with the EU spoke on purpose, so the gate proves the tenant claim — not the
 # jurisdiction — is what keeps the two apart.
 SPOKES=("agentidp-spoke-eu:EU:eu-west" "agentidp-spoke-us:US:us-east" "agentidp-spoke-${RESERVED_TENANT}:EU:eu-west:${RESERVED_TENANT}")
+# Part 1 S7: spokes that also run kagent 1.0 on Agent Substrate (created from
+# hack/fleet/kind-spoke-substrate.yaml, Substrate + kagent via hack/kind/install-kagent-v1.sh,
+# chart with hack/fleet/spoke-values-substrate.yaml), so a placed Declarative agent runs there
+# the way it does on the hub. Space-separated; empty for none. The other spokes stay operator-only.
+SUBSTRATE_SPOKES="${SUBSTRATE_SPOKES-agentidp-spoke-eu}"
+is_substrate_spoke() { [[ " ${SUBSTRATE_SPOKES} " == *" $1 "* ]]; }
 clusterset_for() { if [[ -n "$1" ]]; then echo "tenant-$1"; else echo "${CLUSTER_SET}"; fi; }
 
 log() { printf '\n==> %s\n' "$*"; }
@@ -68,10 +75,29 @@ for spoke in "${SPOKES[@]}"; do
   ctx="kind-${name}"
   spokectl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}" "$@"; }
 
+  spoke_config=()
+  if is_substrate_spoke "${name}"; then
+    spoke_config=(--config "${ROOT_DIR}/hack/fleet/kind-spoke-substrate.yaml")
+  fi
   if ! kind get clusters | grep -qx "${name}"; then
-    kind create cluster --name "${name}" --image "${KIND_NODE_IMAGE}" --kubeconfig "${FLEET_KUBECONFIG}"
+    kind create cluster --name "${name}" --image "${KIND_NODE_IMAGE}" --kubeconfig "${FLEET_KUBECONFIG}" ${spoke_config[@]+"${spoke_config[@]}"}
   fi
   kind export kubeconfig --name "${name}" --kubeconfig "${FLEET_KUBECONFIG}"
+
+  substrate_values=()
+  if is_substrate_spoke "${name}"; then
+    # A spoke created before it was named in SUBSTRATE_SPOKES lacks the feature gates, which
+    # cannot be turned on in place: every Substrate pod would crash-loop on its credential bundle.
+    if ! spokectl get --raw /apis/certificates.k8s.io/v1beta1 2>/dev/null | grep -q podcertificaterequests; then
+      echo "${name} does not serve PodCertificateRequests; recreate it: kind delete cluster --name ${name}" >&2
+      exit 1
+    fi
+    log "${name}: Agent Substrate ${SUBSTRATE_VERSION} + kagent ${KAGENT_V1_VERSION}"
+    adk_image="$(KUBECONFIG="${FLEET_KUBECONFIG}" KUBE_CONTEXT="${ctx}" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" \
+      | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
+    [[ -n "${adk_image}" ]] || { echo "${name}: install-kagent-v1.sh printed no KAGENT_ADK_IMAGE" >&2; exit 1; }
+    substrate_values=(-f "${ROOT_DIR}/hack/fleet/spoke-values-substrate.yaml" --set-string "kagent.adkImage=${adk_image}")
+  fi
 
   log "${name}: operator (spoke profile)"
   kind load docker-image ghcr.io/intutic/controller:dev --name "${name}"
@@ -79,7 +105,7 @@ for spoke in "${SPOKES[@]}"; do
   helm upgrade --install agentidp "${CHART_DIR}" \
     --kubeconfig "${FLEET_KUBECONFIG}" --kube-context "${ctx}" \
     -n "${AGENTIDP_NAMESPACE}" --create-namespace \
-    -f "${ROOT_DIR}/hack/fleet/spoke-values.yaml" --wait --timeout 5m
+    -f "${ROOT_DIR}/hack/fleet/spoke-values.yaml" ${substrate_values[@]+"${substrate_values[@]}"} --wait --timeout 5m
   # Floating :dev tag: force the rollout so a rerun runs what was just loaded.
   spokectl -n "${AGENTIDP_NAMESPACE}" rollout restart deployment/agentidp-controller-manager
   spokectl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/agentidp-controller-manager --timeout=180s

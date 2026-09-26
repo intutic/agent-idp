@@ -72,6 +72,12 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "fleet-guardrails", Namespace: agentNS},
 			Spec:       platformv1beta1.GuardrailPolicySpec{Provider: "intutic"},
 		})).To(Succeed())
+		// The namespace's onboarding travels with the agent (Part 1 S7): on a kagent 1.0 spoke the
+		// Workspace is what gives the namespace its Substrate WorkerPool.
+		Expect(k8sClient.Create(ctx, &platformv1beta1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: "team", Namespace: agentNS},
+			Spec:       platformv1beta1.WorkspaceSpec{TenantRef: tenant.Name},
+		})).To(Succeed())
 
 		ma := &platformv1beta1.ManagedAgent{
 			ObjectMeta: metav1.ObjectMeta{Name: "placed", Namespace: agentNS},
@@ -140,6 +146,9 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		}
 		Expect(kinds).To(HaveKey("Namespace"))
 		Expect(kinds).To(HaveKey("Tenant"))
+		Expect(kinds).To(HaveKey("Workspace"))
+		Expect(kinds["Workspace"]["spec"]).To(HaveKeyWithValue("tenantRef", tenant.Name))
+		Expect(kinds["Workspace"]).NotTo(HaveKey("status"))
 		Expect(kinds).To(HaveKey("GuardrailPolicy"))
 		Expect(kinds).To(HaveKey("ManagedAgent"))
 		Expect(kinds["ManagedAgent"]["spec"]).NotTo(HaveKey("placement"))

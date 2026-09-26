@@ -13,6 +13,6 @@ metadata:
     {{- include "agent-idp.labels" . | nindent 4 }}
 rules:
 - apiGroups: [platform.agentidp.io]
-  resources: [managedagents, tenants, guardrailpolicies, modelroutes, providerpolicies, toolbindings, memorybindings]
+  resources: [managedagents, tenants, workspaces, guardrailpolicies, modelroutes, providerpolicies, toolbindings, memorybindings]
   verbs: [get, list, watch, create, update, patch, delete]
 {{- end }}

@@ -205,6 +205,97 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.TrimSpace(works)).To(BeEmpty())
 	})
+
+	// Part 1 S7: the EU spoke runs kagent 1.0 on Agent Substrate (SUBSTRATE_SPOKES in
+	// hack/fleet/bootstrap-fleet.sh). A Declarative agent placed there becomes an AgentTemplate +
+	// Harness in a WorkerPool the spoke's own Workspace reconciler provisions from the Workspace
+	// that travelled with the agent — the namespace is onboarded on the spoke exactly as on the hub.
+	It("runs a Declarative agent placed on the Substrate spoke: the Workspace travels, the spoke provisions its pool, the AgentTemplate becomes ready", func() {
+		if out, err := spoke(spokeEU, "get", "crd", "agenttemplates.kagent.dev", "-o", "name"); err != nil || strings.TrimSpace(out) == "" {
+			Skip("the EU spoke runs no kagent 1.0 (bootstrap the fleet with SUBSTRATE_SPOKES=" + spokeEU + ")")
+		}
+		const substrateAgent = "substrate-agent"
+		// The spoke profile runs no LiteLLM, so the agent uses a provider kagent speaks natively;
+		// that provider is US-hosted, so the tenant drops its EU residency and the placement asks
+		// for the EU region by claim instead.
+		_, err := utils.Run(exec.Command("kubectl", "patch", "tenant", tenantName, "--type=merge", "-p", `{"spec":{"residency":null}}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apply(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: Workspace
+metadata:
+  name: team
+  namespace: %[1]s
+spec:
+  tenantRef: %[2]s
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: model-key
+  namespace: %[1]s
+stringData: {api-key: sk-dummy-not-used}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata:
+  name: %[3]s
+  namespace: %[1]s
+spec:
+  tenantRef: %[2]s
+  harness:
+    type: Declarative
+    systemMessage: "You plan."
+  model:
+    backend: ExternalAPI
+    provider: openai
+    model: gpt-4o-mini
+    apiKeySecret: model-key
+  placement:
+    clusterSet: %[4]s
+    requiredClaims:
+    - name: region.agentidp.io
+      values: [eu-west]
+`, testNamespace, tenantName, substrateAgent, clusterSet))).To(Succeed())
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", substrateAgent, "--ignore-not-found", "--wait=true", "--timeout=180s"))
+		})
+
+		By("placed on the EU spoke only")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", substrateAgent, "-o",
+				`jsonpath={.status.placement.clusters[*].cluster}|{.status.placement.clusters[*].applied}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal(spokeEU + "|true"))
+		}, 180*time.Second, 5*time.Second).Should(Succeed())
+
+		By("the model key is the spoke's to provide: Secrets never travel with a placement")
+		Eventually(func(g Gomega) {
+			cmd := exec.Command("kubectl", "--kubeconfig", fleetKubeconfig, "--context", contextPrefix+spokeEU, "apply", "-f", "-")
+			cmd.Stdin = strings.NewReader(fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata: {name: model-key, namespace: %s}\nstringData: {api-key: sk-dummy-not-used}\n", testNamespace))
+			_, err := utils.Run(cmd)
+			g.Expect(err).NotTo(HaveOccurred())
+		}, 120*time.Second, 5*time.Second).Should(Succeed())
+
+		By("the spoke onboards the namespace from the Workspace that travelled with the agent")
+		Eventually(func(g Gomega) {
+			out, err := spoke(spokeEU, "-n", testNamespace, "get", "workspace", "team", "-o",
+				`jsonpath={.status.conditions[?(@.type=="WorkerPoolReady")].status}`)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("True"))
+		}, 300*time.Second, 5*time.Second).Should(Succeed())
+
+		By("the spoke's operator renders the agent onto Substrate and kagent admits the template")
+		Eventually(func(g Gomega) {
+			out, err := spoke(spokeEU, "-n", testNamespace, "get", "managedagent", substrateAgent, "-o",
+				`jsonpath={.status.conditions[?(@.type=="HarnessReady")].reason}`)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("AgentTemplateReady"))
+		}, 300*time.Second, 5*time.Second).Should(Succeed())
+		out, err := spoke(spokeEU, "-n", testNamespace, "get", "agenttemplates,harnesses", "-o", "name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(ContainSubstring("agenttemplate.kagent.dev/" + substrateAgent))
+	})
 })
 
 // requireSpokesAvailable skips the fleet specs when the hub still lists a spoke that is no
