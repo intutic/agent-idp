@@ -22,10 +22,14 @@ package v1beta1
 // Condition types used across Agent-IDP CRDs (per the conditions taxonomy: the aggregate
 // Ready condition plus one per sub-reconciler, plus pipeline-specific conditions).
 const (
-	ConditionReady          = "Ready"
-	ConditionModelReady     = "ModelReady"
-	ConditionHarnessReady   = "HarnessReady"
-	ConditionSandboxReady   = "SandboxReady"
+	ConditionReady        = "Ready"
+	ConditionModelReady   = "ModelReady"
+	ConditionHarnessReady = "HarnessReady"
+	ConditionSandboxReady = "SandboxReady"
+	// ConditionSandboxMemory reports, for sandbox.hibernation=Snapshot, whether the last
+	// suspension kept the process's memory and whether the last resume restored it. It is
+	// informational: it never gates Ready.
+	ConditionSandboxMemory  = "SandboxMemory"
 	ConditionGuardrailReady = "GuardrailReady"
 	ConditionNetworkReady   = "NetworkReady"
 	// ConditionGatewayReady reports the M15 agentgateway traffic-plane sub-reconciler's

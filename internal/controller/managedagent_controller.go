@@ -82,6 +82,8 @@ var teardownOrder = []string{facetGuardrail, facetNetwork, facetGateway, facetSa
 type ManagedAgentReconciler struct {
 	// RuntimeClassNames: see SubReconcilerOptions.RuntimeClassNames.
 	RuntimeClassNames map[string]string
+	// SnapshotStorageConfig: see SandboxReconciler.SnapshotStorageConfig.
+	SnapshotStorageConfig string
 	client.Client
 	Scheme *runtime.Scheme
 
@@ -404,7 +406,9 @@ type SubReconcilerOptions struct {
 	// cluster provides under a different name (SANDBOX_RUNTIME_CLASS_NAMES); unmapped values
 	// name their RuntimeClass directly.
 	RuntimeClassNames map[string]string
-	BaseURLOverride   string
+	// SnapshotStorageConfig: see SandboxReconciler.SnapshotStorageConfig.
+	SnapshotStorageConfig string
+	BaseURLOverride       string
 	// Activity anchors a suspending sandbox's idle deadline (SandboxReconciler.Activity).
 	Activity       ActivityProvider
 	LiteLLM        *litellm.Client
@@ -478,7 +482,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
 			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Catalog: o.HarnessCatalog, Activity: o.Activity,
-			RuntimeClassNames: o.RuntimeClassNames,
+			RuntimeClassNames: o.RuntimeClassNames, SnapshotStorageConfig: o.SnapshotStorageConfig,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
@@ -501,7 +505,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
 			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Activity: r.Activity,
-			RuntimeClassNames: r.RuntimeClassNames,
+			RuntimeClassNames: r.RuntimeClassNames, SnapshotStorageConfig: r.SnapshotStorageConfig,
 		})
 	}
 	maxConcurrent := r.MaxConcurrentReconciles

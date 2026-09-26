@@ -384,6 +384,7 @@ func main() {
 		Scheme:                   mgr.GetScheme(),
 		HarnessCatalog:           harnessCatalog,
 		RuntimeClassNames:        parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
+		SnapshotStorageConfig:    os.Getenv("SANDBOX_SNAPSHOT_STORAGE_CONFIG"),
 		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),
 		LiteLLM:                  liteLLMClient,
 		LiteLLMBaseURL:           liteLLMBaseURL,

@@ -90,6 +90,22 @@ if ! gcloud compute routers nats describe "${NAT_NAME}" --router "${NAT_ROUTER}"
     --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges --quiet
 fi
 
+# WITH_POD_SNAPSHOTS=1 (sandbox.hibernation=Snapshot, M5d): GKE Pod Snapshots checkpoint a GKE
+# Sandbox (gVisor) pod's memory to Cloud Storage. The cluster is created with Pod Snapshots and
+# Workload Identity (snapshots are written with the snapshotted pod's own KSA); a one-node GKE
+# Sandbox pool on N2 (snapshots refuse E2) carries the sandbox pods; a bucket in the cluster's
+# region with hierarchical namespace and no soft delete holds the images. IAM is granted on the
+# bucket only — never the project — to each namespace in SNAPSHOT_NAMESPACES (every KSA in it)
+# and to GKE's service agent (which deletes images when a PodSnapshot is deleted), so deleting
+# the bucket (teardown) removes every grant with it. The chart's sandboxSnapshots values point at
+# the bucket and the stand-in runc RuntimeClass is off: sandbox pods run the real gvisor class.
+# Quota: the platform node takes 6 vCPUs and the gVisor node 2 — 8 of CPUS_ALL_REGIONS.
+POD_SNAPSHOT_CLUSTER_FLAGS=()
+SNAPSHOT_BUCKET="${SNAPSHOT_BUCKET:-${PROJECT}-${CLUSTER}-snapshots}"
+if [[ "${WITH_POD_SNAPSHOTS:-0}" == "1" ]]; then
+  POD_SNAPSHOT_CLUSTER_FLAGS=(--enable-pod-snapshots --workload-pool="${PROJECT}.svc.id.goog" --workload-metadata=GKE_METADATA)
+fi
+
 # Part 1 S7: WITH_SUBSTRATE=1 also runs kagent 1.0 on Agent Substrate here, which needs the
 # PodCertificateRequest and ClusterTrustBundle APIs — unstable on GKE, so they are enabled when
 # the cluster is created (an existing cluster without them stops the lane at step 4b).
@@ -105,7 +121,33 @@ if ! gcloud container clusters describe "${CLUSTER}" --zone "${ZONE}" --project 
     ${PLATFORM_CLUSTER_FLAGS[@]+"${PLATFORM_CLUSTER_FLAGS[@]}"} \
     --enable-ip-alias --enable-private-nodes --master-ipv4-cidr 172.16.8.0/28 \
     --enable-master-authorized-networks --master-authorized-networks "${AUTHORIZED_CIDR:-$(curl -fsS -m 10 https://ifconfig.me)/32}" \
-    --no-enable-basic-auth ${SUBSTRATE_CLUSTER_FLAGS[@]+"${SUBSTRATE_CLUSTER_FLAGS[@]}"} --quiet
+    --no-enable-basic-auth ${SUBSTRATE_CLUSTER_FLAGS[@]+"${SUBSTRATE_CLUSTER_FLAGS[@]}"} \
+    ${POD_SNAPSHOT_CLUSTER_FLAGS[@]+"${POD_SNAPSHOT_CLUSTER_FLAGS[@]}"} --quiet
+fi
+
+SNAPSHOT_VALUES=()
+if [[ "${WITH_POD_SNAPSHOTS:-0}" == "1" ]]; then
+  log "2b/5: GKE Sandbox node pool snap-gvisor (${SNAPSHOT_MACHINE_TYPE:-n2-standard-2}) and snapshot bucket gs://${SNAPSHOT_BUCKET}"
+  if ! gcloud container node-pools describe snap-gvisor --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
+    gcloud container node-pools create snap-gvisor --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
+      --machine-type "${SNAPSHOT_MACHINE_TYPE:-n2-standard-2}" --sandbox type=gvisor --workload-metadata=GKE_METADATA \
+      --num-nodes 1 --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" --quiet
+  fi
+  if ! gcloud storage buckets describe "gs://${SNAPSHOT_BUCKET}" --project "${PROJECT}" >/dev/null 2>&1; then
+    gcloud storage buckets create "gs://${SNAPSHOT_BUCKET}" --project "${PROJECT}" --location "${REGION}" \
+      --uniform-bucket-level-access --enable-hierarchical-namespace --soft-delete-duration=0 --quiet
+  fi
+  project_number="$(gcloud projects describe "${PROJECT}" --format='value(projectNumber)')"
+  for ns in ${SNAPSHOT_NAMESPACES:-e2e-m5d}; do
+    member="principalSet://iam.googleapis.com/projects/${project_number}/locations/global/workloadIdentityPools/${PROJECT}.svc.id.goog/namespace/${ns}"
+    for role in roles/storage.bucketViewer roles/storage.objectUser; do
+      gcloud storage buckets add-iam-policy-binding "gs://${SNAPSHOT_BUCKET}" --member "${member}" --role "${role}" --quiet >/dev/null
+    done
+  done
+  gcloud storage buckets add-iam-policy-binding "gs://${SNAPSHOT_BUCKET}" \
+    --member "serviceAccount:service-${project_number}@container-engine-robot.iam.gserviceaccount.com" --role roles/storage.objectUser --quiet >/dev/null
+  SNAPSHOT_VALUES=(--set sandboxSnapshots.enabled=true --set-string "sandboxSnapshots.bucket=${SNAPSHOT_BUCKET}"
+    --set-string "sandboxSnapshots.path=${CLUSTER}" --set sandboxPool.runtimeClass.installDummy=false)
 fi
 
 # NO_GPU=1 skips the L4 pool (the closing lane's platform phase: CPUS_ALL_REGIONS leaves 6 vCPUs,
@@ -157,7 +199,7 @@ if [[ "${PLATFORM}" == "full" ]]; then
   log "4-5/5: the full platform via hack/kind/bootstrap.sh TARGET=gke (images pushed to ${IMAGE_REGISTRY}, tag ${IMAGE_TAG})"
   TARGET=gke LANE_KUBECONFIG="${LANE_KUBECONFIG}" IMAGE_REGISTRY="${IMAGE_REGISTRY}" IMAGE_TAG="${IMAGE_TAG}" \
     READY_TIMEOUT="${READY_TIMEOUT:-600s}" \
-    CHART_EXTRA_ARGS="--set-string operator.env.vllmStandaloneImage=${VLLM_GPU_IMAGE} --set-string operator.env.sglangStandaloneImage=${SGLANG_GPU_IMAGE} ${KAITO_VALUES[*]+${KAITO_VALUES[*]}}" \
+    CHART_EXTRA_ARGS="--set-string operator.env.vllmStandaloneImage=${VLLM_GPU_IMAGE} --set-string operator.env.sglangStandaloneImage=${SGLANG_GPU_IMAGE} ${KAITO_VALUES[*]+${KAITO_VALUES[*]}} ${SNAPSHOT_VALUES[*]+${SNAPSHOT_VALUES[*]}}" \
     "${ROOT_DIR}/hack/kind/bootstrap.sh"
   log "full platform lane ready — KUBECONFIG=${LANE_KUBECONFIG}"
   exit 0

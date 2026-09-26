@@ -189,6 +189,15 @@ func BuildSandboxTemplate(
 			"labels": map[string]any{platformv1beta1.LabelInjectGuardian: "true"},
 		}
 	}
+	if ma.Spec.Sandbox.Hibernation == platformv1beta1.SandboxHibernationSnapshot {
+		// The namespace's PodSnapshotPolicy selects on it (podsnapshot.go).
+		metadata, _ := podTemplate["metadata"].(map[string]any)
+		if metadata == nil {
+			metadata = map[string]any{"labels": map[string]any{}}
+			podTemplate["metadata"] = metadata
+		}
+		metadata["labels"].(map[string]any)[SnapshotLabel] = "true"
+	}
 
 	spec := map[string]any{
 		"podTemplate":   podTemplate,

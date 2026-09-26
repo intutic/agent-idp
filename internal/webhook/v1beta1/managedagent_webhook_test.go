@@ -119,7 +119,11 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				Hibernation: platformv1beta1.SandboxHibernationSuspend}
 			err = k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("hibernation=Suspend applies to scope=agent"))
+			Expect(err.Error()).To(ContainSubstring("hibernation=Suspend or Snapshot applies to scope=agent"))
+			ma.Spec.Sandbox.Hibernation = platformv1beta1.SandboxHibernationSnapshot
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("hibernation=Suspend or Snapshot applies to scope=agent"))
 
 			// The CRD defaults guardrails on, so a shared pool takes an explicit opt-out.
 			ma = minimalAgent(uniqueName("sharedpool-plain"), testNamespace)

@@ -1,0 +1,21 @@
+{{- if .Values.sandboxSnapshots.enabled }}
+{{- if not .Values.sandboxSnapshots.bucket }}
+{{- fail "sandboxSnapshots.enabled needs sandboxSnapshots.bucket (a hierarchical-namespace GCS bucket in the cluster's region)" }}
+{{- end }}
+# Where GKE Pod Snapshots store sandbox.hibernation=Snapshot agents' memory images. Each agent
+# namespace's PodSnapshotPolicy (the operator applies one) names this config.
+apiVersion: podsnapshot.gke.io/v1
+kind: PodSnapshotStorageConfig
+metadata:
+  name: {{ .Values.sandboxSnapshots.storageConfigName }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  snapshotStorageConfig:
+    gcs:
+      bucket: {{ .Values.sandboxSnapshots.bucket | quote }}
+      path: {{ .Values.sandboxSnapshots.path | quote }}
+      {{- with .Values.sandboxSnapshots.tokenSource }}
+      tokenSource: {{ . }}
+      {{- end }}
+{{- end }}
