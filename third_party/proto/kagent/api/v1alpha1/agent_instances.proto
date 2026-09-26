@@ -1,4 +1,4 @@
-// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1alpha1/agent_instances.proto at v1.0.0-alpha2
+// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1alpha1/agent_instances.proto at v1.0.0-alpha2 (unchanged through v1.0.0-alpha4)
 // (Apache-2.0), with the protovalidate annotations stripped so it compiles with plain protoc;
 // message and field numbers are untouched, so the wire format is identical. Regenerate
 // pkg/kagent/instancepb from these with hack/gen-kagent-proto.sh.

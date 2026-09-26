@@ -401,7 +401,8 @@ func writeJSONRPCErrorID(w http.ResponseWriter, httpStatus int, id json.RawMessa
 // v0.3 Task, TaskStatusUpdateEvent (`kind: status-update`), TaskArtifactUpdateEvent
 // (`kind: artifact-update`) or Message, with the client's contextId restored on every event
 // (the AgentInstance owns kagent's own context id, exactly as in message/send). The stream ends
-// at EOF or after a final status update.
+// at EOF or after a final status update — synthesized after a terminal Task, since A2A v1
+// streams carry no `final` flag.
 func writeSSEStream(
 	w http.ResponseWriter, stream grpc.ServerStreamingClient[a2apb.StreamResponse], first *a2apb.StreamResponse, id json.RawMessage, contextID string,
 ) error {
@@ -446,9 +447,17 @@ func writeSSEStream(
 		ev = nil
 		var result map[string]any
 		final := false
+		var closing map[string]any
 		switch p := current.GetPayload().(type) {
 		case *a2apb.StreamResponse_Task:
 			result = taskToV03(p.Task)
+			// A2A v1 has no `final` flag: a stream ends at a terminal state, and kagent 1.0.0-alpha4
+			// ends one with the terminal Task itself rather than a status update (found on the
+			// kind gate). A v0.3 client waits for a final status-update, so it gets one after it.
+			if isFinalState(p.Task.GetStatus().GetState()) {
+				final = true
+				closing = statusUpdateToV03(&a2apb.TaskStatusUpdateEvent{TaskId: p.Task.GetId(), ContextId: p.Task.GetContextId(), Status: p.Task.GetStatus()})
+			}
 		case *a2apb.StreamResponse_Message:
 			result = messageToV03(p.Message)
 		case *a2apb.StreamResponse_StatusUpdate:
@@ -461,6 +470,11 @@ func writeSSEStream(
 		}
 		if err := emit(result); err != nil {
 			return err
+		}
+		if closing != nil {
+			if err := emit(closing); err != nil {
+				return err
+			}
 		}
 		if final {
 			return nil

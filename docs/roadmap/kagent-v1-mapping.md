@@ -184,3 +184,15 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
   `overlapSize`, `summarizer{modelConfigRef, promptTemplate}`) — context compaction, a
   runtime-level policy that lands where we would expect it. Every *nowhere* row above still
   stands.
+- **v1.0.0-alpha3 and alpha4 (checked and adopted 2026-09-26):** schema changes are additive —
+  `AgentTemplate` gains `outputSchema`/`outputSchemaFrom` (a JSON output contract for the root
+  agent), `Harness` status gains a required `capabilities.structuredOutput`, and ModelConfig and
+  ModelProviderConfig gain a Mistral provider. The `AgentInstanceService` protos are
+  byte-identical, so the broker is unchanged; Substrate stays 0.2.0-beta5. alpha4 also serves each
+  instance over HTTP JSON-RPC ([kagent#2933](https://github.com/kagent-dev/kagent/pull/2933)), but
+  with A2A v1 method names (`SendMessage`, `SubscribeToTask`), so it does not replace our
+  `message/send` bridge, which the harness contract and ARC conformance are written against. It
+  moves task execution into the runtimes behind a gRPC TaskStore
+  ([kagent#2939](https://github.com/kagent-dev/kagent/pull/2939)) by editing the initial
+  database migration in place: an upgraded cluster needs a fresh kagent schema (lane doc,
+  "Upgrading between kagent 1.0 pre-releases"). Every *nowhere* row above still stands.

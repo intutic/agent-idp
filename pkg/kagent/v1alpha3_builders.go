@@ -25,7 +25,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-// kagent v1alpha3 (kagent 1.0.0-alpha2) renders a ManagedAgent as TWO objects, per decision
+// kagent v1alpha3 (kagent 1.0.0-alpha4) renders a ManagedAgent as TWO objects, per decision
 // (a) in docs/roadmap/kagent-v1-mapping.md: an AgentTemplate (the behaviour — prompt, model,
 // tools) and one Harness per ManagedAgent (the runtime — kagent's own ADK image, the
 // Substrate worker pool it runs in, the snapshot location), bound to each other through a
