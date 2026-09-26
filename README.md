@@ -127,6 +127,20 @@ curl -sk -H "Authorization: Bearer $TOKEN" https://agentidp-api.agentidp-system.
 | `GET /api/v1/approvals[?namespace=][&phase=]` | the approvals inbox (Pending by default) |
 | `POST /api/v1/approvals/{ns}/{name}/decision` | `{"verdict":"Approve"\|"Deny","comment":""}`, attributed to the caller |
 
+The same API is a gRPC service on the same port —
+[`agentidp.platform.v1.PlatformService`](proto/agentidp/platform/v1/platform.proto), served by
+connect-go as gRPC, gRPC-Web and Connect, with server reflection — behind the same
+authentication (send the token as `authorization` metadata). It adds one call JSON cannot do
+well: `WatchApprovals` streams a namespace's inbox and every change to it, under the caller's
+own `watch` permission. Generated Go client and server: `pkg/platformpb` (`make proto`).
+
+```bash
+grpcurl -insecure -H "authorization: Bearer $TOKEN" agentidp-api.agentidp-system.svc:8091 \
+  agentidp.platform.v1.PlatformService/ListAgents
+grpcurl -insecure -H "authorization: Bearer $TOKEN" -d '{"namespace":"my-team"}' \
+  agentidp-api.agentidp-system.svc:8091 agentidp.platform.v1.PlatformService/WatchApprovals
+```
+
 The console at `/console/` (Agents, agent detail, Approvals inbox, Tenants) asks for a token and
 keeps it in the browser session only. OIDC sign-in is a later phase; the chart ships no identity
 provider. Build it locally with `make console` (Node); the container build does it itself.

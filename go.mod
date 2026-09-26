@@ -3,6 +3,8 @@ module github.com/intutic/agent-idp
 go 1.26.0
 
 require (
+	connectrpc.com/connect v1.21.0
+	connectrpc.com/grpcreflect v1.3.0
 	github.com/a2aproject/a2a-go/v2 v2.5.0
 	github.com/envoyproxy/go-control-plane/envoy v1.37.0
 	github.com/fsnotify/fsnotify v1.9.0
