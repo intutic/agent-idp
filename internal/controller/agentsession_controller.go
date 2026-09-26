@@ -32,6 +32,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/harness"
@@ -275,6 +277,20 @@ func (r *AgentSessionReconciler) reconcileKagentInstance(
 	}
 
 	if r.LiteLLM != nil {
+		// On this path the model call carries the session's own LiteLLM key, not the agent's, so
+		// revoking only the agent's key after a provider-policy or residency denial would leave
+		// every session reaching the withdrawn provider (found live, M23a). Release the key while
+		// the agent is denied, and mint none; it is minted afresh once the agent is allowed.
+		if c := meta.FindStatusCondition(ma.Status.Conditions, platformv1beta1.ConditionModelReady); c != nil && c.Reason == reasonProviderPolicyDenied {
+			if err := r.releaseSessionKey(ctx, s); err != nil {
+				return 0, err
+			}
+			// No endpoint, so the session router holds the session's calls and says why, instead
+			// of bridging them to the instance with no key at all.
+			s.Status.Endpoint = ""
+			set(metav1.ConditionFalse, reasonProviderPolicyDenied, "the agent's model is denied by provider policy or data residency; the session's model key is revoked until it is allowed again")
+			return 0, nil
+		}
 		if err := r.ensureSessionKey(ctx, s, ma); err != nil {
 			set(metav1.ConditionFalse, "SessionKeyFailed", err.Error())
 			return sessionClaimRequeueInterval, nil
@@ -645,6 +661,22 @@ func agentSessionUsageFrom(u metering.AgentUsage) platformv1beta1.AgentSessionUs
 func (r *AgentSessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.AgentSession{}).
+		// An agent's ModelReady turning to (or from) ProviderPolicyDenied is what revokes (or
+		// re-mints) its sessions' model keys; the sessions name their agent.
+		Watches(&platformv1beta1.ManagedAgent{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+			var sessions platformv1beta1.AgentSessionList
+			if err := mgr.GetClient().List(ctx, &sessions, client.InNamespace(obj.GetNamespace()),
+				client.MatchingFields{IndexAgentSessionByAgentRef: obj.GetName()}); err != nil {
+				return nil
+			}
+			out := make([]reconcile.Request, 0, len(sessions.Items))
+			for i := range sessions.Items {
+				if sessions.Items[i].Status.EndedAt == nil {
+					out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&sessions.Items[i])})
+				}
+			}
+			return out
+		})).
 		Named("agentsession").
 		Complete(r)
 }

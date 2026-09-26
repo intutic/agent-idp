@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -433,6 +434,53 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", fu
 		Expect(err).NotTo(HaveOccurred())
 		Expect(*keys).NotTo(HaveKey(alias))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: s.Name + "-litellm-key"}, secret))).To(BeTrue())
+	})
+
+	It("revokes the session's model key while the agent's provider is denied, and re-mints it once allowed (M23a)", func() {
+		srv, keys := fakeLiteLLMKeyServer()
+		defer srv.Close()
+		ma := newTestManagedAgent("v1-denied-agent-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		s := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "v1-denied-sess-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-d"},
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		broker := &fakeInstanceBroker{instances: map[string]instance.Instance{}, ready: true}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker,
+			Kagent:  KagentOptions{API: kagent.V1alpha3, Namespace: "kagent"},
+			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil)}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		reconcileTwice := func() {
+			for range 2 {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).NotTo(HaveOccurred())
+			}
+		}
+		reconcileTwice()
+		alias := litellm.SessionKeyAlias(testDefaultNamespace, ma.Name, s.Name)
+		Expect(*keys).To(HaveKey(alias))
+		first := (*keys)[alias]
+
+		By("the agent's provider is denied: the session key is deleted with its Secret")
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionModelReady, metav1.ConditionFalse, reasonProviderPolicyDenied, "residency")
+		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
+		reconcileTwice()
+		Expect(*keys).NotTo(HaveKey(alias))
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.LiteLLMKeySecretRef).To(BeEmpty())
+		Expect(got.Status.Endpoint).To(BeEmpty(), "the router holds the session's calls rather than bridge them keyless")
+		Expect(meta.FindStatusCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal(reasonProviderPolicyDenied))
+
+		By("allowed again: a fresh key is minted")
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionModelReady, metav1.ConditionTrue, "ModelConfigAccepted", "")
+		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
+		reconcileTwice()
+		Expect(*keys).To(HaveKey(alias))
+		Expect((*keys)[alias]).NotTo(Equal(first), "the revoked key is never handed out again")
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.Endpoint).NotTo(BeEmpty())
 	})
 
 	It("does nothing on the v1alpha2 path or for sandboxed agents", func() {

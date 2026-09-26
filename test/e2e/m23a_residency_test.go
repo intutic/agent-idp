@@ -140,6 +140,9 @@ spec:
 		if CurrentSpecReport().Failed() {
 			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagents", "-o", "yaml"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "M23a agents:\n%s\n", out)
+			out, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsessions", "-o",
+				`jsonpath={range .items[*]}{.metadata.name} {.metadata.creationTimestamp} instance={.status.kagentInstanceID} key={.status.liteLLMKeySecretRef} harness={.status.conditions[?(@.type=="HarnessReady")].reason}{"\n"}{end}`))
+			_, _ = fmt.Fprintf(GinkgoWriter, "M23a sessions:\n%s\n", out)
 		}
 	})
 
@@ -173,10 +176,20 @@ spec:
 			g.Expect(modelReady()).To(Equal("False/ProviderPolicyDenied"))
 		}, 90*time.Second, 3*time.Second).Should(Succeed())
 
-		By("a real invocation no longer reaches the model: LiteLLM rejects the revoked key")
+		// On the kagent 0.10.x path the agent's own key carries the call, and LiteLLM rejects it once
+		// revoked. On kagent 1.0 each session calls with its own key: the session keys are revoked
+		// too, and the session router holds the call and names the denial (found live: revoking
+		// only the agent's key left every session reaching the withdrawn provider).
+		By("a real invocation no longer reaches the model")
 		Eventually(func(g Gomega) {
-			g.Expect(invoke("m23a-after")).To(ContainSubstring("Invalid proxy server token"))
-		}, 60*time.Second, 5*time.Second).Should(Succeed())
+			reply := invoke("m23a-after")
+			g.Expect(reply).NotTo(ContainSubstring("mockllm-echo"))
+			if kagentIsV1alpha2() {
+				g.Expect(reply).To(ContainSubstring("Invalid proxy server token"))
+			} else {
+				g.Expect(reply).To(ContainSubstring("ProviderPolicyDenied"))
+			}
+		}, 90*time.Second, 5*time.Second).Should(Succeed())
 	})
 
 	It("restores model access when the provider is allowed again, re-minting the revoked key", func() {
