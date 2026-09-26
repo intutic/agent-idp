@@ -134,6 +134,11 @@ func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, nam
 			target.BearerToken = string(secret.Data[kagent.APIKeySecretKey])
 		}
 	}
+	if session.Status.KagentInstanceID == "" && apimeta.FindStatusCondition(session.Status.Conditions, condType) == nil {
+		// A kagent 1.0 session that has no instance yet (or never will while its agent's provider
+		// is denied) reports on HarnessReady.
+		condType = platformv1beta1.ConditionHarnessReady
+	}
 	if c := apimeta.FindStatusCondition(session.Status.Conditions, condType); c != nil {
 		target.Reason = c.Reason
 		if c.Message != "" {

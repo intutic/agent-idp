@@ -31,6 +31,11 @@ import (
 	"github.com/intutic/agent-idp/pkg/providerrouter"
 )
 
+// reasonProviderPolicyDenied is ModelReady's reason when provider policy or data residency
+// denies the agent's model at runtime. AgentSessionReconciler keys off it to revoke the
+// session keys the kagent 1.0 path calls the model with, as this facet revokes the agent's.
+const reasonProviderPolicyDenied = "ProviderPolicyDenied"
+
 // +kubebuilder:rbac:groups=kagent.dev,resources=modelconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create
 
@@ -106,7 +111,7 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 					return subreconcilers.Outcome{}, fmt.Errorf("revoking LiteLLM virtual key after policy denial: %w", err)
 				}
 			}
-			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ProviderPolicyDenied", Message: decision.Reason}, nil
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonProviderPolicyDenied, Message: decision.Reason}, nil
 		}
 	}
 
