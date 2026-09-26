@@ -412,6 +412,15 @@ memory:
   # it with WITH_KAITO=1). Off by default and off on kind.
   kaitoRAG:
     enabled: false
+    # qdrant: the vector store the class's engines index into (KAITO's FAISS default ranks
+    # farthest-first on v0.12.0). Pinned in hack/versions.env (QDRANT_IMAGE).
+    qdrant:
+      image: qdrant/qdrant:v1.15.4
+      size: 10Gi
+      storageClassName: ""
+      resources:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {memory: 2Gi}
 
 minio:
   enabled: true
@@ -428,6 +437,8 @@ minio:
   # persistence backs /data with a PersistentVolumeClaim (the model store survives a pod
   # restart). Off by default so the chart installs on a cluster without a default
   # StorageClass; dev-values.yaml turns it on for kind (local-path).
+  # fsGroup the MinIO pod's volume is handed to — the image's non-root user (Bitnami: 1001).
+  fsGroup: 1001
   persistence:
     enabled: false
     size: 20Gi
@@ -492,6 +503,10 @@ sandboxPool:
     # machinery. A real cluster installs actual gVisor and must NOT get this fake mapping —
     # leave false outside devMode.
     installDummy: false
+    # dummyName names that stand-in. A GKE cluster already has a RuntimeClass "gvisor" (bound to
+    # GKE Sandbox nodes), so a GKE lane without sandbox nodes installs the stand-in under another
+    # name and the operator maps sandbox.runtime=gvisor to it (SANDBOX_RUNTIME_CLASS_NAMES).
+    dummyName: gvisor
   harnessEcho:
     image:
       repository: ghcr.io/intutic/harness-echo
@@ -609,6 +624,15 @@ networkPolicy:
   # enforces it in the guardian binary itself (pkg/guardrails/intuticshim), not via CNI
   # policy — so there's no functional gap this chart needs a Cilium-specific rule for.
   enabled: false
+  # apiServerEgress: how the gateway ext-proc and memory-mcp (which read the Kubernetes API) are
+  # let through the default-deny to the API server. "cilium" (kind, Cilium) renders a
+  # CiliumNetworkPolicy toEntities kube-apiserver; "cidr" renders a plain NetworkPolicy to cidrs
+  # on port — for GKE Dataplane V2, which serves no CiliumNetworkPolicy; cidrs are the
+  # control-plane endpoint IPs (the "kubernetes" Service's EndpointSlice), e.g. ["172.16.8.2/32"].
+  apiServerEgress:
+    mode: cilium
+    cidrs: []
+    port: 443
 
 # approvals (M18/D15): the durable human-approval gate. This chart ships the
 # "agentidp-approver" Role (namespaced — RBAC-gated `update` on approvalrequests/status

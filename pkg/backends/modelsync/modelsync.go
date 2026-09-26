@@ -134,10 +134,24 @@ func Mount() corev1.VolumeMount {
 	return corev1.VolumeMount{Name: CacheVolumeName, MountPath: CacheMountPath}
 }
 
-// Attach adds the plan's volume and init container to podSpec.
+// syncGroup is the group the sync image runs as (Bitnami's minio-client: 1001).
+const syncGroup int64 = 1001
+
+// Attach adds the plan's volume and init container to podSpec. A cache PVC is handed to the sync
+// image's group (fsGroup): a freshly provisioned block volume is root-owned, so the non-root
+// mc could not create the model directory on it (found live on GKE pd-standard, 2026-09-26 —
+// kind's local-path volumes are world-writable and hid it). Engines running as root are unaffected.
 func (l Load) Attach(podSpec *corev1.PodSpec) {
 	podSpec.Volumes = append(podSpec.Volumes, l.Volume)
 	if l.Init != nil {
 		podSpec.InitContainers = append(podSpec.InitContainers, *l.Init)
+		if l.Volume.PersistentVolumeClaim != nil {
+			if podSpec.SecurityContext == nil {
+				podSpec.SecurityContext = &corev1.PodSecurityContext{}
+			}
+			group, policy := syncGroup, corev1.FSGroupChangeOnRootMismatch
+			podSpec.SecurityContext.FSGroup = &group
+			podSpec.SecurityContext.FSGroupChangePolicy = &policy
+		}
 	}
 }

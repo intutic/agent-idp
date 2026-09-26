@@ -71,6 +71,7 @@ type MemoryClassProvisioner struct {
 // same "just a reference" posture Kubernetes' own StorageClass/IngressClass/RuntimeClass take.
 //
 // +kubebuilder:validation:XValidation:rule="self.provider == oldSelf.provider",message="provider is immutable: bindings already provisioned against it record it in status.provider"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'kaito-rag' || (has(self.parameters) && 'vectorDBURL' in self.parameters && size(self.parameters['vectorDBURL']) > 0)",message="kaito-rag needs parameters.vectorDBURL (a Qdrant URL): KAITO v0.12.0's default FAISS store ranks retrieve results farthest-first"
 // +kubebuilder:validation:XValidation:rule="self.provider != 'kaito-rag' || !has(self.parameters) || (!('embeddingEndpoint' in self.parameters) && (!('embeddingModel' in self.parameters) || self.parameters['embeddingModel'] == 'BAAI/bge-small-en-v1.5') && (!('dimension' in self.parameters) || self.parameters['dimension'] == '384'))",message="kaito-rag embeds locally with BAAI/bge-small-en-v1.5 (384 dimensions), the one embedder KAITO v0.12.0 honours: embeddingEndpoint is not accepted and embeddingModel/dimension may only name it"
 type MemoryClassSpec struct {
 	// provider selects which memory backend this class provisions collections against:
@@ -113,8 +114,8 @@ type MemoryClassSpec struct {
 	// with BAAI/bge-small-en-v1.5 — the only embedder KAITO v0.12.0 loads (its controller and
 	// service disagree on the variable names carrying any other choice, kaito#2365) — so
 	// admission refuses "embeddingEndpoint" and accepts "embeddingModel"/"dimension" only when
-	// they name that model and 384; "persistentVolumeClaim" (a PVC in each binding's namespace)
-	// persists the engine's index, otherwise it lives in the engine's memory.
+	// they name that model and 384; "vectorDBURL" (required) is the Qdrant every binding's engine
+	// stores its index in — KAITO's default in-pod FAISS store ranks farthest-first.
 	// +optional
 	Parameters map[string]string `json:"parameters,omitempty"`
 }
@@ -126,7 +127,7 @@ const (
 	MemoryParamEmbeddingModel        = "embeddingModel"
 	MemoryParamEmbeddingAPIKeySecret = "embeddingApiKeySecret"
 	MemoryParamDatabase              = "database"
-	MemoryParamPersistentVolumeClaim = "persistentVolumeClaim"
+	MemoryParamVectorDBURL           = "vectorDBURL"
 )
 
 // +kubebuilder:object:root=true

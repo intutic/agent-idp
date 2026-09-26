@@ -176,12 +176,12 @@ metadata:
 spec:
   harness:
     type: Custom
-    image: ghcr.io/intutic/harness-echo:dev
+    image: %s
   model:
     backend: ExternalAPI
     provider: openai
     model: mockllm
-`, testNamespace))
+`, testNamespace, e2eImage("harness-echo")))
 		// The webhook flips sandbox.enabled on (kagent's byo Harness cannot run an Agent Runtime
 		// Contract image); the harness facet defers to the sandbox, which then comes up.
 		Eventually(func(g Gomega) {

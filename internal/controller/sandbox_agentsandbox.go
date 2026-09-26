@@ -83,6 +83,9 @@ type SandboxReconciler struct {
 	// BaseURLOverride is threaded into the auto-created per-agent SandboxTemplate's harness
 	// env, mirroring KagentModelReconciler's field of the same name/purpose.
 	BaseURLOverride string
+	// RuntimeClassNames maps sandbox.runtime values to this cluster's RuntimeClass names (a GKE
+	// cluster reserves "gvisor" for GKE Sandbox nodes, so a lane without them maps it elsewhere).
+	RuntimeClassNames map[string]string
 
 	// KagentNamespace and SystemNamespace are the two in-cluster namespaces a sandboxed
 	// harness's NetworkPolicy allows egress to — see pkg/sandbox.BuildNetworkPolicy's doc.
@@ -295,6 +298,11 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 		r.SystemIngressPodSelectors)
 	if err != nil {
 		return "", "", fmt.Errorf("building SandboxTemplate: %w", err)
+	}
+	if name, _, _ := unstructured.NestedString(template.Object, "spec", "podTemplate", "spec", "runtimeClassName"); r.RuntimeClassNames[name] != "" {
+		if err := unstructured.SetNestedField(template.Object, r.RuntimeClassNames[name], "spec", "podTemplate", "spec", "runtimeClassName"); err != nil {
+			return "", "", fmt.Errorf("mapping runtimeClassName: %w", err)
+		}
 	}
 	if err := r.Applier.Apply(ctx, template, ma); err != nil {
 		return "", "", fmt.Errorf("applying SandboxTemplate: %w", err)

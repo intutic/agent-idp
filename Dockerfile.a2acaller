@@ -2,7 +2,9 @@
 # comments for the rationale on TARGETOS/TARGETARCH and distroless). Unlike
 # Dockerfile.guardian's single-file build, cmd/a2acaller is more than one .go file
 # (main.go + client.go), so this builds the whole package directory, not one named file.
-FROM golang:1.26 AS builder
+# Cross-compiles on the build platform (CGO off): a linux/amd64 image built on an arm64 host
+# runs the Go toolchain natively instead of under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 

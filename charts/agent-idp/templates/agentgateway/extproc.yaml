@@ -137,18 +137,7 @@ spec:
 # regardless of DNAT/hostNetwork platform differences — this is the D8-style "Cilium-
 # specific profile" case that plain v1 NetworkPolicy genuinely cannot express, matching the
 # same escape hatch values.yaml's networkPolicy doc already anticipates.
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: agentidp-allow-gateway-extproc-apiserver-egress
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "agent-idp.labels" . | nindent 4 }}
-spec:
-  endpointSelector:
-    matchLabels: {app: agentidp-gateway-extproc}
-  egress:
-  - toEntities: [kube-apiserver]
+{{- include "agent-idp.apiServerEgress" (dict "ctx" . "name" "agentidp-allow-gateway-extproc-apiserver-egress" "app" "agentidp-gateway-extproc") }}
 ---
 # M5b: the session router in this pod proxies to per-session sandbox pods on the harness
 # port, in any namespace — the same egress shape as the gateway's own backend-egress policy.

@@ -138,6 +138,10 @@ spec:
 			"-o", `jsonpath={.spec.embedding.local.modelID} {.spec.compute}`))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.TrimSpace(out)).To(Equal("BAAI/bge-small-en-v1.5"))
+		out, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "ragengine", "mb-"+bindingName,
+			"-o", `jsonpath={.spec.storage.vectorDB.engine}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(Equal("qdrant"), "never KAITO's in-pod FAISS store, which ranks farthest-first on v0.12.0")
 		out, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "memorybinding", bindingName,
 			"-o", `jsonpath={.status.provider}/{.status.embedding.model}/{.status.embedding.dimension}`))
 		Expect(err).NotTo(HaveOccurred())
@@ -160,7 +164,7 @@ spec:
 		Expect(readText).NotTo(ContainSubstring("AKIAIOSFODNN7EXAMPLE"))
 		Expect(readText).To(ContainSubstring("REDACTED"))
 
-		By("memory_search ranks by the engine's own embeddings")
+		By("memory_search ranks by the engine's own embeddings, most similar first")
 		for id, text := range map[string]string{
 			"note-2": "the user prefers dark mode",
 			"note-3": "the purple llama likes hay",
@@ -192,7 +196,10 @@ spec:
 		engineURL := fmt.Sprintf("http://mb-%s.%s.svc.cluster.local:80/indexes", bindingName, testNamespace)
 		out, _ := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", memoryMCPProbe, "--",
 			"sh", "-c", fmt.Sprintf(`curl -sS -m 8 -o /dev/null -w '%%{http_code}' %s || echo blocked`, engineURL)))
-		Expect(strings.TrimSpace(out)).To(Equal("blocked"), "the RAG service has no authentication; only memory-mcp's namespace may reach it: %s", out)
+		// curl prints its "000" status and a timeout on stderr before the fallback: what matters is
+		// that no HTTP status came back and the fallback ran.
+		Expect(strings.TrimSpace(out)).To(HaveSuffix("blocked"), "the RAG service has no authentication; only memory-mcp's namespace may reach it: %s", out)
+		Expect(out).NotTo(MatchRegexp(`\b[2-5]\d\dblocked`), "the engine answered: %s", out)
 	})
 
 	It("refuses a kaito-rag MemoryClass naming any other embedder at admission", func() {

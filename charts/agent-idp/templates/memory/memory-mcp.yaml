@@ -114,17 +114,6 @@ spec:
 # v1 NetworkPolicy ipBlock against the "kubernetes" Service ClusterIP doesn't match this
 # traffic under Cilium's kube-proxy-replacement mode) — see that file's own doc for the full
 # explanation this is a verbatim copy of, scoped to this pod's own label instead.
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: agentidp-allow-memory-mcp-apiserver-egress
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "agent-idp.labels" . | nindent 4 }}
-spec:
-  endpointSelector:
-    matchLabels: {app: memory-mcp}
-  egress:
-  - toEntities: [kube-apiserver]
+{{- include "agent-idp.apiServerEgress" (dict "ctx" . "name" "agentidp-allow-memory-mcp-apiserver-egress" "app" "memory-mcp") }}
 {{- end }}
 {{- end }}

@@ -57,9 +57,43 @@ CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
 log() { echo "==> $*"; }
 
+# TARGET=gke stands the same platform up on an existing GKE cluster instead of kind — the closing
+# lane (hack/serving/bootstrap-serving-gke.sh PLATFORM=full) runs it so the kind gates can run
+# unchanged against real cloud infrastructure. It needs:
+#   LANE_KUBECONFIG  a kubeconfig file holding ONLY the lane cluster (every step below uses it,
+#                    never the ambient kubeconfig — a stray context once pointed this script at
+#                    a real cluster, see the GOTCHA in step 1);
+#   IMAGE_REGISTRY   where our images are cross-built (linux/amd64) and pushed, e.g.
+#                    us-central1-docker.pkg.dev/<project>/aidp-lane; IMAGE_TAG their tag;
+#   CHART_EXTRA_ARGS optional extra `helm upgrade` arguments (the serving lane's GPU engine images).
+# GKE provides NetworkPolicy itself (Dataplane V2), so Cilium is skipped; the catalog harness
+# images are not built (HARNESS_IMAGES) unless asked for.
+TARGET="${TARGET:-kind}"
+if [[ "${TARGET}" == "gke" ]]; then
+  : "${LANE_KUBECONFIG:?TARGET=gke needs LANE_KUBECONFIG (a kubeconfig holding only the lane cluster)}"
+  : "${IMAGE_REGISTRY:?TARGET=gke needs IMAGE_REGISTRY}"
+  : "${IMAGE_TAG:?TARGET=gke needs IMAGE_TAG}"
+  export KUBECONFIG="${LANE_KUBECONFIG}"
+  lane_context="$(kubectl config current-context)"
+  if [[ "$(kubectl config get-contexts -o name | wc -l | tr -d ' ')" != "1" || "${lane_context}" != gke_* ]]; then
+    echo "LANE_KUBECONFIG must hold exactly one GKE context; it has: $(kubectl config get-contexts -o name | tr '\n' ' ')" >&2
+    exit 1
+  fi
+  case "${lane_context}" in *intutic-staging*) echo "refusing to target ${lane_context}" >&2; exit 1 ;; esac
+  HARNESS_IMAGES="${HARNESS_IMAGES-}"
+  IMG_PREFIX="${IMAGE_REGISTRY}"
+  IMG_TAG="${IMAGE_TAG}"
+else
+  IMG_PREFIX="ghcr.io/intutic"
+  IMG_TAG="dev"
+fi
+
 # KIND_CONFIG overrides the node topology. The default two-node layout keeps system
 # components off the workload node, which is right locally and wrong on a small CI runner —
 # see hack/kind/kind-ci.yaml for the measurement and what to use there.
+if [[ "${TARGET}" == "gke" ]]; then
+log "1-2/15: GKE cluster ${lane_context} (created by the lane script; Dataplane V2 enforces NetworkPolicy)"
+else
 log "1/15: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
 if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
   kind create cluster --name "${CLUSTER_NAME}" \
@@ -93,6 +127,7 @@ helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
   --set ipam.mode=kubernetes \
   --wait --timeout 5m
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
+fi
 
 log "3/15: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
@@ -167,6 +202,31 @@ helm upgrade --install agentgateway "oci://cr.agentgateway.dev/charts/agentgatew
 # gatewayClassName/controllerName are left at their built-in defaults ("agentgateway" /
 # "agentgateway.dev/agentgateway") — the controller self-registers the GatewayClass on
 # startup (verified live: no separate GatewayClass manifest needed or shipped by the chart).
+
+# GKE admits pods at the system-node-critical / system-cluster-critical priority classes only in a
+# namespace whose ResourceQuota scopes them in (kube-system has one by default); Volcano's
+# admission-init job and several other upstreams run at those priorities, and without the quota
+# their pods are refused ("insufficient quota to match these scopes", found live on the closing
+# lane, 2026-09-26). Each upstream namespace below gets the same allowance kube-system has.
+if [[ "${TARGET}" == "gke" ]]; then
+  for ns in volcano-system kuberay-system argo argo-events kyverno kueue-system external-secrets \
+    spire-server spire-system agent-sandbox-system agentgateway-system cert-manager ate-system kagent; do
+    kubectl create ns "${ns}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    cat <<EOF | kubectl apply -f - >/dev/null
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: critical-pods
+  namespace: ${ns}
+spec:
+  hard:
+    pods: "1000"
+  scopeSelector:
+    matchExpressions:
+    - {operator: In, scopeName: PriorityClass, values: [system-node-critical, system-cluster-critical]}
+EOF
+  done
+fi
 
 log "8/15: Volcano ${VOLCANO_VERSION} (gang scheduler for RayService worker groups, M12e — installed BEFORE KubeRay so its CRDs/webhook exist before KubeRay's volcano batch-scheduler plugin starts)"
 helm repo add volcano-sh https://volcano-sh.github.io/helm-charts >/dev/null 2>&1 || true
@@ -261,30 +321,45 @@ kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl app
 # images import --all-platforms`) then fails with "content digest ... not found" — it tries
 # to import the attestation manifest's own referenced content, which was never actually
 # pulled/built. --provenance=false skips attaching it, keeping the image loadable.
-docker build --provenance=false -t ghcr.io/intutic/controller:dev "${ROOT_DIR}"
-docker build --provenance=false -t ghcr.io/intutic/guardian:dev -f "${ROOT_DIR}/Dockerfile.guardian" "${ROOT_DIR}"
-docker build --provenance=false -t ghcr.io/intutic/nemo-shim:dev -f "${ROOT_DIR}/Dockerfile.nemo-shim" "${ROOT_DIR}"
-docker build --provenance=false -t ghcr.io/intutic/gateway-extproc:dev -f "${ROOT_DIR}/Dockerfile.gateway-extproc" "${ROOT_DIR}"
-docker build --provenance=false -t ghcr.io/intutic/usage-ingest:dev -f "${ROOT_DIR}/Dockerfile.usage-ingest" "${ROOT_DIR}"
-docker build --provenance=false -t ghcr.io/intutic/mockllm:dev "${ROOT_DIR}/images/mockllm"
-docker build --provenance=false -t ghcr.io/intutic/mock-mcp:dev "${ROOT_DIR}/images/mock-mcp"
-docker build --provenance=false -t ghcr.io/intutic/mock-billing:dev "${ROOT_DIR}/images/mock-billing"
-docker build --provenance=false -t ghcr.io/intutic/mock-utcp:dev "${ROOT_DIR}/images/mock-utcp"
-docker build --provenance=false -t ghcr.io/intutic/harness-echo:dev "${ROOT_DIR}/images/harness-echo"
+# image <name> <context> [docker build args...] builds one of our images as ${IMG_PREFIX}/<name>:${IMG_TAG}:
+# on kind a local build loaded into the nodes, on GKE a linux/amd64 cross-build pushed to IMAGE_REGISTRY.
+image() {
+  local name="$1" context="$2"; shift 2
+  local ref="${IMG_PREFIX}/${name}:${IMG_TAG}"
+  if [[ "${TARGET}" == "gke" ]]; then
+    docker buildx build --platform=linux/amd64 --provenance=false --push -t "${ref}" "$@" "${context}"
+  else
+    docker build --provenance=false -t "${ref}" "$@" "${context}"
+    kind load docker-image "${ref}" --name "${CLUSTER_NAME}"
+  fi
+}
+image controller "${ROOT_DIR}"
+image guardian "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.guardian"
+image nemo-shim "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.nemo-shim"
+image gateway-extproc "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.gateway-extproc"
+image usage-ingest "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.usage-ingest"
+image mockllm "${ROOT_DIR}/images/mockllm"
+image mock-mcp "${ROOT_DIR}/images/mock-mcp"
+image mock-billing "${ROOT_DIR}/images/mock-billing"
+image mock-utcp "${ROOT_DIR}/images/mock-utcp"
+image harness-echo "${ROOT_DIR}/images/harness-echo"
 # The model-onboarding pipeline step (images/model-onboard): the chart's workflowTemplates.onboardImage.
-docker build --provenance=false -t ghcr.io/intutic/model-onboard:dev \
+image model-onboard "${ROOT_DIR}/images/model-onboard" \
   --build-arg "HUGGINGFACE_HUB_VERSION=${HUGGINGFACE_HUB_VERSION}" --build-arg "BOTO3_VERSION=${BOTO3_VERSION}" \
-  --build-arg "REQUESTS_VERSION=${REQUESTS_VERSION}" "${ROOT_DIR}/images/model-onboard"
+  --build-arg "REQUESTS_VERSION=${REQUESTS_VERSION}"
 # The catalog harness images (Slice C): images/harness-<type> on images/arc-shim, versions from
 # hack/versions.env, built and loaded by one script so bootstrap, `make harness-images` and CI agree.
-# HARNESS_IMAGES narrows the set (the heavy coding-agent images are minutes each).
+# HARNESS_IMAGES narrows the set (the heavy coding-agent images are minutes each); on GKE it is
+# empty unless set, and the catalog keeps its ghcr.io references.
 # shellcheck disable=SC2086
-KIND_CLUSTER="${CLUSTER_NAME}" "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat langgraph crewai autogen googleadk msagentframework}
-docker build --provenance=false -t ghcr.io/intutic/a2acaller:dev -f "${ROOT_DIR}/Dockerfile.a2acaller" "${ROOT_DIR}"
-docker build --provenance=false -t ghcr.io/intutic/memory-mcp:dev -f "${ROOT_DIR}/Dockerfile.memory-mcp" "${ROOT_DIR}"
-for img in ghcr.io/intutic/controller:dev ghcr.io/intutic/guardian:dev ghcr.io/intutic/nemo-shim:dev ghcr.io/intutic/gateway-extproc:dev ghcr.io/intutic/usage-ingest:dev ghcr.io/intutic/mockllm:dev ghcr.io/intutic/mock-mcp:dev ghcr.io/intutic/mock-billing:dev ghcr.io/intutic/mock-utcp:dev ghcr.io/intutic/harness-echo:dev ghcr.io/intutic/model-onboard:dev ghcr.io/intutic/a2acaller:dev ghcr.io/intutic/memory-mcp:dev; do
-  kind load docker-image "${img}" --name "${CLUSTER_NAME}"
-done
+if [[ "${TARGET}" != "gke" ]]; then
+  KIND_CLUSTER="${CLUSTER_NAME}" "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat langgraph crewai autogen googleadk msagentframework}
+else
+  # The reference Python harness only (M8's GPU nightly runs it against a real model).
+  image harness-chat "${ROOT_DIR}/images" -f "${ROOT_DIR}/images/harness-chat/Dockerfile"
+fi
+image a2acaller "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.a2acaller"
+image memory-mcp "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.memory-mcp"
 
 log "15/15: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering, memory/pgvector, MinIO, workflow templates, sandbox pool, test doubles)"
 # CRDs applied explicitly first: Helm's crds/ directory installs once on a release's first
@@ -295,6 +370,41 @@ kubectl apply -f "${CHART_DIR}/crds/"
 # The chart's defaults are the kagent 1.0 path; only the digest-pinned ADK image is resolved at
 # install time (install-kagent-v1.sh prints it). The 0.10.x lane flips the one value.
 chart_extra=(--set-string "kagent.apiVersion=${KAGENT_API_VERSION}")
+if [[ "${TARGET}" == "gke" ]]; then
+  for key in operator.image guardian.image agentWorkflow.image guardrails.nemo.image agentgateway.extProc.image \
+    metering.usageIngest.image memory.mcp.image sandboxPool.harnessEcho.image testDoubles.mockllm.image \
+    testDoubles.mockMCP.image testDoubles.mockUTCP.image testDoubles.mockBilling.image; do
+    chart_extra+=(--set-string "${key}.tag=${IMG_TAG}")
+  done
+  chart_extra+=(--set-string "operator.image.repository=${IMG_PREFIX}/controller"
+    --set-string "guardian.image.repository=${IMG_PREFIX}/guardian"
+    --set-string "agentWorkflow.image.repository=${IMG_PREFIX}/a2acaller"
+    --set-string "guardrails.nemo.image.repository=${IMG_PREFIX}/nemo-shim"
+    --set-string "agentgateway.extProc.image.repository=${IMG_PREFIX}/gateway-extproc"
+    --set-string "metering.usageIngest.image.repository=${IMG_PREFIX}/usage-ingest"
+    --set-string "memory.mcp.image.repository=${IMG_PREFIX}/memory-mcp"
+    --set-string "sandboxPool.harnessEcho.image.repository=${IMG_PREFIX}/harness-echo"
+    --set-string "testDoubles.mockllm.image.repository=${IMG_PREFIX}/mockllm"
+    --set-string "testDoubles.mockMCP.image.repository=${IMG_PREFIX}/mock-mcp"
+    --set-string "testDoubles.mockUTCP.image.repository=${IMG_PREFIX}/mock-utcp"
+    --set-string "testDoubles.mockBilling.image.repository=${IMG_PREFIX}/mock-billing"
+    --set-string "workflowTemplates.onboardImage=${IMG_PREFIX}/model-onboard:${IMG_TAG}")
+fi
+if [[ "${TARGET}" == "gke" ]]; then
+  # GKE Dataplane V2 serves no CiliumNetworkPolicy: the API-server allowance is a plain NetworkPolicy
+  # to the control plane's endpoint IPs.
+  i=0
+  for ip in $(kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{.items[*].endpoints[*].addresses[*]}'); do
+    chart_extra+=(--set-string "networkPolicy.apiServerEgress.cidrs[${i}]=${ip}/32")
+    i=$((i + 1))
+  done
+  chart_extra+=(--set-string networkPolicy.apiServerEgress.mode=cidr)
+  # GKE reserves RuntimeClass "gvisor" for GKE Sandbox nodes; this lane has none, so the dev
+  # profile's runc stand-in gets its own name and the operator maps sandbox.runtime=gvisor to it.
+  chart_extra+=(--set-string sandboxPool.runtimeClass.dummyName=agentidp-dev-runc)
+fi
+# shellcheck disable=SC2206
+chart_extra+=(${CHART_EXTRA_ARGS:-})
 if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
   chart_extra+=(--set-string "kagent.adkImage=${KAGENT_ADK_IMAGE}")
 fi

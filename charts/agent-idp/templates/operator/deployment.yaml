@@ -89,6 +89,9 @@ spec:
         - {name: LITELLM_MASTER_KEY, value: {{ .Values.litellm.masterKey | quote }}}
         {{- end }}
         - {name: GUARDIAN_IMAGE, value: "{{ .Values.guardian.image.repository }}:{{ .Values.guardian.image.tag }}"}
+        {{- if and .Values.sandboxPool.runtimeClass.installDummy (ne (.Values.sandboxPool.runtimeClass.dummyName | default "gvisor") "gvisor") }}
+        - {name: SANDBOX_RUNTIME_CLASS_NAMES, value: "gvisor={{ .Values.sandboxPool.runtimeClass.dummyName }}"}
+        {{- end }}
         {{- $catalog := dict }}
         {{- range $type, $img := .Values.harnessCatalog }}
         {{- if $img.digest }}

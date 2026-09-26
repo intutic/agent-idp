@@ -24,13 +24,17 @@ limitations under the License.
 // status.embedding is true by construction. The RAG service has no authentication, so a
 // NetworkPolicy admits only memory-mcp and the operator to the engine.
 //
-// Unlike pgvector and Milvus the provider keeps the vectors itself: memory-mcp posts text to
-// /index and queries /retrieve, and the engine embeds. A RAGEngine takes minutes to become
+// Unlike pgvector and Milvus the engine embeds: memory-mcp posts text to /index and queries
+// /retrieve. The vectors live in the Qdrant the MemoryClass names ("vectorDBURL", one collection
+// per binding's index), never in KAITO's default in-pod FAISS store: v0.12.0's hybrid retriever
+// adds FAISS's L2 distance (larger is farther) to a BM25 bonus and keeps the highest scores, so a
+// FAISS engine answers with the FARTHEST documents (verified live on GKE, 2026-09-26: "what does
+// the llama eat" ranked the llama note last at every top-k). Qdrant's native hybrid search scores
+// similarity the right way round. A RAGEngine takes minutes to become
 // Ready (its image is 3.35 GB), so Provision returns memory.ErrProvisioning until KAITO
 // reports ResourceReady and ServiceReady, and the binding reports Provisioned=False/Provisioning
-// meanwhile. The engine is owned by the binding: its index lives in the engine's pod (FAISS in
-// memory unless a class names a PVC), so ReclaimPolicy Retain has nothing to retain — the
-// engine goes with the binding either way.
+// meanwhile. The engine is owned by the binding and goes with it; ReclaimPolicy Delete also
+// deletes the binding's index (its Qdrant collection) through the engine before the engine goes.
 package kaitorag
 
 import (
@@ -73,12 +77,16 @@ const (
 	CredentialKeyURL   = "url"
 	CredentialKeyIndex = "index"
 
-	// ParamPersistentVolumeClaim is the MemoryClass parameter naming a PVC (in each binding's
-	// namespace) the engine persists its FAISS index to; unset keeps the index in memory.
-	ParamPersistentVolumeClaim = "persistentVolumeClaim"
+	// qdrantPort is the Qdrant HTTP port engines reach the vector store on.
+	qdrantPort = 6333
+	// labelQdrant is the pod label of the Qdrant engines may reach (the chart's kaito-rag Qdrant).
+	labelQdrant = "app"
+	valueQdrant = "qdrant"
 
-	// labelRAGEngineName is the label KAITO puts on an engine's pods.
-	labelRAGEngineName  = "ragengine.kaito.io/name"
+	// labelRAGEngineName is the label KAITO puts on an engine's pods (and its Service selects on);
+	// the engine's Deployment carries no labels of its own and is named after the engine
+	// (verified live on KAITO v0.12.0, GKE, 2026-09-26).
+	labelRAGEngineName  = "kaito.sh/ragengine"
 	fieldManager        = "agentidp-kaitorag"
 	usageTimeout        = 10 * time.Second
 	bytesPerRowEstimate = EmbeddingDimension*4 + 512
@@ -90,8 +98,18 @@ type Provisioner struct {
 	// MemoryMCPNamespace is where memory-mcp runs — the namespace the engine's NetworkPolicy
 	// admits (the operator runs there too).
 	MemoryMCPNamespace string
-	// HTTPClient reads the engine's document count for Usage; nil uses a default.
+	// HTTPClient reads the engine's document count for Usage and deletes its index; nil uses a
+	// default.
 	HTTPClient *http.Client
+	// EngineURL overrides ServiceURL (tests reach a fake engine); nil uses ServiceURL.
+	EngineURL func(mb *platformv1beta1.MemoryBinding) string
+}
+
+func (p *Provisioner) engineURL(mb *platformv1beta1.MemoryBinding) string {
+	if p.EngineURL != nil {
+		return p.EngineURL(mb)
+	}
+	return ServiceURL(mb)
 }
 
 var _ memory.Provisioner = (*Provisioner)(nil)
@@ -100,7 +118,17 @@ var _ memory.Provisioner = (*Provisioner)(nil)
 func EngineName(mb *platformv1beta1.MemoryBinding) string { return "mb-" + mb.Name }
 
 // IndexName is the engine index a binding's memories live in.
-func IndexName(mb *platformv1beta1.MemoryBinding) string { return mb.Namespace + "-" + mb.Name }
+// It is also the binding's status.collection, so it keeps to the identifier alphabet memory-mcp
+// accepts for every provider ([a-z0-9_], as Milvus collection names do; found live on GKE: a
+// hyphenated index name was refused).
+func IndexName(mb *platformv1beta1.MemoryBinding) string {
+	return "mb_" + strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return '_'
+	}, strings.ToLower(mb.Namespace+"_"+mb.Name))
+}
 
 // ServiceURL is the engine's in-cluster base URL.
 func ServiceURL(mb *platformv1beta1.MemoryBinding) string {
@@ -117,6 +145,10 @@ func (p *Provisioner) Provision(ctx context.Context, class *platformv1beta1.Memo
 		return memory.ProvisionResult{}, fmt.Errorf("kaito-rag v0.12.0 loads only %s; embeddingModel %q cannot be honoured", EmbeddingModel, model)
 	}
 
+	if class.Spec.Parameters[platformv1beta1.MemoryParamVectorDBURL] == "" {
+		return memory.ProvisionResult{}, fmt.Errorf("kaito-rag needs the MemoryClass parameter %s (a Qdrant URL): "+
+			"KAITO v0.12.0's FAISS store ranks farthest-first", platformv1beta1.MemoryParamVectorDBURL)
+	}
 	engine := p.buildEngine(class, mb)
 	if err := p.apply(ctx, engine, mb); err != nil {
 		return memory.ProvisionResult{}, fmt.Errorf("applying RAGEngine %s: %w", engine.GetName(), err)
@@ -157,7 +189,7 @@ func (p *Provisioner) Provision(ctx context.Context, class *platformv1beta1.Memo
 func (p *Provisioner) Usage(ctx context.Context, _ *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) (memory.Usage, error) {
 	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
 	defer cancel()
-	total, err := DocumentCount(ctx, p.httpClient(), ServiceURL(mb), IndexName(mb))
+	total, err := DocumentCount(ctx, p.httpClient(), p.engineURL(mb), IndexName(mb))
 	if err != nil {
 		return memory.Usage{}, err
 	}
@@ -167,6 +199,16 @@ func (p *Provisioner) Usage(ctx context.Context, _ *platformv1beta1.MemoryClass,
 // Deprovision deletes the engine and its policy (the owner reference would too; this makes
 // ReclaimPolicy Delete explicit and immediate).
 func (p *Provisioner) Deprovision(ctx context.Context, _ *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) error {
+	// The index is a Qdrant collection that outlives the engine: delete it through the engine
+	// while the engine still runs. An engine that never became ready has no index to delete.
+	if err := DeleteIndex(ctx, p.httpClient(), p.engineURL(mb), IndexName(mb)); err != nil {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(RAGEngineGVK)
+		getErr := p.Client.Get(ctx, client.ObjectKey{Namespace: mb.Namespace, Name: EngineName(mb)}, live)
+		if getErr == nil && notReady(live) == "" {
+			return fmt.Errorf("deleting index %s: %w", IndexName(mb), err)
+		}
+	}
 	engine := &unstructured.Unstructured{}
 	engine.SetGroupVersionKind(RAGEngineGVK)
 	engine.SetName(EngineName(mb))
@@ -185,17 +227,15 @@ func (p *Provisioner) Deprovision(ctx context.Context, _ *platformv1beta1.Memory
 // KAITO's conditions say the Deployment and Service exist, not that the 3.35 GB image has
 // pulled and the embedding model has loaded — the Deployment's availability says that.
 func (p *Provisioner) deploymentNotAvailable(ctx context.Context, mb *platformv1beta1.MemoryBinding) (string, error) {
-	var list appsv1.DeploymentList
-	if err := p.Client.List(ctx, &list, client.InNamespace(mb.Namespace), client.MatchingLabels{labelRAGEngineName: EngineName(mb)}); err != nil {
-		return "", fmt.Errorf("listing the engine's Deployment: %w", err)
-	}
-	if len(list.Items) == 0 {
-		return "has no Deployment yet", nil
-	}
-	for i := range list.Items {
-		if list.Items[i].Status.AvailableReplicas > 0 {
-			return "", nil
+	var deploy appsv1.Deployment
+	if err := p.Client.Get(ctx, client.ObjectKey{Namespace: mb.Namespace, Name: EngineName(mb)}, &deploy); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "has no Deployment yet", nil
 		}
+		return "", fmt.Errorf("reading the engine's Deployment: %w", err)
+	}
+	if deploy.Status.AvailableReplicas > 0 {
+		return "", nil
 	}
 	return "pod is not available yet (pulling the image or loading the embedding model)", nil
 }
@@ -203,9 +243,9 @@ func (p *Provisioner) deploymentNotAvailable(ctx context.Context, mb *platformv1
 func (p *Provisioner) buildEngine(class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) *unstructured.Unstructured {
 	spec := map[string]any{
 		"embedding": map[string]any{"local": map[string]any{"modelID": EmbeddingModel}},
-	}
-	if pvc := class.Spec.Parameters[ParamPersistentVolumeClaim]; pvc != "" {
-		spec["storage"] = map[string]any{"persistentVolume": map[string]any{"persistentVolumeClaim": pvc}}
+		"storage": map[string]any{"vectorDB": map[string]any{
+			"engine": "qdrant", "url": class.Spec.Parameters[platformv1beta1.MemoryParamVectorDBURL],
+		}},
 	}
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(RAGEngineGVK)
@@ -216,23 +256,43 @@ func (p *Provisioner) buildEngine(class *platformv1beta1.MemoryClass, mb *platfo
 	return u
 }
 
-// buildNetworkPolicy admits the engine's pods only to memory-mcp's namespace (memory-mcp and
-// the operator, which reads usage); egress stays open — the engine downloads its embedding
-// model from Hugging Face when it starts.
+// buildNetworkPolicy admits the engine's pods only from memory-mcp's namespace (memory-mcp, and
+// the operator, which reads usage and deletes the index), and lets them out only to DNS, the
+// class's Qdrant and HTTPS outside the cluster — the engine downloads its embedding model from
+// Hugging Face at start. The egress half matters in a Workspace namespace, which the platform's
+// baseline makes default-deny.
 func (p *Provisioner) buildNetworkPolicy(mb *platformv1beta1.MemoryBinding) *networkingv1.NetworkPolicy {
-	port := intstr.FromInt32(5000)
+	enginePort := intstr.FromInt32(5000)
+	dns, qdrant, https := intstr.FromInt32(53), intstr.FromInt32(qdrantPort), intstr.FromInt32(443)
+	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Name: EngineName(mb), Namespace: mb.Namespace, Labels: labels(mb)},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{labelRAGEngineName: EngineName(mb)}},
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From: []networkingv1.NetworkPolicyPeer{{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: p.MemoryMCPNamespace}},
 				}},
-				Ports: []networkingv1.NetworkPolicyPort{{Port: &port}},
+				Ports: []networkingv1.NetworkPolicyPort{{Port: &enginePort}},
 			}},
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}}},
+				{
+					To: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{},
+						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{labelQdrant: valueQdrant}},
+					}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &qdrant}},
+				},
+				{
+					To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{
+						CIDR: "0.0.0.0/0", Except: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
+					}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &https}},
+				},
+			},
 		},
 	}
 }
@@ -313,4 +373,24 @@ func DocumentCount(ctx context.Context, hc *http.Client, base, index string) (in
 		return 0, fmt.Errorf("decoding the document listing: %w", err)
 	}
 	return out.TotalItems, nil
+}
+
+// DeleteIndex deletes an index (and its vectors in the engine's vector store); an index that
+// does not exist is already gone.
+func DeleteIndex(ctx context.Context, hc *http.Client, base, index string) error {
+	u := fmt.Sprintf("%s/indexes/%s", strings.TrimSuffix(base, "/"), url.PathEscape(index))
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode/100 == 2 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return fmt.Errorf("DELETE %s: %s: %s", u, resp.Status, strings.TrimSpace(string(body)))
 }

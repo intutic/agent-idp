@@ -1,9 +1,11 @@
 # mock-utcp: UTCP tool-provider test double for kind/CI e2e (no vendor accounts).
-FROM golang:1.26 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /workspace
 COPY go.mod go.mod
 COPY main.go main.go
-RUN CGO_ENABLED=0 go build -a -o mock-utcp main.go
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o mock-utcp main.go
 
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /

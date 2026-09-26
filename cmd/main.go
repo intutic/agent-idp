@@ -383,6 +383,7 @@ func main() {
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
 		HarnessCatalog:           harnessCatalog,
+		RuntimeClassNames:        parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
 		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),
 		LiteLLM:                  liteLLMClient,
 		LiteLLMBaseURL:           liteLLMBaseURL,
@@ -688,4 +689,16 @@ func envOr(name, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// parseRuntimeClassNames reads SANDBOX_RUNTIME_CLASS_NAMES, "runtime=RuntimeClass[,...]" (e.g.
+// "gvisor=agentidp-dev-runc"); malformed entries are ignored.
+func parseRuntimeClassNames(v string) map[string]string {
+	out := map[string]string{}
+	for kv := range strings.SplitSeq(v, ",") {
+		if k, val, ok := strings.Cut(strings.TrimSpace(kv), "="); ok && k != "" && val != "" {
+			out[k] = val
+		}
+	}
+	return out
 }
