@@ -1,0 +1,29 @@
+{{- if and .Values.workflowTemplates.enabled .Values.argoEvents.enabled }}
+# Argo Events (row 6, M19b): the EventBus every event-driven PipelineBinding's EventSource and
+# Sensor publish and subscribe on, and the ServiceAccount the Sensors run as. Argo Events
+# itself (its controller) is a third-party install like Argo Workflows — hack/kind/bootstrap.sh
+# applies its release manifest cluster-wide; this chart renders only what lives in the
+# pipelines namespace. The PipelineBinding controller grants this account "create
+# agentworkflows" in each binding's namespace with a Role of its own.
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: default
+  namespace: {{ .Values.workflowTemplates.pipelinesNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  jetstream:
+    version: {{ .Values.argoEvents.jetstreamVersion | quote }}
+    replicas: {{ .Values.argoEvents.replicas }}
+    streamConfig: |
+      replicas: {{ .Values.argoEvents.replicas }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.argoEvents.sensorServiceAccount }}
+  namespace: {{ .Values.workflowTemplates.pipelinesNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+{{- end }}

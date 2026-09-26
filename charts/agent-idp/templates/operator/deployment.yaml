@@ -150,6 +150,7 @@ spec:
         {{- end }}
         {{- if .Values.operator.env.pipelinesNamespace }}
         - {name: PIPELINES_NAMESPACE, value: {{ .Values.operator.env.pipelinesNamespace | quote }}}
+        - {name: ARGO_EVENTS_SENSOR_SERVICE_ACCOUNT, value: {{ .Values.argoEvents.sensorServiceAccount | quote }}}
         {{- end }}
         {{- /*
         M12e: volcanoQueue/defaultKueueQueue auto-derive from the volcano/kueue blocks'

@@ -48,12 +48,59 @@ spec:
                   artifactRepoRef optionally overrides the platform-default artifact repository
                   (S3/GCS bucket reference) used by triggered pipeline runs.
                 type: string
+              events:
+                description: events is the Argo Events wiring for trigger argo-events.
+                properties:
+                  calendar:
+                    description: calendar fires on a cron schedule.
+                    properties:
+                      schedule:
+                        description: schedule is a standard five-field cron expression,
+                          e.g. "*/5 * * * *".
+                        minLength: 9
+                        type: string
+                    required:
+                    - schedule
+                    type: object
+                  target:
+                    description: target names what every event runs.
+                    properties:
+                      workflowRef:
+                        description: workflowRef is the AgentWorkflow whose spec is
+                          snapshotted into every run.
+                        type: string
+                    required:
+                    - workflowRef
+                    type: object
+                  webhook:
+                    description: webhook fires on an HTTP POST to the EventSource's
+                      service.
+                    properties:
+                      bodyKey:
+                        default: text
+                        description: bodyKey is the JSON key of the POST body whose
+                          value becomes the first step's input.
+                        type: string
+                      endpoint:
+                        default: /run
+                        description: endpoint is the URL path the webhook accepts
+                          POSTs on.
+                        pattern: ^/
+                        type: string
+                    type: object
+                required:
+                - target
+                type: object
+                x-kubernetes-validations:
+                - message: exactly one of events.calendar or events.webhook must be
+                    set
+                  rule: has(self.calendar) != has(self.webhook)
               trigger:
                 default: reconciler
                 description: |-
-                  trigger selects how pipeline runs are initiated. "reconciler" (the operator
-                  creates Workflow objects directly) is the only implementation in the MVP;
-                  "argo-events" is reserved for a later external-trigger integration.
+                  trigger selects how pipeline runs are initiated: "reconciler" (the operator submits
+                  the named WorkflowTemplates itself) or "argo-events" (an EventSource + Sensor start an
+                  AgentWorkflow per event — see events).
                 enum:
                 - reconciler
                 - argo-events
@@ -75,9 +122,19 @@ spec:
             required:
             - workflowTemplates
             type: object
+            x-kubernetes-validations:
+            - message: events is required with trigger argo-events, and only then
+              rule: (has(self.trigger) && self.trigger == 'argo-events') == has(self.events)
           status:
             description: status defines the observed state of PipelineBinding
             properties:
+              boundAgents:
+                description: |-
+                  boundAgents lists the ManagedAgents in this namespace whose spec.pipelineBindingRef
+                  names this binding.
+                items:
+                  type: string
+                type: array
               conditions:
                 description: conditions represent the current state of the PipelineBinding
                   resource.
@@ -139,6 +196,22 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              eventSource:
+                description: |-
+                  eventSource and sensor name the Argo Events objects rendered in the pipelines
+                  namespace for trigger argo-events.
+                type: string
+              onboardingRun:
+                description: |-
+                  onboardingRun is the Argo Workflow the reconciler trigger submitted once from
+                  workflowTemplates.onboarding, when that template is named.
+                type: string
+              sensor:
+                type: string
+              webhookURL:
+                description: webhookURL is where a webhook event source accepts POSTs,
+                  in-cluster.
+                type: string
             type: object
         required:
         - spec
