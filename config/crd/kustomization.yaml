@@ -2,18 +2,25 @@
 # since it depends on service name and namespace that are out of this kustomize package.
 # It should be run by config/default
 resources:
+- bases/platform.agentidp.io_agentcards.yaml
+- bases/platform.agentidp.io_agentsessions.yaml
+- bases/platform.agentidp.io_agentworkflows.yaml
+- bases/platform.agentidp.io_approvalpolicies.yaml
+- bases/platform.agentidp.io_approvalrequests.yaml
+- bases/platform.agentidp.io_guardrailpolicies.yaml
 - bases/platform.agentidp.io_managedagents.yaml
-- bases/platform.agentidp.io_modelpools.yaml
+- bases/platform.agentidp.io_memorybindings.yaml
+- bases/platform.agentidp.io_memoryclasses.yaml
 - bases/platform.agentidp.io_modelartifacts.yaml
 - bases/platform.agentidp.io_modelbuilds.yaml
-- bases/platform.agentidp.io_providerpolicies.yaml
-- bases/platform.agentidp.io_agentsessions.yaml
-- bases/platform.agentidp.io_tenants.yaml
-- bases/platform.agentidp.io_workspaces.yaml
-- bases/platform.agentidp.io_guardrailpolicies.yaml
+- bases/platform.agentidp.io_modelpools.yaml
 - bases/platform.agentidp.io_modelroutes.yaml
-- bases/platform.agentidp.io_toolbindings.yaml
 - bases/platform.agentidp.io_pipelinebindings.yaml
+- bases/platform.agentidp.io_providerpolicies.yaml
+- bases/platform.agentidp.io_telemetrypolicies.yaml
+- bases/platform.agentidp.io_tenants.yaml
+- bases/platform.agentidp.io_toolbindings.yaml
+- bases/platform.agentidp.io_workspaces.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

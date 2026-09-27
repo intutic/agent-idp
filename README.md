@@ -11,8 +11,9 @@ sidecar behind a single `ManagedAgent` custom resource. It enforces fail-closed 
 admission webhooks, meters token/GPU/sandbox usage through OpenTelemetry, and ships as one Helm chart across
 BYOC, SaaS, and air-gapped appliance deployment modes.
 
-Development status: implementing the BYOC MVP (P1) milestones. See `docs/` (added in later milestones) for the
-full design and the current build order.
+Development status: implementing the BYOC MVP (P1) milestones. The design lives under `docs/`: the Agent
+Runtime Contract in `docs/spec/`, the build order and deferrals in `docs/roadmap/`, live-lane records in
+`docs/lanes/`, and upstream proposals in `docs/rfcs/`.
 
 ## Getting Started
 
@@ -166,6 +167,34 @@ working alongside.
 ```bash
 kubectl -n agentidp-system port-forward svc/agentidp-api 8091   # then open https://localhost:8091/console/
 kubectl create clusterrolebinding alice-viewer --clusterrole=agentidp-viewer --user=oidc:alice@example.com
+```
+
+## Agents, harnesses and the Agent Runtime Contract
+
+A `ManagedAgent` names its harness with `spec.harness.type`:
+
+- **`Declarative`**: kagent runs the agent from `systemMessage`, `model` and `tools`; there is no image to build.
+- **A catalog type** (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `OpenHands`,
+  `SWEAgent`, `Goose`, `Aider`): the platform runs its own image for that framework, set per install in the chart's
+  `harnessCatalog` values.
+- **`Custom`** with `spec.harness.image`: your own harness.
+
+Any harness other than `Declarative` is a container that speaks the
+[Agent Runtime Contract](docs/spec/agent-runtime-contract.md): A2A JSON-RPC on port 8080 with an agent card, and its
+model, tools and public address handed to it as `AGENTIDP_*` and `TOOL_<NAME>_*` environment variables, never a model
+credential. To wrap an existing Python framework, subclass the adapter in `images/arc-shim/arc_shim.py` and implement
+`reply()`; `images/harness-langgraph` is a worked example, and `images/harness-echo` is a Go implementation without the
+shim.
+
+The platform then gives the harness a sandbox (gVisor by default, optionally one per session, with idle suspend or, on GKE, a
+memory snapshot), model access through the guardian sidecar and the agent's LiteLLM key, guardrails, bound tools and
+memory, metering, a default-deny network policy, and a gateway A2A address with an AgentCard.
+
+Check an image against the contract before deploying it; this runs it next to a mock model and prints one line per
+requirement:
+
+```sh
+make harness-conformance IMAGE=<your-image>
 ```
 
 ## Project Distribution

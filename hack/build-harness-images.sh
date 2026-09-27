@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the arc-shim harness images (images/harness-<type>: the ten catalog types plus the
-# reference harness-chat) with the
+# Build the harness images (images/harness-<type>: the ten catalog types on arc-shim, the
+# reference harness-chat, and harness-echo, the Go reference that implements the contract
+# without the shim) with the
 # framework versions pinned in hack/versions.env, and optionally load them into a kind cluster.
 #
 #   hack/build-harness-images.sh                 # build every catalog image
@@ -24,7 +25,7 @@ if [[ "${1:-}" == "--load" ]]; then LOAD=1; shift; fi
 # associative array: macOS ships bash 3.2, which bootstrap runs under).
 build_args_for() {
   case "$1" in
-    chat) ;;
+    chat|echo) ;;
     claudecode) echo "CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION}" ;;
     langgraph) echo "LANGGRAPH_VERSION=${LANGGRAPH_VERSION} LANGCHAIN_OPENAI_VERSION=${LANGCHAIN_OPENAI_VERSION}" ;;
     crewai) echo "CREWAI_VERSION=${CREWAI_VERSION}" ;;
@@ -38,7 +39,15 @@ build_args_for() {
     *) echo "unknown harness type: $1" >&2; return 1 ;;
   esac
 }
-ALL=(chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose)
+# context_for prints a type's build context: images/ (so a Dockerfile can COPY arc-shim), except
+# harness-echo, a self-contained Go module built from its own directory.
+context_for() {
+  case "$1" in
+    echo) echo "${ROOT_DIR}/images/harness-echo" ;;
+    *) echo "${ROOT_DIR}/images" ;;
+  esac
+}
+ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose)
 TYPES=("$@")
 if [[ ${#TYPES[@]} -eq 0 ]]; then TYPES=("${ALL[@]}"); fi
 
@@ -54,7 +63,7 @@ for t in "${TYPES[@]}"; do
   image="ghcr.io/intutic/harness-${t}:${TAG}"
   echo "== building ${image}"
   # ${args[@]+...}: an empty array is an unbound variable to bash 3.2 under set -u.
-  docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" ${args[@]+"${args[@]}"} "${ROOT_DIR}/images"
+  docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" ${args[@]+"${args[@]}"} "$(context_for "$t")"
   if [[ "${CHECK:-0}" == "1" ]]; then
     HARNESS_PORT=$port bash "${ROOT_DIR}/hack/harness-conformance.sh" "${image}"
     port=$((port + 1))

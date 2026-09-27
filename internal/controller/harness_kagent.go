@@ -35,6 +35,10 @@ import (
 	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
+// reasonHarnessImageUnresolved is the HarnessReady/SandboxReady reason when a harness type
+// resolves to no image: a Custom agent without one, or a catalog type the chart does not map.
+const reasonHarnessImageUnresolved = "HarnessImageUnresolved"
+
 // +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kagent.dev,resources=agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
@@ -128,7 +132,7 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 		// kagent 0.10.x's BYO Agent runs.
 		image, ok := r.Catalog.Image(ma.Spec.Harness)
 		if !ok {
-			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "HarnessImageUnresolved",
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonHarnessImageUnresolved,
 				Message: "no image for harness type " + ma.Spec.Harness.Type + ": set harnessCatalog." + ma.Spec.Harness.Type + " in the chart (or harness.image for a Custom harness)"}, nil
 		}
 		proxyURL, perr := r.egressProxyURL(ctx, ma)
