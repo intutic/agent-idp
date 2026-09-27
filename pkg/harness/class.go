@@ -1,0 +1,87 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package harness
+
+import (
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+)
+
+// UsesClass reports whether a harness type is run from a HarnessClass: anything but the
+// built-in Declarative (kagent's own runtime) and Custom (the agent's own image).
+func UsesClass(harnessType string) bool {
+	return harnessType != "" && harnessType != platformv1beta1.HarnessTypeDeclarative && harnessType != platformv1beta1.HarnessTypeCustom
+}
+
+// ClassName is the HarnessClass a harness type names: the type, lowercased, since class names
+// are Kubernetes object names and a type is written the way its framework spells itself
+// (type LangGraph runs the class langgraph).
+func ClassName(harnessType string) string {
+	return strings.ToLower(harnessType)
+}
+
+// Container is what a harness container runs: its image and the command, args and env the
+// agent and its class set. The platform's own environment (BuildEnv) is added by the builders.
+type Container struct {
+	Image   string
+	Command []string
+	Args    []string
+	Env     []corev1.EnvVar
+}
+
+// Resolve merges a harness spec over its class: the class's image, the agent's command and
+// args when it sets them (else the class's), and the class's env overridden by name by the
+// agent's. For a Custom harness class is nil and the spec is used as it stands.
+func Resolve(spec platformv1beta1.HarnessSpec, class *platformv1beta1.HarnessClass) Container {
+	if class == nil {
+		return Container{Image: spec.Image, Command: spec.Command, Args: spec.Args, Env: podEnv(nil, spec.Env)}
+	}
+	c := Container{
+		Image:   class.Spec.Image.Reference(),
+		Command: class.Spec.Defaults.Command,
+		Args:    class.Spec.Defaults.Args,
+		Env:     podEnv(class.Spec.Defaults.Env, spec.Env),
+	}
+	if len(spec.Command) > 0 {
+		c.Command = spec.Command
+	}
+	if len(spec.Args) > 0 {
+		c.Args = spec.Args
+	}
+	return c
+}
+
+// podEnv renders defaults then own as Pod env vars, dropping each default own redefines.
+func podEnv(defaults, own []platformv1beta1.HarnessEnvVar) []corev1.EnvVar {
+	overridden := map[string]bool{}
+	for _, e := range own {
+		overridden[e.Name] = true
+	}
+	var env []corev1.EnvVar
+	for _, e := range defaults {
+		if !overridden[e.Name] {
+			env = append(env, e.EnvVar())
+		}
+	}
+	for _, e := range own {
+		env = append(env, e.EnvVar())
+	}
+	return env
+}

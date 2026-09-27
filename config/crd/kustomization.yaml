@@ -21,6 +21,7 @@ resources:
 - bases/platform.agentidp.io_tenants.yaml
 - bases/platform.agentidp.io_toolbindings.yaml
 - bases/platform.agentidp.io_workspaces.yaml
+- bases/platform.agentidp.io_harnessclasses.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

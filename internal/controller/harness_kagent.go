@@ -35,17 +35,39 @@ import (
 	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
-// reasonHarnessImageUnresolved is the HarnessReady/SandboxReady reason when a harness type
-// resolves to no image: a Custom agent without one, or a catalog type the chart does not map.
-const reasonHarnessImageUnresolved = "HarnessImageUnresolved"
+// reasonHarnessClassNotFound is the HarnessReady/SandboxReady reason when an agent's
+// harness.type names a HarnessClass that does not exist.
+const reasonHarnessClassNotFound = "HarnessClassNotFound"
+
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=harnessclasses,verbs=get;list;watch
+
+// resolveHarnessContainer returns what ma's harness container runs: the agent's own image and
+// settings for a Custom harness, or its HarnessClass's merged with them. A missing class is
+// reported as an outcome, not an error: the agent waits for the class (the operator watches
+// HarnessClasses and requeues the agents naming one) rather than failing reconcile forever.
+func resolveHarnessContainer(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (harness.Container, *subreconcilers.Outcome, error) {
+	if !harness.UsesClass(ma.Spec.Harness.Type) {
+		return harness.Resolve(ma.Spec.Harness, nil), nil, nil
+	}
+	name := harness.ClassName(ma.Spec.Harness.Type)
+	class := &platformv1beta1.HarnessClass{}
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
+		if apierrors.IsNotFound(err) {
+			return harness.Container{}, &subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonHarnessClassNotFound,
+				Message: fmt.Sprintf("harness type %s runs the HarnessClass %s, which does not exist (kubectl get harnessclasses)", ma.Spec.Harness.Type, name)}, nil
+		}
+		return harness.Container{}, nil, fmt.Errorf("reading HarnessClass %s: %w", name, err)
+	}
+	return harness.Resolve(ma.Spec.Harness, class), nil, nil
+}
 
 // +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kagent.dev,resources=agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
 // KagentHarnessReconciler implements the harness sub-reconciler for every harness the
 // platform routes through kagent: a Declarative Agent (kagent's own runtime), or on kagent
-// 0.10.x a BYO Agent on the harness's image — the agent's own for Custom, the chart's
-// harnessCatalog image for a catalog type. On kagent 1.0 every non-Declarative harness runs
+// 0.10.x a BYO Agent on the harness's image — the agent's own for Custom, its HarnessClass's
+// for a class type. On kagent 1.0 every non-Declarative harness runs
 // in agent-sandbox instead (SandboxRequiredOnKagentV1), and SandboxReconciler owns it.
 type KagentHarnessReconciler struct {
 	Client  client.Client
@@ -68,9 +90,6 @@ type KagentHarnessReconciler struct {
 	// gateway configured for this install), matching GatewayReconciler's own gate.
 	GatewayName      string
 	GatewayNamespace string
-
-	// Catalog resolves a catalog harness type to its image for the kagent 0.10.x BYO path.
-	Catalog harness.Catalog
 
 	// LiteLLMConfigured says whether guardians exist in this install at all (see guardian.go:
 	// no LiteLLM, no guardian); with it, a kagent 0.10.x Custom harness whose policy asks for
@@ -127,13 +146,15 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	case platformv1beta1.HarnessTypeDeclarative:
 		desired, err = kagent.BuildDeclarativeAgent(ma, mcpTools(resolvedTools))
 	default:
-		// Custom or a catalog type: a BYO Agent on the harness's image (the catalog's for a
-		// catalog type). Every catalog image speaks the Agent Runtime Contract, which is what
+		// Custom or a HarnessClass type: a BYO Agent on the harness's image (the class's for a
+		// class type). Every class image speaks the Agent Runtime Contract, which is what
 		// kagent 0.10.x's BYO Agent runs.
-		image, ok := r.Catalog.Image(ma.Spec.Harness)
-		if !ok {
-			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonHarnessImageUnresolved,
-				Message: "no image for harness type " + ma.Spec.Harness.Type + ": set harnessCatalog." + ma.Spec.Harness.Type + " in the chart (or harness.image for a Custom harness)"}, nil
+		hc, missing, herr := resolveHarnessContainer(ctx, r.Client, ma)
+		if herr != nil {
+			return subreconcilers.Outcome{}, herr
+		}
+		if missing != nil {
+			return *missing, nil
 		}
 		proxyURL, perr := r.egressProxyURL(ctx, ma)
 		if perr != nil {
@@ -146,7 +167,7 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 		} else if terr != nil {
 			return subreconcilers.Outcome{}, terr
 		}
-		desired, err = kagent.BuildBYOAgent(ma, image, target.DirectBaseURL, target.DirectModelName, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
+		desired, err = kagent.BuildBYOAgent(ma, hc, target.DirectBaseURL, target.DirectModelName, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
 	}
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building Agent: %w", err)

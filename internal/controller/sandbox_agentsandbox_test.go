@@ -34,7 +34,6 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
-	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
@@ -279,7 +278,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 		clock := time.Now()
 		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
-			Catalog: harness.Catalog{}, Now: func() time.Time { return clock }}
+			Now: func() time.Time { return clock }}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -359,7 +358,7 @@ var _ = Describe("SandboxReconciler", func() {
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier, Catalog: harness.Catalog{}}
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
 
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -457,8 +456,8 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(err.Error()).To(ContainSubstring("image is required when harness.type is Custom"))
 	})
 
-	It("reports HarnessImageUnresolved for a catalog type the install has no image for, and builds the template from the catalog's image otherwise", func() {
-		ma := newSandboxTestAgent("sandbox-catalog-" + randSuffix())
+	It("reports HarnessClassNotFound until the type's class exists, builds from its image, and rolls the claim when the class changes", func() {
+		ma := newSandboxTestAgent("sandbox-class-" + randSuffix())
 		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
@@ -468,16 +467,30 @@ var _ = Describe("SandboxReconciler", func() {
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal(reasonHarnessImageUnresolved))
+		Expect(outcome.Reason).To(Equal(reasonHarnessClassNotFound))
 
-		r.Catalog = harness.Catalog{"LangGraph": "ghcr.io/intutic/harness-langgraph:dev"}
+		class := &platformv1beta1.HarnessClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "langgraph"},
+			Spec:       platformv1beta1.HarnessClassSpec{Image: platformv1beta1.HarnessClassImage{Repository: "ghcr.io/intutic/harness-langgraph", Tag: "dev"}},
+		}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
 		_, err = r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		template := &unstructured.Unstructured{}
 		template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.TemplateName(ma)}, template)).To(Succeed())
-		containers, _, _ := unstructured.NestedSlice(template.Object, "spec", "podTemplate", "spec", "containers")
-		Expect(containers[0].(map[string]any)["image"]).To(Equal("ghcr.io/intutic/harness-langgraph:dev"))
+		Expect(sandbox.HarnessImage(template)).To(Equal("ghcr.io/intutic/harness-langgraph:dev"))
+
+		By("a new class image rolls the agent's sandbox onto it")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(class), class)).To(Succeed())
+		class.Spec.Image.Tag = "v2"
+		Expect(k8sClient.Update(ctx, class)).To(Succeed())
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal(reasonSandboxRecreating))
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.TemplateName(ma)}, template)).To(Succeed())
+		Expect(sandbox.HarnessImage(template)).To(Equal("ghcr.io/intutic/harness-langgraph:v2"))
 	})
 })
 

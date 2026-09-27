@@ -20,11 +20,11 @@ import (
 	"slices"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 func testAgent(name string) *platformv1beta1.ManagedAgent {
@@ -165,7 +165,7 @@ func TestBuildBYOAgent(t *testing.T) {
 		Image: "ghcr.io/agentidp/harness-echo:v0.1.0",
 	}
 
-	u, err := BuildBYOAgent(ma, ma.Spec.Harness.Image, "http://mockllm.agentidp-system.svc.cluster.local:8000/v1", ma.Spec.Model.Model, nil,
+	u, err := BuildBYOAgent(ma, harness.Resolve(ma.Spec.Harness, nil), "http://mockllm.agentidp-system.svc.cluster.local:8000/v1", ma.Spec.Model.Model, nil,
 		"http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/custom-harness/", "")
 	if err != nil {
 		t.Fatalf("BuildBYOAgent: %v", err)
@@ -202,7 +202,7 @@ func TestBuildBYOAgent(t *testing.T) {
 
 func TestBuildBYOAgent_RequiresImage(t *testing.T) {
 	ma := testAgent("custom-harness")
-	if _, err := BuildBYOAgent(ma, "", "", "", nil, "", ""); err == nil {
+	if _, err := BuildBYOAgent(ma, harness.Container{}, "", "", nil, "", ""); err == nil {
 		t.Fatal("expected an error when image is empty")
 	}
 }
@@ -291,9 +291,9 @@ func TestBuildBYOAgent_CommandArgsEnv(t *testing.T) {
 	ma.Spec.Harness = platformv1beta1.HarnessSpec{
 		Type: platformv1beta1.HarnessTypeCustom, Image: "img:1",
 		Command: []string{"python", "-m", "harness"}, Args: []string{"--verbose"},
-		Env: []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}},
+		Env: []platformv1beta1.HarnessEnvVar{{Name: "LOG_LEVEL", Value: "debug"}},
 	}
-	u, err := BuildBYOAgent(ma, "img:1", "http://mockllm:8000/v1", "m", nil, "", "")
+	u, err := BuildBYOAgent(ma, harness.Resolve(ma.Spec.Harness, nil), "http://mockllm:8000/v1", "m", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestBuildBYOAgent_CommandArgsEnv(t *testing.T) {
 
 	plain := testAgent("custom-plain")
 	plain.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "img:1"}
-	u, _ = BuildBYOAgent(plain, "img:1", "http://mockllm:8000/v1", "m", nil, "", "")
+	u, _ = BuildBYOAgent(plain, harness.Resolve(plain.Spec.Harness, nil), "http://mockllm:8000/v1", "m", nil, "", "")
 	for _, k := range []string{"cmd", "args"} {
 		if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "byo", "deployment", k); found {
 			t.Errorf("%s set without spec.harness.command/args", k)

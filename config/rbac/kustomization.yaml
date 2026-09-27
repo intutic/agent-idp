@@ -22,6 +22,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the agent-idp itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- harnessclass_admin_role.yaml
+- harnessclass_editor_role.yaml
+- harnessclass_viewer_role.yaml
 - pipelinebinding_admin_role.yaml
 - pipelinebinding_editor_role.yaml
 - pipelinebinding_viewer_role.yaml

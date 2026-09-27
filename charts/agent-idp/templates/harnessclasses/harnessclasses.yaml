@@ -1,0 +1,32 @@
+{{- if .Values.harnessCatalog }}
+{{- fail "harnessCatalog was replaced by harnessClasses (HarnessClass objects, keyed by lowercase class name: harnessClasses.langgraph.image.repository, ...). Move each entry across; see docs/guides/byo-harness.md." }}
+{{- end }}
+{{- range $name, $class := .Values.harnessClasses }}
+---
+# A built-in harness type (values harnessClasses): what a ManagedAgent of this type runs.
+apiVersion: platform.agentidp.io/v1beta1
+kind: HarnessClass
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+spec:
+  {{- with $class.description }}
+  description: {{ . | quote }}
+  {{- end }}
+  image:
+    repository: {{ $class.image.repository | quote }}
+    {{- if $class.image.digest }}
+    digest: {{ $class.image.digest | quote }}
+    {{- else }}
+    tag: {{ $class.image.tag | default "latest" | quote }}
+    {{- end }}
+  {{- with $class.capabilities }}
+  capabilities:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $class.defaults }}
+  defaults:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

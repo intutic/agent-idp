@@ -110,15 +110,6 @@ spec:
         {{- if and .Values.sandboxPool.runtimeClass.installDummy (ne (.Values.sandboxPool.runtimeClass.dummyName | default "gvisor") "gvisor") }}
         - {name: SANDBOX_RUNTIME_CLASS_NAMES, value: "gvisor={{ .Values.sandboxPool.runtimeClass.dummyName }}"}
         {{- end }}
-        {{- $catalog := dict }}
-        {{- range $type, $img := .Values.harnessCatalog }}
-        {{- if $img.digest }}
-        {{- $_ := set $catalog $type (printf "%s@%s" $img.repository $img.digest) }}
-        {{- else if $img.repository }}
-        {{- $_ := set $catalog $type (printf "%s:%s" $img.repository ($img.tag | default "latest")) }}
-        {{- end }}
-        {{- end }}
-        - {name: HARNESS_CATALOG, value: {{ toJson $catalog | quote }}}
         - {name: A2ACALLER_IMAGE, value: "{{ .Values.agentWorkflow.image.repository }}:{{ .Values.agentWorkflow.image.tag }}"}
         {{- if .Values.guardrails.presidio.enabled }}
         - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}

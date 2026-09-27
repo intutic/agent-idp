@@ -17,6 +17,8 @@ limitations under the License.
 package harness
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -25,25 +27,40 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-func TestReservedEnv(t *testing.T) {
-	for name, want := range map[string]bool{
-		"AGENTIDP_MODEL_NAME": true, "AGENTIDP_WORKSPACE": true, "TOOL_SEARCH_URL": true,
-		"HTTP_PROXY": true, "https_proxy": true, "No_Proxy": true,
-		"LOG_LEVEL": false, "MY_AGENTIDP_X": false, "TOOLS": false, "HTTP_PROXY_EXTRA": false,
-	} {
-		if got := ReservedEnv(name); got != want {
-			t.Errorf("ReservedEnv(%q) = %v, want %v", name, got, want)
+// reservedByCRD mirrors the CEL rule on HarnessSpec.env and HarnessClassDefaults.env, which is
+// what refuses these names (api/v1beta1).
+func reservedByCRD(name string) bool {
+	return strings.HasPrefix(name, "AGENTIDP_") || strings.HasPrefix(name, "TOOL_") ||
+		slices.Contains([]string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}, strings.ToUpper(name))
+}
+
+// TestPlatformEnvIsReserved guards the CEL rule against the builders: every variable the
+// platform sets on a harness must be one an author's env is refused, or an author could shadow
+// it (a new platform variable outside AGENTIDP_* needs the rule extended, in both CRDs).
+func TestPlatformEnvIsReserved(t *testing.T) {
+	ma := &platformv1beta1.ManagedAgent{Spec: platformv1beta1.ManagedAgentSpec{Harness: platformv1beta1.HarnessSpec{SystemMessage: "s"}}}
+	env := BuildEnv(ma, "http://m/v1", "m", []ResolvedTool{{Name: "search", URL: "http://s", CredentialSecretName: "c", Protocol: "utcp"}}, "http://a")
+	env = append(env, ProxyEnv("http://proxy:3128")...)
+	env = append(env, map[string]any{"name": WorkspaceEnvVar})
+	for _, e := range env {
+		name := e.(map[string]any)["name"].(string)
+		if !reservedByCRD(name) {
+			t.Errorf("the platform sets %s, which the CRD's env rule does not reserve", name)
+		}
+	}
+	for _, name := range []string{"LOG_LEVEL", "MY_AGENTIDP_X", "TOOLS", "HTTP_PROXY_EXTRA"} {
+		if reservedByCRD(name) {
+			t.Errorf("%s is reserved but is not the platform's", name)
 		}
 	}
 }
 
 func TestUserEnv(t *testing.T) {
-	spec := platformv1beta1.HarnessSpec{Env: []corev1.EnvVar{
+	env, err := UserEnv([]corev1.EnvVar{
 		{Name: "LOG_LEVEL", Value: "debug"},
 		{Name: "API_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "creds"}, Key: "token"}}},
-	}}
-	env, err := UserEnv(spec)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +74,7 @@ func TestUserEnv(t *testing.T) {
 	if ref["name"] != "creds" || ref["key"] != "token" {
 		t.Errorf("env[1].valueFrom.secretKeyRef = %v", ref)
 	}
-	if env, _ := UserEnv(platformv1beta1.HarnessSpec{}); len(env) != 0 {
+	if env, _ := UserEnv(nil); len(env) != 0 {
 		t.Errorf("no env gives %v", env)
 	}
 }

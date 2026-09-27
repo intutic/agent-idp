@@ -566,24 +566,51 @@ sandboxSnapshots:
   # tokenSource: podKSA reads and writes with the snapshotted pod's own KSA (Workload Identity).
   tokenSource: podKSA
 
-# harnessCatalog (Slice C): the platform-built image for each catalog harness type
-# (ManagedAgent.spec.harness.type other than Declarative and Custom). Handed to the operator as
-# HARNESS_CATALOG (JSON, type → image); the sandbox facet runs a catalog agent in its per-agent
-# sandbox from this image and reports HarnessImageUnresolved for a type left empty here. Pin
-# with `digest: sha256:...` (wins over tag) for a reproducible install; every image is built
-# from images/harness-<type> on the shared images/arc-shim library and passes the Agent Runtime
-# Contract checker (cmd/agent-conformance) in CI.
-harnessCatalog:
-  ClaudeCode: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
-  LangGraph: {repository: ghcr.io/intutic/harness-langgraph, tag: dev}
-  CrewAI: {repository: ghcr.io/intutic/harness-crewai, tag: dev}
-  AutoGen: {repository: ghcr.io/intutic/harness-autogen, tag: dev}
-  GoogleADK: {repository: ghcr.io/intutic/harness-googleadk, tag: dev}
-  MSAgentFramework: {repository: ghcr.io/intutic/harness-msagentframework, tag: dev}
-  OpenHands: {repository: ghcr.io/intutic/harness-openhands, tag: dev}
-  SWEAgent: {repository: ghcr.io/intutic/harness-sweagent, tag: dev}
-  Goose: {repository: ghcr.io/intutic/harness-goose, tag: dev}
-  Aider: {repository: ghcr.io/intutic/harness-aider, tag: dev}
+# harnessClasses: the HarnessClass objects this release installs, one per built-in harness
+# framework, keyed by class name. A ManagedAgent's spec.harness.type names a class
+# case-insensitively (type LangGraph runs the class langgraph); an installation adds its own
+# with kubectl, and this map can add or change them too. Pin an image with
+# `digest: sha256:...` in place of `tag` for a reproducible install. Every image here is built
+# from images/harness-<name> on the shared images/arc-shim library and passes the Agent Runtime
+# Contract checker (cmd/agent-conformance) in CI. capabilities say what the harness does with
+# what it is given: admission refuses a UTCP tool on a class without utcp in toolProtocols, and
+# warns when an agent binds tools a class does not call or mounts a workspace it does not use.
+harnessClasses:
+  claudecode:
+    description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+    capabilities: {workspace: true}
+  langgraph:
+    description: A LangGraph graph around the agent's model.
+    image: {repository: ghcr.io/intutic/harness-langgraph, tag: dev}
+  crewai:
+    description: A CrewAI crew of one agent.
+    image: {repository: ghcr.io/intutic/harness-crewai, tag: dev}
+  autogen:
+    description: An AutoGen AgentChat assistant.
+    image: {repository: ghcr.io/intutic/harness-autogen, tag: dev}
+  googleadk:
+    description: A Google Agent Development Kit agent.
+    image: {repository: ghcr.io/intutic/harness-googleadk, tag: dev}
+  msagentframework:
+    description: A Microsoft Agent Framework agent.
+    image: {repository: ghcr.io/intutic/harness-msagentframework, tag: dev}
+  openhands:
+    description: OpenHands, a coding agent, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-openhands, tag: dev}
+    capabilities: {workspace: true}
+  sweagent:
+    description: SWE-agent, a coding agent, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-sweagent, tag: dev}
+    capabilities: {workspace: true}
+  goose:
+    description: Goose, a coding agent, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-goose, tag: dev}
+    capabilities: {workspace: true}
+  aider:
+    description: Aider, a coding assistant, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-aider, tag: dev}
+    capabilities: {workspace: true}
 
 testDoubles:
   # Gates mockllm (+ its litellm-config model_list entry). harness-echo's image is still

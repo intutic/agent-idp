@@ -29,6 +29,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 func testAgent() *platformv1beta1.ManagedAgent {
@@ -89,11 +90,12 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	ma := testAgent()
 	const modelBaseURL = "http://mockllm:8000/v1"
 
-	if _, err := BuildSandboxTemplate(ma, "", modelBaseURL, ma.Spec.Model.Model, "default", "kagent", "agentidp-system", nil, nil, "", nil); err == nil {
+	if _, err := BuildSandboxTemplate(ma, harness.Container{}, modelBaseURL, ma.Spec.Model.Model,
+		"default", "kagent", "agentidp-system", nil, nil, "", nil); err == nil {
 		t.Fatal("expected an error for an empty image")
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, modelBaseURL, ma.Spec.Model.Model, "default", "kagent", "agentidp-system", nil, nil,
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), modelBaseURL, ma.Spec.Model.Model, "default", "kagent", "agentidp-system", nil, nil,
 		"http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/default/coding-helper/", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
@@ -148,7 +150,7 @@ func TestBuildSandboxTemplateOmitsRuntimeClassForRunc(t *testing.T) {
 	ma := testAgent()
 	ma.Spec.Sandbox.Runtime = "runc"
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "", ma.Spec.Model.Model, "default", "kagent", "agentidp-system", nil, nil, "", nil)
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "", ma.Spec.Model.Model, "default", "kagent", "agentidp-system", nil, nil, "", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
 	}
@@ -166,7 +168,7 @@ func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 		ConfigMapName:            "coding-helper-guardian-config",
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1", ma.Spec.Model.Model,
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://localhost:4000/v1", ma.Spec.Model.Model,
 		"default", "kagent", "agentidp-system", guardian, nil, "", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
@@ -255,7 +257,7 @@ func TestBuildSandboxTemplate_WithGuardian_ApprovalsAPI(t *testing.T) {
 		ApprovalsAPIURL:          "http://agentidp-approvals-api.agentidp-system.svc.cluster.local:8090",
 	}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1", ma.Spec.Model.Model,
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://localhost:4000/v1", ma.Spec.Model.Model,
 		"default", "kagent", "agentidp-system", guardian, nil, "", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
@@ -288,7 +290,7 @@ func TestBuildSandboxTemplate_WithGuardian_ApprovalsAPI(t *testing.T) {
 
 func TestBuildSandboxTemplate_WithoutGuardian_NoPodLabel(t *testing.T) {
 	ma := testAgent()
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://litellm.agentidp-system.svc.cluster.local:4000/v1", ma.Spec.Model.Model,
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://litellm.agentidp-system.svc.cluster.local:4000/v1", ma.Spec.Model.Model,
 		"default", "kagent", "agentidp-system", nil, nil, "", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
@@ -469,7 +471,7 @@ func TestBuildSandboxTemplate_GuardianEgressProxyEnv(t *testing.T) {
 		ConfigMapName:            "cfg",
 		EgressProxyURL:           "http://" + ma.Name + "-guardian.default.svc.cluster.local:4001",
 	}
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://localhost:4000/v1", ma.Spec.Model.Model,
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://localhost:4000/v1", ma.Spec.Model.Model,
 		"default", "kagent", "agentidp-system", guardian, nil, "", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
@@ -498,7 +500,7 @@ func TestBuildSandboxTemplate_Workspace(t *testing.T) {
 	class := "fast"
 	ma.Spec.Sandbox.Workspace = &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("2Gi"), StorageClassName: &class}
 	build := func() *unstructured.Unstructured {
-		u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://mockllm:8000/v1", ma.Spec.Model.Model,
+		u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://mockllm:8000/v1", ma.Spec.Model.Model,
 			"default", "kagent", "agentidp-system", nil, nil, "", nil)
 		if err != nil {
 			t.Fatalf("BuildSandboxTemplate: %v", err)
@@ -574,14 +576,14 @@ func TestBuildSandboxTemplate_HarnessContainer(t *testing.T) {
 	ma := testAgent()
 	ma.Spec.Harness.Command = []string{"/bin/harness"}
 	ma.Spec.Harness.Args = []string{"--port", "8080"}
-	ma.Spec.Harness.Env = []corev1.EnvVar{
+	ma.Spec.Harness.Env = []platformv1beta1.HarnessEnvVar{
 		{Name: "LOG_LEVEL", Value: "debug"},
-		{Name: "API_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		{Name: "API_TOKEN", ValueFrom: &platformv1beta1.HarnessEnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "creds"}, Key: "token"}}},
 	}
 	ma.Spec.Sandbox.Workspace = &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("1Gi"), MountPath: "/work"}
 
-	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://mockllm:8000/v1", ma.Spec.Model.Model,
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://mockllm:8000/v1", ma.Spec.Model.Model,
 		"default", "kagent", "agentidp-system", nil, nil, "", nil)
 	if err != nil {
 		t.Fatalf("BuildSandboxTemplate: %v", err)
@@ -612,7 +614,8 @@ func TestBuildSandboxTemplate_HarnessContainer(t *testing.T) {
 		t.Error("the platform's own env must still be set")
 	}
 
-	plain, err := BuildSandboxTemplate(testAgent(), "img:1", "http://mockllm:8000/v1", "m", "default", "kagent", "agentidp-system", nil, nil, "", nil)
+	plain, err := BuildSandboxTemplate(testAgent(), harness.Container{Image: "img:1"}, "http://mockllm:8000/v1", "m",
+		"default", "kagent", "agentidp-system", nil, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

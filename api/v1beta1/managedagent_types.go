@@ -25,25 +25,28 @@ import (
 
 // HarnessSpec declares which agent harness runs inside the ManagedAgent and how it is
 // packaged. Declarative is kagent's own runtime, configured from systemMessage, model and
-// tools, with no image. Custom runs spec.harness.image. Every other value is a catalog type,
-// which runs the platform's image for that framework. Custom and catalog harnesses are
-// containers that speak the Agent Runtime Contract (docs/spec/agent-runtime-contract.md):
+// tools, with no image. Custom runs spec.harness.image. Every other value names a HarnessClass
+// (case-insensitively: LangGraph runs the class langgraph), which supplies the image; the
+// chart ships one per built-in framework and an installation can add its own. Custom and
+// class harnesses are containers that speak the Agent Runtime Contract (docs/spec/agent-runtime-contract.md):
 // sandboxed in agent-sandbox, or on kagent 0.10.x as a kagent BYO Agent when
 // sandbox.enabled is false. kagent's own AgentHarness CRD is not used: its backend enum
 // (openclaw|nemoclaw|hermes) is closed and cannot host this catalog.
 //
 // +kubebuilder:validation:XValidation:rule="self.type != 'Custom' || (has(self.image) && size(self.image) > 0)",message="image is required when harness.type is Custom"
-// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !has(e.valueFrom) || has(e.valueFrom.secretKeyRef) || has(e.valueFrom.configMapKeyRef))",message="harness.env valueFrom may only reference a secretKeyRef or a configMapKeyRef"
+// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="harness.env may not set a name the platform sets itself: any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
 type HarnessSpec struct {
-	// type selects the harness. Declarative and Custom map to a kagent Agent; the
-	// remaining catalog values run as first-party harness images (sandboxed by default).
-	// +kubebuilder:validation:Enum=Declarative;OpenHands;SWEAgent;ClaudeCode;Goose;Aider;LangGraph;CrewAI;AutoGen;GoogleADK;MSAgentFramework;Custom
+	// type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
+	// case-insensitively. The built-in classes are LangGraph, CrewAI, AutoGen, GoogleADK,
+	// MSAgentFramework, ClaudeCode, OpenHands, SWEAgent, Goose and Aider.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$`
+	// +kubebuilder:validation:MaxLength=63
 	// +required
 	Type string `json:"type"`
 
 	// image is the harness container image. Required when type is Custom, and refused for
-	// every other type: a catalog type runs the platform's image for its framework, and a
-	// Declarative harness runs kagent's.
+	// every other type: a HarnessClass supplies its own, and a Declarative harness runs
+	// kagent's.
 	// +optional
 	Image string `json:"image,omitempty"`
 
@@ -62,14 +65,57 @@ type HarnessSpec struct {
 	Args []string `json:"args,omitempty"`
 
 	// env adds environment variables to the harness container, as literal values or from a
-	// Secret or ConfigMap key. Names the platform sets itself are refused at admission: any
-	// starting AGENTIDP_ or TOOL_, and HTTP_PROXY, HTTPS_PROXY and NO_PROXY in either case.
+	// Secret or ConfigMap key. Names the platform sets itself are refused: any starting
+	// AGENTIDP_ or TOOL_, and HTTP_PROXY, HTTPS_PROXY and NO_PROXY in either case. The same
+	// rule guards a HarnessClass's defaults.env; keep the two in step.
 	// Not for Declarative harnesses.
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
-	Env []corev1.EnvVar `json:"env,omitempty"`
+	Env []HarnessEnvVar `json:"env,omitempty"`
+}
+
+// HarnessEnvVar is an environment variable for a harness container: a literal value, or a key
+// of a Secret or ConfigMap in the agent's namespace. Narrower than a Pod's EnvVar on purpose: a
+// harness has no business reading its pod's field or resource values, and the bounded name is
+// what lets the reserved-name rule on the list be checked within the API server's CEL budget.
+// +kubebuilder:validation:XValidation:rule="!(has(self.value) && has(self.valueFrom))",message="set value or valueFrom, not both"
+type HarnessEnvVar struct {
+	// name is the variable's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	// +required
+	Name string `json:"name"`
+
+	// value is the variable's literal value.
+	// +optional
+	Value string `json:"value,omitempty"`
+
+	// valueFrom reads the value from a Secret or ConfigMap key.
+	// +optional
+	ValueFrom *HarnessEnvVarSource `json:"valueFrom,omitempty"`
+}
+
+// HarnessEnvVarSource names the Secret or ConfigMap key a harness variable's value comes from.
+// +kubebuilder:validation:XValidation:rule="has(self.secretKeyRef) != has(self.configMapKeyRef)",message="valueFrom names exactly one of secretKeyRef and configMapKeyRef"
+type HarnessEnvVarSource struct {
+	// secretKeyRef selects a key of a Secret in the agent's namespace.
+	// +optional
+	SecretKeyRef *corev1.SecretKeySelector `json:"secretKeyRef,omitempty"`
+
+	// configMapKeyRef selects a key of a ConfigMap in the agent's namespace.
+	// +optional
+	ConfigMapKeyRef *corev1.ConfigMapKeySelector `json:"configMapKeyRef,omitempty"`
+}
+
+// EnvVar is the Pod EnvVar the variable renders as.
+func (e HarnessEnvVar) EnvVar() corev1.EnvVar {
+	v := corev1.EnvVar{Name: e.Name, Value: e.Value}
+	if e.ValueFrom != nil {
+		v.ValueFrom = &corev1.EnvVarSource{SecretKeyRef: e.ValueFrom.SecretKeyRef, ConfigMapKeyRef: e.ValueFrom.ConfigMapKeyRef}
+	}
+	return v
 }
 
 // ModelSpec selects and configures the model backend a ManagedAgent talks to.

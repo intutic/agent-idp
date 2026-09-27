@@ -74,11 +74,14 @@ above belongs to the platform: admission refuses any `AGENTIDP_*` or `TOOL_*` na
 of the harness). None of the three applies to a Declarative harness, which runs kagent's own image, or to a
 shared warm pool, whose template is fixed.
 
-**Catalog harnesses.** `spec.harness.type` names a framework (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`,
-`MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`); the platform resolves the type
-to an image through the chart's `harnessCatalog` (one entry per type, digest-pinnable, delivered to the
-operator as `HARNESS_CATALOG`) and reports `HarnessImageUnresolved` when an entry is missing. Every catalog
-image is written to this contract on the shared `images/arc-shim` server: the framework adapter implements one
+**Harness classes.** Any `spec.harness.type` other than `Declarative` and `Custom` names a cluster-scoped
+`HarnessClass`, matched case-insensitively (`LangGraph` runs the class `langgraph`). The class supplies the image
+(tag or digest), what the harness does with what it is given (`capabilities`: whether it calls bound tools, which
+tool protocols it reads, whether it works in a workspace), and container defaults (`command`, `args`, `env`) that
+an agent's own values override. The chart ships one class per built-in framework (`LangGraph`, `CrewAI`,
+`AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`), and an
+installation adds its own with `kubectl apply`; an agent whose class does not exist reports
+`HarnessClassNotFound` until it does. Every built-in image is written to this contract on the shared `images/arc-shim` server: the framework adapter implements one
 `reply` and the shim does discovery, `message/send`, `message/stream`, the error codes, `contextId`
 continuity and the §5 header. A model base URL is all a framework gets, so a CLI-shaped harness (Claude Code,
 Goose, Aider, SWE-agent, OpenHands) points its own provider setting at it: Claude Code speaks the Anthropic

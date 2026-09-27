@@ -143,9 +143,6 @@ type ManagedAgentReconciler struct {
 	// PRESIDIO_ANONYMIZER_URL, NEMO_SHIM_URL) a GuardrailPolicy may leave implicit.
 	GuardianDefaults intuticshim.Defaults
 
-	// HarnessCatalog maps catalog harness types to the chart's images (HARNESS_CATALOG).
-	HarnessCatalog harness.Catalog
-
 	// Kagent selects and configures the kagent API the model/harness facets render against.
 	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
 	Kagent KagentOptions
@@ -417,9 +414,7 @@ type SubReconcilerOptions struct {
 	// GuardianDefaults: see ManagedAgentReconciler.GuardianDefaults.
 	GuardianDefaults intuticshim.Defaults
 	// DecisionLogURL: see ManagedAgentReconciler.DecisionLogURL.
-	DecisionLogURL string
-	// HarnessCatalog: see ManagedAgentReconciler.HarnessCatalog.
-	HarnessCatalog   harness.Catalog
+	DecisionLogURL   string
 	GatewayName      string
 	GatewayNamespace string
 	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
@@ -475,13 +470,13 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent, LiteLLMConfigured: o.LiteLLM != nil, Catalog: o.HarnessCatalog},
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent, LiteLLMConfigured: o.LiteLLM != nil},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, GuardianDefaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
 			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterAddr: o.SessionRouterAddr, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API,
-			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Catalog: o.HarnessCatalog, Activity: o.Activity,
+			SystemIngressPodSelectors: o.sandboxIngressPodSelectors(), Activity: o.Activity,
 			RuntimeClassNames: o.RuntimeClassNames, SnapshotStorageConfig: o.SnapshotStorageConfig,
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
@@ -501,7 +496,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SubReconcilers == nil {
 		r.SubReconcilers = defaultSubReconcilers(mgr.GetClient(), mgr.GetScheme(), SubReconcilerOptions{
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
-			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, DecisionLogURL: r.DecisionLogURL, HarnessCatalog: r.HarnessCatalog,
+			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, DecisionLogURL: r.DecisionLogURL,
 			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
 			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
 			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Activity: r.Activity,
@@ -518,6 +513,9 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A self-hosted agent waits on its ModelPool (Serving, then registered in the router);
 		// the pool's status change is what should re-run it, not the 30 s heartbeat.
 		Watches(&platformv1beta1.ModelPool{}, handler.EnqueueRequestsFromMapFunc(agentsPinnedToPool(mgr.GetClient()))).
+		// A HarnessClass supplies its agents' image and container defaults: a new image rolls
+		// their sandboxes, and a class created after its agents is what gets them running.
+		Watches(&platformv1beta1.HarnessClass{}, handler.EnqueueRequestsFromMapFunc(agentsOfHarnessClass(mgr.GetClient()))).
 		// A ToolBinding becoming Bound (or changing its tool) is what puts the tool into the
 		// agent's harness env and tool list; the binding names its agent.
 		Watches(&platformv1beta1.ToolBinding{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
@@ -535,6 +533,23 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, 5*time.Minute),
 		}).
 		Complete(r)
+}
+
+// agentsOfHarnessClass maps a HarnessClass event to every ManagedAgent, in any namespace, whose
+// spec.harness.type names it (IndexManagedAgentByHarnessClass).
+func agentsOfHarnessClass(c client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		list := &platformv1beta1.ManagedAgentList{}
+		if err := c.List(ctx, list, client.MatchingFields{IndexManagedAgentByHarnessClass: obj.GetName()}); err != nil {
+			logf.FromContext(ctx).Error(err, "Could not list ManagedAgents of HarnessClass", "class", obj.GetName())
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(list.Items))
+		for i := range list.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+		return reqs
+	}
 }
 
 // agentsPinnedToPool maps a ModelPool event to the ManagedAgents in its namespace whose

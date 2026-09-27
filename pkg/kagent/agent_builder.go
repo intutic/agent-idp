@@ -85,14 +85,14 @@ func BuildDeclarativeAgent(ma *platformv1beta1.ManagedAgent, mcpTools []map[stri
 // this milestone uses for kind/CI e2e; M7's router replaces it in production). a2aURL (M15)
 // becomes the harness's AGENTIDP_A2A_URL env var — see harness.BuildEnv's doc.
 func BuildBYOAgent(
-	ma *platformv1beta1.ManagedAgent, image, modelBaseURL, modelName string, tools []harness.ResolvedTool, a2aURL, egressProxyURL string,
+	ma *platformv1beta1.ManagedAgent, hc harness.Container, modelBaseURL, modelName string, tools []harness.ResolvedTool, a2aURL, egressProxyURL string,
 ) (*unstructured.Unstructured, error) {
-	if image == "" {
+	if hc.Image == "" {
 		return nil, fmt.Errorf("BuildBYOAgent: image must not be empty")
 	}
 
 	deployment := map[string]any{
-		"image":  image,
+		"image":  hc.Image,
 		"labels": agentPodLabels(ma),
 	}
 	if replicas := ma.Spec.Replicas; replicas != nil {
@@ -100,16 +100,16 @@ func BuildBYOAgent(
 	}
 	// kagent's BYO deployment takes the entrypoint as one string (cmd) and the rest as args,
 	// so a Pod-style command splits: its first element is cmd, the others lead args.
-	if cmd := ma.Spec.Harness.Command; len(cmd) > 0 {
-		deployment["cmd"] = cmd[0]
+	if len(hc.Command) > 0 {
+		deployment["cmd"] = hc.Command[0]
 	}
 	var args []any
-	if len(ma.Spec.Harness.Command) > 1 {
-		for _, a := range ma.Spec.Harness.Command[1:] {
+	if len(hc.Command) > 1 {
+		for _, a := range hc.Command[1:] {
 			args = append(args, a)
 		}
 	}
-	for _, a := range ma.Spec.Harness.Args {
+	for _, a := range hc.Args {
 		args = append(args, a)
 	}
 	if len(args) > 0 {
@@ -117,7 +117,7 @@ func BuildBYOAgent(
 	}
 	env := harness.BuildEnv(ma, modelBaseURL, modelName, tools, a2aURL)
 	env = append(env, harness.ProxyEnv(egressProxyURL)...)
-	userEnv, err := harness.UserEnv(ma.Spec.Harness)
+	userEnv, err := harness.UserEnv(hc.Env)
 	if err != nil {
 		return nil, err
 	}
