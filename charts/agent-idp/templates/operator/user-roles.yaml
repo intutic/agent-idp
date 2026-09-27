@@ -12,6 +12,7 @@
   (dict "singular" "approvalpolicy" "plural" "approvalpolicies" "status" true)
   (dict "singular" "approvalrequest" "plural" "approvalrequests" "status" true)
   (dict "singular" "guardrailpolicy" "plural" "guardrailpolicies" "status" true)
+  (dict "singular" "harnessclass" "plural" "harnessclasses" "status" false)
   (dict "singular" "managedagent" "plural" "managedagents" "status" true)
   (dict "singular" "memorybinding" "plural" "memorybindings" "status" true)
   (dict "singular" "memoryclass" "plural" "memoryclasses" "status" false)

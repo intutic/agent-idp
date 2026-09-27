@@ -19,6 +19,7 @@ package v1beta1
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -239,6 +240,11 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 	if err := v.validateHarness(ma); err != nil {
 		return nil, err
 	}
+	classWarnings, err := v.validateHarnessClass(ctx, ma)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, classWarnings...)
 
 	// A shared warm pool runs a fixed template: no guardian, no TOOL_* env, no per-session
 	// wiring. Anything in the spec that needs per-agent wiring is therefore refused with a
@@ -498,10 +504,10 @@ func sharedPoolConflict(ma *platformv1beta1.ManagedAgent) string {
 }
 
 // validateHarness refuses harness fields that would otherwise be dropped without a word: an
-// image on a type that runs someone else's, container settings on a Declarative harness
-// (kagent's image, not a container of the author's), environment names the platform sets
-// itself, and on kagent 1.0 an explicit sandbox.enabled=false for a harness kagent cannot
-// run outside agent-sandbox.
+// image on a type that runs someone else's, container settings or a sandbox on a Declarative
+// harness (kagent runs it, from kagent's image), and on kagent 1.0 an explicit
+// sandbox.enabled=false for a harness kagent cannot run outside agent-sandbox. Environment
+// names the platform sets itself are refused by the CRD's own schema.
 func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.ManagedAgent) error {
 	h := ma.Spec.Harness
 	switch h.Type {
@@ -509,15 +515,13 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 		if h.Image != "" || len(h.Command) > 0 || len(h.Args) > 0 || len(h.Env) > 0 {
 			return denyf("harness.image, command, args and env do not apply to a Declarative harness, which runs kagent's own image; use type Custom to run your own")
 		}
+		if ma.Spec.Sandbox.IsEnabled() {
+			return denyf("sandbox.enabled: a Declarative harness runs in kagent, not in agent-sandbox; use type Custom or a HarnessClass to run a sandboxed harness")
+		}
 	case platformv1beta1.HarnessTypeCustom:
 	default:
 		if h.Image != "" {
-			return denyf("harness.image does not apply to type %s, which runs the platform's image for that framework; use type Custom to run your own image", h.Type)
-		}
-	}
-	for _, e := range h.Env {
-		if harness.ReservedEnv(e.Name) {
-			return denyf("harness.env[%s]: the platform sets this variable itself (every AGENTIDP_* and TOOL_* name, and the proxy variables)", e.Name)
+			return denyf("harness.image does not apply to type %s, whose HarnessClass supplies the image; use type Custom to run your own image", h.Type)
 		}
 	}
 	if v.KagentAPI.IsV1alpha3() && h.Type != platformv1beta1.HarnessTypeDeclarative &&
@@ -525,6 +529,35 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 		return denyf("sandbox.enabled=false: on kagent 1.0 a %s harness runs in agent-sandbox; only Declarative harnesses run in kagent itself", h.Type)
 	}
 	return nil
+}
+
+// validateHarnessClass resolves the HarnessClass a class type names, fail-closed, and holds the
+// agent to what the class says its harness does: a UTCP tool needs a class that reads UTCP
+// manuals. Asking for what the class does not use (tools it will not call, a workspace it does
+// not work in) is admitted with a warning, since the agent still runs.
+func (v *ManagedAgentCustomValidator) validateHarnessClass(ctx context.Context, ma *platformv1beta1.ManagedAgent) (admission.Warnings, error) {
+	if !harness.UsesClass(ma.Spec.Harness.Type) {
+		return nil, nil
+	}
+	name := harness.ClassName(ma.Spec.Harness.Type)
+	class := &platformv1beta1.HarnessClass{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
+		return nil, denyf("harness.type %s: resolving HarnessClass %q: %v", ma.Spec.Harness.Type, name, err)
+	}
+	caps := class.Spec.Capabilities
+	var warnings admission.Warnings
+	for _, t := range ma.Spec.Tools {
+		if t.Kind == platformv1beta1.ToolKindUTCP && !slices.Contains(caps.ToolProtocols, platformv1beta1.ToolProtocolUTCP) {
+			return nil, denyf("tools[%q]: kind UTCP needs a harness that reads UTCP manuals, and HarnessClass %q does not list utcp in capabilities.toolProtocols", t.Name, name)
+		}
+	}
+	if len(ma.Spec.Tools) > 0 && !caps.ToolCalling {
+		warnings = append(warnings, fmt.Sprintf("HarnessClass %q does not call bound tools (capabilities.toolCalling is false): they are listed on the agent card only", name))
+	}
+	if ma.Spec.Sandbox.Workspace != nil && !caps.Workspace {
+		warnings = append(warnings, fmt.Sprintf("HarnessClass %q does not work in a workspace (capabilities.workspace is false): sandbox.workspace is mounted but unused", name))
+	}
+	return warnings, nil
 }
 
 // validateSharedPoolImage requires the harness a shared pool runs to be the one the agent
@@ -535,7 +568,7 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 func (v *ManagedAgentCustomValidator) validateSharedPoolImage(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	name := ma.Spec.Sandbox.WarmPool
 	if ma.Spec.Harness.Type != platformv1beta1.HarnessTypeCustom {
-		return denyf("sandbox.warmPool %q: a shared pool runs its own image, and a %s harness runs the platform's; leave warmPool empty", name, ma.Spec.Harness.Type)
+		return denyf("sandbox.warmPool %q: a shared pool runs its own image, and a %s harness runs its HarnessClass's; leave warmPool empty", name, ma.Spec.Harness.Type)
 	}
 	pool := &unstructured.Unstructured{}
 	pool.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)

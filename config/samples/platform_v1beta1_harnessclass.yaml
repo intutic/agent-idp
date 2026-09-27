@@ -1,0 +1,18 @@
+apiVersion: platform.agentidp.io/v1beta1
+kind: HarnessClass
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  # A ManagedAgent runs this class with spec.harness.type: Echo-Harness (or echo-harness).
+  name: echo-harness
+spec:
+  description: The Go reference harness, relaying each message to the agent's model.
+  image:
+    repository: ghcr.io/intutic/harness-echo
+    tag: dev
+  capabilities:
+    toolProtocols: [utcp]
+  defaults:
+    env:
+    - {name: LOG_LEVEL, value: info}

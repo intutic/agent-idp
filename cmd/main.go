@@ -49,7 +49,6 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
-	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/kagent/instance"
 	"github.com/intutic/agent-idp/pkg/litellm"
@@ -388,15 +387,9 @@ func main() {
 		setupLog.Error(err, "Invalid GATEWAY_EXTPROC_POD_LABELS")
 		os.Exit(1)
 	}
-	harnessCatalog, err := harness.ParseCatalog(os.Getenv("HARNESS_CATALOG"))
-	if err != nil {
-		setupLog.Error(err, "Invalid HARNESS_CATALOG")
-		os.Exit(1)
-	}
 	if err := (&controller.ManagedAgentReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
-		HarnessCatalog:           harnessCatalog,
 		RuntimeClassNames:        parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
 		SnapshotStorageConfig:    os.Getenv("SANDBOX_SNAPSHOT_STORAGE_CONFIG"),
 		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),

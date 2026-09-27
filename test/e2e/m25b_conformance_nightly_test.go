@@ -84,7 +84,7 @@ spec:
     action: redact
 `, policyName, testNamespace)
 		for _, a := range agents {
-			// No image: the chart's harnessCatalog resolves the type and the webhook sandboxes it.
+			// No image: the type's HarnessClass supplies the image and the webhook sandboxes it.
 			fmt.Fprintf(&manifest, `---
 apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent

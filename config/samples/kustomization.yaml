@@ -12,4 +12,5 @@ resources:
 - platform_v1alpha1_modelroute.yaml
 - platform_v1alpha1_toolbinding.yaml
 - platform_v1alpha1_pipelinebinding.yaml
+- platform_v1beta1_harnessclass.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

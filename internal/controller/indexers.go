@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 // Field index keys, registered once at manager startup (see SetupIndexers) and consumed by
@@ -31,10 +32,13 @@ import (
 const (
 	IndexManagedAgentByTenant    = "spec.tenantRef"
 	IndexManagedAgentByModelPool = "spec.model.modelPoolRef"
-	IndexModelBuildByWorkflowRef = "status.workflowRef"
-	IndexAgentSessionByAgentRef  = "spec.agentRef"
-	IndexToolBindingByAgentRef   = "spec.agentRef"
-	IndexWorkspaceByTenantRef    = "spec.tenantRef"
+	// IndexManagedAgentByHarnessClass keys an agent by the HarnessClass its harness.type names
+	// (harness.ClassName), for agents that run one.
+	IndexManagedAgentByHarnessClass = "spec.harness.class"
+	IndexModelBuildByWorkflowRef    = "status.workflowRef"
+	IndexAgentSessionByAgentRef     = "spec.agentRef"
+	IndexToolBindingByAgentRef      = "spec.agentRef"
+	IndexWorkspaceByTenantRef       = "spec.tenantRef"
 )
 
 // SetupIndexers registers every field indexer the operator's controllers rely on. Must be
@@ -58,6 +62,17 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 				return nil
 			}
 			return []string{ma.Spec.Model.ModelPoolRef}
+		}); err != nil {
+		return err
+	}
+
+	if err := indexer.IndexField(ctx, &platformv1beta1.ManagedAgent{}, IndexManagedAgentByHarnessClass,
+		func(obj client.Object) []string {
+			ma := obj.(*platformv1beta1.ManagedAgent)
+			if !harness.UsesClass(ma.Spec.Harness.Type) {
+				return nil
+			}
+			return []string{harness.ClassName(ma.Spec.Harness.Type)}
 		}); err != nil {
 		return err
 	}

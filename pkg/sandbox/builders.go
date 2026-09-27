@@ -127,26 +127,26 @@ func BuildNamedClaim(namespace, name, warmPoolName string, labels map[string]str
 // doc for the modelBaseURL contract this requires from the caller (it must already be
 // "http://localhost:<port>/v1" when guardian is set, not the real upstream).
 func BuildSandboxTemplate(
-	ma *platformv1beta1.ManagedAgent, image, modelBaseURL, modelName, agentNamespace, kagentNamespace, systemNamespace string,
+	ma *platformv1beta1.ManagedAgent, hc harness.Container, modelBaseURL, modelName, agentNamespace, kagentNamespace, systemNamespace string,
 	guardian *GuardianOptions, tools []harness.ResolvedTool, a2aURL string, systemIngress []map[string]string,
 ) (*unstructured.Unstructured, error) {
-	if image == "" {
+	if hc.Image == "" {
 		return nil, fmt.Errorf("BuildSandboxTemplate: image must not be empty")
 	}
 
 	container := map[string]any{
 		jsonKeyName: harnessContainerName,
-		"image":     image,
+		"image":     hc.Image,
 		"securityContext": map[string]any{
 			"allowPrivilegeEscalation": false,
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
 	}
-	if cmd := ma.Spec.Harness.Command; len(cmd) > 0 {
-		container["command"] = stringsToAny(cmd)
+	if len(hc.Command) > 0 {
+		container["command"] = stringsToAny(hc.Command)
 	}
-	if args := ma.Spec.Harness.Args; len(args) > 0 {
-		container["args"] = stringsToAny(args)
+	if len(hc.Args) > 0 {
+		container["args"] = stringsToAny(hc.Args)
 	}
 	env := harness.BuildEnv(ma, modelBaseURL, modelName, tools, a2aURL)
 	if guardian != nil {
@@ -156,7 +156,7 @@ func BuildSandboxTemplate(
 	if workspace != nil {
 		env = append(env, map[string]any{jsonKeyName: harness.WorkspaceEnvVar, "value": workspaceMountPath(workspace)})
 	}
-	userEnv, err := harness.UserEnv(ma.Spec.Harness)
+	userEnv, err := harness.UserEnv(hc.Env)
 	if err != nil {
 		return nil, err
 	}

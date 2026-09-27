@@ -174,10 +174,13 @@ kubectl create clusterrolebinding alice-viewer --clusterrole=agentidp-viewer --u
 A `ManagedAgent` names its harness with `spec.harness.type`:
 
 - **`Declarative`**: kagent runs the agent from `systemMessage`, `model` and `tools`; there is no image to build.
-- **A catalog type** (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `OpenHands`,
-  `SWEAgent`, `Goose`, `Aider`): the platform runs its own image for that framework, set per install in the chart's
-  `harnessCatalog` values.
-- **`Custom`** with `spec.harness.image`: your own harness.
+- **A harness class** (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `OpenHands`,
+  `SWEAgent`, `Goose`, `Aider`, or one you add): a cluster-scoped `HarnessClass` supplies the image and defaults.
+  The chart installs the built-in ones (`harnessClasses` values); `kubectl get harnessclasses` lists what a cluster
+  offers.
+- **`Custom`** with `spec.harness.image`: your own harness, for one agent.
+
+[docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
 
 Any harness other than `Declarative` is a container that speaks the
 [Agent Runtime Contract](docs/spec/agent-runtime-contract.md): A2A JSON-RPC on port 8080 with an agent card, and its

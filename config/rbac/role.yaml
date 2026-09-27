@@ -335,6 +335,7 @@ rules:
   resources:
   - approvalpolicies
   - guardrailpolicies
+  - harnessclasses
   - memoryclasses
   - modelroutes
   - telemetrypolicies

@@ -56,7 +56,7 @@ var _ = Describe("M25: conformance (Agent Runtime Contract holds for every harne
 		{"kagent-routed", "  harness:\n    type: Declarative\n    systemMessage: \"Answer briefly.\"\n"},
 		{"reference-go", "  harness:\n    type: Custom\n    image: ghcr.io/intutic/harness-echo:dev\n  sandbox:\n    enabled: true\n"},
 		{"multiturn-python", "  harness:\n    type: Custom\n    image: ghcr.io/intutic/harness-chat:dev\n  sandbox:\n    enabled: true\n"},
-		// The catalog harnesses (Slice C): a type, no image — the chart's harnessCatalog resolves it
+		// The catalog harnesses (Slice C): a type, no image — its HarnessClass supplies the image
 		// and the webhook sandboxes it. Each image passed cmd/agent-conformance against mockllm
 		// locally before it joined this matrix; here the same check runs through the live gateway.
 		{"catalog-langgraph", "  harness:\n    type: LangGraph\n"},

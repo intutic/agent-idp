@@ -128,36 +128,32 @@ spec:
                   env:
                     description: |-
                       env adds environment variables to the harness container, as literal values or from a
-                      Secret or ConfigMap key. Names the platform sets itself are refused at admission: any
-                      starting AGENTIDP_ or TOOL_, and HTTP_PROXY, HTTPS_PROXY and NO_PROXY in either case.
+                      Secret or ConfigMap key. Names the platform sets itself are refused: any starting
+                      AGENTIDP_ or TOOL_, and HTTP_PROXY, HTTPS_PROXY and NO_PROXY in either case. The same
+                      rule guards a HarnessClass's defaults.env; keep the two in step.
                       Not for Declarative harnesses.
                     items:
-                      description: EnvVar represents an environment variable present
-                        in a Container.
+                      description: |-
+                        HarnessEnvVar is an environment variable for a harness container: a literal value, or a key
+                        of a Secret or ConfigMap in the agent's namespace. Narrower than a Pod's EnvVar on purpose: a
+                        harness has no business reading its pod's field or resource values, and the bounded name is
+                        what lets the reserved-name rule on the list be checked within the API server's CEL budget.
                       properties:
                         name:
-                          description: |-
-                            Name of the environment variable.
-                            May consist of any printable ASCII characters except '='.
+                          description: name is the variable's name.
+                          maxLength: 256
+                          minLength: 1
                           type: string
                         value:
-                          description: |-
-                            Variable references $(VAR_NAME) are expanded
-                            using the previously defined environment variables in the container and
-                            any service environment variables. If a variable cannot be resolved,
-                            the reference in the input string will be unchanged. Double $$ are reduced
-                            to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
-                            "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
-                            Escaped references will never be expanded, regardless of whether the variable
-                            exists or not.
-                            Defaults to "".
+                          description: value is the variable's literal value.
                           type: string
                         valueFrom:
-                          description: Source for the environment variable's value.
-                            Cannot be used if value is not empty.
+                          description: valueFrom reads the value from a Secret or
+                            ConfigMap key.
                           properties:
                             configMapKeyRef:
-                              description: Selects a key of a ConfigMap.
+                              description: configMapKeyRef selects a key of a ConfigMap
+                                in the agent's namespace.
                               properties:
                                 key:
                                   description: The key to select.
@@ -179,87 +175,9 @@ spec:
                               - key
                               type: object
                               x-kubernetes-map-type: atomic
-                            fieldRef:
-                              description: |-
-                                Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
-                                spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
-                              properties:
-                                apiVersion:
-                                  description: Version of the schema the FieldPath
-                                    is written in terms of, defaults to "v1".
-                                  type: string
-                                fieldPath:
-                                  description: Path of the field to select in the
-                                    specified API version.
-                                  type: string
-                              required:
-                              - fieldPath
-                              type: object
-                              x-kubernetes-map-type: atomic
-                            fileKeyRef:
-                              description: |-
-                                FileKeyRef selects a key of the env file.
-                                Requires the EnvFiles feature gate to be enabled.
-                              properties:
-                                key:
-                                  description: |-
-                                    The key within the env file. An invalid key will prevent the pod from starting.
-                                    The keys defined within a source may consist of any printable ASCII characters except '='.
-                                    During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
-                                  type: string
-                                optional:
-                                  default: false
-                                  description: |-
-                                    Specify whether the file or its key must be defined. If the file or key
-                                    does not exist, then the env var is not published.
-                                    If optional is set to true and the specified key does not exist,
-                                    the environment variable will not be set in the Pod's containers.
-
-                                    If optional is set to false and the specified key does not exist,
-                                    an error will be returned during Pod creation.
-                                  type: boolean
-                                path:
-                                  description: |-
-                                    The path within the volume from which to select the file.
-                                    Must be relative and may not contain the '..' path or start with '..'.
-                                  type: string
-                                volumeName:
-                                  description: The name of the volume mount containing
-                                    the env file.
-                                  type: string
-                              required:
-                              - key
-                              - path
-                              - volumeName
-                              type: object
-                              x-kubernetes-map-type: atomic
-                            resourceFieldRef:
-                              description: |-
-                                Selects a resource of the container: only resources limits and requests
-                                (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
-                              properties:
-                                containerName:
-                                  description: 'Container name: required for volumes,
-                                    optional for env vars'
-                                  type: string
-                                divisor:
-                                  anyOf:
-                                  - type: integer
-                                  - type: string
-                                  description: Specifies the output format of the
-                                    exposed resources, defaults to "1"
-                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                                  x-kubernetes-int-or-string: true
-                                resource:
-                                  description: 'Required: resource to select'
-                                  type: string
-                              required:
-                              - resource
-                              type: object
-                              x-kubernetes-map-type: atomic
                             secretKeyRef:
-                              description: Selects a key of a secret in the pod's
-                                namespace
+                              description: secretKeyRef selects a key of a Secret
+                                in the agent's namespace.
                               properties:
                                 key:
                                   description: The key of the secret to select from.  Must
@@ -283,9 +201,16 @@ spec:
                               type: object
                               x-kubernetes-map-type: atomic
                           type: object
+                          x-kubernetes-validations:
+                          - message: valueFrom names exactly one of secretKeyRef and
+                              configMapKeyRef
+                            rule: has(self.secretKeyRef) != has(self.configMapKeyRef)
                       required:
                       - name
                       type: object
+                      x-kubernetes-validations:
+                      - message: set value or valueFrom, not both
+                        rule: '!(has(self.value) && has(self.valueFrom))'
                     maxItems: 32
                     type: array
                     x-kubernetes-list-map-keys:
@@ -294,8 +219,8 @@ spec:
                   image:
                     description: |-
                       image is the harness container image. Required when type is Custom, and refused for
-                      every other type: a catalog type runs the platform's image for its framework, and a
-                      Declarative harness runs kagent's.
+                      every other type: a HarnessClass supplies its own, and a Declarative harness runs
+                      kagent's.
                     type: string
                   systemMessage:
                     description: systemMessage is the harness's system/instruction
@@ -303,21 +228,11 @@ spec:
                     type: string
                   type:
                     description: |-
-                      type selects the harness. Declarative and Custom map to a kagent Agent; the
-                      remaining catalog values run as first-party harness images (sandboxed by default).
-                    enum:
-                    - Declarative
-                    - OpenHands
-                    - SWEAgent
-                    - ClaudeCode
-                    - Goose
-                    - Aider
-                    - LangGraph
-                    - CrewAI
-                    - AutoGen
-                    - GoogleADK
-                    - MSAgentFramework
-                    - Custom
+                      type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
+                      case-insensitively. The built-in classes are LangGraph, CrewAI, AutoGen, GoogleADK,
+                      MSAgentFramework, ClaudeCode, OpenHands, SWEAgent, Goose and Aider.
+                    maxLength: 63
+                    pattern: ^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$
                     type: string
                 required:
                 - type
@@ -326,10 +241,12 @@ spec:
                 - message: image is required when harness.type is Custom
                   rule: self.type != 'Custom' || (has(self.image) && size(self.image)
                     > 0)
-                - message: harness.env valueFrom may only reference a secretKeyRef
-                    or a configMapKeyRef
-                  rule: '!has(self.env) || self.env.all(e, !has(e.valueFrom) || has(e.valueFrom.secretKeyRef)
-                    || has(e.valueFrom.configMapKeyRef))'
+                - message: 'harness.env may not set a name the platform sets itself:
+                    any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY
+                    in either case'
+                  rule: '!has(self.env) || self.env.all(e, !e.name.startsWith(''AGENTIDP_'')
+                    && !e.name.startsWith(''TOOL_'') && !(e.name.upperAscii() in [''HTTP_PROXY'',
+                    ''HTTPS_PROXY'', ''NO_PROXY'']))'
               model:
                 description: model selects and configures the model backend.
                 properties:

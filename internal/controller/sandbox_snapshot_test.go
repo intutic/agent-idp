@@ -31,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
-	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
@@ -61,7 +60,7 @@ var _ = Describe("SandboxReconciler hibernation=Snapshot", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		clock := time.Now()
-		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier, Catalog: harness.Catalog{},
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
 			SnapshotStorageConfig: storageConfig, Now: func() time.Time { return clock }}
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())

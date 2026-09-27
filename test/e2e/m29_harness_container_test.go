@@ -207,9 +207,9 @@ spec:
 		Expect(dryRun(base(`{type: Declarative, image: "ghcr.io/example/mine:1"}`))).To(ContainSubstring("do not apply to a Declarative harness"))
 		Expect(dryRun(base(`{type: LangGraph, image: "ghcr.io/example/mine:1"}`))).To(ContainSubstring("use type Custom to run your own image"))
 		Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1", env: [{name: AGENTIDP_MODEL_NAME, value: x}]}`))).
-			To(ContainSubstring("the platform sets this variable itself"))
+			To(ContainSubstring("may not set a name the platform sets itself"))
 		Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1", env: [{name: NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}]}`))).
-			To(ContainSubstring("may only reference a secretKeyRef or a configMapKeyRef"))
+			To(ContainSubstring("fieldRef"), "a harness reads no pod field: the env type has no fieldRef at all")
 		if !kagentIsV1alpha2() {
 			Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1"}`) + "  sandbox: {enabled: false}\n")).
 				To(ContainSubstring("only Declarative harnesses run in kagent itself"))

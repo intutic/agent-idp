@@ -64,6 +64,63 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		}
 	}
 
+	BeforeEach(func() {
+		// The chart ships a HarnessClass per built-in type; these tests use two of them.
+		ensureHarnessClass("langgraph", platformv1beta1.HarnessClassCapabilities{})
+		ensureHarnessClass("openhands", platformv1beta1.HarnessClassCapabilities{Workspace: true})
+	})
+
+	Context("harness classes", func() {
+		It("refuses a type naming no HarnessClass, and resolves the class case-insensitively", func() {
+			ma := minimalAgent(uniqueName("no-class"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "NoSuchHarness"}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(`resolving HarnessClass "nosuchharness"`))
+
+			ensureHarnessClass("my-harness", platformv1beta1.HarnessClassCapabilities{})
+			ma = minimalAgent(uniqueName("own-class"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "My-Harness"}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed(), "type My-Harness runs the class my-harness")
+			DeferCleanup(func() { deleteAndWait(ma) })
+		})
+
+		It("refuses a UTCP tool on a class that reads no UTCP manuals, and warns about what a class leaves unused", func() {
+			utcp := []platformv1beta1.ToolSpec{{Name: "echo", Kind: platformv1beta1.ToolKindUTCP, ToolBindingRef: "echo-binding"}}
+			ma := minimalAgent(uniqueName("utcp-on-langgraph"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
+			ma.Spec.Tools = utcp
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.Default}
+			_, err := v.validateHarnessClass(ctx, ma)
+			Expect(err).To(MatchError(ContainSubstring("does not list utcp")))
+
+			ensureHarnessClass("utcp-reader", platformv1beta1.HarnessClassCapabilities{ToolProtocols: []string{platformv1beta1.ToolProtocolUTCP}})
+			ma.Spec.Harness.Type = "utcp-reader"
+			warnings, err := v.validateHarnessClass(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(ContainElement(ContainSubstring("does not call bound tools")))
+
+			ma = minimalAgent(uniqueName("workspace-on-langgraph"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Workspace: &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("1Gi")}}
+			warnings, err = v.validateHarnessClass(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(ContainElement(ContainSubstring("does not work in a workspace")))
+			ma.Spec.Harness.Type = "OpenHands"
+			warnings, err = v.validateHarnessClass(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(BeEmpty(), "a coding harness works in its workspace")
+		})
+
+		It("refuses a sandboxed Declarative harness, which kagent runs", func() {
+			ma := minimalAgent(uniqueName("decl-sandboxed"), testNamespace)
+			ma.Spec.Sandbox.Enabled = ptr.To(true)
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("a Declarative harness runs in kagent"))
+		})
+	})
+
 	Context("harness fields", func() {
 		denied := func(ma *platformv1beta1.ManagedAgent, want string) {
 			GinkgoHelper()
@@ -78,7 +135,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			denied(ma, "do not apply to a Declarative harness")
 
 			ma = minimalAgent(uniqueName("decl-env"), testNamespace)
-			ma.Spec.Harness.Env = []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}}
+			ma.Spec.Harness.Env = []platformv1beta1.HarnessEnvVar{{Name: "LOG_LEVEL", Value: "debug"}}
 			denied(ma, "do not apply to a Declarative harness")
 
 			ma = minimalAgent(uniqueName("catalog-image"), testNamespace)
@@ -88,14 +145,14 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			for _, name := range []string{"AGENTIDP_MODEL_NAME", "TOOL_SEARCH_URL", "https_proxy", "NO_PROXY"} {
 				ma = minimalAgent(uniqueName("reserved-env"), testNamespace)
 				ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage,
-					Env: []corev1.EnvVar{{Name: name, Value: "x"}}}
-				denied(ma, "the platform sets this variable itself")
+					Env: []platformv1beta1.HarnessEnvVar{{Name: name, Value: "x"}}}
+				denied(ma, "harness.env may not set a name the platform sets itself")
 			}
 
 			ma = minimalAgent(uniqueName("env-fieldref"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage,
-				Env: []corev1.EnvVar{{Name: "NODE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"}}}}}
-			denied(ma, "may only reference a secretKeyRef or a configMapKeyRef")
+				Env: []platformv1beta1.HarnessEnvVar{{Name: "NODE", ValueFrom: &platformv1beta1.HarnessEnvVarSource{}}}}
+			denied(ma, "valueFrom names exactly one of secretKeyRef and configMapKeyRef")
 		})
 
 		It("refuses a Custom harness whose image is empty, not only absent (CEL)", func() {
@@ -117,11 +174,11 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma := minimalAgent(uniqueName("custom-container"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage,
 				Command: []string{"/harness-echo"}, Args: []string{"--verbose"},
-				Env: []corev1.EnvVar{
+				Env: []platformv1beta1.HarnessEnvVar{
 					{Name: "LOG_LEVEL", Value: "debug"},
-					{Name: "API_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					{Name: "API_TOKEN", ValueFrom: &platformv1beta1.HarnessEnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 						LocalObjectReference: corev1.LocalObjectReference{Name: "creds"}, Key: "token"}}},
-					{Name: "REGION", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+					{Name: "REGION", ValueFrom: &platformv1beta1.HarnessEnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
 						LocalObjectReference: corev1.LocalObjectReference{Name: "settings"}, Key: "region"}}},
 				}}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
@@ -210,7 +267,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma.Spec.Guardrails = unguarded
 			err = k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("runs the platform's"))
+			Expect(err.Error()).To(ContainSubstring("runs its HarnessClass's"))
 
 			ma = minimalAgent(uniqueName("sharedpool-sysmsg"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage, SystemMessage: "Be brief."}
@@ -222,7 +279,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 
 			ma = minimalAgent(uniqueName("sharedpool-env"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage,
-				Env: []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}}}
+				Env: []platformv1beta1.HarnessEnvVar{{Name: "LOG_LEVEL", Value: "debug"}}}
 			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName}
 			ma.Spec.Guardrails = unguarded
 			err = k8sClient.Create(ctx, ma)
@@ -548,6 +605,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		It("denies runc sandboxes for a cluster-isolated tenant (the dormant branch is live again)", func() {
 			tenant := isolatedTenant()
 			ma := agentOf(tenant, &platformv1beta1.PlacementSpec{ClusterSet: "tenant-" + tenant.Name})
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
 			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Runtime: "runc"}
 			err := k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())

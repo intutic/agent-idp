@@ -35,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
-	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -385,10 +384,10 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		applier.Scheme = k8sClient.Scheme()
 	})
 
-	It("runs a catalog harness type as a BYO Agent on the catalog's image, and reports HarnessImageUnresolved without one", func() {
-		ma := newKagentTestAgent("harness-catalog-" + randSuffix())
-		ma.Spec.Harness.Type = "OpenHands"
-		ma.Spec.Harness.Image = ""
+	It("runs a HarnessClass type as a BYO Agent on the class's image and defaults, and reports HarnessClassNotFound without the class", func() {
+		ma := newKagentTestAgent("harness-class-" + randSuffix())
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "OpenHands",
+			Env: []platformv1beta1.HarnessEnvVar{{Name: "LOG_LEVEL", Value: "debug"}}}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
@@ -396,9 +395,18 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal(reasonHarnessImageUnresolved))
+		Expect(outcome.Reason).To(Equal(reasonHarnessClassNotFound))
 
-		r.Catalog = harness.Catalog{"OpenHands": "ghcr.io/intutic/harness-openhands:dev"}
+		class := &platformv1beta1.HarnessClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "openhands"},
+			Spec: platformv1beta1.HarnessClassSpec{
+				Image: platformv1beta1.HarnessClassImage{Repository: "ghcr.io/intutic/harness-openhands", Tag: "dev"},
+				Defaults: platformv1beta1.HarnessClassDefaults{Command: []string{"python", "main.py"},
+					Env: []platformv1beta1.HarnessEnvVar{{Name: "LOG_LEVEL", Value: "info"}, {Name: "MODE", Value: "coding"}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
 		_, err = r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		live := &unstructured.Unstructured{}
@@ -406,6 +414,16 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, live)).To(Succeed())
 		image, _, _ := unstructured.NestedString(live.Object, "spec", "byo", "deployment", "image")
 		Expect(image).To(Equal("ghcr.io/intutic/harness-openhands:dev"))
+		cmd, _, _ := unstructured.NestedString(live.Object, "spec", "byo", "deployment", "cmd")
+		Expect(cmd).To(Equal("python"), "the class's default command")
+		env, _, _ := unstructured.NestedSlice(live.Object, "spec", "byo", "deployment", "env")
+		values := map[string]any{}
+		for _, e := range env {
+			m := e.(map[string]any)
+			values[m["name"].(string)] = m["value"]
+		}
+		Expect(values).To(HaveKeyWithValue("LOG_LEVEL", "debug"), "the agent's env wins over the class's")
+		Expect(values).To(HaveKeyWithValue("MODE", "coding"), "the class's other defaults stay")
 	})
 
 	It("defers to the sandbox sub-reconciler entirely when sandbox.enabled is true", func() {

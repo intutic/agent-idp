@@ -1,0 +1,230 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: harnessclasses.platform.agentidp.io
+spec:
+  group: platform.agentidp.io
+  names:
+    kind: HarnessClass
+    listKind: HarnessClassList
+    plural: harnessclasses
+    singular: harnessclass
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.image.repository
+      name: Repository
+      type: string
+    - jsonPath: .spec.capabilities.toolCalling
+      name: Tool Calling
+      type: boolean
+    name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          HarnessClass is a harness type an installation offers: the image a ManagedAgent of that
+          spec.harness.type runs, what it does with the tools it is given, and the container settings it
+          starts from. Cluster-scoped and referenced by name, like a StorageClass; no status of its own.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the harness type.
+            properties:
+              capabilities:
+                description: capabilities are what the harness does with the tools
+                  and workspace it is given.
+                properties:
+                  toolCalling:
+                    description: |-
+                      toolCalling says the harness lets the model call the tools bound to the agent, as opposed
+                      to only listing them on its agent card.
+                    type: boolean
+                  toolProtocols:
+                    description: |-
+                      toolProtocols are the tool protocols the harness reads: mcp (TOOL_<NAME>_URL is an MCP
+                      server) and utcp (TOOL_<NAME>_URL is a UTCP manual). An agent binding a UTCP tool needs
+                      a class that lists utcp.
+                    items:
+                      enum:
+                      - mcp
+                      - utcp
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  workspace:
+                    description: |-
+                      workspace says the harness works in AGENTIDP_WORKSPACE, so a sandbox.workspace volume is
+                      of use to it.
+                    type: boolean
+                type: object
+              defaults:
+                description: defaults are container settings every agent of the class
+                  starts from.
+                properties:
+                  args:
+                    description: args are the arguments to the entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  command:
+                    description: command replaces the image's entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  env:
+                    description: |-
+                      env adds environment variables. The names the platform sets itself are refused, by the
+                      same rule as a ManagedAgent's spec.harness.env.
+                    items:
+                      description: |-
+                        HarnessEnvVar is an environment variable for a harness container: a literal value, or a key
+                        of a Secret or ConfigMap in the agent's namespace. Narrower than a Pod's EnvVar on purpose: a
+                        harness has no business reading its pod's field or resource values, and the bounded name is
+                        what lets the reserved-name rule on the list be checked within the API server's CEL budget.
+                      properties:
+                        name:
+                          description: name is the variable's name.
+                          maxLength: 256
+                          minLength: 1
+                          type: string
+                        value:
+                          description: value is the variable's literal value.
+                          type: string
+                        valueFrom:
+                          description: valueFrom reads the value from a Secret or
+                            ConfigMap key.
+                          properties:
+                            configMapKeyRef:
+                              description: configMapKeyRef selects a key of a ConfigMap
+                                in the agent's namespace.
+                              properties:
+                                key:
+                                  description: The key to select.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the ConfigMap or its
+                                    key must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            secretKeyRef:
+                              description: secretKeyRef selects a key of a Secret
+                                in the agent's namespace.
+                              properties:
+                                key:
+                                  description: The key of the secret to select from.  Must
+                                    be a valid secret key.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the Secret or its key
+                                    must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                          type: object
+                          x-kubernetes-validations:
+                          - message: valueFrom names exactly one of secretKeyRef and
+                              configMapKeyRef
+                            rule: has(self.secretKeyRef) != has(self.configMapKeyRef)
+                      required:
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set value or valueFrom, not both
+                        rule: '!(has(self.value) && has(self.valueFrom))'
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                type: object
+                x-kubernetes-validations:
+                - message: 'defaults.env may not set a name the platform sets itself:
+                    any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY
+                    in either case'
+                  rule: '!has(self.env) || self.env.all(e, !e.name.startsWith(''AGENTIDP_'')
+                    && !e.name.startsWith(''TOOL_'') && !(e.name.upperAscii() in [''HTTP_PROXY'',
+                    ''HTTPS_PROXY'', ''NO_PROXY'']))'
+              description:
+                description: description says what the harness is, for people choosing
+                  one.
+                type: string
+              image:
+                description: image is the harness container every agent of this class
+                  runs.
+                properties:
+                  digest:
+                    description: digest pins the image, as sha256:<64 hex>.
+                    pattern: ^sha256:[a-f0-9]{64}$
+                    type: string
+                  repository:
+                    description: repository is the image repository, e.g. ghcr.io/intutic/harness-langgraph.
+                    minLength: 1
+                    type: string
+                  tag:
+                    description: tag is the image tag.
+                    minLength: 1
+                    type: string
+                required:
+                - repository
+                type: object
+                x-kubernetes-validations:
+                - message: set exactly one of image.tag and image.digest
+                  rule: has(self.tag) != has(self.digest)
+            required:
+            - image
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: declarative, custom and external are built-in harness types, not
+            classes
+          rule: '!(self.metadata.name in [''declarative'',''custom'',''external''])'
+        - message: a HarnessClass name is lowercase letters and digits in dash-separated
+            words, starting with a letter, so a harness.type can name it
+          rule: self.metadata.name.matches('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
+    served: true
+    storage: true
+    subresources: {}
