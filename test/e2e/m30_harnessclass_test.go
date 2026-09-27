@@ -61,8 +61,14 @@ spec:
     - {name: M30_LEVEL, value: %q}
 `, className, repo, tag, defaultLevel)
 	}
+	// On kagent 1.0 the agent runs in agent-sandbox, whose facet reports the class; on kagent
+	// 0.10.x, with sandbox.enabled unset, it is a kagent BYO Agent, and the harness facet does.
+	harnessHost, harnessCondition := agentName+"-sandbox", "SandboxReady"
+	if kagentIsV1alpha2() {
+		harnessHost, harnessCondition = agentName, "HarnessReady"
+	}
 	debugEnv := func(g Gomega) map[string]string {
-		url := fmt.Sprintf("http://%s-sandbox.%s.svc.cluster.local:8080/debug/env", agentName, testNamespace)
+		url := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080/debug/env", harnessHost, testNamespace)
 		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "curl", "-sS", "-m", "10", url))
 		g.Expect(err).NotTo(HaveOccurred())
 		var got struct {
@@ -158,11 +164,11 @@ spec:
 	It("reports HarnessClassNotFound while the class is gone, and recovers when it returns", func() {
 		_, err := utils.Run(exec.Command("kubectl", "delete", "harnessclass", className))
 		Expect(err).NotTo(HaveOccurred())
-		Eventually(func() string { return condition("SandboxReady") }, 2*time.Minute, 3*time.Second).
+		Eventually(func() string { return condition(harnessCondition) }, 2*time.Minute, 3*time.Second).
 			Should(Equal("False/HarnessClassNotFound"))
 
 		applyManifestM15(classYAML("from-the-class"))
-		Eventually(func() string { return condition("SandboxReady") }, 4*time.Minute, 3*time.Second).
+		Eventually(func() string { return condition(harnessCondition) }, 4*time.Minute, 3*time.Second).
 			Should(HavePrefix("True/"), "the class watch requeues the agent without waiting for the resync")
 	})
 })
