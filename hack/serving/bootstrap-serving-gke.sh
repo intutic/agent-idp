@@ -150,6 +150,18 @@ if [[ "${WITH_POD_SNAPSHOTS:-0}" == "1" ]]; then
     --set-string "sandboxSnapshots.path=${CLUSTER}" --set sandboxPool.runtimeClass.installDummy=false)
 fi
 
+# KAITO on the full platform gets a node of its own: the platform alone requests ~94% of the
+# 6-vCPU default node (Milvus, Presidio and Substrate's Postgres joined it after the closing
+# lane), so the RAG service pod (500m) sat Pending and M20c timed out (found live, 2026-09-27).
+# One e2-standard-2 — 2 more of CPUS_ALL_REGIONS; KAITO_MACHINE_TYPE overrides.
+if [[ "${WITH_KAITO:-0}" == "1" && "${PLATFORM}" == "full" ]]; then
+  log "2c/5: node pool kaito (${KAITO_MACHINE_TYPE:-e2-standard-2}) for the RAG engines"
+  if ! gcloud container node-pools describe kaito --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
+    gcloud container node-pools create kaito --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
+      --machine-type "${KAITO_MACHINE_TYPE:-e2-standard-2}" --num-nodes 1 --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" --quiet
+  fi
+fi
+
 # NO_GPU=1 skips the L4 pool (the closing lane's platform phase: CPUS_ALL_REGIONS leaves 6 vCPUs,
 # and the G2 node alone takes 4 of them, so the platform and the GPU run as two lanes in turn).
 if [[ "${NO_GPU:-0}" != "1" ]]; then
