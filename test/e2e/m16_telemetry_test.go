@@ -271,6 +271,17 @@ spec:
 			g.Expect(out).NotTo(BeEmpty())
 			return strings.TrimSpace(out)
 		}
+		// An earlier spec's namespace still terminating takes its agents with it, which is a real
+		// change and renders (found in a full e2e-fast run, where M16 follows specs that delete their
+		// namespaces without waiting): the quiet window starts once no namespace is going away and
+		// the render that followed has landed.
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "get", "namespaces",
+				"-o", `jsonpath={.items[?(@.status.phase=="Terminating")].metadata.name}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).To(BeEmpty(), "namespaces still terminating")
+		}, 6*time.Minute, 5*time.Second).Should(Succeed())
+		time.Sleep(15 * time.Second)
 		var initial string
 		Eventually(func(g Gomega) { initial = resourceVersion(g) }, 30*time.Second, 2*time.Second).Should(Succeed())
 		start := time.Now()
