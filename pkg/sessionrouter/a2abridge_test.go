@@ -24,8 +24,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -42,6 +44,10 @@ type fakeA2A struct {
 	// endWithTask ends the task stream as kagent 1.0.0-alpha4 does: with the terminal Task
 	// itself instead of a completed status update.
 	endWithTask bool
+	// notAccepted refuses that many sends first, as kagent 1.0.0-alpha4 does while an
+	// instance's runtime cannot take input yet.
+	notAccepted int
+	sends       int
 	lastMD      metadata.MD
 	lastMsg     *a2apb.Message
 }
@@ -67,6 +73,12 @@ func (f *fakeA2A) SendStreamingMessage(
 	f.lastMsg = req.GetMessage()
 	if got := f.lastMD.Get(InstanceIDHeader); len(got) != 1 || got[0] != f.knownInstance {
 		return status.Error(codes.NotFound, "no such agent instance")
+	}
+	if f.sends++; f.sends <= f.notAccepted {
+		st, _ := status.New(codes.FailedPrecondition, "input was not accepted; retry after the instance becomes available").
+			WithDetails(&errdetails.ErrorInfo{Reason: "UNSUPPORTED_OPERATION", Domain: "a2a-protocol.org",
+				Metadata: map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "retryAfterMs": "1"}})
+		return st.Err()
 	}
 	var text strings.Builder
 	for _, p := range req.GetMessage().GetParts() {
@@ -223,6 +235,39 @@ func TestBridge_UnknownInstanceIs503AndOtherMethodsAreMethodNotFound(t *testing.
 	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"tasks/get","params":{}}`))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32601`) {
 		t.Fatalf("tasks/get: status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBridge_SendsAgainWhileKagentHasNotAcceptedTheInput(t *testing.T) {
+	svc, addr := startFakeA2A(t)
+	svc.answerWithTask, svc.notAccepted = true, 3
+	r := &Router{
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"messageId":"m1","parts":[{"kind":"text","text":"hi"}]}}}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "mockllm-echo: hi") || svc.sends != 4 {
+		t.Fatalf("message/send: status %d after %d sends, body %s", rec.Code, svc.sends, rec.Body.String())
+	}
+	if svc.lastMsg.GetMessageId() != "m1" {
+		t.Errorf("the retried send carried message %q, want the client's m1", svc.lastMsg.GetMessageId())
+	}
+
+	svc.sends = 0
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":2,"method":"message/stream","params":{"message":{"parts":[{"kind":"text","text":"hi"}]}}}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "data: ") || svc.sends != 4 {
+		t.Fatalf("message/stream: status %d after %d sends, body %s", rec.Code, svc.sends, rec.Body.String())
+	}
+
+	// Past the ready timeout the refusal reaches the client as a 503 to retry.
+	svc.sends, svc.notAccepted = 0, 1<<30
+	r.ReadyTimeout = 50 * time.Millisecond
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"message/send","params":{"message":{"parts":[{"kind":"text","text":"hi"}]}}}`))
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || svc.sends < 2 {
+		t.Fatalf("still refused: status %d after %d sends, body %s", rec.Code, svc.sends, rec.Body.String())
 	}
 }
 

@@ -25,11 +25,13 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -171,24 +173,21 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	// TaskArtifactUpdate events, and the unary call returns the bare Task before the store has
 	// the artifacts (found live, 2026-09-23: "completed", history = the user's message only).
 	// The stream carries every event of the turn, so aggregate it into one Task and answer.
-	stream, err := client.SendStreamingMessage(ctx, &a2apb.SendMessageRequest{Message: msg})
-	var first *a2apb.StreamResponse
-	if err == nil && rpc.Method == "message/stream" {
+	//
+	// The first event is read before any header goes out, so "instance not ready" and the other
+	// gRPC failures below stay ordinary JSON-RPC errors with real status codes; once the stream
+	// is open the client only ever sees events.
+	stream, first, err := sendAccepted(ctx, client, &a2apb.SendMessageRequest{Message: msg}, time.Now().Add(r.readyTimeout()))
+	if err == nil && first != nil && rpc.Method == "message/stream" {
 		// A2A v0.3 message/stream: one JSON-RPC response per A2A event, as server-sent events.
-		// The first event is read before any header goes out, so "instance not ready" and the
-		// other gRPC failures below stay ordinary JSON-RPC errors with real status codes; once
-		// the stream is open the client only ever sees events.
-		first, err = stream.Recv()
-		if err == nil {
-			if streamErr := writeSSEStream(w, stream, first, rpc.ID, rpc.Params.Message.ContextID); streamErr != nil {
-				log.Printf("sessionrouter: message/stream for instance %s ended with %v", target.InstanceID, streamErr)
-			}
-			return
+		if streamErr := writeSSEStream(w, stream, first, rpc.ID, rpc.Params.Message.ContextID); streamErr != nil {
+			log.Printf("sessionrouter: message/stream for instance %s ended with %v", target.InstanceID, streamErr)
 		}
+		return
 	}
 	var result map[string]any
-	if err == nil {
-		result, err = aggregateStream(stream)
+	if err == nil && first != nil {
+		result, err = aggregateStream(&replayFirst{stream, first})
 	}
 	if err != nil {
 		switch status.Code(err) {
@@ -220,6 +219,70 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 // aggregateStream folds one turn's stream into a single v0.3 result: a Message event stands
 // alone; Task/StatusUpdate/ArtifactUpdate events accumulate into one Task whose artifacts are
 // assembled chunk by chunk. Ends when the server closes the stream.
+// sendAccepted opens the stream and reads its first event, sending again while kagent reports
+// the input as not accepted. Since 1.0.0-alpha4 kagent reserves a dispatch per instance and,
+// when the instance's runtime cannot take the input yet, revokes it and answers
+// KAGENT_SEND_NOT_ACCEPTED with a retry hint: the input never reached the agent, so sending the
+// same message again is safe. Retries stop at until; no other failure is retried. Found in a
+// full e2e-fast run: a burst of 30 new conversations on one Substrate worker had 24 refused
+// after 5 s each, and M24's detector saw six calls instead of thirty.
+func sendAccepted(
+	ctx context.Context, client a2apb.A2AServiceClient, req *a2apb.SendMessageRequest, until time.Time,
+) (grpc.ServerStreamingClient[a2apb.StreamResponse], *a2apb.StreamResponse, error) {
+	for {
+		stream, err := client.SendStreamingMessage(ctx, req)
+		var first *a2apb.StreamResponse
+		if err == nil {
+			if first, err = stream.Recv(); err == io.EOF {
+				return stream, nil, nil
+			}
+		}
+		wait, retry := notAccepted(err)
+		if !retry || time.Now().Add(wait).After(until) {
+			return stream, first, err
+		}
+		select {
+		case <-ctx.Done():
+			return stream, nil, err
+		case <-time.After(wait):
+		}
+	}
+}
+
+// notAccepted reports whether err is kagent's KAGENT_SEND_NOT_ACCEPTED, carried as ErrorInfo
+// metadata on the gRPC status, and how long it asks the caller to wait.
+func notAccepted(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	for _, d := range status.Convert(err).Details() {
+		info, ok := d.(*errdetails.ErrorInfo)
+		if !ok || info.GetMetadata()["reason"] != "KAGENT_SEND_NOT_ACCEPTED" {
+			continue
+		}
+		wait := 100 * time.Millisecond
+		if ms, err := strconv.Atoi(info.GetMetadata()["retryAfterMs"]); err == nil && ms > 0 {
+			wait = time.Duration(ms) * time.Millisecond
+		}
+		return wait, true
+	}
+	return 0, false
+}
+
+// replayFirst hands back the event sendAccepted already read before the rest of the stream.
+type replayFirst struct {
+	grpc.ServerStreamingClient[a2apb.StreamResponse]
+	first *a2apb.StreamResponse
+}
+
+func (s *replayFirst) Recv() (*a2apb.StreamResponse, error) {
+	if first := s.first; first != nil {
+		s.first = nil
+		return first, nil
+	}
+	return s.ServerStreamingClient.Recv()
+}
+
 func aggregateStream(stream grpc.ServerStreamingClient[a2apb.StreamResponse]) (map[string]any, error) {
 	var task *a2apb.Task
 	artifacts := map[string]*a2apb.Artifact{}
