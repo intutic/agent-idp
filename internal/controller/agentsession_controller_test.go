@@ -20,6 +20,8 @@ import (
 	"context"
 	"time"
 
+	"k8s.io/utils/ptr"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -162,7 +164,7 @@ var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func
 	sessionScopedAgent := func(name string, warmPool string) *platformv1beta1.ManagedAgent {
 		ma := newSandboxTestAgent(name)
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{
-			Enabled: true, Scope: platformv1beta1.SandboxScopeSession, WarmPool: warmPool, TTLSeconds: 600,
+			Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession, WarmPool: warmPool, TTLSeconds: 600,
 		}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
@@ -261,6 +263,56 @@ var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func
 		Expect(cond.Message).To(ContainSubstring("session ended"))
 	})
 
+	It("recreates a session's claim when its pool's template changes, as an agent's own claim is", func() {
+		ma := sessionScopedAgent("sess-roll-"+randSuffix(), "")
+		s := newSession("sess-roll-"+randSuffix(), ma)
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), UsageStore: &fakeUsageStore{},
+			Applier: NewApplier(k8sClient, k8sClient.Scheme())}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+
+		// Stand in for the sandbox reconciler: the per-agent pool and a template stamped with
+		// the hash it was applied from.
+		template := &unstructured.Unstructured{}
+		template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		template.SetNamespace(testDefaultNamespace)
+		template.SetName(sandbox.TemplateName(ma))
+		template.SetAnnotations(map[string]string{platformv1beta1.AnnotationSandboxTemplateHash: "hash-1"})
+		Expect(unstructured.SetNestedSlice(template.Object, []any{map[string]any{"name": "harness", "image": testHarnessEchoImage}},
+			"spec", "podTemplate", "spec", "containers")).To(Succeed())
+		Expect(k8sClient.Create(ctx, template)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, template) })
+		pool, err := sandbox.BuildWarmPool(ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		claim, err := getClaim(s)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claim.GetAnnotations()).To(HaveKeyWithValue(platformv1beta1.AnnotationSandboxTemplateHash, "hash-1"))
+
+		By("the template changes (a new image, command or env): the claim goes, then comes back from it")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(template), template)).To(Succeed())
+		template.SetAnnotations(map[string]string{platformv1beta1.AnnotationSandboxTemplateHash: "hash-2"})
+		Expect(k8sClient.Update(ctx, template)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(conditionReason(got.Status.Conditions, platformv1beta1.ConditionSandboxReady)).To(Equal(reasonSandboxRecreating))
+		Eventually(func() bool {
+			_, err := getClaim(s)
+			return apierrors.IsNotFound(err)
+		}).Should(BeTrue(), "the claim made from hash-1 is deleted")
+
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		claim, err = getClaim(s)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claim.GetAnnotations()).To(HaveKeyWithValue(platformv1beta1.AnnotationSandboxTemplateHash, "hash-2"))
+	})
+
 	It("ends the session when its claim's deadline has passed", func() {
 		ma := sessionScopedAgent("sess-expire-"+randSuffix(), testWarmPoolName)
 		s := newSession("sess-x-"+randSuffix(), ma)
@@ -290,7 +342,7 @@ var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func
 
 	It("leaves agent-scoped sessions exactly as before: no claim, no condition", func() {
 		ma := newSandboxTestAgent("sess-agentscope-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: testWarmPoolName}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		s := newSession("sess-plain-"+randSuffix(), ma)

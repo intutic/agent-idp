@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -30,8 +32,10 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
 	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
+	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
 // nolint:unused
@@ -66,7 +70,7 @@ func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
 // given kagent API (cmd/main.go passes KAGENT_API_VERSION's value).
 func SetupManagedAgentWebhookWithManagerForAPI(mgr ctrl.Manager, api kagent.API) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.ManagedAgent{}).
-		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader(), Cache: mgr.GetClient()}).
+		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader(), Cache: mgr.GetClient(), KagentAPI: api}).
 		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader(), KagentAPI: api}).
 		Complete()
 }
@@ -103,11 +107,12 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
-	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative && !obj.Spec.Sandbox.Enabled {
+	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative && obj.Spec.Sandbox.Enabled == nil {
 		// Decided 2026-09-24 (docs/spec/agent-runtime-contract.md §4): on kagent 1.0, Custom
-		// and catalog harnesses always run in agent-sandbox; kagent serves Declarative agents
-		// only.
-		obj.Spec.Sandbox.Enabled = true
+		// and catalog harnesses run in agent-sandbox; kagent serves Declarative agents only.
+		// Only an unset field is defaulted: an explicit false is the author's, and validation
+		// says why kagent 1.0 cannot honour it rather than this defaulter overwriting it.
+		obj.Spec.Sandbox.Enabled = ptr.To(true)
 	}
 	// sandbox.warmPool is never defaulted (Slice A2, 2026-09-24): a shared pool's template is
 	// fixed, so an agent on it gets no guardian, no TOOL_* env and no model wiring of its own
@@ -187,6 +192,9 @@ type ManagedAgentCustomValidator struct {
 	// by one object only ever admits one agent too many for one reconcile — the Workspace
 	// reconciler's ResourceQuota (count/managedagents…) is the hard stop per namespace.
 	Cache client.Reader
+	// KagentAPI selects the kagent API the operator renders; on kagent 1.0 only Declarative
+	// harnesses may run outside agent-sandbox.
+	KagentAPI kagent.API
 }
 
 // indexManagedAgentByTenant mirrors controller.IndexManagedAgentByTenant (internal/controller/
@@ -228,13 +236,20 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 
 	var warnings admission.Warnings
 
+	if err := v.validateHarness(ma); err != nil {
+		return nil, err
+	}
+
 	// A shared warm pool runs a fixed template: no guardian, no TOOL_* env, no per-session
 	// wiring. Anything in the spec that needs per-agent wiring is therefore refused with a
 	// shared pool rather than admitted unguarded (Slice A2; before, sessions only warned).
-	if ma.Spec.Sandbox.Enabled && ma.Spec.Sandbox.WarmPool != "" {
+	if ma.Spec.Sandbox.IsEnabled() && ma.Spec.Sandbox.WarmPool != "" {
 		if reason := sharedPoolConflict(ma); reason != "" {
 			return nil, denyf("sandbox.warmPool %q is a shared pool with a fixed template and cannot carry %s; leave warmPool empty for the per-agent pool",
 				ma.Spec.Sandbox.WarmPool, reason)
+		}
+		if err := v.validateSharedPoolImage(ctx, ma); err != nil {
+			return nil, err
 		}
 		warnings = append(warnings, fmt.Sprintf("sandbox.warmPool %q: the pool's fixed template runs; spec.model is not delivered to it", ma.Spec.Sandbox.WarmPool))
 	}
@@ -248,7 +263,7 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		if err := v.checkTenantQuota(ctx, tenant, ma); err != nil {
 			return nil, err
 		}
-		if ma.Spec.Sandbox.Enabled && ma.Spec.Sandbox.Runtime == sandboxRuntimeRunc && requiresIsolation(tenant) {
+		if ma.Spec.Sandbox.IsEnabled() && ma.Spec.Sandbox.Runtime == sandboxRuntimeRunc && requiresIsolation(tenant) {
 			return nil, denyf("sandbox.runtime=runc is not permitted for tenant %q (isolationMode=%q requires gvisor/kata/firecracker)",
 				ma.Spec.TenantRef, tenant.Spec.IsolationMode)
 		}
@@ -472,5 +487,71 @@ func sharedPoolConflict(ma *platformv1beta1.ManagedAgent) string {
 	if ma.Spec.Sandbox.SessionScoped() {
 		conflicts = append(conflicts, "sandbox.scope=session (every session would run the bare pool template)")
 	}
+	h := ma.Spec.Harness
+	if h.SystemMessage != "" {
+		conflicts = append(conflicts, "harness.systemMessage (a shared template sets no AGENTIDP_SYSTEM_MESSAGE)")
+	}
+	if len(h.Command) > 0 || len(h.Args) > 0 || len(h.Env) > 0 {
+		conflicts = append(conflicts, "harness.command, args or env (a shared template's container is fixed)")
+	}
 	return strings.Join(conflicts, ", ")
+}
+
+// validateHarness refuses harness fields that would otherwise be dropped without a word: an
+// image on a type that runs someone else's, container settings on a Declarative harness
+// (kagent's image, not a container of the author's), environment names the platform sets
+// itself, and on kagent 1.0 an explicit sandbox.enabled=false for a harness kagent cannot
+// run outside agent-sandbox.
+func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.ManagedAgent) error {
+	h := ma.Spec.Harness
+	switch h.Type {
+	case platformv1beta1.HarnessTypeDeclarative:
+		if h.Image != "" || len(h.Command) > 0 || len(h.Args) > 0 || len(h.Env) > 0 {
+			return denyf("harness.image, command, args and env do not apply to a Declarative harness, which runs kagent's own image; use type Custom to run your own")
+		}
+	case platformv1beta1.HarnessTypeCustom:
+	default:
+		if h.Image != "" {
+			return denyf("harness.image does not apply to type %s, which runs the platform's image for that framework; use type Custom to run your own image", h.Type)
+		}
+	}
+	for _, e := range h.Env {
+		if harness.ReservedEnv(e.Name) {
+			return denyf("harness.env[%s]: the platform sets this variable itself (every AGENTIDP_* and TOOL_* name, and the proxy variables)", e.Name)
+		}
+	}
+	if v.KagentAPI.IsV1alpha3() && h.Type != platformv1beta1.HarnessTypeDeclarative &&
+		ma.Spec.Sandbox.Enabled != nil && !*ma.Spec.Sandbox.Enabled {
+		return denyf("sandbox.enabled=false: on kagent 1.0 a %s harness runs in agent-sandbox; only Declarative harnesses run in kagent itself", h.Type)
+	}
+	return nil
+}
+
+// validateSharedPoolImage requires the harness a shared pool runs to be the one the agent
+// names. The pool's template is fixed, so an agent's image is not delivered to it: a Custom
+// agent must name the image the pool already runs, and a catalog type, whose image is the
+// platform's, cannot use a shared pool at all. Fail-closed: a pool or template that cannot be
+// read denies the request.
+func (v *ManagedAgentCustomValidator) validateSharedPoolImage(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	name := ma.Spec.Sandbox.WarmPool
+	if ma.Spec.Harness.Type != platformv1beta1.HarnessTypeCustom {
+		return denyf("sandbox.warmPool %q: a shared pool runs its own image, and a %s harness runs the platform's; leave warmPool empty", name, ma.Spec.Harness.Type)
+	}
+	pool := &unstructured.Unstructured{}
+	pool.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
+	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: ma.GetNamespace(), Name: name}, pool); err != nil {
+		return denyf("resolving sandbox.warmPool %q: %v", name, err)
+	}
+	templateName, _, _ := unstructured.NestedString(pool.Object, "spec", "sandboxTemplateRef", "name")
+	template := &unstructured.Unstructured{}
+	template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: ma.GetNamespace(), Name: templateName}, template); err != nil {
+		return denyf("resolving sandbox.warmPool %q's template %q: %v", name, templateName, err)
+	}
+	image := sandbox.HarnessImage(template)
+	if image != ma.Spec.Harness.Image {
+		return denyf("sandbox.warmPool %q runs image %q, not harness.image %q; a shared pool's template is fixed, so name its image or leave warmPool empty for a pool built from yours",
+			name, image, ma.Spec.Harness.Image)
+	}
+	return nil
 }

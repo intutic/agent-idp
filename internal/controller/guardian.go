@@ -71,9 +71,9 @@ func guardianModeFor(ma *platformv1beta1.ManagedAgent, liteLLMConfigured bool, g
 		return guardianNone
 	}
 	switch {
-	case ma.Spec.Sandbox.Enabled && ma.Spec.Sandbox.WarmPool == "":
+	case ma.Spec.Sandbox.IsEnabled() && ma.Spec.Sandbox.WarmPool == "":
 		return guardianSidecar
-	case ma.Spec.Sandbox.Enabled:
+	case ma.Spec.Sandbox.IsEnabled():
 		return guardianNone
 	default:
 		return guardianDeployment
@@ -166,7 +166,7 @@ func (g guardianRenderer) config(ma *platformv1beta1.ManagedAgent, gp *platformv
 	// Both facets render this ConfigMap, so the rule is a pure function of the agent and the
 	// kagent API: a kagent-routed agent on kagent 1.0 talks to its guardian with its session's
 	// key as bearer (ModelConfig.apiKeyPassthrough), which the guardian must let through.
-	cfg.PassthroughBearer = g.KagentAPI.IsV1alpha3() && !ma.Spec.Sandbox.Enabled
+	cfg.PassthroughBearer = g.KagentAPI.IsV1alpha3() && !ma.Spec.Sandbox.IsEnabled()
 	cfg.PlaceholderBearer = guardianPlaceholderValue
 	return cfg, nil
 }

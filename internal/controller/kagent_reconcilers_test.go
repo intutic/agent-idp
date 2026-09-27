@@ -412,7 +412,7 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		ma := newKagentTestAgent("harness-sandboxed-" + randSuffix())
 		ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
 		ma.Spec.Harness.Image = testHarnessEchoImage
-		ma.Spec.Sandbox.Enabled = true
+		ma.Spec.Sandbox.Enabled = ptr.To(true)
 		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)

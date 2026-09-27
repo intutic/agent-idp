@@ -17,8 +17,10 @@ limitations under the License.
 package kagent
 
 import (
+	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -281,5 +283,45 @@ func TestBuildModelConfigWithOptions_Passthrough(t *testing.T) {
 	}
 	if _, has := spec["apiKeySecret"]; has {
 		t.Errorf("apiKeyPassthrough and apiKeySecret are mutually exclusive in kagent's CRD: %v", spec)
+	}
+}
+
+func TestBuildBYOAgent_CommandArgsEnv(t *testing.T) {
+	ma := testAgent("custom-cmd")
+	ma.Spec.Harness = platformv1beta1.HarnessSpec{
+		Type: platformv1beta1.HarnessTypeCustom, Image: "img:1",
+		Command: []string{"python", "-m", "harness"}, Args: []string{"--verbose"},
+		Env: []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}},
+	}
+	u, err := BuildBYOAgent(ma, "img:1", "http://mockllm:8000/v1", "m", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// kagent's BYO deployment takes the entrypoint as one string and the rest as args.
+	if cmd, _, _ := unstructured.NestedString(u.Object, "spec", "byo", "deployment", "cmd"); cmd != "python" {
+		t.Errorf("cmd = %q, want the command's first element", cmd)
+	}
+	args, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "byo", "deployment", "args")
+	if !slices.Equal(args, []string{"-m", "harness", "--verbose"}) {
+		t.Errorf("args = %v, want the rest of the command, then args", args)
+	}
+	env, _, _ := unstructured.NestedSlice(u.Object, "spec", "byo", "deployment", "env")
+	found := false
+	for _, e := range env {
+		if m := e.(map[string]any); m["name"] == "LOG_LEVEL" && m["value"] == "debug" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("LOG_LEVEL missing from %v", env)
+	}
+
+	plain := testAgent("custom-plain")
+	plain.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "img:1"}
+	u, _ = BuildBYOAgent(plain, "img:1", "http://mockllm:8000/v1", "m", nil, "", "")
+	for _, k := range []string{"cmd", "args"} {
+		if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "byo", "deployment", k); found {
+			t.Errorf("%s set without spec.harness.command/args", k)
+		}
 	}
 }

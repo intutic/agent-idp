@@ -108,7 +108,7 @@ func (m *SandboxMeter) EmitOnce(ctx context.Context) (int, error) {
 	}
 	for i := range agents.Items {
 		ma := &agents.Items[i]
-		if !ma.Spec.Sandbox.Enabled || ma.Spec.Sandbox.SessionScoped() || ma.DeletionTimestamp != nil ||
+		if !ma.Spec.Sandbox.IsEnabled() || ma.Spec.Sandbox.SessionScoped() || ma.DeletionTimestamp != nil ||
 			!conditionTrue(ma.Status.Conditions, platformv1beta1.ConditionSandboxReady) {
 			continue
 		}

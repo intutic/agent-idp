@@ -87,10 +87,13 @@ var _ = BeforeSuite(func() {
 	testEnv = &envtest.Environment{
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "..", "config", "crd", "bases"),
-			// The one upstream CRD an admission rule reads: OCM's ClusterClaim, so the
-			// cluster-isolation rule's "this cluster is the tenant's reserved spoke" branch
-			// can be exercised. Everything else in test/crds/external is controller-side.
+			// The upstream CRDs admission rules read: OCM's ClusterClaim (the cluster-isolation
+			// rule's "this cluster is the tenant's reserved spoke" branch), and agent-sandbox's
+			// warm pool and template (a shared pool must run the image the agent names).
+			// Everything else in test/crds/external is controller-side.
 			filepath.Join("..", "..", "..", "test", "crds", "external", "ocm-clusterclaims.yaml"),
+			filepath.Join("..", "..", "..", "test", "crds", "external", "agent-sandbox-sandboxtemplates.yaml"),
+			filepath.Join("..", "..", "..", "test", "crds", "external", "agent-sandbox-sandboxwarmpools.yaml"),
 		},
 		ErrorIfCRDPathMissing: false,
 

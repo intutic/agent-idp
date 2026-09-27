@@ -64,7 +64,7 @@ func (*NetworkReconciler) Name() string { return facetNetwork }
 func (*NetworkReconciler) ConditionType() string { return platformv1beta1.ConditionNetworkReady }
 
 func (r *NetworkReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
-	if ma.Spec.Sandbox.Enabled {
+	if ma.Spec.Sandbox.IsEnabled() {
 		if r.Client != nil {
 			// A sandboxed agent has no kagent pod of its own; drop a policy left from before.
 			if err := r.Teardown(ctx, ma); err != nil {

@@ -19,6 +19,8 @@ package controller
 import (
 	"time"
 
+	"k8s.io/utils/ptr"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -55,7 +57,7 @@ var _ = Describe("SandboxReconciler hibernation=Snapshot", func() {
 	}
 	ready := func(storageConfig string) harnessState {
 		ma := newSandboxTestAgent("snap-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, TTLSeconds: 60, Hibernation: platformv1beta1.SandboxHibernationSnapshot}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), TTLSeconds: 60, Hibernation: platformv1beta1.SandboxHibernationSnapshot}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		clock := time.Now()

@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -91,7 +92,7 @@ var _ = Describe("GatewayReconciler", func() {
 
 	It("resolves a sandboxed agent's backend host from its own status.Endpoint rather than kagent's per-agent Service convention", func() {
 		ma := newTestManagedAgent("gateway-sandbox-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Status.Endpoint = "http://gateway-sandbox-headless.default.svc.cluster.local:8080/v1/tasks"
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -128,7 +129,7 @@ var _ = Describe("GatewayReconciler", func() {
 
 	It("points a sandbox.scope=session agent's backend at the session router, or reports it missing (M5b)", func() {
 		ma := newTestManagedAgent("gateway-session-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession}
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
 		outcome, err := r.Reconcile(ctx, ma)

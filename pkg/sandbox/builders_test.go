@@ -21,11 +21,11 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
@@ -42,7 +42,7 @@ func testAgent() *platformv1beta1.ManagedAgent {
 			},
 			Model: platformv1beta1.ModelSpec{Model: "mockllm"},
 			Sandbox: platformv1beta1.SandboxSpec{
-				Enabled: true,
+				Enabled: ptr.To(true),
 				Runtime: "gvisor",
 			},
 		},
@@ -401,7 +401,7 @@ func setCondition(u *unstructured.Unstructured, condType string, status metav1.C
 
 func TestBuildSessionClaimAndNamedTTLPatch(t *testing.T) {
 	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: "planner", Namespace: "team-a"},
-		Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession}}}
+		Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession}}}
 	session := &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "planner-session-abc123", Namespace: "team-a"}}
 
 	claim, err := BuildSessionClaim(session, ma, WarmPoolName(ma))
@@ -450,7 +450,7 @@ func TestBuildSessionClaimAndNamedTTLPatch(t *testing.T) {
 
 func TestBuildWarmPool_WarmReplicas(t *testing.T) {
 	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: "planner", Namespace: "team-a"},
-		Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: true, WarmReplicas: 3}}}
+		Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmReplicas: 3}}}
 	pool, err := BuildWarmPool(ma)
 	if err != nil {
 		t.Fatal(err)
@@ -568,4 +568,88 @@ func TestSandboxOperatingModeAndSuspension(t *testing.T) {
 	if !ok || since.UTC().Format(time.RFC3339) != "2026-09-25T21:07:09Z" {
 		t.Errorf("SandboxSuspendedSince = %v %v", since, ok)
 	}
+}
+
+func TestBuildSandboxTemplate_HarnessContainer(t *testing.T) {
+	ma := testAgent()
+	ma.Spec.Harness.Command = []string{"/bin/harness"}
+	ma.Spec.Harness.Args = []string{"--port", "8080"}
+	ma.Spec.Harness.Env = []corev1.EnvVar{
+		{Name: "LOG_LEVEL", Value: "debug"},
+		{Name: "API_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "creds"}, Key: "token"}}},
+	}
+	ma.Spec.Sandbox.Workspace = &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("1Gi"), MountPath: "/work"}
+
+	u, err := BuildSandboxTemplate(ma, ma.Spec.Harness.Image, "http://mockllm:8000/v1", ma.Spec.Model.Model,
+		"default", "kagent", "agentidp-system", nil, nil, "", nil)
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	c := containers[0].(map[string]any)
+	if got := c["command"]; !slices.Equal(anyStrings(got), []string{"/bin/harness"}) {
+		t.Errorf("command = %v", got)
+	}
+	if got := c["args"]; !slices.Equal(anyStrings(got), []string{"--port", "8080"}) {
+		t.Errorf("args = %v", got)
+	}
+	env := map[string]map[string]any{}
+	for _, e := range c["env"].([]any) {
+		m := e.(map[string]any)
+		env[m["name"].(string)] = m
+	}
+	if env["LOG_LEVEL"]["value"] != "debug" {
+		t.Errorf("LOG_LEVEL = %v", env["LOG_LEVEL"])
+	}
+	if _, ok := env["API_TOKEN"]["valueFrom"]; !ok {
+		t.Errorf("API_TOKEN lost its secretKeyRef: %v", env["API_TOKEN"])
+	}
+	if env["AGENTIDP_WORKSPACE"]["value"] != "/work" {
+		t.Errorf("AGENTIDP_WORKSPACE = %v, want the workspace mountPath", env["AGENTIDP_WORKSPACE"])
+	}
+	if env["AGENTIDP_MODEL_NAME"] == nil {
+		t.Error("the platform's own env must still be set")
+	}
+
+	plain, err := BuildSandboxTemplate(testAgent(), "img:1", "http://mockllm:8000/v1", "m", "default", "kagent", "agentidp-system", nil, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	containers, _, _ = unstructured.NestedSlice(plain.Object, "spec", "podTemplate", "spec", "containers")
+	for _, k := range []string{"command", "args"} {
+		if _, set := containers[0].(map[string]any)[k]; set {
+			t.Errorf("%s set without spec.harness.%s: the image's own must stand", k, k)
+		}
+	}
+}
+
+func TestHarnessImage(t *testing.T) {
+	template := func(containers ...map[string]any) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{}}
+		list := make([]any, len(containers))
+		for i, c := range containers {
+			list[i] = c
+		}
+		_ = unstructured.SetNestedSlice(u.Object, list, "spec", "podTemplate", "spec", "containers")
+		return u
+	}
+	if got := HarnessImage(template(map[string]any{"name": "guardian", "image": "g:1"}, map[string]any{"name": "harness", "image": "h:1"})); got != "h:1" {
+		t.Errorf("named harness container: %q", got)
+	}
+	if got := HarnessImage(template(map[string]any{"name": "main", "image": "m:1"})); got != "m:1" {
+		t.Errorf("first container when none is named harness: %q", got)
+	}
+	if got := HarnessImage(template()); got != "" {
+		t.Errorf("no containers: %q", got)
+	}
+}
+
+func anyStrings(v any) []string {
+	in := v.([]any)
+	out := make([]string, 0, len(in))
+	for _, e := range in {
+		out = append(out, e.(string))
+	}
+	return out
 }

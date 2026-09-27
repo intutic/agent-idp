@@ -142,14 +142,28 @@ func BuildSandboxTemplate(
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
 	}
+	if cmd := ma.Spec.Harness.Command; len(cmd) > 0 {
+		container["command"] = stringsToAny(cmd)
+	}
+	if args := ma.Spec.Harness.Args; len(args) > 0 {
+		container["args"] = stringsToAny(args)
+	}
 	env := harness.BuildEnv(ma, modelBaseURL, modelName, tools, a2aURL)
 	if guardian != nil {
 		env = append(env, harness.ProxyEnv(guardian.EgressProxyURL)...)
 	}
+	workspace := ma.Spec.Sandbox.Workspace
+	if workspace != nil {
+		env = append(env, map[string]any{jsonKeyName: harness.WorkspaceEnvVar, "value": workspaceMountPath(workspace)})
+	}
+	userEnv, err := harness.UserEnv(ma.Spec.Harness)
+	if err != nil {
+		return nil, err
+	}
+	env = append(env, userEnv...)
 	if len(env) > 0 {
 		container["env"] = env
 	}
-	workspace := ma.Spec.Sandbox.Workspace
 	if workspace != nil {
 		// StatefulSet semantics: the mount names the claim template, and agent-sandbox
 		// creates the PVC (<name>-<sandbox>) and injects the volume. The PVC belongs to the
@@ -258,4 +272,34 @@ func BuildWarmPool(ma *platformv1beta1.ManagedAgent) (*unstructured.Unstructured
 		return nil, fmt.Errorf("building SandboxWarmPool spec: %w", err)
 	}
 	return u, nil
+}
+
+// stringsToAny converts a string slice to the []any unstructured content expects.
+func stringsToAny(in []string) []any {
+	out := make([]any, len(in))
+	for i, v := range in {
+		out[i] = v
+	}
+	return out
+}
+
+// HarnessImage returns the image of a SandboxTemplate's harness container: the container
+// named "harness", or the first one when none is. Empty when the template has no container.
+func HarnessImage(template *unstructured.Unstructured) string {
+	containers, _, _ := unstructured.NestedSlice(template.Object, "spec", "podTemplate", "spec", "containers")
+	var first string
+	for i, c := range containers {
+		m, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		image, _ := m["image"].(string)
+		if m[jsonKeyName] == harnessContainerName {
+			return image
+		}
+		if i == 0 {
+			first = image
+		}
+	}
+	return first
 }

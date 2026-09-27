@@ -261,7 +261,7 @@ func (s *Server) agentSummaries(ctx context.Context, c *caller, namespace string
 func (s *Server) summarize(ctx context.Context, c *caller, ma *platformv1beta1.ManagedAgent) AgentSummary {
 	sum := AgentSummary{
 		Namespace: ma.Namespace, Name: ma.Name, Phase: ma.Status.Phase,
-		Harness: ma.Spec.Harness.Type, Model: ma.Spec.Model.Model, Sandboxed: ma.Spec.Sandbox.Enabled,
+		Harness: ma.Spec.Harness.Type, Model: ma.Spec.Model.Model, Sandboxed: ma.Spec.Sandbox.IsEnabled(),
 		Tenant: ma.Spec.TenantRef, Created: ma.CreationTimestamp,
 	}
 	for _, cond := range ma.Status.Conditions {

@@ -212,7 +212,7 @@ func (r *AgentSessionReconciler) reconcileRuntime(
 	case r.Applier != nil && ma.Spec.Sandbox.SessionScoped():
 		requeue, err = r.reconcileSessionSandbox(ctx, session, ma)
 		return requeue, ctrl.Result{}, false, err
-	case r.Instances != nil && r.Kagent.API.IsV1alpha3() && !ma.Spec.Sandbox.Enabled && kagentRouted(ma):
+	case r.Instances != nil && servedByKagentInstance(r.Kagent.API, ma):
 		if !controllerutil.ContainsFinalizer(session, kagentInstanceFinalizer) {
 			controllerutil.AddFinalizer(session, kagentInstanceFinalizer)
 			if err := r.Update(ctx, session); err != nil {
@@ -227,12 +227,6 @@ func (r *AgentSessionReconciler) reconcileRuntime(
 		return requeue, ctrl.Result{}, false, err
 	}
 	return 0, ctrl.Result{}, false, nil
-}
-
-// kagentRouted reports whether the harness facet renders ma through kagent at all (the
-// Declarative and Custom types; catalog types run in agent-sandbox from the catalog's image).
-func kagentRouted(ma *platformv1beta1.ManagedAgent) bool {
-	return ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative || ma.Spec.Harness.Type == platformv1beta1.HarnessTypeCustom
 }
 
 // reconcileDelete releases a session's kagent AgentInstance, if any, then clears the finalizer.
@@ -482,6 +476,28 @@ func (r *AgentSessionReconciler) reconcileSessionSandbox(
 	desired, err := sandbox.BuildSessionClaim(s, ma, warmPoolName)
 	if err != nil {
 		return 0, fmt.Errorf("building session SandboxClaim: %w", err)
+	}
+	// Like an agent's own claim, a session's follows its pool's template: agent-sandbox makes
+	// the Sandbox once and never rolls it, so a claim from an older template is recreated.
+	hash, err := poolTemplateHash(ctx, r.Client, ma.Namespace, warmPoolName)
+	if err != nil {
+		return 0, err
+	}
+	var current *unstructured.Unstructured
+	stale := false
+	if hash != "" {
+		desired.SetAnnotations(map[string]string{platformv1beta1.AnnotationSandboxTemplateHash: hash})
+		if current, stale, err = staleClaim(ctx, r.Client, desired, hash); err != nil {
+			return 0, err
+		}
+	}
+	if stale {
+		if err := r.Delete(ctx, current); err != nil && !apierrors.IsNotFound(err) {
+			return 0, fmt.Errorf("recreating session SandboxClaim for the changed template: %w", err)
+		}
+		setCondition(&s.Status.Conditions, s.Generation, platformv1beta1.ConditionSandboxReady,
+			metav1.ConditionFalse, reasonSandboxRecreating, sandboxRecreatingMessage)
+		return sessionClaimRequeueInterval, nil
 	}
 	if err := r.Applier.Apply(ctx, desired, s); err != nil {
 		return 0, fmt.Errorf("applying session SandboxClaim: %w", err)

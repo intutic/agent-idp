@@ -98,8 +98,30 @@ func BuildBYOAgent(
 	if replicas := ma.Spec.Replicas; replicas != nil {
 		deployment["replicas"] = int64(*replicas)
 	}
+	// kagent's BYO deployment takes the entrypoint as one string (cmd) and the rest as args,
+	// so a Pod-style command splits: its first element is cmd, the others lead args.
+	if cmd := ma.Spec.Harness.Command; len(cmd) > 0 {
+		deployment["cmd"] = cmd[0]
+	}
+	var args []any
+	if len(ma.Spec.Harness.Command) > 1 {
+		for _, a := range ma.Spec.Harness.Command[1:] {
+			args = append(args, a)
+		}
+	}
+	for _, a := range ma.Spec.Harness.Args {
+		args = append(args, a)
+	}
+	if len(args) > 0 {
+		deployment["args"] = args
+	}
 	env := harness.BuildEnv(ma, modelBaseURL, modelName, tools, a2aURL)
 	env = append(env, harness.ProxyEnv(egressProxyURL)...)
+	userEnv, err := harness.UserEnv(ma.Spec.Harness)
+	if err != nil {
+		return nil, err
+	}
+	env = append(env, userEnv...)
 	if len(env) > 0 {
 		deployment["env"] = env
 	}

@@ -147,7 +147,14 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 // AgentInstance reached over gRPC, which the router bridges to (item 3, S7/S8). kagent v1 runs
 // agents as Substrate actors, so there is no per-agent Service for this facet to front.
 func (r *GatewayReconciler) viaSessionRouter(ma *platformv1beta1.ManagedAgent) bool {
-	return ma.Spec.Sandbox.SessionScoped() || (r.Kagent.API.IsV1alpha3() && !ma.Spec.Sandbox.Enabled)
+	return ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(r.Kagent.API, ma)
+}
+
+// servedByKagentInstance reports whether ma's sessions are kagent 1.0 AgentInstances: every
+// agent kagent runs itself on that API. The gateway routes those through the session router's
+// gRPC bridge, and the session broker creates one instance per session.
+func servedByKagentInstance(api kagent.API, ma *platformv1beta1.ManagedAgent) bool {
+	return api.IsV1alpha3() && harness.RuntimeOf(ma) == harness.RuntimeKagent
 }
 
 func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent) (string, int32, error) {
@@ -157,7 +164,7 @@ func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent) (str
 		}
 		return r.SessionRouterHost, r.SessionRouterPort, nil
 	}
-	if ma.Spec.Sandbox.Enabled {
+	if harness.RuntimeOf(ma) == harness.RuntimeSandbox {
 		u, err := url.Parse(ma.Status.Endpoint)
 		if err != nil {
 			return "", 0, fmt.Errorf("parsing sandbox endpoint %q: %w", ma.Status.Endpoint, err)
