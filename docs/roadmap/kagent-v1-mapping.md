@@ -195,4 +195,9 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
   moves task execution into the runtimes behind a gRPC TaskStore
   ([kagent#2939](https://github.com/kagent-dev/kagent/pull/2939)) by editing the initial
   database migration in place: an upgraded cluster needs a fresh kagent schema (lane doc,
-  "Upgrading between kagent 1.0 pre-releases"). Every *nowhere* row above still stands.
+  "Upgrading between kagent 1.0 pre-releases"). And it reserves a dispatch per instance: when
+  the instance's runtime cannot take input yet it refuses the send as `KAGENT_SEND_NOT_ACCEPTED`
+  (a retry hint in the gRPC ErrorInfo) instead of waiting. The bridge sends again until the
+  router's ready timeout, which is safe because the input never reached the agent. Found in
+  a full e2e-fast run, where 24 of a 30-conversation burst came back 503. Every *nowhere*
+  row above still stands.
