@@ -37,6 +37,15 @@ spec:
       podSelector:
         matchLabels:
           platform.agentidp.io/inject-guardian: "true"
+    {{- if eq .Values.kagent.apiVersion "v1alpha2" }}
+    # A kagent 0.10.x BYO harness (Custom or a HarnessClass type with sandbox.enabled false) runs
+    # in its agent's namespace and calls the model directly; in dev that model is this double
+    # (found running M30 on the 0.10 lane: its first call timed out here).
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - {key: platform.agentidp.io/agent, operator: Exists}
+    {{- end }}
     ports:
     - {protocol: TCP, port: 8000}
 ---
