@@ -20,6 +20,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -481,7 +482,21 @@ spec:
 			reply = out
 		}, 6*time.Minute, 5*time.Second).Should(Succeed())
 		Expect(reply).NotTo(ContainSubstring("mockllm-echo"), "the answer must come from the Ollama pool, not the mockllm double")
-		Expect(strings.ToLower(reply)).To(ContainSubstring("pineapple"), reply)
+		// The evidence the pool generated it is Ollama's own access log, not the wording: a 0.5B
+		// model at Ollama's default temperature does not always obey "reply with the single word"
+		// (a full e2e run got "banana" back for "pineapple", through the same pool and router).
+		var parsed struct {
+			Result struct {
+				Parts []struct{ Text string } `json:"parts"`
+			} `json:"result"`
+		}
+		Expect(json.Unmarshal([]byte(reply), &parsed)).To(Succeed(), reply)
+		Expect(parsed.Result.Parts).NotTo(BeEmpty(), reply)
+		Expect(strings.TrimSpace(parsed.Result.Parts[0].Text)).NotTo(BeEmpty(), reply)
+		ollamaLog, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "logs", "deployment/"+poolName+"-standalone"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ollamaLog).To(MatchRegexp(`\| 200 \|.*POST\s+"/(v1/chat/completions|api/chat)"`),
+			"Ollama must have served the turn's chat completion")
 
 		By("deleting the agent then the pool deregisters the router model")
 		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", agentName, "--wait=true", "--timeout=120s"))
