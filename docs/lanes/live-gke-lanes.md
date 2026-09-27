@@ -343,3 +343,24 @@ the trigger's `status.snapshotCreated.name`, the snapshot's Ready condition, `to
 Teardown removed the cluster, disks, bucket (and with it every grant), NAT, router and the lane's
 image registry. Cost: about 1.5 hours of a 6-vCPU E2 node and a 2-vCPU N2 node — well under the
 approved $1–3.
+
+## The nightly specs on GKE again: M5d and M20c on one lane (2026-09-27)
+
+After a clean full `make e2e-fast` (126/126), the 18 specs that lane skips were run: 13 locally
+(M8's two nightly engines, the five M25b coding harnesses, M4 on a throwaway kagent 0.10 kind
+cluster, and the five kubebuilder scaffold specs on a throwaway plain kind cluster, since they
+`make undeploy`/`uninstall` into `agentidp-system`) and five on one GKE lane:
+
+```sh
+PROJECT=<project> CLUSTER=aidp-lane2 PLATFORM=full NO_GPU=1 WITH_POD_SNAPSHOTS=1 WITH_KAITO=1 \
+  DEFAULT_MACHINE_TYPE=e2-custom-6-24576 DEFAULT_NODES=1 IMAGE_TAG=lane2 \
+  hack/serving/bootstrap-serving-gke.sh
+```
+
+M5d passed as before (2/2). M20c's first spec timed out: the RAG service pod (500m CPU) sat
+Pending on a default node whose requests were already at 94%. The platform had grown since the
+closing lane (Milvus, Presidio, Substrate's Postgres), so it and KAITO no longer share one 6-vCPU
+node. With a 2-vCPU node added, M20c passed 3/3. The lane script now adds that `kaito` pool itself
+whenever `WITH_KAITO=1` runs on the full platform, taking the lane to 10 vCPUs of
+`CPUS_ALL_REGIONS`. Teardown removed the cluster, its three pools, disks, bucket, NAT, router and
+the `aidp-lane` registry. Cost: about an hour of the three nodes, within the approved $2–4.
