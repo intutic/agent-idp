@@ -286,8 +286,9 @@ that *is* the conversation. So the migration was never a builder rewrite. What s
 - v1alpha3 rendering per decision (a): one `Harness` (kagent's digest-pinned ADK image, the
   Substrate worker pool, the snapshot location — all operator settings a ManagedAgent cannot
   supply) admitting exactly one `AgentTemplate`. Readiness is the template's status entry for that
-  harness. A Custom harness is refused as `KagentBYOContractIncompatible` — their byo runtime
-  (gRPC :80, `/readyz` :8081, no env credentials) cannot run an Agent Runtime Contract image.
+  harness. A Custom harness was refused as `KagentBYOContractIncompatible` — their byo runtime
+  (gRPC :80, `/readyz` :8081, no env credentials) cannot run an Agent Runtime Contract image. It
+  now runs in agent-sandbox instead, and the harness facet reports `SandboxRequiredOnKagentV1`.
 - **One `AgentInstance` per `AgentSession`**, brokered by the operator over gRPC and deleted under
   a finalizer, and the **session router bridges** the v0.3 `message/send` JSON-RPC to A2A v1.0
   gRPC against it — the same router item 2 built, which is why item 2 came first. Through our

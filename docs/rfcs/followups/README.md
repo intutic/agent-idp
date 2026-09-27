@@ -20,17 +20,19 @@ Nothing in here links back to this repository. That is the same rule as the RFCs
 
 The Agent Runtime Contract checker, flattened into **one file with no dependencies beyond
 the Go standard library**. This is the same implementation our e2e suite runs, not a
-simplified retelling: `pkg/harness/conformance` plus its CLI, concatenated into one `main`
-package.
+simplified retelling: `pkg/harness/conformance` plus its CLI, merged into one `main` package
+by `hack/gen-arc-check.py`. Don't edit it by hand: regenerate it, and `make verify-generate`
+fails when the committed copy is stale. The hand-made copy had stopped at ARC-8 after ARC-9
+landed.
 
 ```sh
 go run arc_check.go -url http://your-agent.example/
 go run arc_check.go -url http://gw/a2a/ns/name/ -expect-card-url http://gw/a2a/ns/name/
 ```
 
-It prints one line per requirement and exits non-zero if any MUST fails. Verified
-2026-09-21 against a live kagent-routed agent through agentgateway: 8/8, CONFORMANT, same
-verdict as the in-repo checker.
+It prints one line per requirement and exits non-zero if any MUST fails. The first copy
+was verified 2026-09-21 against a live kagent-routed agent through agentgateway (8/8,
+CONFORMANT); being generated, it now gives the in-repo checker's verdict by construction.
 
 The `.txt` extension is deliberate — it keeps the file out of `go build ./...`, since it is
 a second `main` package carrying copies of symbols that already exist in this module. Rename

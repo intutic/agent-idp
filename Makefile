@@ -271,11 +271,19 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate check-rbac-sync check-chart-gates check-webhook-sync check-user-roles ## CI drift guard: fail if generated code/manifests are out of date.
-	@git diff --exit-code -- api/ config/crd || { \
-		echo "Generated files are out of date. Run 'make manifests generate' and commit the diff."; \
+verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check ## CI drift guard: fail if generated code/manifests are out of date.
+	@git diff --exit-code -- api/ config/crd charts/agent-idp/crds || { \
+		echo "Generated files are out of date. Run 'make manifests generate helm-sync' and commit the diff."; \
 		exit 1; \
 	}
+
+.PHONY: check-arc-check
+check-arc-check: ## Fail if docs/rfcs/followups/arc_check.go.txt (the flattened checker sent upstream) is stale; regenerate with hack/gen-arc-check.py.
+	python3 hack/gen-arc-check.py --check
+
+.PHONY: check-crd-kustomization
+check-crd-kustomization: manifests ## Fail if config/crd/kustomization.yaml does not list exactly the CRDs under config/crd/bases (make install/deploy would install an incomplete API).
+	python3 hack/check-crd-kustomization.py
 
 .PHONY: check-webhook-sync
 check-webhook-sync: manifests ## Fail if the chart's webhook registrations drifted from config/webhook/manifests.yaml (see hack/check-webhook-sync.py — a v1alpha1 leftover there would reject every create at failurePolicy=fail).
@@ -342,8 +350,12 @@ harness-images: ## Build the catalog harness images (images/harness-*, on images
 	hack/build-harness-images.sh $(HARNESS_IMAGES)
 
 .PHONY: harness-conformance
-harness-conformance: ## Build the catalog harness images and run the Agent Runtime Contract checker on each against mockllm.
+harness-conformance: ## Run the Agent Runtime Contract checker against mockllm: IMAGE=<ref> checks any image (yours, already built); otherwise the catalog harness images are built first (HARNESS_IMAGES narrows).
+ifdef IMAGE
+	hack/harness-conformance.sh $(IMAGE)
+else
 	CHECK=1 hack/build-harness-images.sh $(HARNESS_IMAGES)
+endif
 
 .PHONY: helm-sync
 helm-sync: manifests ## Copy generated CRDs into the Helm chart.

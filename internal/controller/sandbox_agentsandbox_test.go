@@ -435,6 +435,14 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool))).To(BeTrue())
 	})
 
+	It("rejects a Custom harness without an image at admission (CEL)", func() {
+		ma := newSandboxTestAgent("custom-no-image-" + randSuffix())
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom}
+		err := k8sClient.Create(ctx, ma)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("image is required when harness.type is Custom"))
+	})
+
 	It("reports HarnessImageUnresolved for a catalog type the install has no image for, and builds the template from the catalog's image otherwise", func() {
 		ma := newSandboxTestAgent("sandbox-catalog-" + randSuffix())
 		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
@@ -446,7 +454,7 @@ var _ = Describe("SandboxReconciler", func() {
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal("HarnessImageUnresolved"))
+		Expect(outcome.Reason).To(Equal(reasonHarnessImageUnresolved))
 
 		r.Catalog = harness.Catalog{"LangGraph": "ghcr.io/intutic/harness-langgraph:dev"}
 		_, err = r.Reconcile(ctx, ma)

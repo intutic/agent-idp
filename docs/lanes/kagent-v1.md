@@ -18,7 +18,7 @@ conversion), which is why this is a lane of its own.
 | Spec | Result (2026-09-23) |
 | --- | --- |
 | Declarative ManagedAgent → `AgentTemplate` + `Harness` + v1alpha3 `ModelConfig`, `HarnessReady=True/AgentTemplateReady`, endpoint is the gateway URL | pass, template Ready in ~40 s from apply |
-| Custom harness refused as `KagentBYOContractIncompatible` | pass |
+| Custom harness refused as `SandboxRequiredOnKagentV1` (it runs in agent-sandbox instead) | pass |
 | `message/send` through our gateway answered by the mockllm echo; one `AgentInstance` per contextId; ending a session deletes its instance and the router answers 410 | pass |
 | Agent Runtime Contract ARC-1..8 through the gateway (the same checker M25 runs for the other harness shapes) | pass; every MUST held on the first run, the two SHOULDs after finding 7 below |
 

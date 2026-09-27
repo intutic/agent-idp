@@ -396,7 +396,7 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal("HarnessImageUnresolved"))
+		Expect(outcome.Reason).To(Equal(reasonHarnessImageUnresolved))
 
 		r.Catalog = harness.Catalog{"OpenHands": "ghcr.io/intutic/harness-openhands:dev"}
 		_, err = r.Reconcile(ctx, ma)

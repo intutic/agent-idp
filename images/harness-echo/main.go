@@ -71,6 +71,7 @@ type agentCard struct {
 	Name               string          `json:"name"`
 	Description        string          `json:"description"`
 	Version            string          `json:"version"`
+	ProtocolVersion    string          `json:"protocolVersion"`
 	Capabilities       a2aCapabilities `json:"capabilities"`
 	DefaultInputModes  []string        `json:"defaultInputModes"`
 	DefaultOutputModes []string        `json:"defaultOutputModes"`
@@ -83,6 +84,7 @@ func buildAgentCard() agentCard {
 		Name:               "harness-echo",
 		Description:        "Agent-IDP reference BYO harness: relays one chat-completion call per message.",
 		Version:            "0.1.0",
+		ProtocolVersion:    "0.3.0", // ARC-4: the A2A version this harness speaks
 		DefaultInputModes:  []string{"text"},
 		DefaultOutputModes: []string{"text"},
 		Skills:             toolSkills,

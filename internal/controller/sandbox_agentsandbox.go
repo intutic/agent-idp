@@ -208,7 +208,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 			// Nothing to build the per-agent template from: a catalog type this install's
 			// harnessCatalog leaves empty (or a Declarative harness, which is kagent's). Said as
 			// a condition rather than a reconcile error that retries forever.
-			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "HarnessImageUnresolved",
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonHarnessImageUnresolved,
 				Message: "no image for harness type " + ma.Spec.Harness.Type + ": set harnessCatalog." + ma.Spec.Harness.Type + " in the chart (or harness.image for a Custom harness)"}, nil
 		}
 		var err error
