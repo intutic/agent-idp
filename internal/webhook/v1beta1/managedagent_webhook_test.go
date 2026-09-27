@@ -26,11 +26,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
 	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
 var uniqueCounter int
@@ -62,6 +64,71 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		}
 	}
 
+	Context("harness fields", func() {
+		denied := func(ma *platformv1beta1.ManagedAgent, want string) {
+			GinkgoHelper()
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred(), "%s should be refused", ma.Name)
+			Expect(err.Error()).To(ContainSubstring(want))
+		}
+
+		It("refuses fields a harness type would silently drop, and names the platform owns", func() {
+			ma := minimalAgent(uniqueName("decl-image"), testNamespace)
+			ma.Spec.Harness.Image = testHarnessImage
+			denied(ma, "do not apply to a Declarative harness")
+
+			ma = minimalAgent(uniqueName("decl-env"), testNamespace)
+			ma.Spec.Harness.Env = []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}}
+			denied(ma, "do not apply to a Declarative harness")
+
+			ma = minimalAgent(uniqueName("catalog-image"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph", Image: testHarnessImage}
+			denied(ma, "use type Custom to run your own image")
+
+			for _, name := range []string{"AGENTIDP_MODEL_NAME", "TOOL_SEARCH_URL", "https_proxy", "NO_PROXY"} {
+				ma = minimalAgent(uniqueName("reserved-env"), testNamespace)
+				ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage,
+					Env: []corev1.EnvVar{{Name: name, Value: "x"}}}
+				denied(ma, "the platform sets this variable itself")
+			}
+
+			ma = minimalAgent(uniqueName("env-fieldref"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage,
+				Env: []corev1.EnvVar{{Name: "NODE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"}}}}}
+			denied(ma, "may only reference a secretKeyRef or a configMapKeyRef")
+		})
+
+		It("refuses a Custom harness whose image is empty, not only absent (CEL)", func() {
+			u := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": platformv1beta1.GroupVersion.String(),
+				"kind":       "ManagedAgent",
+				"metadata":   map[string]any{"name": uniqueName("custom-empty-image"), "namespace": testNamespace},
+				"spec": map[string]any{
+					"harness": map[string]any{"type": testHarnessTypeCustom, "image": ""},
+					"model":   map[string]any{"backend": "ExternalAPI", "provider": testProviderAnthropic, "model": "claude-sonnet"},
+				},
+			}}
+			err := k8sClient.Create(ctx, u)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("image is required when harness.type is Custom"))
+		})
+
+		It("admits a Custom harness's command, args and env from a literal, a Secret or a ConfigMap", func() {
+			ma := minimalAgent(uniqueName("custom-container"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage,
+				Command: []string{"/harness-echo"}, Args: []string{"--verbose"},
+				Env: []corev1.EnvVar{
+					{Name: "LOG_LEVEL", Value: "debug"},
+					{Name: "API_TOKEN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "creds"}, Key: "token"}}},
+					{Name: "REGION", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "settings"}, Key: "region"}}},
+				}}
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ma) })
+		})
+	})
+
 	Context("defaulting", func() {
 		It("defaults guardrails.policyRef and stamps the injection label", func() {
 			ma := minimalAgent(uniqueName("defaults"), testNamespace)
@@ -78,7 +145,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		It("never defaults sandbox.warmPool: a catalog harness gets the per-agent pool too", func() {
 			ma := minimalAgent(uniqueName("warmpool"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "OpenHands"}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 			DeferCleanup(func() { deleteAndWait(ma) })
 
@@ -90,7 +157,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		It("refuses a shared warmPool when the spec needs per-agent wiring, and admits it with a warning otherwise", func() {
 			ma := minimalAgent(uniqueName("sharedpool-guarded"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName}
 			ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: "intutic"}
 			err := k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
@@ -98,14 +165,14 @@ var _ = Describe("ManagedAgent Webhook", func() {
 
 			ma = minimalAgent(uniqueName("sharedpool-session"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName, Scope: platformv1beta1.SandboxScopeSession}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName, Scope: platformv1beta1.SandboxScopeSession}
 			err = k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("sandbox.scope=session"))
 
 			ma = minimalAgent(uniqueName("sharedpool-workspace"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName,
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName,
 				Workspace: &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("1Gi")}}
 			ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: "none", PromptInjection: "none"}
 			err = k8sClient.Create(ctx, ma)
@@ -115,7 +182,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			// Suspend keeps an agent-scoped sandbox; a session sandbox ends with its session (CRD rule).
 			ma = minimalAgent(uniqueName("suspend-session"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession,
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession,
 				Hibernation: platformv1beta1.SandboxHibernationSuspend}
 			err = k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
@@ -125,19 +192,56 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("hibernation=Suspend or Snapshot applies to scope=agent"))
 
+			// A shared pool's template is fixed, so what the agent names must be what it runs:
+			// the pool's own image, and nothing the template cannot deliver.
+			ensureSharedPool(testNamespace, defaultWarmPoolName, testHarnessImage)
+			unguarded := platformv1beta1.GuardrailSpec{DLP: "none", PromptInjection: "none"}
+			ma = minimalAgent(uniqueName("sharedpool-otherimage"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/example/mine:1"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName}
+			ma.Spec.Guardrails = unguarded
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("not harness.image"), "a shared pool would run its own image, not this one")
+
+			ma = minimalAgent(uniqueName("sharedpool-catalog"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName}
+			ma.Spec.Guardrails = unguarded
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("runs the platform's"))
+
+			ma = minimalAgent(uniqueName("sharedpool-sysmsg"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage, SystemMessage: "Be brief."}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName}
+			ma.Spec.Guardrails = unguarded
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("harness.systemMessage"))
+
+			ma = minimalAgent(uniqueName("sharedpool-env"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage,
+				Env: []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}}}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName}
+			ma.Spec.Guardrails = unguarded
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("harness.command, args or env"))
+
 			// The CRD defaults guardrails on, so a shared pool takes an explicit opt-out.
 			ma = minimalAgent(uniqueName("sharedpool-plain"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: defaultWarmPoolName}
-			ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: "none", PromptInjection: "none"}
-			Expect(k8sClient.Create(ctx, ma)).To(Succeed(), "a plain echo agent with guardrails turned off may still use the shared pool")
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName}
+			ma.Spec.Guardrails = unguarded
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed(), "an agent naming the pool's own image, with guardrails off, may use the shared pool")
 			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
 		It("leaves sandbox.warmPool empty for a Custom harness (its image can't share the shared pool)", func() {
 			ma := minimalAgent(uniqueName("warmpool-custom"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 			DeferCleanup(func() { deleteAndWait(ma) })
 
@@ -183,15 +287,24 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 
 		It("defaults a Custom harness into agent-sandbox on kagent 1.0, and leaves it alone on kagent 0.10.x", func() {
+			// An explicit false is the author's and is not overwritten: kagent 1.0 cannot run a
+			// Custom harness itself, so admission says so instead.
+			refused := minimalAgent(uniqueName("custom-v1-off"), testNamespace)
+			refused.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/intutic/harness-echo:dev"}
+			refused.Spec.Sandbox.Enabled = ptr.To(false)
+			err := k8sClient.Create(ctx, refused) // the suite's webhook runs with kagent.Default (v1alpha3)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("only Declarative harnesses run in kagent itself"))
+
 			ma := minimalAgent(uniqueName("custom-v1"), testNamespace)
 			ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
 			ma.Spec.Harness.Image = "ghcr.io/intutic/harness-echo:dev"
-			ma.Spec.Sandbox.Enabled = false
-			Expect(k8sClient.Create(ctx, ma)).To(Succeed()) // the suite's webhook runs with kagent.Default (v1alpha3)
+			Expect(ma.Spec.Sandbox.Enabled).To(BeNil())
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 			live := &platformv1beta1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
-			Expect(live.Spec.Sandbox.Enabled).To(BeTrue(), "Custom harnesses run in agent-sandbox on kagent 1.0")
+			Expect(live.Spec.Sandbox.IsEnabled()).To(BeTrue(), "Custom harnesses run in agent-sandbox on kagent 1.0")
 			Expect(live.Spec.Sandbox.WarmPool).To(BeEmpty(), "a Custom image needs the per-agent pool, never the shared one")
 
 			catalog := minimalAgent(uniqueName("catalog-v1"), testNamespace)
@@ -199,13 +312,13 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(k8sClient.Create(ctx, catalog)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(ctx, catalog) })
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(catalog), live)).To(Succeed())
-			Expect(live.Spec.Sandbox.Enabled).To(BeTrue(), "catalog harnesses run in agent-sandbox on kagent 1.0 too")
+			Expect(live.Spec.Sandbox.IsEnabled()).To(BeTrue(), "catalog harnesses run in agent-sandbox on kagent 1.0 too")
 
 			old := minimalAgent(uniqueName("custom-v0"), testNamespace)
 			old.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
 			old.Spec.Harness.Image = "ghcr.io/intutic/harness-echo:dev"
 			Expect((&ManagedAgentCustomDefaulter{Client: k8sClient, KagentAPI: kagent.V1alpha2}).Default(ctx, old)).To(Succeed())
-			Expect(old.Spec.Sandbox.Enabled).To(BeFalse(), "kagent 0.10.x runs Custom harnesses as byo Agents")
+			Expect(old.Spec.Sandbox.IsEnabled()).To(BeFalse(), "kagent 0.10.x runs Custom harnesses as byo Agents")
 		})
 
 		It("infers tenantRef from the Workspace bound to the object's namespace", func() {
@@ -282,7 +395,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma := minimalAgent(uniqueName("runc-allowed"), testNamespace)
 			ma.Spec.TenantRef = tenantName
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: testHarnessTypeCustom, Image: testHarnessImage}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Runtime: sandboxRuntimeRunc}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Runtime: sandboxRuntimeRunc}
 
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 			DeferCleanup(func() { deleteAndWait(ma) })
@@ -385,7 +498,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 
 			ma = minimalAgent(uniqueName("session-enabled"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/intutic/harness-echo:dev"}
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession}
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 			DeferCleanup(func() { deleteAndWait(ma) })
 			Expect(ma.Spec.Sandbox.WarmPool).To(BeEmpty(), "a Custom harness keeps the per-agent pool: sessions inherit guardian and tools")
@@ -435,7 +548,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		It("denies runc sandboxes for a cluster-isolated tenant (the dormant branch is live again)", func() {
 			tenant := isolatedTenant()
 			ma := agentOf(tenant, &platformv1beta1.PlacementSpec{ClusterSet: "tenant-" + tenant.Name})
-			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Runtime: "runc"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Runtime: "runc"}
 			err := k8sClient.Create(ctx, ma)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("sandbox.runtime=runc is not permitted"))
@@ -583,7 +696,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 
 			custom := minimalAgent(uniqueName("custom-utcp"), testNamespace)
 			custom.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
-			custom.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+			custom.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 			custom.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "echo-provider", Kind: platformv1beta1.ToolKindUTCP, URL: "http://mock-utcp:8080/utcp"}}
 			Expect(k8sClient.Create(ctx, custom)).To(Succeed(), "a Custom harness reads the manual itself")
 			DeferCleanup(func() { deleteAndWait(custom) })
@@ -651,3 +764,26 @@ var _ = Describe("ManagedAgent Webhook", func() {
 // these tests use it as "a shared pool" the webhook must refuse to combine with per-agent
 // features.
 const defaultWarmPoolName = "pool-standard"
+
+// ensureSharedPool creates a shared warm pool named name in ns whose template runs image, the
+// shape the chart's pool-standard has, so the webhook's pool lookup has something to read.
+func ensureSharedPool(ns, name, image string) {
+	template := &unstructured.Unstructured{}
+	template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+	template.SetNamespace(ns)
+	template.SetName(name + "-template")
+	Expect(unstructured.SetNestedSlice(template.Object, []any{map[string]any{"name": "harness", "image": image}},
+		"spec", "podTemplate", "spec", "containers")).To(Succeed())
+	if err := k8sClient.Create(ctx, template); err != nil {
+		Expect(client.IgnoreAlreadyExists(err)).To(Succeed())
+	}
+	pool := &unstructured.Unstructured{}
+	pool.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
+	pool.SetNamespace(ns)
+	pool.SetName(name)
+	Expect(unstructured.SetNestedField(pool.Object, int64(0), "spec", "replicas")).To(Succeed())
+	Expect(unstructured.SetNestedField(pool.Object, name+"-template", "spec", "sandboxTemplateRef", "name")).To(Succeed())
+	if err := k8sClient.Create(ctx, pool); err != nil {
+		Expect(client.IgnoreAlreadyExists(err)).To(Succeed())
+	}
+}

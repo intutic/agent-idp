@@ -381,7 +381,7 @@ const (
 // (GuardrailReconciler reports NoPolicyRef in exactly that case).
 func permissions(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, providers []string) platformv1beta1.AgentCardPermissions {
 	p := platformv1beta1.AgentCardPermissions{
-		Sandboxed:      ma.Spec.Sandbox.Enabled,
+		Sandboxed:      ma.Spec.Sandbox.IsEnabled(),
 		EgressDefault:  "allow",
 		EgressAllow:    slices.Clone(ma.Spec.Guardrails.EgressAllowlist),
 		DLP:            dlpCoverageNone,

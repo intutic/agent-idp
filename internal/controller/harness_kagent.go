@@ -109,7 +109,7 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	// Deployment AND a Sandbox pod (found live, kind, Aug 2026): wasted resources, and
 	// whichever sub-reconciler ran last on a given pass clobbered the other's
 	// ma.Status.Endpoint value.
-	if ma.Spec.Sandbox.Enabled {
+	if ma.Spec.Sandbox.IsEnabled() {
 		return subreconcilers.NotRequested("SandboxOwnsHarness"), nil
 	}
 

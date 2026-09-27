@@ -17,19 +17,23 @@ limitations under the License.
 package v1beta1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // HarnessSpec declares which agent harness runs inside the ManagedAgent and how it is
-// packaged. "Declarative" and "Custom" map to a kagent Agent (Declarative or BYO type,
-// respectively); every other catalog value runs as our own harness container image,
-// either inside an agent-sandbox Sandbox (default) or as a kagent BYO Agent — see the
-// harness sub-reconciler (M4/M5) for the mapping. kagent's own AgentHarness CRD is not
-// used: its backend enum (openclaw|nemoclaw|hermes) is closed and cannot host this catalog.
+// packaged. Declarative is kagent's own runtime, configured from systemMessage, model and
+// tools, with no image. Custom runs spec.harness.image. Every other value is a catalog type,
+// which runs the platform's image for that framework. Custom and catalog harnesses are
+// containers that speak the Agent Runtime Contract (docs/spec/agent-runtime-contract.md):
+// sandboxed in agent-sandbox, or on kagent 0.10.x as a kagent BYO Agent when
+// sandbox.enabled is false. kagent's own AgentHarness CRD is not used: its backend enum
+// (openclaw|nemoclaw|hermes) is closed and cannot host this catalog.
 //
-// +kubebuilder:validation:XValidation:rule="self.type != 'Custom' || has(self.image)",message="image is required when harness.type is Custom"
+// +kubebuilder:validation:XValidation:rule="self.type != 'Custom' || (has(self.image) && size(self.image) > 0)",message="image is required when harness.type is Custom"
+// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !has(e.valueFrom) || has(e.valueFrom.secretKeyRef) || has(e.valueFrom.configMapKeyRef))",message="harness.env valueFrom may only reference a secretKeyRef or a configMapKeyRef"
 type HarnessSpec struct {
 	// type selects the harness. Declarative and Custom map to a kagent Agent; the
 	// remaining catalog values run as first-party harness images (sandboxed by default).
@@ -37,8 +41,9 @@ type HarnessSpec struct {
 	// +required
 	Type string `json:"type"`
 
-	// image overrides the harness container image. Required when type is Custom;
-	// ignored for catalog types, which resolve to a platform-built image.
+	// image is the harness container image. Required when type is Custom, and refused for
+	// every other type: a catalog type runs the platform's image for its framework, and a
+	// Declarative harness runs kagent's.
 	// +optional
 	Image string `json:"image,omitempty"`
 
@@ -46,9 +51,25 @@ type HarnessSpec struct {
 	// +optional
 	SystemMessage string `json:"systemMessage,omitempty"`
 
-	// command overrides the harness container's entrypoint, when supported.
+	// command replaces the harness container's entrypoint, as a Pod container's command
+	// does. Not for Declarative harnesses, which run kagent's own image.
 	// +optional
 	Command []string `json:"command,omitempty"`
+
+	// args are the arguments to the entrypoint, as a Pod container's args are. Not for
+	// Declarative harnesses.
+	// +optional
+	Args []string `json:"args,omitempty"`
+
+	// env adds environment variables to the harness container, as literal values or from a
+	// Secret or ConfigMap key. Names the platform sets itself are refused at admission: any
+	// starting AGENTIDP_ or TOOL_, and HTTP_PROXY, HTTPS_PROXY and NO_PROXY in either case.
+	// Not for Declarative harnesses.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
 }
 
 // ModelSpec selects and configures the model backend a ManagedAgent talks to.
@@ -213,10 +234,11 @@ type SandboxWorkspace struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.hibernation) || self.hibernation == 'Delete' || !has(self.scope) || self.scope == 'agent'",message="sandbox.hibernation=Suspend or Snapshot applies to scope=agent; a session sandbox ends with its session"
 type SandboxSpec struct {
 	// enabled requests an agent-sandbox Sandbox as the harness's execution environment,
-	// instead of running the harness directly inside a kagent-managed pod.
-	// +kubebuilder:default=false
+	// instead of running the harness directly inside a kagent-managed pod. Unset means
+	// false, except on kagent 1.0, where admission turns it on for every harness but
+	// Declarative. A pointer, so admission can tell unset from an explicit false.
 	// +optional
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
 
 	// scope selects what one SandboxClaim serves: the whole agent (every session shares a
 	// filesystem and process tree — fine for request-scoped harnesses) or one session
@@ -286,15 +308,20 @@ type SandboxSpec struct {
 	Workspace *SandboxWorkspace `json:"workspace,omitempty"`
 }
 
+// IsEnabled reports whether the harness runs in agent-sandbox. Unset is false.
+func (s SandboxSpec) IsEnabled() bool {
+	return s.Enabled != nil && *s.Enabled
+}
+
 // SuspendsOnIdle reports whether the agent-scoped sandbox is suspended, not deleted, at
 // its idle deadline.
 func (s SandboxSpec) SuspendsOnIdle() bool {
-	return s.Enabled && (s.Hibernation == SandboxHibernationSuspend || s.Hibernation == SandboxHibernationSnapshot) && !s.SessionScoped()
+	return s.IsEnabled() && (s.Hibernation == SandboxHibernationSuspend || s.Hibernation == SandboxHibernationSnapshot) && !s.SessionScoped()
 }
 
 // SessionScoped reports whether every AgentSession of this agent gets its own SandboxClaim.
 func (s SandboxSpec) SessionScoped() bool {
-	return s.Enabled && s.Scope == SandboxScopeSession
+	return s.IsEnabled() && s.Scope == SandboxScopeSession
 }
 
 // GuardrailSpec configures (or overrides) the guardrail policy applied to this agent.

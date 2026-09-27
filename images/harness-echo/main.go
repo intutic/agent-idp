@@ -417,10 +417,30 @@ func main() {
 	mux.HandleFunc("/healthz", handleHealthz)
 	mux.HandleFunc("/readyz", handleAgentCard) // readiness == "can we serve the AgentCard"
 	mux.HandleFunc("/", handleA2A)
+	if names := os.Getenv("ECHO_DEBUG_ENV"); names != "" {
+		mux.HandleFunc("/debug/env", debugEnv(strings.Split(names, ",")))
+	}
 
 	log.Printf("harness-echo listening on :8080 (model base URL: %q)", modelBaseURL)
 	if err := http.ListenAndServe(":8080", mux); err != nil { //nolint:gosec // dev/e2e reference harness, no timeouts needed
 		log.Fatal(err)
+	}
+}
+
+// debugEnv serves the process's arguments and the named environment variables, so a test can
+// see what spec.harness.command, args and env delivered to the running harness. Only names the
+// deployment lists in ECHO_DEBUG_ENV are shown, never the whole environment, which holds tool
+// credentials; the endpoint does not exist without that variable.
+func debugEnv(names []string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		env := map[string]string{}
+		for _, n := range names {
+			if v, ok := os.LookupEnv(strings.TrimSpace(n)); ok {
+				env[strings.TrimSpace(n)] = v
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"args": os.Args, "env": env})
 	}
 }
 

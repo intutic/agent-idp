@@ -186,21 +186,14 @@ func (r *SandboxReconciler) ConditionType() string {
 }
 
 func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
-	if !ma.Spec.Sandbox.Enabled {
+	if !ma.Spec.Sandbox.IsEnabled() {
 		return subreconcilers.NotRequested("SandboxDisabled"), nil
 	}
 
-	// M13 scope boundary, documented rather than silently missed: ManagedAgentSpec.Tools
-	// env-var wiring (reconcileAutoPool -> resolveAgentTools -> harness.BuildEnv) only
-	// reaches agents on the per-agent cold-start pool below (empty WarmPool). A shared
-	// warm pool's podTemplate is fixed across every agent claiming from it — there is no
-	// per-claim override surface today — so an agent with spec.tools set AND an explicit
-	// spec.sandbox.warmPool gets neither the tools nor an error; its ToolBinding(s) still
-	// report Bound/CredentialReady correctly (that reconciliation is independent), but the
-	// sandboxed harness process itself never receives the TOOL_*_URL/_TOKEN env vars.
-	// Real per-claim tool injection needs either per-agent SandboxClaim overrides (not in
-	// agent-sandbox v0.5.5's API) or moving tool wiring into the harness's own runtime
-	// config-fetch path — tracked, not solved, in M13.
+	// A shared warm pool's template is fixed across every agent claiming from it, so it gets
+	// none of this agent's wiring (guardian, TOOL_* env, command, env, system message).
+	// Admission refuses a spec that asks for any of it with a shared pool, and requires the
+	// agent's image to be the one the pool runs, so nothing the author wrote is dropped here.
 	warmPoolName := ma.Spec.Sandbox.WarmPool
 	templateHash := ""
 	if warmPoolName == "" {
@@ -217,6 +210,13 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 			return o, nil
 		}
 		if err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+	} else {
+		// A shared pool's template belongs to whoever runs the pool; claims still follow it
+		// when it changes, like a per-agent pool's do.
+		var err error
+		if templateHash, err = poolTemplateHash(ctx, r.Client, ma.Namespace, warmPoolName); err != nil {
 			return subreconcilers.Outcome{}, err
 		}
 	}
@@ -245,26 +245,22 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		// recreates the claim — and with it the Sandbox and, for hibernation=Suspend, its
 		// workspace volume. Claims from before this stamp existed are adopted as they are.
 		desired.SetAnnotations(map[string]string{platformv1beta1.AnnotationSandboxTemplateHash: templateHash})
-		current := &unstructured.Unstructured{}
-		current.SetGroupVersionKind(sandbox.SandboxClaimGVK)
-		switch err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), current); {
-		case err == nil:
-			if have := current.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]; have != "" && have != templateHash {
-				// A snapshotted process would wake with its old configuration: GKE's restore
-				// match ignores environment variables (found on the lane), and the model, tools
-				// and system message all reach the harness as env. Dropping the agent's snapshots
-				// makes the recreated sandbox start fresh on the new template.
-				if err := r.deleteSnapshots(ctx, ma); err != nil {
-					return subreconcilers.Outcome{}, err
-				}
-				if err := r.Client.Delete(ctx, current); err != nil && !apierrors.IsNotFound(err) {
-					return subreconcilers.Outcome{}, fmt.Errorf("recreating SandboxClaim for the changed template: %w", err)
-				}
-				return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxRecreating",
-					Message: "the sandbox template changed (image, tools, model or policy); the claim is recreated from it"}, nil
+		current, stale, err := staleClaim(ctx, r.Client, desired, templateHash)
+		if err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+		if stale {
+			// A snapshotted process would wake with its old configuration: GKE's restore
+			// match ignores environment variables (found on the lane), and the model, tools
+			// and system message all reach the harness as env. Dropping the agent's snapshots
+			// makes the recreated sandbox start fresh on the new template.
+			if err := r.deleteSnapshots(ctx, ma); err != nil {
+				return subreconcilers.Outcome{}, err
 			}
-		case !apierrors.IsNotFound(err):
-			return subreconcilers.Outcome{}, fmt.Errorf("reading SandboxClaim: %w", err)
+			if err := r.Client.Delete(ctx, current); err != nil && !apierrors.IsNotFound(err) {
+				return subreconcilers.Outcome{}, fmt.Errorf("recreating SandboxClaim for the changed template: %w", err)
+			}
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonSandboxRecreating, Message: sandboxRecreatingMessage}, nil
 		}
 	}
 	if err := r.Applier.Apply(ctx, desired, ma); err != nil {
@@ -339,6 +335,10 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 			return "", "", fmt.Errorf("mapping runtimeClassName: %w", err)
 		}
 	}
+	// The hash rides on the template too, so the session broker can stamp session claims
+	// with the one this reconcile applied (poolTemplateHash) and roll them when it changes.
+	hash := templateSpecHash(template)
+	template.SetAnnotations(map[string]string{platformv1beta1.AnnotationSandboxTemplateHash: hash})
 	if err := r.Applier.Apply(ctx, template, ma); err != nil {
 		return "", "", fmt.Errorf("applying SandboxTemplate: %w", err)
 	}
@@ -351,10 +351,63 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 		return "", "", fmt.Errorf("applying SandboxWarmPool: %w", err)
 	}
 
-	return sandbox.WarmPoolName(ma), templateSpecHash(template), nil
+	return sandbox.WarmPoolName(ma), hash, nil
 }
 
 // guardianConfigMapName is the ConfigMap name reconcileGuardian renders guardian.yaml into.
+
+const (
+	// reasonSandboxRecreating is SandboxReady's reason while a claim made from an older
+	// template is deleted so the next reconcile recreates it from the current one.
+	reasonSandboxRecreating  = "SandboxRecreating"
+	sandboxRecreatingMessage = "the sandbox template changed (image, command, env, tools, model or policy); the claim is recreated from it"
+)
+
+// staleClaim reads the live claim desired names and reports whether it was created from a
+// template other than hash. A claim without the hash annotation predates the stamp and is
+// adopted as it is; a missing claim is not stale.
+func staleClaim(ctx context.Context, c client.Reader, desired *unstructured.Unstructured, hash string) (*unstructured.Unstructured, bool, error) {
+	current := &unstructured.Unstructured{}
+	current.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+	switch err := c.Get(ctx, client.ObjectKeyFromObject(desired), current); {
+	case apierrors.IsNotFound(err):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("reading SandboxClaim: %w", err)
+	}
+	have := current.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]
+	return current, have != "" && have != hash, nil
+}
+
+// poolTemplateHash returns the hash of the template a warm pool's claims are created from: the
+// one the sandbox reconciler stamped on a per-agent pool's template, or, for a shared pool
+// whose template nobody here stamps, the hash of its live spec (stable between reads, since
+// only the pool's owner changes it). Empty, without an error, while the pool or its template
+// does not exist yet: a claim can be made before them (agent-sandbox waits for the pool), and
+// it takes the hash on a later pass, from the template its Sandbox is then made from.
+func poolTemplateHash(ctx context.Context, c client.Reader, namespace, pool string) (string, error) {
+	p := &unstructured.Unstructured{}
+	p.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: pool}, p); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading SandboxWarmPool %s: %w", pool, err)
+	}
+	name, _, _ := unstructured.NestedString(p.Object, "spec", "sandboxTemplateRef", "name")
+	t := &unstructured.Unstructured{}
+	t.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, t); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading SandboxTemplate %s of pool %s: %w", name, pool, err)
+	}
+	if hash := t.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]; hash != "" {
+		return hash, nil
+	}
+	return templateSpecHash(t), nil
+}
 
 // templateSpecHash hashes a SandboxTemplate's spec — the pod template, service flag and
 // network policy a claim's Sandbox is created from.
@@ -723,7 +776,7 @@ func (r *SandboxReconciler) resolveEndpoint(ctx context.Context, ma *platformv1b
 }
 
 func (r *SandboxReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
-	if !ma.Spec.Sandbox.Enabled {
+	if !ma.Spec.Sandbox.IsEnabled() {
 		return nil
 	}
 	if err := r.deleteSnapshots(ctx, ma); err != nil {

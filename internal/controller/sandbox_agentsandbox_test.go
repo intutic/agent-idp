@@ -105,7 +105,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 	It("claims against a named shared pool, bootstraps TTL once, and resolves the endpoint once ready", func() {
 		ma := newSandboxTestAgent("sandbox-shared-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName, TTLSeconds: 60}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: testWarmPoolName, TTLSeconds: 60}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -149,7 +149,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 	It("auto-creates a per-agent template and pool when warmPool is empty", func() {
 		ma := newSandboxTestAgent("sandbox-auto-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Runtime: "gvisor"}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Runtime: "gvisor"}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -205,7 +205,7 @@ var _ = Describe("SandboxReconciler", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newSandboxTestAgent("sandbox-guardian-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails.PolicyRef = testGuardrailPolicyName
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
@@ -271,7 +271,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 	It("hibernation=Suspend: no claim lifecycle, a workspace volume, suspends the Sandbox past the idle deadline and resumes on the gateway's stamp", func() {
 		ma := newSandboxTestAgent("sandbox-suspend-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, TTLSeconds: 60,
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), TTLSeconds: 60,
 			Hibernation: platformv1beta1.SandboxHibernationSuspend,
 			Workspace:   &platformv1beta1.SandboxWorkspace{Size: resource.MustParse("1Gi")}}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
@@ -356,7 +356,7 @@ var _ = Describe("SandboxReconciler", func() {
 
 	It("recreates an agent-scoped claim when the per-agent template changes (a tool bound after the sandbox started)", func() {
 		ma := newSandboxTestAgent("sandbox-rehash-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier, Catalog: harness.Catalog{}}
@@ -392,12 +392,26 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed())
 		Expect(claim.GetUID()).NotTo(Equal(firstUID))
-		Expect(claim.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]).NotTo(Equal(first))
+		second := claim.GetAnnotations()[platformv1beta1.AnnotationSandboxTemplateHash]
+		Expect(second).NotTo(Equal(first))
+
+		By("the template carries the same hash, which is what session claims read")
+		template := &unstructured.Unstructured{}
+		template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: sandbox.TemplateName(ma)}, template)).To(Succeed())
+		Expect(template.GetAnnotations()).To(HaveKeyWithValue(platformv1beta1.AnnotationSandboxTemplateHash, second))
+
+		By("a new command rolls the sandbox the same way")
+		ma.Spec.Harness.Command = []string{"/harness-echo", "--debug"}
+		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
+		outcome, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("SandboxRecreating"))
 	})
 
 	It("session scope: owns the pool but no claim, sizes the pool from warmReplicas, and requires the router (M5b)", func() {
 		ma := newSandboxTestAgent("sandbox-session-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Scope: platformv1beta1.SandboxScopeSession, WarmReplicas: 2}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession, WarmReplicas: 2}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -446,7 +460,7 @@ var _ = Describe("SandboxReconciler", func() {
 	It("reports HarnessImageUnresolved for a catalog type the install has no image for, and builds the template from the catalog's image otherwise", func() {
 		ma := newSandboxTestAgent("sandbox-catalog-" + randSuffix())
 		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -486,7 +500,7 @@ var _ = Describe("NetworkReconciler", func() {
 		Expect(np.OwnerReferences).To(HaveLen(1))
 		Expect(np.Spec.Ingress[0].From[1].PodSelector.MatchLabels).To(HaveKeyWithValue("app", "agentidp-gateway-extproc"))
 
-		ma.Spec.Sandbox.Enabled = true
+		ma.Spec.Sandbox.Enabled = ptr.To(true)
 		outcome, err = rr.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Reason).To(Equal("EmbeddedInSandboxTemplate"))
@@ -495,7 +509,7 @@ var _ = Describe("NetworkReconciler", func() {
 
 	It("reports Reconciled for a sandboxed agent (the policy is embedded in its SandboxTemplate)", func() {
 		ma := newSandboxTestAgent("network-sandboxed-" + randSuffix())
-		ma.Spec.Sandbox.Enabled = true
+		ma.Spec.Sandbox.Enabled = ptr.To(true)
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
@@ -506,7 +520,7 @@ var _ = Describe("NetworkReconciler", func() {
 var _ = Describe("SandboxGCSweeper", func() {
 	It("deletes an auto-created pool whose ManagedAgent switched to a named shared pool", func() {
 		ma := newSandboxTestAgent("gc-switched-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -538,7 +552,7 @@ var _ = Describe("SandboxGCSweeper", func() {
 
 	It("leaves an auto-created pool alone while its agent still needs it", func() {
 		ma := newSandboxTestAgent("gc-live-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
@@ -563,7 +577,7 @@ var _ = Describe("GatewayExtProcWaker", func() {
 		waker := &GatewayExtProcWaker{Client: k8sClient}
 
 		plain := newSandboxTestAgent("waker-plain-" + randSuffix())
-		plain.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		plain.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, plain)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, plain) })
 		Expect(waker.Wake(ctx, plain.Namespace, plain.Name)).To(BeFalse())
@@ -571,7 +585,7 @@ var _ = Describe("GatewayExtProcWaker", func() {
 		Expect(plain.Annotations).NotTo(HaveKey(platformv1beta1.AnnotationLastActivity), "a Delete-mode sandbox is not stamped")
 
 		napper := newSandboxTestAgent("waker-napper-" + randSuffix())
-		napper.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, Hibernation: platformv1beta1.SandboxHibernationSuspend}
+		napper.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Hibernation: platformv1beta1.SandboxHibernationSuspend}
 		Expect(k8sClient.Create(ctx, napper)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, napper) })
 		Expect(waker.Wake(ctx, napper.Namespace, napper.Name)).To(BeFalse(), "awake: the request goes upstream")
@@ -605,7 +619,7 @@ var _ = Describe("SandboxMeter", func() {
 	It("writes one sandbox_seconds row per running sandbox per minute, keyed to the minute bucket", func() {
 		suffix := randSuffix()
 		ma := newSandboxTestAgent("meter-agent-" + suffix)
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.TenantRef = "acme"
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
@@ -613,7 +627,7 @@ var _ = Describe("SandboxMeter", func() {
 		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
 
 		idle := newSandboxTestAgent("meter-idle-" + suffix)
-		idle.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		idle.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		Expect(k8sClient.Create(ctx, idle)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, idle) })
 

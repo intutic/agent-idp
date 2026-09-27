@@ -170,7 +170,7 @@ func (s *SandboxGCSweeper) isStaleAutoPool(ctx context.Context, namespace, agent
 	if err != nil {
 		return false, err
 	}
-	return !ma.Spec.Sandbox.Enabled || ma.Spec.Sandbox.WarmPool != "", nil
+	return !ma.Spec.Sandbox.IsEnabled() || ma.Spec.Sandbox.WarmPool != "", nil
 }
 
 func (s *SandboxGCSweeper) deleteAutoPool(ctx context.Context, namespace, agentName string) {

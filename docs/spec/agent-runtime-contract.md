@@ -61,8 +61,18 @@ The platform configures the harness only through environment variables. A harnes
 | `AGENTIDP_A2A_URL` | The harness's public address (ARC-3). Unset when no gateway fronts it. |
 | `TOOL_<NAME>_URL` | One per tool: the tool endpoint. `<NAME>` is the tool name upper-cased with non-alphanumeric runs collapsed to `_` (`customer-search` → `TOOL_CUSTOMER_SEARCH_URL`). |
 | `TOOL_<NAME>_TOKEN` | The tool's brokered credential, when it has one. Tools brokered by workload identity (SPIFFE, M21) have a URL only — the platform's gateway authenticates on the harness's behalf. |
+| `TOOL_<NAME>_PROTOCOL` | How to talk to the tool: `utcp` when `TOOL_<NAME>_URL` is a UTCP manual. Unset for an MCP server or a plain HTTP service. |
+| `AGENTIDP_WORKSPACE` | The persistent workspace directory, when the agent mounts one (`sandbox.workspace`); files there survive a suspend. Unset otherwise. |
+| `AGENTIDP_MODEL_API_KEY` | Reserved. Agent-IDP never sets it, because the model proxy holds the credential; a harness whose client library insists on a key sends a placeholder. |
 
 Credentials for the model are never in the environment: the model base URL is a platform-controlled proxy that holds them.
+
+**The author's own configuration.** `spec.harness.command` and `args` replace the image's entrypoint and
+arguments, and `spec.harness.env` adds variables, as literals or from a Secret or ConfigMap key. Every name
+above belongs to the platform: admission refuses any `AGENTIDP_*` or `TOOL_*` name, and `HTTP_PROXY`,
+`HTTPS_PROXY` and `NO_PROXY` in either case (the platform sets those when a guardian egress proxy is in front
+of the harness). None of the three applies to a Declarative harness, which runs kagent's own image, or to a
+shared warm pool, whose template is fixed.
 
 **Catalog harnesses.** `spec.harness.type` names a framework (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`,
 `MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`); the platform resolves the type
@@ -80,7 +90,7 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 > **kagent 1.0 note (2026-09-24).** kagent's own `byo` Harness is a different contract: A2A **gRPC** on
 > port 80, readiness HTTP `/readyz` on 8081, a digest-pinned image, and no credentials in env. No image
 > written to this contract satisfies it, so on kagent 1.0 — the platform's default path — **Custom
-> harnesses always run in agent-sandbox** (the admission webhook defaults `sandbox.enabled: true`) and kagent
+> harnesses always run in agent-sandbox** (admission defaults an unset `sandbox.enabled` to true and refuses an explicit false) and kagent
 > serves Declarative agents only; those conform through the platform's session-router bridge, which is what
 > the gateway exposes. A gRPC binding of this contract is deferred to its next revision: an adapter inside a
 > byo Harness would need three upstream changes (a sidecar container, per-template env, credentials in env).

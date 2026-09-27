@@ -152,7 +152,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		Expect(outcome.Reason).To(Equal("GuardianDeploymentReady"))
 
 		By("the agent becoming sandboxed removes the Deployment shape")
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		outcome, err = r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Reason).To(Equal("SidecarMissing"))
@@ -163,7 +163,7 @@ var _ = Describe("GuardrailReconciler", func() {
 	It("reports False/SharedPoolUnguarded for a sandboxed agent claiming from a shared warm pool", func() {
 		gp := newPolicy()
 		ma := newTestAgent("guardrail-sharedpool-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true, WarmPool: testWarmPoolName}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: testWarmPoolName}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
@@ -174,7 +174,7 @@ var _ = Describe("GuardrailReconciler", func() {
 
 	It("reports False when the referenced GuardrailPolicy doesn't exist", func() {
 		ma := newTestAgent("guardrail-notfound-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: "does-not-exist-" + randSuffix(), DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
@@ -193,7 +193,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-unregistered-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
@@ -215,7 +215,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-pii-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
@@ -239,7 +239,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
 
 		ma := newTestAgent("guardrail-promptinjection-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: policyName, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
@@ -254,7 +254,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		gp.Spec.Egress = platformv1beta1.GuardrailEgressSpec{Allow: []string{"api.example.com"}}
 		Expect(k8sClient.Update(ctx, gp)).To(Succeed())
 		ma := newTestAgent("guardrail-egress-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: testGuardrailsRequestedDLP}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
@@ -318,7 +318,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		gp.Spec.DLP.PII = true
 		Expect(k8sClient.Update(ctx, gp)).To(Succeed())
 		ma := newTestAgent("guardrail-pii-defaults-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
@@ -334,7 +334,7 @@ var _ = Describe("GuardrailReconciler", func() {
 	It("reports the sidecar's presence in the agent's own SandboxTemplate, never a resolved policy alone", func() {
 		gp := newPolicy()
 		ma := newTestAgent("guardrail-resolved-" + randSuffix())
-		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: true}
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: gp.Name, DLP: testGuardrailsRequestedDLP}
 
 		outcome, err := r.Reconcile(ctx, ma)
