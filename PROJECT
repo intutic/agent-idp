@@ -128,4 +128,75 @@ resources:
   kind: HarnessClass
   path: github.com/intutic/agent-idp/api/v1beta1
   version: v1beta1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: agentidp.io
+  group: platform
+  kind: AgentCard
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: agentidp.io
+  group: platform
+  kind: AgentWorkflow
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
+  webhooks:
+    validation: true
+    webhookVersion: v1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: agentidp.io
+  group: platform
+  kind: ApprovalPolicy
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: agentidp.io
+  group: platform
+  kind: ApprovalRequest
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
+  webhooks:
+    validation: true
+    webhookVersion: v1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: agentidp.io
+  group: platform
+  kind: MemoryBinding
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
+  webhooks:
+    validation: true
+    webhookVersion: v1
+- api:
+    crdVersion: v1
+  domain: agentidp.io
+  group: platform
+  kind: MemoryClass
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: agentidp.io
+  group: platform
+  kind: TelemetryPolicy
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 version: "3"
