@@ -28,6 +28,21 @@ func echoTool(names []string) string {
 	return ""
 }
 
+// toolResultText reads a tool result the way a model would: frameworks wrap a tool's return
+// value in their own envelope (Google ADK sends {"result": "..."}), so a JSON object whose only
+// value is a string is read as that string.
+func toolResultText(result string) string {
+	var obj map[string]any
+	if json.Unmarshal([]byte(result), &obj) == nil && len(obj) == 1 {
+		for _, v := range obj {
+			if s, ok := v.(string); ok {
+				return s
+			}
+		}
+	}
+	return result
+}
+
 // echoArguments is the tool call's arguments: the text to echo.
 func echoArguments(text string) string {
 	b, _ := json.Marshal(map[string]string{"text": text})

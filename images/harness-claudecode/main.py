@@ -7,6 +7,13 @@ conversation continues across turns. The CLI is pointed at the platform's model 
 ANTHROPIC_BASE_URL: LiteLLM serves the Anthropic Messages API for any provider (and mockllm's
 /v1/messages does for the checker), so the sandbox's guardian still fronts every model call.
 The CLI's non-model traffic (telemetry, updates) is switched off; the sandbox has no route out.
+
+Bound tools reach the CLI as one MCP server, the shim's localhost server over every binding (MCP
+and UTCP, narrowed to TOOL_<NAME>_TOOLS, tokens presented as the contract says), passed with
+--mcp-config and --strict-mcp-config so it is the only MCP server the CLI loads. The CLI runs with
+--dangerously-skip-permissions because nothing answers its permission prompts in -p mode: the
+sandbox — gVisor, no capabilities, a NetworkPolicy that reaches only the platform — is what
+contains what it does.
 """
 
 import json
@@ -24,7 +31,7 @@ WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 class ClaudeCodeCLIAdapter(arc_shim.Adapter):
     name = "harness-claudecode"
     description = "Claude Code (Anthropic's CLI) in non-interactive mode, one resumed session per contextId, model via the platform."
-    version = "0.3.0"
+    version = "0.4.0"
     skills = [{"id": "code", "name": "code", "description": "Agentic coding in the workspace", "tags": ["code", "claude-code"]}]
 
     def __init__(self, rt):
@@ -56,6 +63,10 @@ class ClaudeCodeCLIAdapter(arc_shim.Adapter):
             env["ANTHROPIC_CUSTOM_HEADERS"] = f"{k}: {v}"
         args = ["claude", "-p", prompt, "--output-format", "json", "--dangerously-skip-permissions",
                 "--append-system-prompt", self.rt.system_message]
+        tools_url = arc_shim.local_mcp_url(self.rt)
+        if tools_url:
+            args += ["--mcp-config", json.dumps({"mcpServers": {"agentidp": {"type": "http", "url": tools_url}}}),
+                     "--strict-mcp-config"]
         with self._lock:
             prior = self._sessions.get(key)
         if prior:

@@ -226,3 +226,17 @@ func TestRunToolAndSessionChecks(t *testing.T) {
 		t.Error("ARC-10b must fail when the model is offered a tool TOOL_<NAME>_TOOLS leaves out")
 	}
 }
+
+func TestCheckToolEcho(t *testing.T) {
+	for text, ok := range map[string]bool{
+		"mockllm-echo: mock-mcp-echo: hi":                        true,
+		"mockllm-echo: [Tool 'echo' executed.]mock-mcp-echo: hi": true,
+		"mock-mcp-echo: hi":                                      false, // the raw result, no model answer
+		"mockllm-echo: hi":                                       false, // the model answered without the tool
+		"mock-mcp-echo: x then mockllm-echo: hi":                 false, // the result is not what the model answered from
+	} {
+		if err := checkToolEcho(text, "mock-mcp-echo"); (err == nil) != ok {
+			t.Errorf("checkToolEcho(%q) = %v, want ok=%v", text, err, ok)
+		}
+	}
+}

@@ -51,7 +51,7 @@ func main() {
 				"content_type":       "application/json",
 				"auth": map[string]any{
 					"auth_type": "api_key",
-					"api_key":   "${TOKEN}",
+					"api_key":   "Bearer ${TOKEN}",
 					"var_name":  "Authorization",
 					"location":  "header",
 				},

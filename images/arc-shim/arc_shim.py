@@ -16,7 +16,13 @@ agent driven through its CLI. Everything the contract asks for lives here, once:
     request → -32700 (ARC-7, 8). The request's contextId is echoed on every result (ARC §3) and
     keys a per-contextId conversation history the adapter receives on every turn.
   - Environment: AGENTIDP_MODEL_BASE_URL, AGENTIDP_MODEL_NAME, AGENTIDP_SYSTEM_MESSAGE,
-    AGENTIDP_A2A_URL, and TOOL_<NAME>_URL / TOOL_<NAME>_TOKEN for every bound tool (Runtime).
+    AGENTIDP_A2A_URL, and TOOL_<NAME>_URL / _TOKEN / _PROTOCOL / _TOOLS for every bound tool
+    (Runtime).
+  - Tools: `bound_tools(rt)` discovers what every binding offers — an MCP server's tools/list
+    (Streamable HTTP, JSON or SSE replies) or a UTCP manual's http tools — narrowed to the
+    binding's TOOL_<NAME>_TOOLS, each with a `call` that presents the binding's token as
+    "Authorization: Bearer <token>" (ARC §4b). A framework adapter wraps them as its own
+    function tools; `openai_chat_with_tools` is the loop for an adapter that has none.
   - The inbound X-AgentIDP-Session header is handed to the adapter and, through
     `Runtime.model_headers`, forwarded on model calls so the guardian attributes usage to the
     session (M16/D17).
@@ -41,16 +47,19 @@ from typing import Callable, Optional
 
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HEADER = "X-AgentIDP-Session"
-_TOOL_ENV = re.compile(r"^TOOL_([A-Z0-9_]+)_(URL|TOKEN)$")
+_TOOL_ENV = re.compile(r"^TOOL_([A-Z0-9_]+)_(URL|TOKEN|PROTOCOL|TOOLS)$")
 
 
 @dataclass
 class Tool:
-    """One bound tool from TOOL_<NAME>_URL / TOOL_<NAME>_TOKEN (pkg/harness.BuildEnv)."""
+    """One tool binding from TOOL_<NAME>_URL / _TOKEN / _PROTOCOL / _TOOLS (pkg/harness.BuildEnv):
+    a server (MCP) or a manual (UTCP), and the tools of it the agent may use."""
 
     name: str
     url: str
     token: str = ""
+    protocol: str = "mcp"
+    allowed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -79,8 +88,12 @@ class Runtime:
             tool = rt.tools.setdefault(name, Tool(name=name, url=""))
             if kind == "URL":
                 tool.url = value
-            else:
+            elif kind == "TOKEN":
                 tool.token = value
+            elif kind == "PROTOCOL":
+                tool.protocol = value.lower()
+            else:
+                tool.allowed = [t.strip() for t in value.split(",") if t.strip()]
         return rt
 
     @property
@@ -95,16 +108,13 @@ class Runtime:
         return {SESSION_HEADER: session_id} if session_id else {}
 
 
-def openai_chat(rt: Runtime, messages: list[dict], session_id: str = "", timeout: float = 120.0) -> str:
-    """One OpenAI-compatible chat completion against the runtime's model, for adapters that
-    need nothing more than the model (and as the fallback the framework adapters use when a
-    framework cannot be pointed at a base URL)."""
+def _chat_completion(rt: Runtime, body: dict, session_id: str, timeout: float) -> dict:
+    """One OpenAI-compatible chat completion; returns the first choice's message."""
     if not rt.model_base_url:
         raise RuntimeError("AGENTIDP_MODEL_BASE_URL is not set")
-    body = json.dumps({"model": rt.model_name, "messages": messages}).encode()
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + rt.api_key}
     headers.update(rt.model_headers(session_id))
-    req = urllib.request.Request(rt.model_base_url + "/chat/completions", data=body, headers=headers, method="POST")
+    req = urllib.request.Request(rt.model_base_url + "/chat/completions", data=json.dumps(body).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read())
@@ -115,7 +125,293 @@ def openai_chat(rt: Runtime, messages: list[dict], session_id: str = "", timeout
     choices = payload.get("choices") or []
     if not choices:
         raise RuntimeError("model response had no choices")
-    return choices[0]["message"]["content"] or ""
+    return choices[0]["message"]
+
+
+def openai_chat(rt: Runtime, messages: list[dict], session_id: str = "", timeout: float = 120.0) -> str:
+    """One OpenAI-compatible chat completion against the runtime's model, for adapters that
+    need nothing more than the model (and as the fallback the framework adapters use when a
+    framework cannot be pointed at a base URL)."""
+    return _chat_completion(rt, {"model": rt.model_name, "messages": messages}, session_id, timeout).get("content") or ""
+
+
+def openai_chat_with_tools(rt: Runtime, messages: list[dict], session_id: str = "", tools: Optional[list["BoundTool"]] = None,
+                           max_rounds: int = 8, timeout: float = 120.0) -> str:
+    """A chat completion that lets the model call tools: each round offers the tools as
+    functions, runs the calls the model makes and hands it their results, until the model
+    answers in text (or max_rounds is spent)."""
+    tools = bound_tools(rt) if tools is None else tools
+    by_name = {t.name: t for t in tools}
+    messages = list(messages)
+    for _ in range(max_rounds):
+        body = {"model": rt.model_name, "messages": messages}
+        if tools:
+            body["tools"] = [{"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
+                             for t in tools]
+        message = _chat_completion(rt, body, session_id, timeout)
+        calls = message.get("tool_calls") or []
+        if not calls:
+            return message.get("content") or ""
+        messages.append({"role": "assistant", "content": message.get("content"), "tool_calls": calls})
+        for call in calls:
+            fn = call.get("function") or {}
+            tool = by_name.get(fn.get("name", ""))
+            if tool is None:
+                result = f"error: no tool named {fn.get('name')!r}"
+            else:
+                try:
+                    result = tool.call(json.loads(fn.get("arguments") or "{}"))
+                except Exception as e:  # noqa: BLE001 - a failed tool call is the model's to see, not the turn's end
+                    result = f"error: {e}"
+            messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
+    raise RuntimeError(f"the model was still calling tools after {max_rounds} rounds")
+
+
+# ---- Tools ------------------------------------------------------------------------------
+
+MCP_PROTOCOL_VERSION = "2025-06-18"
+
+
+@dataclass
+class BoundTool:
+    """One tool the model may call: its name, description, JSON-schema parameters, and `call`,
+    which runs it with the model's arguments and returns its result as text."""
+
+    name: str
+    description: str
+    parameters: dict
+    call: Callable[[dict], str]
+    binding: str = ""
+
+
+def _http_json(url: str, token: str = "", body: Optional[dict] = None, method: str = "POST", extra: Optional[dict] = None,
+               timeout: float = 30.0) -> tuple[dict, dict]:
+    """POST (or GET) JSON, accepting a JSON or a server-sent-events reply (MCP Streamable HTTP
+    answers either). Returns the decoded object (the last SSE event's) and the response headers."""
+    headers = {"Accept": "application/json, text/event-stream"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    headers.update(extra or {})
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode(errors="replace")
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{url} returned {e.code}: {e.read().decode(errors='replace')[:200]}") from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"{url} unreachable: {e.reason}") from e
+    if not raw.strip():
+        return {}, resp_headers
+    if "text/event-stream" in resp_headers.get("content-type", ""):
+        last = {}
+        for line in raw.splitlines():
+            if line.startswith("data:"):
+                try:
+                    last = json.loads(line[5:].strip())
+                except ValueError:
+                    continue
+        return last, resp_headers
+    return json.loads(raw), resp_headers
+
+
+class _MCPClient:
+    """A minimal MCP client over Streamable HTTP: initialize, tools/list, tools/call."""
+
+    def __init__(self, binding: Tool):
+        self.binding = binding
+        self.session = ""
+        self.next_id = 0
+        self.lock = threading.Lock()
+
+    def _rpc(self, method: str, params: Optional[dict] = None, notify: bool = False) -> dict:
+        payload = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        with self.lock:
+            if not notify:
+                self.next_id += 1
+                payload["id"] = self.next_id
+            extra = {"MCP-Protocol-Version": MCP_PROTOCOL_VERSION}
+            if self.session:
+                extra["Mcp-Session-Id"] = self.session
+        reply, headers = _http_json(self.binding.url, self.binding.token, payload, extra=extra)
+        if headers.get("mcp-session-id"):
+            self.session = headers["mcp-session-id"]
+        if notify:
+            return {}
+        if "error" in reply:
+            raise RuntimeError(f"{self.binding.name}: {method}: {reply['error'].get('message', reply['error'])}")
+        return reply.get("result") or {}
+
+    def connect(self) -> list[dict]:
+        self._rpc("initialize", {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {},
+                                 "clientInfo": {"name": "arc-shim", "version": "0.2.0"}})
+        self._rpc("notifications/initialized", notify=True)
+        return self._rpc("tools/list", {}).get("tools") or []
+
+    def call(self, name: str, arguments: dict) -> str:
+        result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+        text = "".join(c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text")
+        return ("error: " + text) if result.get("isError") else text
+
+
+def _mcp_tools(binding: Tool) -> list[BoundTool]:
+    client = _MCPClient(binding)
+    out = []
+    for spec in client.connect():
+        name = spec.get("name", "")
+        out.append(BoundTool(name=name, description=spec.get("description", ""),
+                             parameters=spec.get("inputSchema") or {"type": "object", "properties": {}},
+                             call=lambda args, n=name: client.call(n, args), binding=binding.name))
+    return out
+
+
+def _utcp_call(template: dict, token: str, arguments: dict) -> str:
+    if template.get("call_template_type") != "http":
+        raise RuntimeError(f"UTCP call template {template.get('call_template_type')!r} is not supported (http only)")
+    extra = {}
+    auth = template.get("auth") or {}
+    if auth.get("auth_type") == "api_key" and auth.get("location", "header") == "header":
+        extra[auth.get("var_name", "Authorization")] = str(auth.get("api_key", "")).replace("${TOKEN}", token)
+    method = str(template.get("http_method", "POST")).upper()
+    reply, _ = _http_json(template["url"], body=arguments if method != "GET" else None, method=method, extra=extra)
+    if isinstance(reply, dict) and isinstance(reply.get("text"), str):
+        return reply["text"]
+    return json.dumps(reply)
+
+
+def _utcp_tools(binding: Tool) -> list[BoundTool]:
+    manual, _ = _http_json(binding.url, binding.token, method="GET")
+    out = []
+    for spec in manual.get("tools") or []:
+        template = spec.get("tool_call_template") or {}
+        out.append(BoundTool(name=spec.get("name", ""), description=spec.get("description", ""),
+                             parameters=spec.get("inputs") or {"type": "object", "properties": {}},
+                             call=lambda args, t=template: _utcp_call(t, binding.token, args), binding=binding.name))
+    return out
+
+
+def pydantic_args_model(tool: BoundTool):
+    """A pydantic model of a tool's JSON-schema parameters, for frameworks that type tool
+    arguments with pydantic (AutoGen, CrewAI). Imported lazily: the shim itself stays stdlib."""
+    from typing import Any
+
+    from pydantic import create_model
+
+    kinds = {"string": str, "integer": int, "number": float, "boolean": bool, "array": list, "object": dict}
+    required = set(tool.parameters.get("required") or [])
+    fields = {}
+    for name, spec in (tool.parameters.get("properties") or {}).items():
+        kind = kinds.get((spec or {}).get("type"), Any)
+        fields[name] = (kind, ...) if name in required else (Optional[kind], None)
+    model_name = re.sub(r"\W", "_", tool.name).title().replace("_", "") + "Args"
+    return create_model(model_name, **fields)
+
+
+_local_mcp_lock = threading.Lock()
+_local_mcp_url = ""
+
+
+def local_mcp_url(rt: Runtime) -> str:
+    """The URL of an MCP server on localhost that serves every tool the agent's bindings offer —
+    MCP and UTCP alike, narrowed to TOOL_<NAME>_TOOLS, each call presenting its binding's token —
+    for a harness whose framework speaks MCP but not UTCP, or cannot be told how to present a
+    token (the coding-agent CLIs). "" when the agent has no tools. Started once, on 127.0.0.1
+    only: nothing outside the sandbox pod reaches it."""
+    global _local_mcp_url
+    with _local_mcp_lock:
+        if _local_mcp_url or not rt.tools:
+            return _local_mcp_url
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _local_mcp_handler(rt))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        _local_mcp_url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
+        return _local_mcp_url
+
+
+def _local_mcp_handler(rt: Runtime):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # noqa: D401 - quiet: the harness logs its own turns
+            pass
+
+        def do_POST(self):  # noqa: N802
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            except ValueError:
+                return self._send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            method, rid = req.get("method", ""), req.get("id")
+            if rid is None:  # a notification (notifications/initialized): no reply
+                self.send_response(202)
+                self.end_headers()
+                return
+            tools = {t.name: t for t in bound_tools(rt)}
+            if method == "initialize":
+                result = {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "arc-shim-tools", "version": "0.2.0"}}
+            elif method == "tools/list":
+                result = {"tools": [{"name": t.name, "description": t.description, "inputSchema": t.parameters} for t in tools.values()]}
+            elif method == "tools/call":
+                params = req.get("params") or {}
+                tool = tools.get(params.get("name", ""))
+                if tool is None:
+                    return self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool {params.get('name')!r}"}})
+                try:
+                    text, is_error = tool.call(params.get("arguments") or {}), False
+                except Exception as e:  # noqa: BLE001 - the calling agent sees the failure as the tool's result
+                    text, is_error = str(e), True
+                result = {"content": [{"type": "text", "text": text}], "isError": is_error}
+            elif method == "ping":
+                result = {}
+            else:
+                return self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}})
+            self._send({"jsonrpc": "2.0", "id": rid, "result": result})
+
+        def _send(self, body: dict):
+            raw = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    return Handler
+
+
+_tools_lock = threading.Lock()
+_tools_cache: Optional[list[BoundTool]] = None
+
+
+def bound_tools(rt: Runtime) -> list[BoundTool]:
+    """Every tool the agent's bindings offer, narrowed to each binding's TOOL_<NAME>_TOOLS, named
+    for the model (a tool's own name, prefixed with its binding only where two bindings offer
+    the same one). Discovered once; a binding that cannot be reached is retried next turn."""
+    global _tools_cache
+    with _tools_lock:
+        if _tools_cache is not None:
+            return _tools_cache
+        tools, complete = [], True
+        for binding in rt.tools.values():
+            if not binding.url:
+                continue
+            try:
+                found = _utcp_tools(binding) if binding.protocol == "utcp" else _mcp_tools(binding)
+            except Exception as e:  # noqa: BLE001 - one unreachable binding must not take the others down
+                print(f"arc-shim: tool binding {binding.name}: {e}", file=sys.stderr, flush=True)
+                complete = False
+                continue
+            tools += [t for t in found if not binding.allowed or t.name in binding.allowed]
+        counts: dict[str, int] = {}
+        for t in tools:
+            counts[t.name] = counts.get(t.name, 0) + 1
+        for t in tools:
+            if counts[t.name] > 1:
+                t.name = f"{t.binding}_{t.name}"
+        if complete:
+            _tools_cache = tools
+        return tools
 
 
 class Adapter:

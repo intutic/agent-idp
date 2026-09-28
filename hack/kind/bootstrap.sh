@@ -421,7 +421,7 @@ helm upgrade --install agentidp "${CHART_DIR}" \
 # running (a real gotcha hit while building M5's sandbox adapter). Force a restart on every
 # Deployment built from one of our own floating-tag images so a rerun always ends up running
 # what was just built.
-for dep in agentidp-controller-manager agentidp-gateway-extproc usage-ingest mockllm mock-mcp memory-mcp; do
+for dep in agentidp-controller-manager agentidp-gateway-extproc usage-ingest mockllm mock-mcp mock-utcp mock-billing memory-mcp; do
   kubectl -n "${AGENTIDP_NAMESPACE}" rollout restart "deployment/${dep}"
   kubectl -n "${AGENTIDP_NAMESPACE}" rollout status "deployment/${dep}" --timeout=120s
 done

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """harness-langgraph: the LangGraph catalog harness on arc-shim.
 
-Each turn runs a one-node LangGraph state graph (MessagesState → chat model → END) over the
-system message, the contextId's history and the prompt, with langchain-openai pointed at
-AGENTIDP_MODEL_BASE_URL. Bound tools (TOOL_<NAME>_URL) are listed on the card as skills;
-LangGraph tool-calling against them is what the MCP tool leg (Slice C follow-up) adds.
+Each turn runs a LangGraph state graph over the system message, the contextId's history and the
+prompt, with langchain-openai pointed at AGENTIDP_MODEL_BASE_URL: the model node, then — while
+the model asks for tools — a ToolNode running them and back to the model. The agent's bound
+tools (arc_shim.bound_tools: MCP servers and UTCP manuals, narrowed to TOOL_<NAME>_TOOLS) are
+LangChain StructuredTools whose call goes through the shim's clients, so a tool's token is
+presented the one way the contract says.
 """
 
 import arc_shim
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.tools import StructuredTool
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
 
 SYSTEM_MESSAGE = "You are a helpful assistant built with LangGraph. Answer concisely."
 
@@ -18,7 +22,7 @@ SYSTEM_MESSAGE = "You are a helpful assistant built with LangGraph. Answer conci
 class LangGraphAdapter(arc_shim.Adapter):
     name = "harness-langgraph"
     description = "LangGraph agent: a state graph over an OpenAI-compatible chat model, multi-turn per contextId."
-    version = "0.1.0"
+    version = "0.2.0"
     skills = [{"id": "chat", "name": "chat", "description": "Graph-driven chat completion", "tags": ["chat", "langgraph"]}]
 
     def _graph(self, session_id):
@@ -31,13 +35,25 @@ class LangGraphAdapter(arc_shim.Adapter):
             max_retries=1,
         )
 
+        tools = [
+            StructuredTool.from_function(func=lambda _t=t, **kwargs: _t.call(kwargs), name=t.name,
+                                         description=t.description or t.name, args_schema=t.parameters)
+            for t in arc_shim.bound_tools(self.rt)
+        ]
+        model = llm.bind_tools(tools) if tools else llm
+
         def call_model(state: MessagesState):
-            return {"messages": [llm.invoke(state["messages"])]}
+            return {"messages": [model.invoke(state["messages"])]}
 
         graph = StateGraph(MessagesState)
         graph.add_node("agent", call_model)
         graph.add_edge(START, "agent")
-        graph.add_edge("agent", END)
+        if tools:
+            graph.add_node("tools", ToolNode(tools))
+            graph.add_conditional_edges("agent", tools_condition)
+            graph.add_edge("tools", "agent")
+        else:
+            graph.add_edge("agent", END)
         return graph.compile()
 
     def reply(self, prompt, history, session_id, context_id):

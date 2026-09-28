@@ -73,8 +73,11 @@ var _ = Describe("M9b: billing export (TelemetryPolicy.spec.billing → usage_ev
 		Meter   string            `json:"meter"`
 		Value   float64           `json:"value"`
 		Props   map[string]string `json:"properties"`
+		Time    string            `json:"time"`
 		Request int               `json:"request"`
 	}
+	// since is when this run's traffic starts, in Unix seconds (set by the first spec).
+	var since int64
 	received := func(g Gomega, agentAlias string) []receivedEvent {
 		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c",
 			fmt.Sprintf(`curl -sS -m 10 '%s/received?agent=%s'`, mockBilling, agentAlias)))
@@ -254,6 +257,12 @@ spec:
 
 	It("exports each billed agent's usage exactly once in its policy's wire format, under the tenant's billing account, with sums equal to usage-postgres", func() {
 		aliases := map[string]string{openMeterAgent: fmt.Sprintf("ma-%s-%s", testNamespace, openMeterAgent), lagoAgent: fmt.Sprintf("ma-%s-%s", testNamespace, lagoAgent)}
+		// This run's usage only: usage-postgres keeps every earlier run's rows for the same agents,
+		// while mock-billing holds only what it received since it last started (a bootstrap
+		// restarts it). Whole seconds, since Lago's timestamp is one.
+		var err error
+		since, err = strconv.ParseInt(psql(`SELECT extract(epoch FROM date_trunc('second', now()))::bigint;`), 10, 64)
+		Expect(err).NotTo(HaveOccurred())
 		for _, agent := range []string{openMeterAgent, lagoAgent} {
 			endpoint := waitForGatewayEndpointM15(testNamespace, agent, gatewayEndpoint)
 			expectGatewayAgentCardM15(testNamespace, endpoint, agent)
@@ -266,7 +275,7 @@ spec:
 		By("waiting for usage-ingest to post every billing-authoritative row and mark it exported")
 		for agent, alias := range aliases {
 			Eventually(func(g Gomega) {
-				total := psql(fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE agent = '%s' AND source = 'litellm';`, alias))
+				total := psql(fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE agent = '%s' AND source = 'litellm' AND ts >= to_timestamp(%d);`, alias, since))
 				g.Expect(total).NotTo(Equal("0"), "no metered rows yet for %s", agent)
 				unexported := psql(fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE agent = '%s' AND exported_at IS NULL;`, alias))
 				g.Expect(unexported).To(Equal("0"), "%s still has unexported rows", agent)
@@ -280,7 +289,14 @@ spec:
 				format, meters = "lago", []string{"tokens_in", "usd_cost"}
 			}
 			Eventually(func(g Gomega) {
-				events := received(g, alias)
+				var events []receivedEvent
+				for _, e := range received(g, alias) {
+					t, err := time.Parse(time.RFC3339Nano, e.Time)
+					g.Expect(err).NotTo(HaveOccurred(), "event %s time %q", e.ID, e.Time)
+					if t.Unix() >= since {
+						events = append(events, e)
+					}
+				}
 				g.Expect(events).NotTo(BeEmpty())
 				ids := map[string]int{}
 				for _, e := range events {
@@ -290,7 +306,7 @@ spec:
 					g.Expect(ids[e.ID]).To(Equal(1), "event %s was received twice", e.ID)
 				}
 				for _, meter := range meters {
-					want := psql(fmt.Sprintf(`SELECT coalesce(sum(value),0) FROM usage_events WHERE agent = '%s' AND meter = '%s' AND source = 'litellm';`, alias, meter))
+					want := psql(fmt.Sprintf(`SELECT coalesce(sum(value),0) FROM usage_events WHERE agent = '%s' AND meter = '%s' AND source = 'litellm' AND ts >= to_timestamp(%d);`, alias, meter, since))
 					wantValue, err := strconv.ParseFloat(want, 64)
 					g.Expect(err).NotTo(HaveOccurred())
 					var got float64
@@ -313,7 +329,7 @@ spec:
 	It("meters sandbox_seconds for a running sandbox and exports it too", func() {
 		alias := fmt.Sprintf("ma-%s-%s", testNamespace, lagoAgent)
 		Eventually(func(g Gomega) {
-			rows := psql(fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE agent = '%s' AND meter = 'sandbox_seconds' AND source = 'operator' AND value = 60;`, alias))
+			rows := psql(fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE agent = '%s' AND meter = 'sandbox_seconds' AND source = 'operator' AND value = 60 AND ts >= to_timestamp(%d);`, alias, since))
 			g.Expect(rows).NotTo(Equal("0"), "no sandbox_seconds row for the running sandbox yet")
 		}, 3*time.Minute, 5*time.Second).Should(Succeed())
 		Eventually(func(g Gomega) {

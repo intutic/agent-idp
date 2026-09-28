@@ -7,7 +7,9 @@ terminal and file-editor tools. The model is reached through litellm as an OpenA
 provider at AGENTIDP_MODEL_BASE_URL; the inbound X-AgentIDP-Session header rides along as an
 extra header on every model call so the guardian attributes usage to the session. OpenHands
 keeps the conversation itself, so the shim's history is not replayed; the reply is the agent's
-last message of the turn.
+last message of the turn. Bound tools reach the agent as one MCP server, the shim's localhost
+server over every binding (MCP and UTCP, narrowed to TOOL_<NAME>_TOOLS, tokens presented as the
+contract says), through the SDK's mcp_config.
 """
 
 import os
@@ -23,7 +25,7 @@ WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 class OpenHandsAdapter(arc_shim.Adapter):
     name = "harness-openhands"
     description = "OpenHands SDK agent (terminal + file editor) over an OpenAI-compatible model; one conversation per contextId in /workspace."
-    version = "0.1.0"
+    version = "0.2.0"
     skills = [{"id": "code", "name": "code", "description": "Software engineering tasks in the workspace", "tags": ["code", "openhands"]}]
 
     def __init__(self, rt):
@@ -44,8 +46,10 @@ class OpenHandsAdapter(arc_shim.Adapter):
         cwd.mkdir(parents=True, exist_ok=True)
         llm = LLM(model=f"openai/{self.rt.model_name}", base_url=self.rt.model_base_url, api_key=self.rt.api_key,
                   extra_headers=self.rt.model_headers(session_id) or None, usage_id=key, native_tool_calling=True)
+        tools_url = arc_shim.local_mcp_url(self.rt)
         agent = Agent(llm=llm, tools=[Tool(name=TerminalTool.name), Tool(name=FileEditorTool.name)],
-                      system_prompt_kwargs={"cli_mode": True})
+                      system_prompt_kwargs={"cli_mode": True},
+                      mcp_config={"agentidp": {"url": tools_url, "transport": "http"}} if tools_url else {})
         conv = Conversation(agent=agent, workspace=str(cwd), visualizer=None, max_iteration_per_run=50)
         if context_id:
             self._conversations[key] = conv
