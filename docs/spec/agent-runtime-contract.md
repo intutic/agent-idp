@@ -61,11 +61,24 @@ The platform configures the harness only through environment variables. A harnes
 | `AGENTIDP_A2A_URL` | The harness's public address (ARC-3). Unset when no gateway fronts it. |
 | `TOOL_<NAME>_URL` | One per tool: the tool endpoint. `<NAME>` is the tool name upper-cased with non-alphanumeric runs collapsed to `_` (`customer-search` → `TOOL_CUSTOMER_SEARCH_URL`). |
 | `TOOL_<NAME>_TOKEN` | The tool's brokered credential, when it has one. Tools brokered by workload identity (SPIFFE, M21) have a URL only — the platform's gateway authenticates on the harness's behalf. |
-| `TOOL_<NAME>_PROTOCOL` | How to talk to the tool: `utcp` when `TOOL_<NAME>_URL` is a UTCP manual. Unset for an MCP server or a plain HTTP service. |
+| `TOOL_<NAME>_PROTOCOL` | How to talk to the tool: `mcp` (an MCP server) or `utcp` (`TOOL_<NAME>_URL` is a UTCP manual). Always set. |
+| `TOOL_<NAME>_TOOLS` | When set, a comma-separated list: the only tools of this server or manual the harness may offer its model. |
 | `AGENTIDP_WORKSPACE` | The persistent workspace directory, when the agent mounts one (`sandbox.workspace`); files there survive a suspend. Unset otherwise. |
 | `AGENTIDP_MODEL_API_KEY` | Reserved. Agent-IDP never sets it, because the model proxy holds the credential; a harness whose client library insists on a key sends a placeholder. |
 
 Credentials for the model are never in the environment: the model base URL is a platform-controlled proxy that holds them.
+
+**Tools (§4b).** A harness calls a bound tool itself, over the protocol `TOOL_<NAME>_PROTOCOL` names:
+
+- `mcp`: MCP over Streamable HTTP at `TOOL_<NAME>_URL`, whose responses may be JSON or server-sent events.
+- `utcp`: `TOOL_<NAME>_URL` is a UTCP manual; the harness fetches it and calls the tools it describes through
+  their HTTP call templates.
+
+When `TOOL_<NAME>_TOKEN` is set, the harness MUST present it as `Authorization: Bearer <token>`, and nothing
+else; the platform presents a tool's credential the same way on the paths it calls itself (kagent's MCP client).
+The token is the bare credential, never prefixed. A harness SHOULD offer its model only the tools
+`TOOL_<NAME>_TOOLS` lists when that is set. Tools inside the cluster are reachable through the harness's network
+policy; tools outside it are reached through the platform's egress proxy (`HTTPS_PROXY`), which may refuse them.
 
 **The author's own configuration.** `spec.harness.command` and `args` replace the image's entrypoint and
 arguments, and `spec.harness.env` adds variables, as literals or from a Secret or ConfigMap key. Every name
@@ -117,7 +130,13 @@ A harness conforms when every MUST requirement passes against it — directly, o
 go run ./cmd/agent-conformance --url http://<gateway>/a2a/<namespace>/<agent>/
 ```
 
-Agent-IDP's e2e suite runs the checker through the live gateway against a kagent-routed agent, both reference harnesses (`harness-echo`, `harness-chat`; sandboxed) and the five light catalog harnesses (`M25:`), and against the five coding-agent catalog harnesses in the nightly lane (`M25b:`). Before an image joins either matrix it passes the same checker locally against mockllm (`make harness-conformance`; CI `harness-conformance.yml`).
+Agent-IDP's e2e suite runs the checker through the live gateway against a kagent-routed agent, both reference harnesses (`harness-echo`, `harness-chat`; sandboxed) and the five light catalog harnesses (`M25:`), and against the five coding-agent catalog harnesses in the nightly lane (`M25b:`). Before an image joins either matrix it passes the same checker locally (`make harness-conformance IMAGE=<ref>`; CI `harness-conformance.yml`), where the test doubles make three more requirements checkable:
+
+- **ARC-10** (MUST for a harness that calls its tools): bound to mock-mcp's echo tool, and in a second run to mock-utcp's, the harness calls the tool when its model (mockllm) asks and answers with the result.
+- **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.
+- **ARC-11** (MUST, §5): the harness's model calls carry the `x-agentidp-session` header it was called with, read back from mockllm's request log.
+
+`hack/build-harness-images.sh` names each catalog image's exemptions while it is being migrated; the list only shrinks.
 
 ## Annex A (legacy): `/v1/tasks`
 

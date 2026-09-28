@@ -164,7 +164,7 @@ spec: {dlp: {pii: false, secrets: true, action: redact}}
 		applyManifestM15(agentYAML(agentName, "second", "agent"))
 		url := fmt.Sprintf("http://%s-sandbox.%s.svc.cluster.local:8080/debug/env", agentName, testNamespace)
 		Eventually(func(g Gomega) {
-			g.Expect(claimUID("platform.agentidp.io/agent=" + agentName)).NotTo(BeElementOf(before, ""), "the claim is recreated")
+			g.Expect(claimUID("platform.agentidp.io/agent="+agentName)).NotTo(BeElementOf(before, ""), "the claim is recreated")
 			_, env := debugEnv(g, url)
 			g.Expect(env).To(HaveKeyWithValue("M29_LITERAL", "second"))
 		}, 4*time.Minute, 3*time.Second).Should(Succeed())

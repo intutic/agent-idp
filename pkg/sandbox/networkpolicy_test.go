@@ -17,14 +17,17 @@ limitations under the License.
 package sandbox
 
 import (
+	"slices"
 	"testing"
+
+	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 func TestBuildNetworkPolicyNarrowsSystemIngressToTheNamedCallers(t *testing.T) {
 	np := BuildNetworkPolicy("team-a", "kagent", "agentidp-system", []map[string]string{
 		{"gateway.networking.k8s.io/gateway-name": "agentidp-gateway"},
 		{"app": "agentidp-gateway-extproc"},
-	})
+	}, nil)
 	ingress := np["ingress"].([]any)
 	if len(ingress) != 2 {
 		t.Fatalf("ingress rules = %d, want same-namespace + system callers", len(ingress))
@@ -56,12 +59,41 @@ func TestBuildNetworkPolicyNarrowsSystemIngressToTheNamedCallers(t *testing.T) {
 }
 
 func TestBuildNetworkPolicyWithoutCallersAdmitsTheSystemNamespace(t *testing.T) {
-	np := BuildNetworkPolicy("team-a", "kagent", "agentidp-system", nil)
+	np := BuildNetworkPolicy("team-a", "kagent", "agentidp-system", nil, nil)
 	from := np["ingress"].([]any)[1].(map[string]any)["from"].([]any)
 	if len(from) != 1 {
 		t.Fatalf("peers = %d, want the whole-namespace fallback", len(from))
 	}
 	if sel := from[0].(map[string]any)["podSelector"].(map[string]any); len(sel) != 0 {
 		t.Errorf("fallback podSelector = %v, want empty (no gateway means no narrower identity exists)", sel)
+	}
+}
+
+func TestBuildNetworkPolicyAdmitsInClusterTools(t *testing.T) {
+	tools := []harness.ResolvedTool{
+		{Name: "search", URL: "http://search:9090/mcp"},                  // the agent's own namespace
+		{Name: "notes", URL: "http://notes.tools.svc.cluster.local/mcp"}, // another namespace, default port
+		{Name: "notes-again", URL: "http://notes.tools.svc/other"},       // same namespace and port: one rule
+		{Name: "secure", URL: "https://vault.secrets.svc:8443/mcp"},      // https with a port
+		{Name: "public", URL: "https://api.example.com/mcp"},             // outside: through the egress proxy
+		{Name: "by-ip", URL: "http://10.0.0.5:8080/mcp"},                 // no Service name to scope to
+		{Name: "ambiguous", URL: "http://search.team-b:9090/mcp"},        // could be a public host
+		{Name: "memory", URL: "http://memory-mcp.agentidp-system.svc.cluster.local/mcp/team-a/n"},
+	}
+	egress := BuildNetworkPolicy("team-a", "kagent", "agentidp-system", nil, tools)["egress"].([]any)
+	type pinhole struct {
+		ns   string
+		port int64
+	}
+	got := make([]pinhole, 0, len(egress)-4)
+	for _, r := range egress[4:] { // after DNS, kagent, the system namespace and the guardian
+		rule := r.(map[string]any)
+		peer := rule["to"].([]any)[0].(map[string]any)
+		ns := peer[jsonKeyNamespaceSelector].(map[string]any)[jsonKeyMatchLabels].(map[string]any)[namespaceMetadataNameLabel].(string)
+		got = append(got, pinhole{ns, rule["ports"].([]any)[0].(map[string]any)["port"].(int64)})
+	}
+	want := []pinhole{{"team-a", 9090}, {"tools", 80}, {"secrets", 8443}, {"agentidp-system", 80}}
+	if !slices.Equal(got, want) {
+		t.Errorf("tool pinholes = %v, want %v", got, want)
 	}
 }

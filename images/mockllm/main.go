@@ -1,11 +1,13 @@
 // Command mockllm is a deterministic, OpenAI-compatible chat-completions server used only
 // in kind/CI e2e tests, so ManagedAgent adapters (kagent, LiteLLM/guardian, ...) can be
 // exercised end-to-end without real provider keys. It implements just enough of the API
-// surface for that: POST /v1/chat/completions (JSON, or SSE when stream=true) and GET /v1/models.
+// surface for that: POST /v1/chat/completions (JSON, or SSE when stream=true), the Anthropic
+// Messages and OpenAI Responses equivalents, and GET /v1/models.
 //
 // Response content is derived deterministically from the request (last user message,
 // echoed back with a fixed prefix) so e2e assertions can check for known substrings without
-// depending on any external model's actual behavior.
+// depending on any external model's actual behavior. Offered an echo tool, it calls it
+// instead, and answers with the tool's result once it has one (tools.go).
 package main
 
 import (
@@ -20,8 +22,9 @@ import (
 )
 
 type chatMessage struct {
-	Role    string      `json:"role"`
-	Content messageText `json:"content"`
+	Role       string      `json:"role"`
+	Content    messageText `json:"content"`
+	ToolCallID string      `json:"tool_call_id,omitempty"`
 }
 
 // messageText is an OpenAI chat message's content: a plain string, or (as agent frameworks
@@ -62,6 +65,11 @@ type chatCompletionRequest struct {
 	// agent completed every turn with no text at all. Honouring stream=true here is what makes
 	// the kagent-v1 lane's echo visible; every non-streaming client is unaffected.
 	Stream bool `json:"stream"`
+	Tools  []struct {
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	} `json:"tools"`
 }
 
 type chatCompletionChoice struct {
@@ -106,10 +114,27 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	var tools []string
+	for _, t := range req.Tools {
+		tools = append(tools, t.Function.Name)
+	}
+	// A tool result ends the conversation so far: answer with it.
+	toolResult, hadToolResult := "", len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "tool"
+	if hadToolResult {
+		toolResult = string(req.Messages[len(req.Messages)-1].Content)
+	}
+	logRequest(r, "chat.completions", tools, hadToolResult)
 
 	model := req.Model
 	if model == "" {
 		model = "mockllm"
+	}
+	if name := echoTool(tools); name != "" && !hadToolResult {
+		writeChatToolCall(w, model, name, echoArguments(lastUser), req.Stream)
+		return
+	}
+	if hadToolResult {
+		lastUser = toolResult
 	}
 
 	resp := chatCompletionResponse{
@@ -269,6 +294,7 @@ func main() {
 	mux.HandleFunc("/v1/responses", handleResponses)
 	mux.HandleFunc("/v1/embeddings", handleEmbeddings)
 	mux.HandleFunc("/v1/models", handleModels)
+	mux.HandleFunc("/debug/requests", handleDebugRequests)
 	mux.HandleFunc("/healthz", handleHealthz)
 	// A logged 404, so a client that speaks an API this double lacks names the path it wanted.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -291,6 +317,9 @@ type anthropicMessagesRequest struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"messages"`
 	Stream bool `json:"stream"`
+	Tools  []struct {
+		Name string `json:"name"`
+	} `json:"tools"`
 }
 
 // handleAnthropicMessages serves POST /v1/messages in the Anthropic Messages format: the same
@@ -333,6 +362,22 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	if model == "" {
 		model = "mockllm"
 	}
+	var tools []string
+	for _, t := range req.Tools {
+		tools = append(tools, t.Name)
+	}
+	toolResult, hadToolResult := "", false
+	if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "user" {
+		toolResult, hadToolResult = anthropicToolResult(req.Messages[n-1].Content)
+	}
+	logRequest(r, "anthropic.messages", tools, hadToolResult)
+	if name := echoTool(tools); name != "" && !hadToolResult {
+		writeAnthropicToolUse(w, model, name, lastUser, req.Stream)
+		return
+	}
+	if hadToolResult {
+		lastUser = toolResult
+	}
 	reply := echoPrefix + lastUser
 	id := "msg_mockllm_" + fmt.Sprint(time.Now().UnixNano())
 	usageIn, usageOut := len(lastUser)/4, len(reply)/4
@@ -372,6 +417,9 @@ type responsesRequest struct {
 	Model  string          `json:"model"`
 	Input  json.RawMessage `json:"input"`
 	Stream bool            `json:"stream"`
+	Tools  []struct {
+		Name string `json:"name"`
+	} `json:"tools"`
 }
 
 // lastUserInput pulls the last user turn's text out of a Responses API input.
@@ -419,6 +467,19 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		model = "mockllm"
 	}
 	lastUser := lastUserInput(req.Input)
+	var tools []string
+	for _, t := range req.Tools {
+		tools = append(tools, t.Name)
+	}
+	toolResult, hadToolResult := responsesToolResult(req.Input)
+	logRequest(r, "responses", tools, hadToolResult)
+	if name := echoTool(tools); name != "" && !hadToolResult {
+		writeResponsesFunctionCall(w, model, name, echoArguments(lastUser), req.Stream)
+		return
+	}
+	if hadToolResult {
+		lastUser = toolResult
+	}
 	reply := echoPrefix + lastUser
 	now := time.Now()
 	id := "resp_mockllm_" + fmt.Sprint(now.UnixNano())

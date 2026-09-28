@@ -1,9 +1,9 @@
 name: Harness Conformance
 
-# Every catalog harness image (images/harness-*, on images/arc-shim) is built with the versions
-# pinned in hack/versions.env and checked against the Agent Runtime Contract
-# (cmd/agent-conformance, ARC-1..9) with mockllm as its model — the same check M25 runs through
-# the live gateway, without a cluster. Runs when an image, the shim, the checker or the pins
+# Every harness image (images/harness-*) is built with the versions pinned in hack/versions.env and
+# checked against the Agent Runtime Contract (cmd/agent-conformance) with the test doubles as its
+# world — mockllm as its model, mock-mcp and mock-utcp as bound tools — the same check M25 runs
+# through the live gateway, plus the tool and session-header checks only a local run can make. Runs when an image, the shim, the checker or the pins
 # change. The coding-agent images are minutes each and build in their own matrix rows.
 
 on:

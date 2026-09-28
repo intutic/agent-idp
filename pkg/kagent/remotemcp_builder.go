@@ -34,8 +34,25 @@ const RemoteMCPServerHeaderName = "Authorization"
 
 // RemoteMCPServerCredentialKey is the data key the projected credential Secret must carry
 // — the same "api-key" convention BuildModelConfig uses (see APIKeySecretKey), for
-// consistency across every credential-brokering path this adapter touches.
+// consistency across every credential-brokering path this adapter touches. It holds the bare
+// token: what a sandboxed harness receives as TOOL_<NAME>_TOKEN.
 const RemoteMCPServerCredentialKey = APIKeySecretKey
+
+// RemoteMCPServerAuthorizationKey is the data key holding the header value a tool is called
+// with, "Bearer <token>" (the Agent Runtime Contract's tool-token presentation). kagent's
+// headersFrom copies a Secret value into the header verbatim, with no prefix of its own, so
+// every Secret the operator points headersFrom at carries both this key and
+// RemoteMCPServerCredentialKey.
+const RemoteMCPServerAuthorizationKey = "authorization"
+
+// BearerHeaderSecretData is a credential Secret's data in that convention: the bare token under
+// RemoteMCPServerCredentialKey, and "Bearer <token>" under RemoteMCPServerAuthorizationKey.
+func BearerHeaderSecretData(token []byte) map[string][]byte {
+	return map[string][]byte{
+		RemoteMCPServerCredentialKey:    token,
+		RemoteMCPServerAuthorizationKey: append([]byte("Bearer "), token...),
+	}
+}
 
 // BuildRemoteMCPServerCredentialPatch renders the MINIMAL unstructured patch this adapter
 // SSA-applies against an EXISTING kagent RemoteMCPServer object named name (in namespace
@@ -46,9 +63,8 @@ const RemoteMCPServerCredentialKey = APIKeySecretKey
 // ToolBinding brokers credentials FOR a tool resource that already exists, per its own doc
 // comment, rather than provisioning the tool resource itself.
 //
-// credentialSecretName names the operator-owned Secret (projected by ToolBindingReconciler
-// from the user's referenced credential Secret) carrying the value under
-// RemoteMCPServerCredentialKey.
+// credentialSecretName names an operator-owned Secret in the BearerHeaderSecretData shape; the
+// header is read from its RemoteMCPServerAuthorizationKey.
 func BuildRemoteMCPServerCredentialPatch(api API, ns, name, credentialSecretName string) (*unstructured.Unstructured, error) {
 	if name == "" {
 		return nil, fmt.Errorf("BuildRemoteMCPServerCredentialPatch: name must not be empty")
@@ -63,7 +79,7 @@ func BuildRemoteMCPServerCredentialPatch(api API, ns, name, credentialSecretName
 			"valueFrom": map[string]any{
 				"type": "Secret",
 				"name": credentialSecretName,
-				"key":  RemoteMCPServerCredentialKey,
+				"key":  RemoteMCPServerAuthorizationKey,
 			},
 		},
 	}
@@ -78,16 +94,15 @@ func BuildRemoteMCPServerCredentialPatch(api API, ns, name, credentialSecretName
 	return u, nil
 }
 
-// BuildRemoteMCPServer renders a full, minimal RemoteMCPServer object (spec.description +
-// spec.url only — every other field keeps the CRD's own default, e.g. protocol defaults to
-// STREAMABLE_HTTP) for a caller that's genuinely PROVISIONING the tool resource itself, not
-// brokering credentials for one that already exists the way BuildRemoteMCPServerCredentialPatch's
-// own doc describes. M20's MemoryBindingReconciler is this function's one caller: a
-// MemoryBinding's own memory-mcp tool endpoint is fully deterministic from the binding's own
-// identity (a URL path, not a shared credential — see cmd/memory-mcp's own doc on why this
-// integration needs no headersFrom at all), so there's a real object to build here, unlike
-// ToolBinding's credential-only case.
-func BuildRemoteMCPServer(api API, ns, name, description, url string) (*unstructured.Unstructured, error) {
+// BuildRemoteMCPServer renders a full, minimal RemoteMCPServer object (spec.description,
+// spec.url, and headersFrom when headerSecret is set — every other field keeps the CRD's own
+// default, e.g. protocol defaults to STREAMABLE_HTTP) for a caller that's genuinely
+// PROVISIONING the tool resource itself, not brokering credentials for one that already exists
+// the way BuildRemoteMCPServerCredentialPatch's own doc describes. M20's MemoryBindingReconciler
+// is this function's one caller: a MemoryBinding's memory-mcp endpoint is deterministic from the
+// binding's identity, and headerSecret (in the BearerHeaderSecretData shape) holds the
+// per-binding token memory-mcp checks.
+func BuildRemoteMCPServer(api API, ns, name, description, url, headerSecret string) (*unstructured.Unstructured, error) {
 	if name == "" {
 		return nil, fmt.Errorf("BuildRemoteMCPServer: name must not be empty")
 	}
@@ -102,6 +117,12 @@ func BuildRemoteMCPServer(api API, ns, name, description, url string) (*unstruct
 	spec := map[string]any{
 		"description": description,
 		"url":         url,
+	}
+	if headerSecret != "" {
+		spec["headersFrom"] = []any{map[string]any{
+			"name":      RemoteMCPServerHeaderName,
+			"valueFrom": map[string]any{"type": "Secret", "name": headerSecret, "key": RemoteMCPServerAuthorizationKey},
+		}}
 	}
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
 		return nil, fmt.Errorf("building RemoteMCPServer spec: %w", err)

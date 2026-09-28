@@ -1,0 +1,242 @@
+package main
+
+// Tool mode and the request log. A harness that calls its bound tools is tested against this
+// double the way it would run against a real model: when the request offers a tool whose name
+// contains "echo" (mock-mcp's and mock-utcp's one tool, however a framework prefixes it) and
+// carries no tool result yet, the reply is a call to that tool with {"text": <last user
+// message>}; once the request carries the tool's result, the reply is "mockllm-echo: <result>".
+// So a turn that ends in "mockllm-echo: mock-mcp-echo: hi" went model → tool → model. Every
+// model request is also logged with the x-agentidp-session header it carried and the tools it
+// offered (GET /debug/requests), so a conformance check can see what a harness sent.
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// echoTool returns the first offered tool whose name contains "echo", or "".
+func echoTool(names []string) string {
+	for _, n := range names {
+		if strings.Contains(strings.ToLower(n), "echo") {
+			return n
+		}
+	}
+	return ""
+}
+
+// echoArguments is the tool call's arguments: the text to echo.
+func echoArguments(text string) string {
+	b, _ := json.Marshal(map[string]string{"text": text})
+	return string(b)
+}
+
+const mockCallID = "call_mockllm_echo"
+
+// loggedRequest is one model request as the log keeps it.
+type loggedRequest struct {
+	Time          time.Time `json:"time"`
+	API           string    `json:"api"`
+	Session       string    `json:"session"`
+	Tools         []string  `json:"tools"`
+	HadToolResult bool      `json:"hadToolResult"`
+}
+
+var requestLog = struct {
+	sync.Mutex
+	entries []loggedRequest
+}{}
+
+const requestLogSize = 500
+
+func logRequest(r *http.Request, api string, tools []string, hadToolResult bool) {
+	requestLog.Lock()
+	defer requestLog.Unlock()
+	requestLog.entries = append(requestLog.entries, loggedRequest{
+		Time: time.Now(), API: api, Session: r.Header.Get("X-AgentIDP-Session"), Tools: tools, HadToolResult: hadToolResult,
+	})
+	if n := len(requestLog.entries); n > requestLogSize {
+		requestLog.entries = requestLog.entries[n-requestLogSize:]
+	}
+}
+
+// handleDebugRequests serves the request log, newest last; ?session= narrows it to one session.
+func handleDebugRequests(w http.ResponseWriter, r *http.Request) {
+	session := r.URL.Query().Get("session")
+	requestLog.Lock()
+	out := make([]loggedRequest, 0, len(requestLog.entries))
+	for _, e := range requestLog.entries {
+		if session == "" || e.Session == session {
+			out = append(out, e)
+		}
+	}
+	requestLog.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// sseWriter writes server-sent events, flushing after each.
+func sseWriter(w http.ResponseWriter) func(event string, body any) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	flusher, _ := w.(http.Flusher)
+	return func(event string, body any) {
+		b, _ := json.Marshal(body)
+		if event != "" {
+			_, _ = w.Write([]byte("event: " + event + "\n"))
+		}
+		_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+}
+
+// writeChatToolCall answers a chat completion with one call to the echo tool, as JSON or as the
+// SSE chunks a streaming client assembles tool calls from.
+func writeChatToolCall(w http.ResponseWriter, model, name, arguments string, stream bool) {
+	id := "mockllm-" + strconvNano()
+	call := map[string]any{"id": mockCallID, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
+	if !stream {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": id, "object": "chat.completion", "created": time.Now().Unix(), "model": model,
+			"choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls",
+				"message": map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{call}}}},
+			"usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+		return
+	}
+	event := sseWriter(w)
+	chunk := func(delta map[string]any, finish any) map[string]any {
+		return map[string]any{"id": id, "object": "chat.completion.chunk", "created": time.Now().Unix(), "model": model,
+			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}}
+	}
+	indexed := map[string]any{"index": 0, "id": mockCallID, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
+	event("", chunk(map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{indexed}}, nil))
+	final := chunk(map[string]any{}, "tool_calls")
+	final["usage"] = map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+	event("", final)
+	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+}
+
+func strconvNano() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
+
+// anthropicToolResult returns the text of a tool_result block in an Anthropic user message, and
+// whether it has one. A tool result's content is a string or a list of text blocks.
+func anthropicToolResult(content json.RawMessage) (string, bool) {
+	var blocks []struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(content, &blocks); err != nil {
+		return "", false
+	}
+	for _, b := range blocks {
+		if b.Type != "tool_result" {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(b.Content, &text); err == nil {
+			return text, true
+		}
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(b.Content, &parts)
+		for _, p := range parts {
+			text += p.Text
+		}
+		return text, true
+	}
+	return "", false
+}
+
+// writeAnthropicToolUse answers an Anthropic Messages request with one tool_use block calling
+// the echo tool, as JSON or as the event stream Claude Code reads.
+func writeAnthropicToolUse(w http.ResponseWriter, model, name, text string, stream bool) {
+	id := "msg_mockllm_" + strconvNano()
+	input := map[string]any{"text": text}
+	if !stream {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": id, "type": "message", "role": "assistant", "model": model,
+			"content":     []any{map[string]any{"type": "tool_use", "id": mockCallID, "name": name, "input": input}},
+			"stop_reason": "tool_use", "stop_sequence": nil,
+			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+		})
+		return
+	}
+	event := sseWriter(w)
+	event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
+		"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{},
+		"stop_reason": nil, "usage": map[string]any{"input_tokens": 1, "output_tokens": 0}}})
+	event("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+		"content_block": map[string]any{"type": "tool_use", "id": mockCallID, "name": name, "input": map[string]any{}}})
+	event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "input_json_delta", "partial_json": echoArguments(text)}})
+	event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	event("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil},
+		"usage": map[string]any{"output_tokens": 1}})
+	event("message_stop", map[string]any{"type": "message_stop"})
+}
+
+// responsesToolResult returns the output of a trailing function_call_output item in a Responses
+// API input, and whether there is one.
+func responsesToolResult(raw json.RawMessage) (string, bool) {
+	var items []struct {
+		Type   string          `json:"type"`
+		Output json.RawMessage `json:"output"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return "", false
+	}
+	last := items[len(items)-1]
+	if last.Type != "function_call_output" {
+		return "", false
+	}
+	var text string
+	if err := json.Unmarshal(last.Output, &text); err != nil {
+		var t messageText
+		_ = t.UnmarshalJSON(last.Output)
+		text = string(t)
+	}
+	return text, true
+}
+
+// writeResponsesFunctionCall answers a Responses API request with one function_call item
+// calling the echo tool, as JSON or as its event stream.
+func writeResponsesFunctionCall(w http.ResponseWriter, model, name, arguments string, stream bool) {
+	now := time.Now()
+	id := "resp_mockllm_" + strconvNano()
+	item := map[string]any{"type": "function_call", "id": "fc_mockllm", "call_id": mockCallID, "name": name,
+		"arguments": arguments, "status": "completed"}
+	response := func(status string, output []any) map[string]any {
+		return map[string]any{"id": id, "object": "response", "created_at": now.Unix(), "status": status, "model": model, "output": output,
+			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
+	}
+	if !stream {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(response("completed", []any{item}))
+		return
+	}
+	write := sseWriter(w)
+	seq := 0
+	event := func(name string, body map[string]any) {
+		body["type"] = name
+		body["sequence_number"] = seq
+		seq++
+		write(name, body)
+	}
+	started := map[string]any{"type": "function_call", "id": "fc_mockllm", "call_id": mockCallID, "name": name, "arguments": "", "status": "in_progress"}
+	event("response.created", map[string]any{"response": response("in_progress", []any{})})
+	event("response.output_item.added", map[string]any{"output_index": 0, "item": started})
+	event("response.function_call_arguments.delta", map[string]any{"item_id": "fc_mockllm", "output_index": 0, "delta": arguments})
+	event("response.function_call_arguments.done", map[string]any{"item_id": "fc_mockllm", "output_index": 0, "arguments": arguments})
+	event("response.output_item.done", map[string]any{"output_index": 0, "item": item})
+	event("response.completed", map[string]any{"response": response("completed", []any{item})})
+}

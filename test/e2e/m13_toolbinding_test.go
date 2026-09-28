@@ -70,7 +70,7 @@ var _ = Describe("M13: tool wiring (ToolBinding -> kagent RemoteMCPServer -> Age
 
 		By("creating the tool credential secret ToolBindingReconciler will broker")
 		_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", toolSecretName,
-			"-n", testNamespace, "--from-literal=api-key=e2e-m13-mock-mcp-token"))
+			"-n", testNamespace, "--from-literal=api-key=mock-mcp-dev-token"))
 		Expect(err).NotTo(HaveOccurred())
 
 		By("creating the RemoteMCPServer object pointed at the shared mock-mcp test double")
@@ -107,23 +107,6 @@ spec:
 	})
 
 	It("brokers credentials, wires the tool into kagent, and completes a real MCP handshake", func() {
-		By("waiting for kagent's own controller to accept the RemoteMCPServer and discover its tools")
-		// This step happens BEFORE any ToolBinding exists — proving kagent's MCP client
-		// itself (not our code) can complete initialize/tools/list against mock-mcp.
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
-				toolServerName, "-o", "jsonpath={.status.conditions[?(@.type==\"Accepted\")].status}"))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("True"))
-		}, 30*time.Second, 2*time.Second).Should(Succeed())
-
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
-				toolServerName, "-o", "jsonpath={.status.discoveredTools[*].name}"))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(ContainSubstring("echo"), "kagent should have discovered mock-mcp's one real tool")
-		}, 30*time.Second, 2*time.Second).Should(Succeed())
-
 		By("applying the ToolBinding (its agentRef doesn't need to resolve yet — only ManagedAgent's toolBindingRef is admission-checked, not the reverse)")
 		tb := fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
@@ -186,13 +169,23 @@ spec:
 			g.Expect(out).To(Equal("True\nTrue"))
 		}, 45*time.Second, 2*time.Second).Should(Succeed())
 
-		By("confirming the credential was actually patched onto the RemoteMCPServer's headersFrom")
+		By("confirming the RemoteMCPServer's headersFrom reads the derived Bearer header Secret")
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
-				toolServerName, "-o", "jsonpath={.spec.headersFrom[0].valueFrom.name}"))
+				toolServerName, "-o", "jsonpath={.spec.headersFrom[0].valueFrom.name}/{.spec.headersFrom[0].valueFrom.key}"))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("tb-" + bindingName + "-cred"))
+			g.Expect(out).To(Equal("tb-" + bindingName + "-cred-header/authorization"))
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
+
+		By("kagent completes the MCP handshake with mock-mcp, which admits only Authorization: Bearer <its token>")
+		// mock-mcp requires the chart's token (testDoubles.mockMCP.token) as a bearer, so the
+		// tools kagent discovers prove the credential reached the tool in the contract's form.
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
+				toolServerName, "-o", "jsonpath={.status.discoveredTools[*].name}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(ContainSubstring("echo"), "kagent should have discovered mock-mcp's one real tool")
+		}, 90*time.Second, 3*time.Second).Should(Succeed())
 
 		By("waiting for ModelReady and HarnessReady on the ManagedAgent")
 		jsonPath = `jsonpath={.status.conditions[?(@.type=="ModelReady")].status}` +
@@ -231,6 +224,13 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			// base64 of "e2e-m13-rotated-token"
 			g.Expect(out).To(Equal("ZTJlLW0xMy1yb3RhdGVkLXRva2Vu"))
+		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "secret",
+				"tb-"+bindingName+"-cred-header", "-o", "jsonpath={.data.authorization}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			// base64 of "Bearer e2e-m13-rotated-token": the header follows the rotation too
+			g.Expect(out).To(Equal("QmVhcmVyIGUyZS1tMTMtcm90YXRlZC10b2tlbg=="))
 		}, 60*time.Second, 2*time.Second).Should(Succeed())
 	})
 

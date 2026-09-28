@@ -18,6 +18,10 @@ spec:
       - name: mock-mcp
         image: "{{ .Values.testDoubles.mockMCP.image.repository }}:{{ .Values.testDoubles.mockMCP.image.tag }}"
         imagePullPolicy: {{ .Values.image.pullPolicy }}
+        {{- with .Values.testDoubles.mockMCP.token }}
+        env:
+        - {name: MOCK_MCP_TOKEN, value: {{ . | quote }}}
+        {{- end }}
         ports: [{containerPort: 8080}]
         readinessProbe:
           httpGet: {path: /healthz, port: 8080}

@@ -113,7 +113,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(conditionTrue(got.Status.Conditions, conditionToolBindingCredentialReady)).To(BeTrue())
 		Expect(got.Status.ObservedGeneration).To(Equal(got.Generation))
 		Expect(got.Status.CredentialSecret).To(Equal(credentialSecretName(got)))
-		Expect(got.Status.ChildResources).To(HaveLen(2))
+		Expect(got.Status.ChildResources).To(HaveLen(3), "the projected Secret, its Bearer header Secret and the RemoteMCPServer")
 
 		projected := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: got.Status.CredentialSecret}, projected)).To(Succeed())
@@ -131,7 +131,13 @@ var _ = Describe("ToolBindingReconciler", func() {
 		header := headersFrom[0].(map[string]any)
 		Expect(header["name"]).To(Equal(kagent.RemoteMCPServerHeaderName))
 		valueFrom := header["valueFrom"].(map[string]any)
-		Expect(valueFrom["name"]).To(Equal(got.Status.CredentialSecret))
+		Expect(valueFrom["name"]).To(Equal(got.Status.CredentialSecret + "-header"))
+		Expect(valueFrom["key"]).To(Equal(kagent.RemoteMCPServerAuthorizationKey))
+		headerSecret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: got.Status.CredentialSecret + "-header"}, headerSecret)).To(Succeed())
+		Expect(string(headerSecret.Data[kagent.RemoteMCPServerAuthorizationKey])).To(Equal("Bearer s3cr3t-token"),
+			"kagent copies the value into the header verbatim, so the Secret holds the whole header")
+		Expect(headerSecret.OwnerReferences).To(HaveLen(1))
 		// Adopting a pre-existing object must not steal ownership of fields this
 		// controller doesn't manage — url/description must survive untouched.
 		liveURL, _, _ := unstructured.NestedString(liveTool.Object, "spec", "url")

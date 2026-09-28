@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -266,9 +268,8 @@ func (r *MemoryBindingReconciler) reconcileUsage(
 const memoryMCPServerSuffix = "-memory-mcp"
 
 // reconcileMCPTool wires mb's own memory-mcp tool endpoint — a RemoteMCPServer whose URL is
-// fully deterministic from mb's own (namespace, name) identity (see cmd/memory-mcp's own
-// doc: the URL PATH alone is the tool's per-binding identity, not a shared credential
-// header), so there is nothing this method needs from mb's own credential Secret at all.
+// fully deterministic from mb's own (namespace, name) identity, sending the binding's own
+// memory-mcp token (ensureMCPTokenSecret), which memory-mcp checks against the path.
 // A no-op until MemoryMCPServiceName is configured, or until mb has actually finished
 // provisioning (status.collection set) — wiring a tool for a binding with nothing behind it
 // yet would just be an MCP server every one of whose calls errors. Best-effort and silent
@@ -284,8 +285,12 @@ func (r *MemoryBindingReconciler) reconcileMCPTool(ctx context.Context, mb *plat
 
 	url := fmt.Sprintf("http://%s.%s.svc.cluster.local/mcp/%s/%s",
 		r.MemoryMCPServiceName, r.MemoryMCPServiceNamespace, mb.Namespace, mb.Name)
+	tokenSecret, err := r.ensureMCPTokenSecret(ctx, mb)
+	if err != nil {
+		return
+	}
 	server, err := kagent.BuildRemoteMCPServer(r.KagentAPI, mb.Namespace, mb.Name+memoryMCPServerSuffix,
-		fmt.Sprintf("Memory MCP tool for MemoryBinding %s/%s", mb.Namespace, mb.Name), url)
+		fmt.Sprintf("Memory MCP tool for MemoryBinding %s/%s", mb.Namespace, mb.Name), url, tokenSecret)
 	if err != nil {
 		return
 	}
@@ -293,6 +298,39 @@ func (r *MemoryBindingReconciler) reconcileMCPTool(ctx context.Context, mb *plat
 		return
 	}
 	_ = NewApplier(r.Client, r.Scheme).Apply(ctx, server, mb)
+}
+
+// ensureMCPTokenSecret keeps the binding's memory-mcp token: a random bearer, generated once and
+// kept across reconciles, in a Secret named memory.MCPTokenSecretName(mb.Name) in the
+// kagent.BearerHeaderSecretData shape. memory-mcp checks it on every call, so knowing a binding's
+// path is not enough to read its memory (every caller memory-mcp admits — kagent, the guardians,
+// Substrate's egress gateway — is shared across tenants); the binding's RemoteMCPServer sends
+// it, and a sandboxed harness bound to that server receives it as TOOL_<NAME>_TOKEN.
+func (r *MemoryBindingReconciler) ensureMCPTokenSecret(ctx context.Context, mb *platformv1beta1.MemoryBinding) (string, error) {
+	name := memory.MCPTokenSecretName(mb.Name)
+	existing := &corev1.Secret{}
+	switch err := r.Get(ctx, client.ObjectKey{Namespace: mb.Namespace, Name: name}, existing); {
+	case err == nil && len(existing.Data[kagent.RemoteMCPServerCredentialKey]) > 0:
+		return name, nil
+	case err != nil && !apierrors.IsNotFound(err):
+		return "", err
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("generating memory-mcp token: %w", err)
+	}
+	secret := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: mb.Namespace},
+		Data:       kagent.BearerHeaderSecretData([]byte(hex.EncodeToString(raw))),
+	}
+	if err := controllerutil.SetControllerReference(mb, secret, r.Scheme); err != nil {
+		return "", err
+	}
+	if err := NewApplier(r.Client, r.Scheme).Apply(ctx, secret, mb); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 // setAggregateReady computes the Ready condition from Provisioned/CredentialReady alone.

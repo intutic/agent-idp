@@ -21,7 +21,11 @@ limitations under the License.
 // one place so the contract can't drift between adapters.
 package harness
 
-import platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+import (
+	"strings"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+)
 
 // ResolvedTool is a ManagedAgent.spec.tools[] entry after resolution against live cluster
 // state — Bound/CredentialReady already checked, URL already read back from the target
@@ -41,10 +45,20 @@ type ResolvedTool struct {
 	// credential Secret) carrying the tool's brokered credential under
 	// kagent.RemoteMCPServerCredentialKey. Empty when the tool has no ToolBindingRef.
 	CredentialSecretName string
-	// Protocol is emitted as TOOL_<NAME>_PROTOCOL when set: "utcp" for a UTCP provider (the URL
-	// is the manual); empty for MCP servers and plain Services, whose env is unchanged.
+	// Protocol is emitted as TOOL_<NAME>_PROTOCOL: "utcp" for a UTCP provider (the URL is the
+	// manual), "mcp" for every other kind (an MCP server, reached as RemoteMCPServer, MCPServer
+	// or a Service URL).
 	Protocol string
+	// ToolNames, when set, is emitted as TOOL_<NAME>_TOOLS (comma-separated): the only tools of
+	// this server or manual the harness may offer its model (ToolSpec.toolNames).
+	ToolNames []string
 }
+
+// Tool protocols a harness reads from TOOL_<NAME>_PROTOCOL.
+const (
+	ToolProtocolMCP  = "mcp"
+	ToolProtocolUTCP = "utcp"
+)
 
 // envVarName derives a TOOL_<NAME>_<suffix> env var name from a tool's local identifier —
 // uppercased, with every run of non-alphanumeric characters collapsed to a single
@@ -124,6 +138,7 @@ func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL, modelName string, 
 		add(envVarName(t.Name, "URL"), t.URL)
 		addSecretRef(envVarName(t.Name, "TOKEN"), t.CredentialSecretName, credentialSecretKey)
 		add(envVarName(t.Name, "PROTOCOL"), t.Protocol)
+		add(envVarName(t.Name, "TOOLS"), strings.Join(t.ToolNames, ","))
 	}
 	return env
 }

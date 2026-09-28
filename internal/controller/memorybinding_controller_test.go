@@ -207,6 +207,24 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: mb.Name + memoryMCPServerSuffix}, server)).To(Succeed())
 		url, _, _ := unstructured.NestedString(server.Object, "spec", "url")
 		Expect(url).To(Equal("http://memory-mcp.agentidp-system.svc.cluster.local/mcp/" + testDefaultNamespace + "/" + mb.Name))
+
+		By("the binding has a memory-mcp token of its own, which the server sends as a bearer")
+		tokenKey := types.NamespacedName{Namespace: testDefaultNamespace, Name: memory.MCPTokenSecretName(mb.Name)}
+		token := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, tokenKey, token)).To(Succeed())
+		raw := string(token.Data[kagent.RemoteMCPServerCredentialKey])
+		Expect(raw).To(HaveLen(64), "32 random bytes, hex")
+		Expect(string(token.Data[kagent.RemoteMCPServerAuthorizationKey])).To(Equal("Bearer " + raw))
+		headers, _, _ := unstructured.NestedSlice(server.Object, "spec", "headersFrom")
+		Expect(headers).To(HaveLen(1))
+		vf := headers[0].(map[string]any)["valueFrom"].(map[string]any)
+		Expect(vf["name"]).To(Equal(tokenKey.Name))
+		Expect(vf["key"]).To(Equal(kagent.RemoteMCPServerAuthorizationKey))
+
+		By("the token is kept across reconciles, not regenerated")
+		reconcileTwice(testDefaultNamespace, mb.Name)
+		Expect(k8sClient.Get(ctx, tokenKey, token)).To(Succeed())
+		Expect(string(token.Data[kagent.RemoteMCPServerCredentialKey])).To(Equal(raw))
 	})
 
 	It("reports Provisioned=False/ClassNotFound when memoryClassRef doesn't resolve, and keeps retrying", func() {

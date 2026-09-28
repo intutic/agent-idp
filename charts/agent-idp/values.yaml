@@ -637,6 +637,9 @@ testDoubles:
     image:
       repository: ghcr.io/intutic/mock-mcp
       tag: dev
+    # token is the bearer mock-mcp requires ("Authorization: Bearer <token>", the Agent Runtime
+    # Contract's tool-token presentation), so a test proves the header reaches the tool intact.
+    token: mock-mcp-dev-token
   # mockUTCP: row 7's UTCP tool provider test double (images/mock-utcp) — a manual at /utcp
   # and one http tool behind a bearer, so M13b binds a provider by manual, not by MCP.
   mockUTCP:

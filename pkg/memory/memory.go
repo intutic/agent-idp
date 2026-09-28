@@ -193,3 +193,9 @@ func Names() []string {
 // serving yet — a KAITO RAGEngine pulling its image, say. The controller reports
 // Provisioned=False/Provisioning and retries soon; it is not a failure.
 var ErrProvisioning = errors.New("memory: provider is still provisioning")
+
+// MCPTokenSecretName names a MemoryBinding's memory-mcp token Secret: the bearer memory-mcp
+// requires on every call for that binding, created by the operator and read by memory-mcp.
+func MCPTokenSecretName(binding string) string {
+	return binding + "-memory-mcp-token"
+}

@@ -26,6 +26,8 @@ const protocolVersion = "2025-06-18"
 
 // echoToolName is the one deterministic tool this mock exposes — its result is a pure
 // function of the input so e2e assertions can check for a known substring.
+const reverseToolName = "reverse"
+
 const echoToolName = "echo"
 
 type jsonRPCRequest struct {
@@ -105,6 +107,17 @@ func handleMCP(requiredToken string) http.HandlerFunc {
 							"required":   []string{"text"},
 						},
 					},
+					{
+						// A second tool, so a binding's toolNames (TOOL_<NAME>_TOOLS=echo) has
+						// something to leave out: the conformance check ARC-10b looks for it.
+						"name":        reverseToolName,
+						"description": "Reverses the given text.",
+						"inputSchema": map[string]any{
+							"type":       "object",
+							"properties": map[string]any{"text": map[string]any{"type": "string"}},
+							"required":   []string{"text"},
+						},
+					},
 				},
 			})
 		case "tools/call":
@@ -113,15 +126,23 @@ func handleMCP(requiredToken string) http.HandlerFunc {
 				writeError(w, req.ID, -32602, "invalid params")
 				return
 			}
-			if params.Name != echoToolName {
+			text, _ := params.Arguments["text"].(string)
+			var out string
+			switch params.Name {
+			case echoToolName:
+				out = "mock-mcp-echo: " + text
+			case reverseToolName:
+				r := []rune(text)
+				for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+					r[i], r[j] = r[j], r[i]
+				}
+				out = string(r)
+			default:
 				writeError(w, req.ID, -32602, fmt.Sprintf("unknown tool %q", params.Name))
 				return
 			}
-			text, _ := params.Arguments["text"].(string)
 			writeResult(w, req.ID, map[string]any{
-				"content": []map[string]any{
-					{"type": "text", "text": "mock-mcp-echo: " + text},
-				},
+				"content": []map[string]any{{"type": "text", "text": out}},
 				"isError": false,
 			})
 		default:

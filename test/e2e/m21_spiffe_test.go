@@ -129,8 +129,14 @@ spec:
 		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "tools/call",
 			"params": map[string]any{"name": tool, "arguments": args}})
 		Expect(err).NotTo(HaveOccurred())
-		out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", callerProbe, "--",
-			"curl", "-sS", "-m", "15", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)))
+		curlArgs := []string{"-n", kagentCallerNamespace(), "exec", callerProbe, "--",
+			"curl", "-sS", "-m", "15", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)}
+		if strings.HasPrefix(url, "http://memory-mcp.") {
+			// memory-mcp's plaintext listener wants the binding's own token; the gateway's
+			// SPIFFE route is authorized by the gateway's SVID instead.
+			curlArgs = append(curlArgs, "-H", "Authorization: Bearer "+memoryBearer(url))
+		}
+		out, err := utils.Run(exec.Command("kubectl", curlArgs...))
 		if err != nil {
 			return "", false, err
 		}
@@ -311,7 +317,7 @@ spec:
 		Expect(parts).To(HaveLen(3))
 		Expect(parts[0]).To(Equal(plainURL))
 		Expect(parts[1]).NotTo(BeEmpty())
-		Expect(parts[2]).To(Equal("tb-memory-secret-cred"))
+		Expect(parts[2]).To(Equal("tb-memory-secret-cred-header"), "the Bearer header Secret derived from the binding's credential")
 
 		By("calling the tool on its plaintext path, unaffected by SPIFFE being enabled")
 		text, isErr, err := toolCall(plainURL, "memory_read", map[string]any{"id": "s1"})

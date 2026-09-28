@@ -216,7 +216,7 @@ func BuildSandboxTemplate(
 	spec := map[string]any{
 		"podTemplate":   podTemplate,
 		"service":       true,
-		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace, systemIngress),
+		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace, systemIngress, tools),
 	}
 	if workspace != nil {
 		claim := map[string]any{
