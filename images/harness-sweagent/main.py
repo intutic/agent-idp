@@ -7,17 +7,25 @@ itself is single-task), SWE-ReX's local deployment (the sandbox is the execution
 no Docker inside), and the model reached through litellm as an OpenAI-compatible provider at
 AGENTIDP_MODEL_BASE_URL with the cost limits off (a platform model has no litellm price).
 The workspace is committed after every turn: SWE-agent resets the repository to HEAD when a run
-starts, and the commit is what carries one turn's edits into the next. The reply is the agent's
+starts, and the commit is what carries one turn's edits into the next. The reply is the model's
 last message plus the submitted patch, read from the trajectory it writes.
+
+The agent's bound tools join SWE-agent's own as one more tool bundle, written for each run: a
+command per tool (agentidp_tool.py under the tool's command name) that calls it through the
+shim's local MCP server, so SWE-agent offers them to the model as functions next to bash and the
+editor. Model calls carry the session header through litellm's extra_headers.
 """
 
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import threading
 import uuid
+
+import yaml
 
 import arc_shim
 
@@ -27,12 +35,61 @@ TRAJ_DIR = pathlib.Path(os.environ.get("SWE_AGENT_TRAJECTORY_DIR", "/root/trajec
 # Where SWE-agent stages its tool bundles in the deployment (hard-wired); SWE-ReX's local runtime
 # copies them with copytree, which refuses an existing target, so each run starts from a clean one.
 TOOLS_DIR = pathlib.Path("/root/tools")
+DEFAULT_CONFIG = pathlib.Path("/opt/swe-agent/config/default.yaml")
+TOOL_SCRIPT = pathlib.Path(__file__).with_name("agentidp_tool.py")
+# SWE-agent's argument names (sweagent/tools/commands.py ARGUMENT_NAME_PATTERN).
+ARGUMENT_NAME = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_-]+$")
 GIT_ENV = {"GIT_AUTHOR_NAME": "harness", "GIT_AUTHOR_EMAIL": "harness@agentidp.local",
            "GIT_COMMITTER_NAME": "harness", "GIT_COMMITTER_EMAIL": "harness@agentidp.local"}
 
 
 def _git(*args, cwd):
     return subprocess.run(["git", *args], cwd=cwd, env={**os.environ, **GIT_ENV}, capture_output=True, text=True, check=False)
+
+
+def _command(tool):
+    """A bound tool as a SWE-agent command definition, and what its script needs to call it.
+    Each top-level parameter becomes a `--name value` argument; arrays and objects are offered as
+    JSON-encoded strings (a command argument is one shell word). A tool whose parameter names
+    SWE-agent cannot take gets one JSON-encoded `arguments` argument instead."""
+    props = (tool.parameters or {}).get("properties") or {}
+    required = set((tool.parameters or {}).get("required") or [])
+    types = {name: (p.get("type") if isinstance(p.get("type"), str) else "string") for name, p in props.items()}
+    json_arguments = not all(ARGUMENT_NAME.match(name) for name in props)
+    if json_arguments:
+        args = [{"name": "arguments", "type": "string", "required": bool(props),
+                 "description": "The call's arguments as a JSON object matching this schema: " + json.dumps(tool.parameters),
+                 "argument_format": "--arguments {{value}}"}]
+    else:
+        args = []
+        for name in sorted(props, key=lambda n: n not in required):  # SWE-agent: required first
+            p, kind = props[name], types[name]
+            arg = {"name": name, "required": name in required, "argument_format": f"--{name} {{{{value}}}}",
+                   "type": kind if kind in ("string", "integer", "number", "boolean") else "string",
+                   "description": (p.get("description") or name) + (" (JSON-encoded)" if kind in ("array", "object") else "")}
+            if isinstance(p.get("enum"), list) and all(isinstance(v, str) for v in p["enum"]):
+                arg["enum"] = p["enum"]
+            args.append(arg)
+    return ({"docstring": tool.description or tool.name, "arguments": args},
+            {"tool": tool.name, "types": types, "json_arguments": json_arguments})
+
+
+def write_tool_bundle(tools, url, root):
+    """Write the agentidp_tools bundle for tools under root; returns its path."""
+    bundle = root / "agentidp_tools"
+    (bundle / "bin").mkdir(parents=True, exist_ok=True)
+    config, commands = {}, {}
+    for tool in tools:
+        # tool_ keeps a tool clear of SWE-agent's own commands and of shell builtins (echo, test).
+        name = "tool_" + re.sub(r"[^A-Za-z0-9_]", "_", tool.name)
+        while name in config:
+            name += "_"
+        config[name], commands[name] = _command(tool)
+        shutil.copy(TOOL_SCRIPT, bundle / "bin" / name)
+        (bundle / "bin" / name).chmod(0o755)
+    (bundle / "config.yaml").write_text(yaml.safe_dump({"tools": config}, sort_keys=False))
+    (bundle / "tools.json").write_text(json.dumps({"url": url, "commands": commands}))
+    return bundle
 
 
 class SWEAgentAdapter(arc_shim.Adapter):
@@ -57,7 +114,16 @@ class SWEAgentAdapter(arc_shim.Adapter):
             statement = f"Earlier in this conversation:\n{prior}\n\nNow: {prompt}"
         run_id = uuid.uuid4().hex[:12]
         out_dir = TRAJ_DIR / run_id
-        cmd = ["sweagent", "run",
+        out_dir.mkdir(parents=True)
+        config = yaml.safe_load(DEFAULT_CONFIG.read_text())
+        config["agent"].setdefault("model", {})["completion_kwargs"] = {"extra_headers": self.rt.model_headers(session_id)}
+        tools = arc_shim.bound_tools(self.rt)
+        if tools:
+            bundle = write_tool_bundle(tools, arc_shim.local_mcp_url(self.rt), out_dir)
+            config["agent"]["tools"]["bundles"].append({"path": str(bundle)})
+        config_path = out_dir / "config.yaml"
+        config_path.write_text(yaml.safe_dump(config, sort_keys=False))
+        cmd = ["sweagent", "run", "--config", str(config_path),
                f"--agent.model.name=openai/{self.rt.model_name}",
                f"--agent.model.api_base={self.rt.model_base_url}",
                f"--agent.model.api_key={self.rt.api_key}",
@@ -78,7 +144,9 @@ class SWEAgentAdapter(arc_shim.Adapter):
         traj = json.loads(trajs[0].read_text())
         info = traj.get("info", {})
         steps = traj.get("trajectory", [])
-        last = next((s.get("response") for s in reversed(steps) if s.get("response")), "")
+        # The model's last message: SWE-agent's own exit notes are steps too, with no model query.
+        last = next((s.get("response") for s in reversed(steps)
+                     if s.get("response") and any(m.get("role") for m in s.get("query") or [])), "")
         parts = [last.strip()] if last else []
         patch = info.get("submission")
         if patch:

@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /
  && pip install --no-cache-dir "tree-sitter==0.21.3" tree-sitter-languages flake8
 WORKDIR /app
 COPY arc-shim/arc_shim.py /app/arc_shim.py
-COPY harness-sweagent/main.py /app/main.py
+COPY harness-sweagent/main.py harness-sweagent/agentidp_tool.py /app/
 # SWE-agent stages its tool bundles, state and the submission patch under /root (hard-wired in
 # sweagent/tools/tools.py and agents.py), so the unprivileged harness user owns /root and calls it
 # home; sweagent also asserts SWE_AGENT_TRAJECTORY_DIR exists at import time.

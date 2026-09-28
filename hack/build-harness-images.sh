@@ -47,15 +47,12 @@ context_for() {
     *) echo "${ROOT_DIR}/images" ;;
   esac
 }
-# arc_skip_for prints the conformance checks an image is exempt from until it is migrated:
-# ARC-10 (calling a bound tool) for every harness that does not call its tools yet, ARC-11
-# (forwarding x-agentidp-session on model calls) for the adapters that drop it. This table only
-# shrinks: an image leaves it when its harness does the thing, and the table goes when it is
-# empty.
+# arc_skip_for prints the conformance checks an image is exempt from until it is migrated: only
+# harness-echo, which does not call its tools (ARC-10) until it is rewritten on the Go SDK. The
+# table goes with that.
 arc_skip_for() {
   case "$1" in
-    crewai|googleadk|sweagent|goose|aider) echo "ARC-10 ARC-11" ;;
-    *) echo "ARC-10" ;;
+    echo) echo "ARC-10" ;;
   esac
 }
 ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose)

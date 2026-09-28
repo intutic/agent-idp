@@ -95,6 +95,10 @@ type chatCompletionResponse struct {
 
 const echoPrefix = "mockllm-echo: "
 
+// sweAgentNudge opens the message SWE-agent sends when a reply has no tool call
+// (sweagent/tools/parsing.py FunctionCallingParser.error_message).
+const sweAgentNudge = "Your last output did not use any tool calls!"
+
 func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -118,10 +122,23 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	for _, t := range req.Tools {
 		tools = append(tools, t.Function.Name)
 	}
-	// A tool result ends the conversation so far: answer with it.
-	toolResult, hadToolResult := "", len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == "tool"
-	if hadToolResult {
-		toolResult = string(req.Messages[len(req.Messages)-1].Content)
+	// The conversation so far ends in a tool result when its last message that is not a system
+	// note (some clients append one after the result) is a tool message. SWE-agent answers a reply
+	// without a tool call with a nudge to call one; the nudge and the answer it follows are read
+	// past, so the model answers from the result again instead of calling the tool anew.
+	toolResult, hadToolResult := "", false
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role == "system" {
+			continue
+		}
+		if req.Messages[i].Role == "user" && strings.HasPrefix(string(req.Messages[i].Content), sweAgentNudge) {
+			i-- // the answer the nudge replies to
+			continue
+		}
+		if req.Messages[i].Role == "tool" {
+			toolResult, hadToolResult = string(req.Messages[i].Content), true
+		}
+		break
 	}
 	logRequest(r, "chat.completions", tools, hadToolResult)
 
@@ -134,7 +151,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hadToolResult {
-		lastUser = toolResult
+		lastUser = toolResultText(toolResult)
 	}
 
 	resp := chatCompletionResponse{
@@ -366,9 +383,17 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	for _, t := range req.Tools {
 		tools = append(tools, t.Name)
 	}
+	// Claude Code appends a system note after a tool result, so read the last message that is
+	// not one (found running harness-claudecode: it looped, calling the tool again every turn).
 	toolResult, hadToolResult := "", false
-	if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == "user" {
-		toolResult, hadToolResult = anthropicToolResult(req.Messages[n-1].Content)
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role == "system" {
+			continue
+		}
+		if req.Messages[i].Role == "user" {
+			toolResult, hadToolResult = anthropicToolResult(req.Messages[i].Content)
+		}
+		break
 	}
 	logRequest(r, "anthropic.messages", tools, hadToolResult)
 	if name := echoTool(tools); name != "" && !hadToolResult {
@@ -376,7 +401,7 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hadToolResult {
-		lastUser = toolResult
+		lastUser = toolResultText(toolResult)
 	}
 	reply := echoPrefix + lastUser
 	id := "msg_mockllm_" + fmt.Sprint(time.Now().UnixNano())
@@ -478,7 +503,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hadToolResult {
-		lastUser = toolResult
+		lastUser = toolResultText(toolResult)
 	}
 	reply := echoPrefix + lastUser
 	now := time.Now()

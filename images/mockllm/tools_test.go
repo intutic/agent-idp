@@ -93,3 +93,45 @@ func TestDebugRequestsBySession(t *testing.T) {
 		t.Errorf("log for s-log = %+v", got)
 	}
 }
+
+func TestToolResultText(t *testing.T) {
+	for in, want := range map[string]string{
+		`mock-mcp-echo: hi`:               "mock-mcp-echo: hi",
+		`{"result": "mock-mcp-echo: hi"}`: "mock-mcp-echo: hi",
+		`{"text": "mock-utcp-echo: hi"}`:  "mock-utcp-echo: hi",
+		`{"a": "1", "b": "2"}`:            `{"a": "1", "b": "2"}`,
+		`{"result": {"nested": true}}`:    `{"result": {"nested": true}}`,
+	} {
+		if got := toolResultText(in); got != want {
+			t.Errorf("toolResultText(%s) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestToolResultBeforeATrailingSystemNote(t *testing.T) {
+	answer := post(t, handleAnthropicMessages, `{"messages":[{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"mcp__agentidp__echo","input":{"text":"hi"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"mock-mcp-echo: hi"}]}]},
+		{"role":"system","content":[{"type":"text","text":"a reminder"}]}],
+		"tools":[{"name":"mcp__agentidp__echo"}]}`, "")
+	if got := answer["content"].([]any)[0].(map[string]any)["text"]; got != "mockllm-echo: mock-mcp-echo: hi" {
+		t.Errorf("a system note after the tool result: text = %v", got)
+	}
+	chat := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"},
+		{"role":"tool","tool_call_id":"c","content":"mock-mcp-echo: hi"},{"role":"system","content":"note"}],
+		"tools":[{"type":"function","function":{"name":"echo"}}]}`, "")
+	if got := chat["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"]; got != "mockllm-echo: mock-mcp-echo: hi" {
+		t.Errorf("chat: a system note after the tool result: content = %v", got)
+	}
+}
+
+func TestToolResultBeforeASWEAgentNudge(t *testing.T) {
+	chat := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"},
+		{"role":"tool","tool_call_id":"c","content":"OBSERVATION:\nmock-mcp-echo: hi"},
+		{"role":"assistant","content":"mockllm-echo: OBSERVATION:\nmock-mcp-echo: hi"},
+		{"role":"user","content":"Your last output did not use any tool calls!\nPlease make sure your output includes exactly _ONE_ function call!"}],
+		"tools":[{"type":"function","function":{"name":"tool_echo"}}]}`, "")
+	if got := chat["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"]; got != "mockllm-echo: OBSERVATION:\nmock-mcp-echo: hi" {
+		t.Errorf("a nudge after the answer: content = %v, want the answer from the tool result again", got)
+	}
+}

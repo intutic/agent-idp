@@ -21,7 +21,8 @@ Your container must:
 - send every model call to `AGENTIDP_MODEL_BASE_URL`, asking for `AGENTIDP_MODEL_NAME`, and forward the
   `x-agentidp-session` header it receives on those calls;
 - read its system prompt from `AGENTIDP_SYSTEM_MESSAGE` and its tools from `TOOL_<NAME>_URL`
-  (`TOOL_<NAME>_TOKEN`, `TOOL_<NAME>_PROTOCOL`).
+  (`TOOL_<NAME>_TOKEN`, sent as a bearer; `TOOL_<NAME>_PROTOCOL`, `mcp` or `utcp`; `TOOL_<NAME>_TOOLS`, the
+  tools the model may be offered), and call a bound tool when its model asks.
 
 It never receives a model credential: the base URL is a platform proxy that holds it.
 
@@ -110,8 +111,11 @@ values can pin their images by digest or point them at a mirror.
 
 ## Current limits
 
-- The built-in harness classes list bound tools on their agent card but do not yet call them
-  (`capabilities.toolCalling: false`).
+- Every built-in class calls its bound tools over MCP and UTCP. The frameworks use their own tool
+  interfaces. Claude Code, OpenHands and Goose reach the tools through an MCP server the shim runs on
+  localhost (`arc_shim.local_mcp_url`). SWE-agent gets them as a tool bundle, and Aider through a tool
+  step before each turn. A Python harness on `arc_shim` gets the same support from
+  `arc_shim.bound_tools` and `arc_shim.openai_chat_with_tools`. `harness-echo` does not call tools yet.
 - The contract is A2A v0.3 JSON-RPC over HTTP.
 - On kagent 1.0, a harness other than `Declarative` runs in agent-sandbox; `sandbox.enabled: false` is refused
   for it.

@@ -5,7 +5,10 @@ Each turn runs Goose's own CLI (`goose run`) headlessly in a per-contextId worki
 under /workspace, naming the Goose session after the contextId and resuming it on later turns
 so the conversation continues in Goose's own store. The model is Goose's openai provider
 pointed at AGENTIDP_MODEL_BASE_URL (host + base path), so the sandbox's guardian still fronts
-every model call; the keyring and telemetry are off, as a container needs.
+every model call, with the inbound X-AgentIDP-Session header on each (OPENAI_CUSTOM_HEADERS); the
+keyring and telemetry are off, as a container needs. Bound tools reach Goose as one streamable
+HTTP extension, the shim's localhost MCP server over every binding (MCP and UTCP, narrowed to
+TOOL_<NAME>_TOOLS, tokens presented as the contract says).
 """
 
 import json
@@ -24,7 +27,7 @@ WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 class GooseAdapter(arc_shim.Adapter):
     name = "harness-goose"
     description = "Goose CLI (headless `goose run`, developer extension) over an OpenAI-compatible model; one resumed session per contextId."
-    version = "0.1.0"
+    version = "0.2.0"
     skills = [{"id": "code", "name": "code", "description": "Agentic coding in the workspace", "tags": ["code", "goose"]}]
 
     def __init__(self, rt):
@@ -45,8 +48,14 @@ class GooseAdapter(arc_shim.Adapter):
             "OPENAI_HOST": self._host, "OPENAI_BASE_PATH": self._base_path, "OPENAI_API_KEY": self.rt.api_key,
             "GOOSE_DISABLE_KEYRING": "1", "GOOSE_TELEMETRY_ENABLED": "false", "GOOSE_MODE": "auto",
         })
+        headers = self.rt.model_headers(session_id)
+        if headers:
+            env["OPENAI_CUSTOM_HEADERS"] = ",".join(f"{k}={v}" for k, v in headers.items())
         args = ["goose", "run", "-t", prompt, "--system", self.rt.system_message, "--with-builtin", "developer",
                 "--max-turns", "50", "-q", "--output-format", "json"]
+        tools_url = arc_shim.local_mcp_url(self.rt)
+        if tools_url:
+            args += ["--with-streamable-http-extension", tools_url]
         if context_id:
             args += ["-n", key]
             with self._lock:

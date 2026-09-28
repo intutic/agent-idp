@@ -6,6 +6,12 @@ working directory under /workspace, with the model reached as an OpenAI-compatib
 at AGENTIDP_MODEL_BASE_URL (Aider talks to it through litellm, configured by environment).
 Aider keeps the conversation itself, so the shim's history is not replayed; the reply is what
 the coder said for the turn. Git is off — the sandbox is a working copy, not a repository.
+Every model call carries the inbound X-AgentIDP-Session header (the coder's model extra_params).
+
+Aider has no tool calling of its own, so bound tools get a pre-step: when the agent has any
+(arc_shim.bound_tools), the model is first asked the turn's prompt with them offered, through the
+shim's tool loop, and what it answered from the tools' results is handed to Aider as context
+ahead of the prompt.
 """
 
 import io
@@ -23,7 +29,7 @@ WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 class AiderAdapter(arc_shim.Adapter):
     name = "harness-aider"
     description = "Aider pair-programming agent over an OpenAI-compatible model; one coder per contextId in /workspace."
-    version = "0.1.0"
+    version = "0.2.0"
     skills = [{"id": "code", "name": "code", "description": "Edit files in the workspace as asked", "tags": ["code", "aider"]}]
 
     def __init__(self, rt):
@@ -58,9 +64,18 @@ class AiderAdapter(arc_shim.Adapter):
 
     def reply(self, prompt, history, session_id, context_id):
         coder = self._coder(context_id)
+        headers = self.rt.model_headers(session_id)
+        coder.main_model.extra_params = {"extra_headers": headers} if headers else None
+        message = prompt
+        if arc_shim.bound_tools(self.rt):
+            gathered = arc_shim.openai_chat_with_tools(self.rt, [
+                {"role": "system", "content": "Use the available tools to gather what the request needs, then summarise it."},
+                {"role": "user", "content": prompt},
+            ], session_id)
+            message = f"Context from the agent's tools:\n{gathered}\n\nRequest:\n{prompt}"
         buf = io.StringIO()
         with self._lock, redirect_stdout(buf):
-            reply = coder.run(with_message=prompt)
+            reply = coder.run(with_message=message)
         text = reply if isinstance(reply, str) and reply.strip() else buf.getvalue().strip()
         return text or "(no reply)"
 
