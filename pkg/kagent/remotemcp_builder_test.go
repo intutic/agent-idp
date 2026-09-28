@@ -46,8 +46,8 @@ func TestBuildRemoteMCPServerCredentialPatch(t *testing.T) {
 		t.Errorf("header name = %v, want %v", entry["name"], RemoteMCPServerHeaderName)
 	}
 	valueFrom := entry["valueFrom"].(map[string]any)
-	if valueFrom["name"] != "tb-binding-cred" || valueFrom["key"] != RemoteMCPServerCredentialKey || valueFrom["type"] != "Secret" {
-		t.Errorf("valueFrom = %#v, want name=tb-binding-cred key=%s type=Secret", valueFrom, RemoteMCPServerCredentialKey)
+	if valueFrom["name"] != "tb-binding-cred" || valueFrom["key"] != RemoteMCPServerAuthorizationKey || valueFrom["type"] != "Secret" {
+		t.Errorf("valueFrom = %#v, want name=tb-binding-cred key=%s type=Secret", valueFrom, RemoteMCPServerAuthorizationKey)
 	}
 
 	// This must NOT set url/description/protocol/tls — those belong to whoever created the
@@ -111,5 +111,31 @@ func TestBuildRemoteMCPServerURLPatch(t *testing.T) {
 	}
 	if _, err := BuildRemoteMCPServerURLPatch(V1alpha2, "default", "tool", ""); err == nil {
 		t.Error("expected an error for an empty url")
+	}
+}
+
+func TestBearerHeaderSecretData(t *testing.T) {
+	d := BearerHeaderSecretData([]byte("s3cr3t"))
+	if string(d[RemoteMCPServerCredentialKey]) != "s3cr3t" || string(d[RemoteMCPServerAuthorizationKey]) != "Bearer s3cr3t" {
+		t.Errorf("data = %q", d)
+	}
+}
+
+func TestBuildRemoteMCPServer_HeaderSecret(t *testing.T) {
+	u, err := BuildRemoteMCPServer(V1alpha2, "team-a", "notes-memory-mcp", "memory", "http://memory-mcp/mcp/team-a/notes", "notes-memory-mcp-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers, _, _ := unstructured.NestedSlice(u.Object, "spec", "headersFrom")
+	if len(headers) != 1 {
+		t.Fatalf("headersFrom = %v", headers)
+	}
+	vf := headers[0].(map[string]any)["valueFrom"].(map[string]any)
+	if vf["name"] != "notes-memory-mcp-token" || vf["key"] != RemoteMCPServerAuthorizationKey {
+		t.Errorf("valueFrom = %v", vf)
+	}
+	u, _ = BuildRemoteMCPServer(V1alpha2, "team-a", "plain", "d", "http://x", "")
+	if _, found, _ := unstructured.NestedSlice(u.Object, "spec", "headersFrom"); found {
+		t.Error("no header Secret must mean no headersFrom")
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/intutic/agent-idp/pkg/harness/conformance"
@@ -35,6 +36,9 @@ func main() {
 	url := flag.String("url", "", "agent base URL (ending in /), e.g. its gateway endpoint")
 	expectedURL := flag.String("expect-card-url", "", "URL the agent card must advertise (default: --url)")
 	timeout := flag.Duration("timeout", 2*time.Minute, "overall timeout")
+	modelLog := flag.String("model-log", "", "request log of the model the harness calls (mockllm's /debug/requests): checks ARC-11")
+	toolEcho := flag.String("tool-echo", "", "prefix of the bound echo tool's result (mock-mcp-echo, mock-utcp-echo): checks ARC-10")
+	forbidden := flag.String("forbidden-tools", "", "comma-separated tools the bound server offers but TOOL_<NAME>_TOOLS leaves out: checks ARC-10b")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -45,7 +49,11 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	rep := conformance.Run(ctx, &http.Client{Timeout: 60 * time.Second}, *url, conformance.Options{ExpectedURL: *expectedURL})
+	opts := conformance.Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho}
+	if *forbidden != "" {
+		opts.ForbiddenTools = strings.Split(*forbidden, ",")
+	}
+	rep := conformance.Run(ctx, &http.Client{Timeout: 60 * time.Second}, *url, opts)
 	fmt.Print(rep.String())
 	if !rep.Conformant() {
 		os.Exit(1)

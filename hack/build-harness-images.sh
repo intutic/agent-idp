@@ -47,6 +47,17 @@ context_for() {
     *) echo "${ROOT_DIR}/images" ;;
   esac
 }
+# arc_skip_for prints the conformance checks an image is exempt from until it is migrated:
+# ARC-10 (calling a bound tool) for every harness that does not call its tools yet, ARC-11
+# (forwarding x-agentidp-session on model calls) for the adapters that drop it. This table only
+# shrinks: an image leaves it when its harness does the thing, and the table goes when it is
+# empty.
+arc_skip_for() {
+  case "$1" in
+    crewai|googleadk|sweagent|goose|aider) echo "ARC-10 ARC-11" ;;
+    *) echo "ARC-10" ;;
+  esac
+}
 ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose)
 TYPES=("$@")
 if [[ ${#TYPES[@]} -eq 0 ]]; then TYPES=("${ALL[@]}"); fi
@@ -65,7 +76,7 @@ for t in "${TYPES[@]}"; do
   # ${args[@]+...}: an empty array is an unbound variable to bash 3.2 under set -u.
   docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" ${args[@]+"${args[@]}"} "$(context_for "$t")"
   if [[ "${CHECK:-0}" == "1" ]]; then
-    HARNESS_PORT=$port bash "${ROOT_DIR}/hack/harness-conformance.sh" "${image}"
+    HARNESS_PORT=$port ARC_SKIP="$(arc_skip_for "$t")" bash "${ROOT_DIR}/hack/harness-conformance.sh" "${image}"
     port=$((port + 1))
   fi
   if [[ $LOAD -eq 1 ]]; then

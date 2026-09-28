@@ -157,7 +157,7 @@ metadata:
   name: tracker-token
   namespace: %[1]s
 stringData:
-  api-key: not-a-real-token
+  api-key: mock-mcp-dev-token
 ---
 apiVersion: kagent.dev/%[4]s
 kind: RemoteMCPServer

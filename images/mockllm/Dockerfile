@@ -4,8 +4,8 @@ ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace
 COPY go.mod go.mod
-COPY main.go main.go
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o mockllm main.go
+COPY *.go ./
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o mockllm .
 
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /

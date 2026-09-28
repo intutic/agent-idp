@@ -220,8 +220,9 @@ type ToolSpec struct {
 	// +optional
 	ToolBindingRef string `json:"toolBindingRef,omitempty"`
 
-	// toolNames restricts which tools this server contributes to the agent; empty means
-	// all tools the server exposes. Only meaningful for RemoteMCPServer/MCPServer kinds.
+	// toolNames restricts which of the server's (or manual's) tools the agent may use; empty
+	// means all of them. kagent applies it for a Declarative agent; any other harness receives
+	// it as TOOL_<NAME>_TOOLS and offers its model only those.
 	// +optional
 	ToolNames []string `json:"toolNames,omitempty"`
 }

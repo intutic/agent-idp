@@ -86,7 +86,22 @@ type Options struct {
 	ExpectedURL string
 	// Prompt is the text sent in the message/send probe.
 	Prompt string
+	// ModelLogURL is the request log of the model the harness calls (mockllm's
+	// /debug/requests). Set, it enables ARC-11: the harness forwards the session header on its
+	// model calls. Only a local run against the test double has one.
+	ModelLogURL string
+	// ToolEcho, when set, enables ARC-10: the harness is bound to a tool whose result starts
+	// with ToolEcho (mock-mcp's "mock-mcp-echo", mock-utcp's "mock-utcp-echo"), and the model
+	// (mockllm) calls it, so the reply must carry "mockllm-echo: <ToolEcho>: ".
+	ToolEcho string
+	// ForbiddenTools are tools the bound server offers but TOOL_<NAME>_TOOLS leaves out.
+	// With ModelLogURL and ToolEcho set, they enable ARC-10b: the model is never offered them.
+	ForbiddenTools []string
 }
+
+// SessionHeader is the header the platform sets on every call to a harness, which the harness
+// forwards on its model calls (the contract's §5).
+const SessionHeader = "X-AgentIDP-Session"
 
 // Run checks endpoint (the agent's base URL, ending in "/") against the contract.
 func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Report {
@@ -129,7 +144,115 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 
 	add("ARC-9", Should, "POST / message/stream answers text/event-stream with JSON-RPC events ending in a final one",
 		checkStream(ctx, c, endpoint, opts.Prompt))
+
+	if opts.ModelLogURL != "" {
+		session := fmt.Sprintf("arc-11-%d", time.Now().UnixNano())
+		_, err := sendAs(ctx, c, endpoint, session, "arc-probe-11", opts.Prompt)
+		if err == nil {
+			err = requireModelCalls(ctx, c, opts.ModelLogURL, session, nil)
+		}
+		add("ARC-11", Must, "model calls carry the x-agentidp-session header the harness was called with", err)
+	}
+	if opts.ToolEcho != "" {
+		session := fmt.Sprintf("arc-10-%d", time.Now().UnixNano())
+		reply, err := sendAs(ctx, c, endpoint, session, "arc-probe-10", "tool check "+session)
+		if err == nil {
+			want := "mockllm-echo: " + opts.ToolEcho + ": "
+			if text := agentText(reply); !strings.Contains(text, want) {
+				err = fmt.Errorf("reply %.160q does not carry the tool's result (%q): the model's tool call was not made or not answered", text, want)
+			}
+		}
+		add("ARC-10", Must, "the harness calls a bound tool when its model asks, and answers with the result", err)
+		if opts.ModelLogURL != "" && len(opts.ForbiddenTools) > 0 {
+			add("ARC-10b", Should, "the model is offered only the tools TOOL_<NAME>_TOOLS allows",
+				requireModelCalls(ctx, c, opts.ModelLogURL, session, opts.ForbiddenTools))
+		}
+	}
 	return rep
+}
+
+// sendAs sends message/send carrying text, as a call the platform made for session.
+func sendAs(ctx context.Context, c *http.Client, endpoint, session, id, text string) (map[string]any, error) {
+	raw, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": id, "method": "message/send",
+		"params": map[string]any{"message": map[string]any{
+			"role": "user", "messageId": id, "parts": []any{map[string]any{"kind": "text", "text": text}},
+		}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(SessionHeader, session)
+	reply, err := do(c, req)
+	if err == nil {
+		err = checkResult(reply, nil, id)
+	}
+	return reply, err
+}
+
+// requireModelCalls reads the model's request log for session and requires at least one call,
+// none of which was offered a tool whose name contains one of forbidden.
+func requireModelCalls(ctx context.Context, c *http.Client, logURL, session string, forbidden []string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, logURL+"?session="+session, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return fmt.Errorf("reading the model's request log: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var calls []struct {
+		Tools []string `json:"tools"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&calls); err != nil {
+		return fmt.Errorf("decoding the model's request log: %w", err)
+	}
+	if len(calls) == 0 {
+		return fmt.Errorf("no model call carried %s: %s", SessionHeader, session)
+	}
+	for _, call := range calls {
+		for _, t := range call.Tools {
+			for _, f := range forbidden {
+				if strings.Contains(t, f) {
+					return fmt.Errorf("the model was offered %q, which TOOL_<NAME>_TOOLS leaves out", t)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// agentText concatenates the agent text a message/send result carries: a message's parts, or a
+// task's artifacts and agent history.
+func agentText(reply map[string]any) string {
+	result, _ := reply["result"].(map[string]any)
+	var b strings.Builder
+	collect := func(parts any) {
+		list, _ := parts.([]any)
+		for _, p := range list {
+			if pm, ok := p.(map[string]any); ok {
+				if t, ok := pm["text"].(string); ok {
+					b.WriteString(t)
+				}
+			}
+		}
+	}
+	collect(result["parts"])
+	for _, key := range []string{"artifacts", "history"} {
+		list, _ := result[key].([]any)
+		for _, item := range list {
+			if m, ok := item.(map[string]any); ok && (key == "artifacts" || m["role"] == "agent") {
+				collect(m["parts"])
+			}
+		}
+	}
+	return b.String()
 }
 
 // checkStream sends message/stream and requires an SSE reply: each `data:` line a JSON-RPC 2.0
@@ -429,6 +552,9 @@ func main() {
 	url := flag.String("url", "", "agent base URL (ending in /), e.g. its gateway endpoint")
 	expectedURL := flag.String("expect-card-url", "", "URL the agent card must advertise (default: --url)")
 	timeout := flag.Duration("timeout", 2*time.Minute, "overall timeout")
+	modelLog := flag.String("model-log", "", "request log of the model the harness calls (mockllm's /debug/requests): checks ARC-11")
+	toolEcho := flag.String("tool-echo", "", "prefix of the bound echo tool's result (mock-mcp-echo, mock-utcp-echo): checks ARC-10")
+	forbidden := flag.String("forbidden-tools", "", "comma-separated tools the bound server offers but TOOL_<NAME>_TOOLS leaves out: checks ARC-10b")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -439,7 +565,11 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	rep := Run(ctx, &http.Client{Timeout: 60 * time.Second}, *url, Options{ExpectedURL: *expectedURL})
+	opts := Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho}
+	if *forbidden != "" {
+		opts.ForbiddenTools = strings.Split(*forbidden, ",")
+	}
+	rep := Run(ctx, &http.Client{Timeout: 60 * time.Second}, *url, opts)
 	fmt.Print(rep.String())
 	if !rep.Conformant() {
 		os.Exit(1)

@@ -1,0 +1,95 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func post(t *testing.T, h http.HandlerFunc, body, session string) map[string]any {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+	if session != "" {
+		req.Header.Set("X-AgentIDP-Session", session)
+	}
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%v: %s", err, rec.Body.String())
+	}
+	return out
+}
+
+func TestChatCompletionsToolMode(t *testing.T) {
+	call := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"}],
+		"tools":[{"type":"function","function":{"name":"lookup"}},{"type":"function","function":{"name":"mcp_echo"}}]}`, "s-chat")
+	choice := call["choices"].([]any)[0].(map[string]any)
+	if choice["finish_reason"] != "tool_calls" {
+		t.Fatalf("offered an echo tool, got %v", choice)
+	}
+	fn := choice["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "mcp_echo" || fn["arguments"] != `{"text":"hi"}` {
+		t.Errorf("tool call = %v", fn)
+	}
+
+	answer := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"call_mockllm_echo","type":"function","function":{"name":"mcp_echo","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"call_mockllm_echo","content":"mock-mcp-echo: hi"}],
+		"tools":[{"type":"function","function":{"name":"mcp_echo"}}]}`, "s-chat")
+	msg := answer["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	if msg["content"] != "mockllm-echo: mock-mcp-echo: hi" {
+		t.Errorf("with the tool result, content = %v", msg["content"])
+	}
+
+	plain := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"lookup"}}]}`, "")
+	if got := plain["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"]; got != "mockllm-echo: hi" {
+		t.Errorf("no echo tool offered: content = %v, want the plain echo", got)
+	}
+}
+
+func TestAnthropicMessagesToolMode(t *testing.T) {
+	call := post(t, handleAnthropicMessages, `{"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"mcp__tools__echo"}]}`, "s-anthropic")
+	block := call["content"].([]any)[0].(map[string]any)
+	if call["stop_reason"] != "tool_use" || block["name"] != "mcp__tools__echo" || block["input"].(map[string]any)["text"] != "hi" {
+		t.Fatalf("tool_use = %v", call)
+	}
+	answer := post(t, handleAnthropicMessages, `{"messages":[{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"tool_use","id":"call_mockllm_echo","name":"mcp__tools__echo","input":{"text":"hi"}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_mockllm_echo","content":[{"type":"text","text":"mock-mcp-echo: hi"}]}]}],
+		"tools":[{"name":"mcp__tools__echo"}]}`, "s-anthropic")
+	if got := answer["content"].([]any)[0].(map[string]any)["text"]; got != "mockllm-echo: mock-mcp-echo: hi" {
+		t.Errorf("with the tool result, text = %v", got)
+	}
+}
+
+func TestResponsesToolMode(t *testing.T) {
+	call := post(t, handleResponses, `{"input":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"echo"}]}`, "s-responses")
+	item := call["output"].([]any)[0].(map[string]any)
+	if item["type"] != "function_call" || item["name"] != "echo" || item["arguments"] != `{"text":"hi"}` {
+		t.Fatalf("function_call = %v", item)
+	}
+	answer := post(t, handleResponses, `{"input":[{"role":"user","content":"hi"},
+		{"type":"function_call","call_id":"call_mockllm_echo","name":"echo","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_mockllm_echo","output":"mock-mcp-echo: hi"}],
+		"tools":[{"type":"function","name":"echo"}]}`, "s-responses")
+	part := answer["output"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+	if part["text"] != "mockllm-echo: mock-mcp-echo: hi" {
+		t.Errorf("with the tool result, text = %v", part["text"])
+	}
+}
+
+func TestDebugRequestsBySession(t *testing.T) {
+	post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"x"}],"tools":[{"type":"function","function":{"name":"echo"}}]}`, "s-log")
+	rec := httptest.NewRecorder()
+	handleDebugRequests(rec, httptest.NewRequest(http.MethodGet, "/debug/requests?session=s-log", nil))
+	var got []loggedRequest
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Session != "s-log" || len(got[0].Tools) != 1 || got[0].Tools[0] != "echo" || got[0].HadToolResult {
+		t.Errorf("log for s-log = %+v", got)
+	}
+}

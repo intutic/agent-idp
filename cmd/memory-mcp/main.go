@@ -83,9 +83,15 @@ func main() {
 	store := &memoryStore{client: k8sClient, conns: map[string]*bindingConn{}}
 	defer store.closeAll()
 
+	healthz := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	// The plaintext listener requires each binding's own bearer (auth.go); the SPIFFE
+	// listener's caller is authorized by its SVID instead.
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("POST /mcp/{namespace}/{binding}", handleMCP(store))
+	mux.HandleFunc("/healthz", healthz)
+	mux.HandleFunc("POST /mcp/{namespace}/{binding}", requireBindingToken(k8sClient, handleMCP(store)))
+	mtlsMux := http.NewServeMux()
+	mtlsMux.HandleFunc("/healthz", healthz)
+	mtlsMux.HandleFunc("POST /mcp/{namespace}/{binding}", handleMCP(store))
 
 	srv := &http.Server{Addr: ":8080", Handler: mux}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -110,7 +116,7 @@ func main() {
 		if addr == "" {
 			addr = defaultMTLSAddr
 		}
-		mtlsSrv = &http.Server{Addr: addr, Handler: mux, TLSConfig: tlsconfig.MTLSServerConfig(source, source, authorizer)}
+		mtlsSrv = &http.Server{Addr: addr, Handler: mtlsMux, TLSConfig: tlsconfig.MTLSServerConfig(source, source, authorizer)}
 		go func() {
 			log.Printf("memory-mcp mTLS listening on %s", addr)
 			if err := mtlsSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {

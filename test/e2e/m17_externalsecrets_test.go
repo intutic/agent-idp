@@ -226,12 +226,12 @@ spec:
 		}, 45*time.Second, 2*time.Second).Should(Succeed())
 
 		credName := "tb-" + bindingName + "-cred"
-		By("confirming the credential was patched onto the RemoteMCPServer's headersFrom, pointing at the ExternalSecret's materialized Secret")
+		By("confirming the RemoteMCPServer's headersFrom reads the Bearer header Secret derived from the ExternalSecret's materialized one")
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
 				toolServerName, "-o", "jsonpath={.spec.headersFrom[0].valueFrom.name}"))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal(credName))
+			g.Expect(out).To(Equal(credName + "-header"))
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 
 		By("confirming the materialized Secret carries the fake provider's original value")
@@ -276,11 +276,18 @@ spec:
 			g.Expect(out).To(Equal(wantV2))
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 
-		By("confirming the RemoteMCPServer's own headersFrom pointer never had to change — rotation is transparent to it")
+		By("confirming the Bearer header follows the rotation, and the RemoteMCPServer's own headersFrom pointer never had to change")
+		wantHeader := base64.StdEncoding.EncodeToString([]byte("Bearer " + toolKeyValueV2))
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "secret", credName+"-header",
+				"-o", "jsonpath={.data.authorization}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal(wantHeader))
+		}, 90*time.Second, 3*time.Second).Should(Succeed())
 		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
 			toolServerName, "-o", "jsonpath={.spec.headersFrom[0].valueFrom.name}"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(out).To(Equal(credName))
+		Expect(out).To(Equal(credName + "-header"))
 	})
 })
 

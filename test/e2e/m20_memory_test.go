@@ -360,7 +360,7 @@ func mcpCallFrom(probe, url, method string, params any) map[string]any {
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
 	Expect(err).NotTo(HaveOccurred())
 	out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", probe, "--",
-		"curl", "-sS", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)))
+		"curl", "-sS", "-X", "POST", url, "-H", "Content-Type: application/json", "-H", "Authorization: Bearer "+memoryBearer(url), "-d", string(body)))
 	Expect(err).NotTo(HaveOccurred())
 	var resp map[string]any
 	Expect(json.Unmarshal([]byte(out), &resp)).To(Succeed(), "response was not valid JSON: %s", out)
@@ -373,4 +373,24 @@ func toolCallTextFrom(probe, url, tool string, args map[string]any) (string, boo
 	result := resp["result"].(map[string]any)
 	content := result["content"].([]any)[0].(map[string]any)
 	return content["text"].(string), result["isError"].(bool)
+}
+
+// memoryBearer reads the memory-mcp token of the binding a plaintext memory-mcp URL names
+// (.../mcp/<namespace>/<binding>): memory-mcp refuses a call without its binding's own token.
+func memoryBearer(url string) string {
+	_, path, ok := strings.Cut(url, "/mcp/")
+	Expect(ok).To(BeTrue(), "not a memory-mcp URL: %s", url)
+	ns, binding, ok := strings.Cut(path, "/")
+	Expect(ok).To(BeTrue(), "not a memory-mcp URL: %s", url)
+	var token string
+	Eventually(func(g Gomega) {
+		out, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "secret", binding+"-memory-mcp-token",
+			"-o", "jsonpath={.data.api-key}"))
+		g.Expect(err).NotTo(HaveOccurred())
+		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(out))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(raw).NotTo(BeEmpty())
+		token = string(raw)
+	}, 60*time.Second, 2*time.Second).Should(Succeed(), "the operator issues each MemoryBinding a memory-mcp token")
+	return token
 }

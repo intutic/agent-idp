@@ -17,9 +17,11 @@ limitations under the License.
 package conformance
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,5 +143,86 @@ func TestRun_Unreachable(t *testing.T) {
 	rep := Run(context.Background(), http.DefaultClient, "http://127.0.0.1:1/", Options{})
 	if rep.Conformant() {
 		t.Error("an unreachable endpoint cannot be conformant")
+	}
+}
+
+// toolHarness is a harness whose model is a log: each message/send "calls the model" by
+// recording the session header it was sent (or not), offering tools, and answers as a harness
+// that did or did not call its tool.
+type toolHarness struct {
+	fakeAgent
+	forwardSession, callsTool, offersForbidden bool
+	log                                        map[string][]string // session -> tools offered on each model call
+}
+
+func (h *toolHarness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.fakeAgent.ServeHTTP(w, r)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	var req struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+	}
+	if json.Unmarshal(body, &req) != nil || req.Method != "message/send" {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.fakeAgent.ServeHTTP(w, r)
+		return
+	}
+	session := ""
+	if h.forwardSession {
+		session = r.Header.Get(SessionHeader)
+	}
+	offered := []string{"echo"}
+	if h.offersForbidden {
+		offered = append(offered, "reverse")
+	}
+	h.log[session] = offered
+	text := "hello"
+	if h.callsTool {
+		text = "mockllm-echo: mock-mcp-echo: tool check"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+		"kind": "message", "role": "agent", "messageId": "m", "parts": []any{map[string]any{"kind": "text", "text": text}}}})
+}
+
+func TestRunToolAndSessionChecks(t *testing.T) {
+	check := func(h *toolHarness) map[string]bool {
+		t.Helper()
+		h.log = map[string][]string{}
+		harness := httptest.NewServer(h)
+		t.Cleanup(harness.Close)
+		h.cardURL = harness.URL + "/"
+		model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var calls []map[string]any
+			if tools, ok := h.log[r.URL.Query().Get("session")]; ok {
+				calls = append(calls, map[string]any{"tools": tools})
+			}
+			_ = json.NewEncoder(w).Encode(calls)
+		}))
+		t.Cleanup(model.Close)
+		rep := Run(context.Background(), harness.Client(), harness.URL, Options{
+			ModelLogURL: model.URL, ToolEcho: "mock-mcp-echo", ForbiddenTools: []string{"reverse"}})
+		passed := map[string]bool{}
+		for _, r := range rep.Results {
+			passed[r.ID] = r.Passed
+		}
+		return passed
+	}
+
+	good := check(&toolHarness{forwardSession: true, callsTool: true})
+	if !good["ARC-10"] || !good["ARC-10b"] || !good["ARC-11"] {
+		t.Errorf("a harness that forwards the session and calls its tool: %v", good)
+	}
+	if got := check(&toolHarness{forwardSession: false, callsTool: true}); got["ARC-11"] {
+		t.Error("ARC-11 must fail when the model never sees the session header")
+	}
+	if got := check(&toolHarness{forwardSession: true, callsTool: false}); got["ARC-10"] {
+		t.Error("ARC-10 must fail when the reply carries no tool result")
+	}
+	if got := check(&toolHarness{forwardSession: true, callsTool: true, offersForbidden: true}); got["ARC-10b"] {
+		t.Error("ARC-10b must fail when the model is offered a tool TOOL_<NAME>_TOOLS leaves out")
 	}
 }

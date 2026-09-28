@@ -19,7 +19,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,9 +77,10 @@ func resolveAgentTools(ctx context.Context, c client.Client, api kagent.API, ma 
 		}
 
 		rt := resolvedAgentTool{
-			ResolvedTool: harness.ResolvedTool{Name: t.Name, CredentialSecretName: credentialSecret},
-			Kind:         t.Kind,
-			ToolNames:    t.ToolNames,
+			ResolvedTool: harness.ResolvedTool{Name: t.Name, CredentialSecretName: credentialSecret,
+				Protocol: harness.ToolProtocolMCP, ToolNames: t.ToolNames},
+			Kind:      t.Kind,
+			ToolNames: t.ToolNames,
 		}
 
 		switch t.Kind {
@@ -94,7 +97,7 @@ func resolveAgentTools(ctx context.Context, c client.Client, api kagent.API, ma 
 			if manualURL != "" {
 				rt.URL = manualURL
 			}
-			rt.Protocol = "utcp"
+			rt.Protocol = harness.ToolProtocolUTCP
 		case toolRefKindRemoteMCPServer, toolRefKindMCPServer:
 			gvk := api.RemoteMCPServerGVK()
 			if t.Kind == toolRefKindMCPServer {
@@ -107,12 +110,44 @@ func resolveAgentTools(ctx context.Context, c client.Client, api kagent.API, ma 
 			}
 			url, _, _ := unstructured.NestedString(u.Object, "spec", "url")
 			rt.URL = url
+			if rt.CredentialSecretName == "" {
+				rt.CredentialSecretName = headerCredentialSecret(ctx, c, ma.Namespace, u)
+			}
 		}
 
 		resolved = append(resolved, rt)
 	}
 
 	return resolved, nil
+}
+
+// headerCredentialSecret returns the Secret a RemoteMCPServer's Authorization header is read
+// from, when that Secret also carries the bare token (kagent.BearerHeaderSecretData, which every
+// Secret the operator points headersFrom at is) — so a sandboxed harness bound to the same
+// server without a ToolBinding, a MemoryBinding's memory-mcp for one, gets the token as
+// TOOL_<NAME>_TOKEN. Empty when the server sends no such header.
+func headerCredentialSecret(ctx context.Context, c client.Client, namespace string, server *unstructured.Unstructured) string {
+	headers, _, _ := unstructured.NestedSlice(server.Object, "spec", "headersFrom")
+	for _, h := range headers {
+		m, ok := h.(map[string]any)
+		if !ok || !strings.EqualFold(fmt.Sprint(m["name"]), kagent.RemoteMCPServerHeaderName) {
+			continue
+		}
+		name, _, _ := unstructured.NestedString(m, "valueFrom", "name")
+		typ, _, _ := unstructured.NestedString(m, "valueFrom", "type")
+		if name == "" || (typ != "" && typ != "Secret") {
+			return ""
+		}
+		secret := &corev1.Secret{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil {
+			return ""
+		}
+		if len(secret.Data[kagent.RemoteMCPServerCredentialKey]) == 0 {
+			return ""
+		}
+		return name
+	}
+	return ""
 }
 
 // mcpTools filters resolved to RemoteMCPServer/MCPServer-kind entries and renders each as a

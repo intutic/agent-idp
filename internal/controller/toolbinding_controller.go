@@ -529,7 +529,14 @@ func (r *ToolBindingReconciler) finishCredential(ctx context.Context, tb *platfo
 	}
 
 	if tb.Spec.ToolRef.Kind == toolRefKindRemoteMCPServer {
-		patch, err := kagent.BuildRemoteMCPServerCredentialPatch(r.KagentAPI, tb.Namespace, tb.Spec.ToolRef.Name, credName)
+		headerName, err := r.ensureHeaderSecret(ctx, tb, credName)
+		if err != nil {
+			setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingCredentialReady,
+				metav1.ConditionFalse, "ApplyFailed", fmt.Sprintf("deriving the Authorization header Secret: %v", err))
+			return
+		}
+		tb.Status.ChildResources = append(tb.Status.ChildResources, platformv1beta1.ChildResourceStatus{Kind: "Secret", Name: headerName, Ready: true})
+		patch, err := kagent.BuildRemoteMCPServerCredentialPatch(r.KagentAPI, tb.Namespace, tb.Spec.ToolRef.Name, headerName)
 		if err != nil {
 			setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingCredentialReady,
 				metav1.ConditionFalse, "ApplyFailed", fmt.Sprintf("building RemoteMCPServer patch: %v", err))
@@ -549,6 +556,35 @@ func (r *ToolBindingReconciler) finishCredential(ctx context.Context, tb *platfo
 	}
 
 	setCondition(&tb.Status.Conditions, tb.Generation, conditionToolBindingCredentialReady, metav1.ConditionTrue, readyReason, "")
+}
+
+// ensureHeaderSecret derives, from credName's bare token, the Secret a RemoteMCPServer's
+// headersFrom reads: kagent copies a Secret value into the header verbatim, and a tool expects
+// "Authorization: Bearer <token>" (kagent.BearerHeaderSecretData). Derived on every pass rather
+// than written into credName, because on the external path ESO owns credName and would replace
+// any key it did not put there; re-deriving also carries a rotated token into the header.
+func (r *ToolBindingReconciler) ensureHeaderSecret(ctx context.Context, tb *platformv1beta1.ToolBinding, credName string) (string, error) {
+	source := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: tb.Namespace, Name: credName}, source); err != nil {
+		return "", fmt.Errorf("reading credential Secret %s: %w", credName, err)
+	}
+	token, ok := source.Data[kagent.RemoteMCPServerCredentialKey]
+	if !ok {
+		return "", fmt.Errorf("credential Secret %s has no %q key", credName, kagent.RemoteMCPServerCredentialKey)
+	}
+	name := credName + "-header"
+	header := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: tb.Namespace},
+		Data:       kagent.BearerHeaderSecretData(token),
+	}
+	if err := controllerutil.SetControllerReference(tb, header, r.Scheme); err != nil {
+		return "", fmt.Errorf("setting owner reference: %w", err)
+	}
+	if err := NewApplier(r.Client, r.Scheme).Apply(ctx, header, tb); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 func (r *ToolBindingReconciler) reconcileDelete(ctx context.Context, tb *platformv1beta1.ToolBinding) (ctrl.Result, error) {
