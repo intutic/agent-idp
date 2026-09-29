@@ -178,7 +178,7 @@ spec:
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c",
 				fmt.Sprintf(`curl -sS -m 10 http://%s-sandbox.%s.svc.cluster.local:8080/.well-known/agent-card.json`, agentName, testNamespace)))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(ContainSubstring(`"id":"tool-echo_provider-echo"`), out)
+			g.Expect(out).To(MatchRegexp(`"id":\s*"tool-echo_provider-echo"`), out)
 			card = out
 		}, 60*time.Second, 3*time.Second).Should(Succeed())
 		Expect(card).To(ContainSubstring("Echoes the given text back"), "the description comes from the manual, not the platform: %s", card)

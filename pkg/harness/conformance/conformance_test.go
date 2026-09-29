@@ -22,16 +22,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	grpcv1 "github.com/a2aproject/a2a-go/v2/a2agrpc/v1"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
+	"google.golang.org/grpc"
 )
 
 // fakeAgent serves the contract; the flags break one rule each.
 type fakeAgent struct {
 	noCardURL, taskResult, badUnknownCode, v1Card bool
-	cardURL                                       string
+	noV1, v1StreamUnended, v1StreamEndsWithTask   bool
+	cardURL, grpcAddr                             string
 }
 
 func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +53,10 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			card["supportedInterfaces"] = []any{map[string]any{"url": f.cardURL, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}}
 		case !f.noCardURL:
 			card["url"] = f.cardURL
+		}
+		card["capabilities"] = map[string]any{"streaming": true}
+		if f.grpcAddr != "" {
+			card["supportedInterfaces"] = []any{map[string]any{"url": f.grpcAddr, "protocolBinding": "GRPC", "protocolVersion": "1.0"}}
 		}
 		_ = json.NewEncoder(w).Encode(card)
 		return
@@ -71,6 +83,10 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if !f.noV1 && (req.Method == "SendMessage" || req.Method == "SendStreamingMessage") {
+		f.serveV1(w, req.ID, req.Method)
+		return
+	}
 	if req.Method != "message/send" {
 		code := -32601
 		if f.badUnknownCode {
@@ -85,6 +101,38 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result = map[string]any{"kind": "task", "id": "t", "artifacts": []any{map[string]any{"parts": agentText}}}
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+}
+
+// serveV1 answers the A2A v1.0 methods: SendMessage with a message (or a task), and
+// SendStreamingMessage with a working status, the reply as an artifact and a completed status.
+func (f *fakeAgent) serveV1(w http.ResponseWriter, id any, method string) {
+	text := []any{map[string]any{"text": "hello"}}
+	if method == "SendMessage" {
+		result := map[string]any{"message": map[string]any{"role": "ROLE_AGENT", "messageId": "m", "parts": text}}
+		if f.taskResult {
+			result = map[string]any{"task": map[string]any{"id": "t", "status": map[string]any{"state": "TASK_STATE_COMPLETED"},
+				"artifacts": []any{map[string]any{"artifactId": "a", "parts": text}}}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+		return
+	}
+	final := "TASK_STATE_COMPLETED"
+	if f.v1StreamUnended {
+		final = "TASK_STATE_WORKING"
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	last := map[string]any{"statusUpdate": map[string]any{"taskId": "t", "contextId": "c", "status": map[string]any{"state": final}}}
+	if f.v1StreamEndsWithTask {
+		last = map[string]any{"task": map[string]any{"id": "t", "contextId": "c", "status": map[string]any{"state": final}}}
+	}
+	for _, ev := range []map[string]any{
+		{"statusUpdate": map[string]any{"taskId": "t", "contextId": "c", "status": map[string]any{"state": "TASK_STATE_WORKING"}}},
+		{"artifactUpdate": map[string]any{"taskId": "t", "contextId": "c", "artifact": map[string]any{"artifactId": "a", "parts": text}}},
+		last,
+	} {
+		frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": ev})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+	}
 }
 
 func run(t *testing.T, f *fakeAgent, expectedURL string) Report {
@@ -136,6 +184,54 @@ func TestRun(t *testing.T) {
 	}
 	if !strings.Contains(rep.String(), "FAIL ARC-7") || !strings.Contains(rep.String(), "=> CONFORMANT") {
 		t.Errorf("report rendering:\n%s", rep)
+	}
+}
+
+func TestRunV1(t *testing.T) {
+	rep := run(t, &fakeAgent{noV1: true}, "")
+	if rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-12,ARC-12b" {
+		t.Errorf("a v0.3-only agent: conformant=%v failed=%v", rep.Conformant(), failed(rep))
+	}
+	if rep = run(t, &fakeAgent{v1StreamEndsWithTask: true}, ""); len(failed(rep)) != 0 {
+		t.Errorf("a v1.0 stream ending with the terminal task (kagent 1.0's way): failed=%v", failed(rep))
+	}
+	rep = run(t, &fakeAgent{v1StreamUnended: true}, "")
+	if rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-12b" {
+		t.Errorf("a v1.0 stream that never ends the turn, on a card that streams: conformant=%v failed=%v", rep.Conformant(), failed(rep))
+	}
+}
+
+func TestRunGRPC(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := grpc.NewServer()
+	grpcv1.NewHandler(a2asrv.NewHandler(a2asrv.AgentExecutorFunc(
+		func(_ context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+			return func(yield func(a2a.Event, error) bool) {
+				yield(a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart("over grpc")), nil)
+			}
+		}))).RegisterWith(gs)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+
+	rep := run(t, &fakeAgent{grpcAddr: lis.Addr().String()}, "")
+	results := map[string]bool{}
+	for _, r := range rep.Results {
+		results[r.ID] = r.Passed
+	}
+	if passed, ran := results["ARC-13"]; !ran || !passed {
+		t.Errorf("a card listing a working gRPC interface: %s", rep)
+	}
+	rep = run(t, &fakeAgent{grpcAddr: "127.0.0.1:1"}, "")
+	for _, r := range rep.Results {
+		if r.ID == "ARC-13" && r.Passed {
+			t.Error("ARC-13 passed against an address nothing listens on")
+		}
+	}
+	if rep = run(t, &fakeAgent{}, ""); strings.Contains(rep.String(), "ARC-13") {
+		t.Error("ARC-13 runs only when the card lists a gRPC interface")
 	}
 }
 

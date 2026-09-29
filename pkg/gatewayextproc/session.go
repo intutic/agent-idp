@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // SessionHeader is the request header this hook injects once a session is resolved. The
@@ -47,33 +48,67 @@ type SessionBroker interface {
 	EnsureSession(ctx context.Context, namespace, agentName, contextID string) (sessionName string, err error)
 }
 
-// a2aMessageSendEnvelope is the minimal subset of an A2A JSON-RPC "message/send" request
-// this hook reads — see https://a2a-protocol.org (context ID semantics: a client MAY
-// supply params.message.contextId to continue an existing conversation; when absent, an
-// agent MAY generate one and MUST return it in the response — this hook does both).
-type a2aMessageSendEnvelope struct {
+// a2aRequestEnvelope is the minimal subset of an A2A JSON-RPC request this hook reads — see
+// https://a2a-protocol.org (context ID semantics: a client MAY supply params.message.contextId
+// to continue an existing conversation; when absent, an agent MAY generate one and MUST return
+// it in the response — this hook does both). A send carries the message; a task call, the
+// task's id.
+type a2aRequestEnvelope struct {
 	Method string `json:"method"`
 	Params struct {
+		ID      string `json:"id"`
 		Message struct {
 			ContextID string `json:"contextId"`
 		} `json:"message"`
 	} `json:"params"`
 }
 
-// extractContextID reads params.message.contextId from an A2A "message/send" JSON-RPC
-// request body. isMessageSend is false for any other method, malformed JSON, or a
-// response body accidentally passed here — callers must not treat that as an error, only
-// as "nothing to do."
+// sendMethods start or continue a conversation, in A2A v0.3 and v1.0: each is keyed on its
+// message's contextId (the streaming ones are the same conversation over SSE).
+var sendMethods = map[string]bool{
+	"message/send": true, "message/stream": true,
+	"SendMessage": true, "SendStreamingMessage": true,
+}
+
+// taskMethods address a task by params.id, in A2A v0.3 and v1.0.
+var taskMethods = map[string]bool{
+	"tasks/get": true, "tasks/cancel": true, "tasks/resubscribe": true,
+	"GetTask": true, "CancelTask": true, "SubscribeToTask": true,
+}
+
+// extractContextID reads params.message.contextId from an A2A send (any version).
+// isMessageSend is false for any other method, malformed JSON, or a response body accidentally
+// passed here — callers must not treat that as an error, only as "nothing to do."
 func extractContextID(body []byte) (contextID string, isMessageSend bool) {
-	var req a2aMessageSendEnvelope
-	if err := json.Unmarshal(body, &req); err != nil {
-		return "", false
-	}
-	// message/stream is the same conversation over SSE (A2A v0.3); it is keyed identically.
-	if req.Method != "message/send" && req.Method != "message/stream" {
+	var req a2aRequestEnvelope
+	if err := json.Unmarshal(body, &req); err != nil || !sendMethods[req.Method] {
 		return "", false
 	}
 	return req.Params.Message.ContextID, true
+}
+
+// scopedTaskIDPrefix marks a task id the session router scoped to a session; it must match
+// pkg/sessionrouter.TaskIDPrefix and its "<prefix><session>:<id>" form (duplicated, not
+// imported, like the header names).
+const scopedTaskIDPrefix = "agentidp:"
+
+// scopedTaskSession returns the session a task call's scoped task id names (see
+// pkg/sessionrouter's taskscope.go): a session-scoped agent's task lives in one session's
+// sandbox, and the id is how the call finds it again. ok is false for any other request.
+func scopedTaskSession(body []byte) (session string, ok bool) {
+	var req a2aRequestEnvelope
+	if err := json.Unmarshal(body, &req); err != nil || !taskMethods[req.Method] {
+		return "", false
+	}
+	rest, found := strings.CutPrefix(req.Params.ID, scopedTaskIDPrefix)
+	if !found {
+		return "", false
+	}
+	session, raw, _ := strings.Cut(rest, ":")
+	if session == "" || raw == "" {
+		return "", false
+	}
+	return session, true
 }
 
 // injectRequestContextID sets params.message.contextId on a message/send or message/stream
@@ -104,7 +139,23 @@ func injectRequestContextID(body []byte, contextID string) []byte {
 	return out
 }
 
-// injectContextID sets result.contextId in an A2A JSON-RPC response body when the field
+// resultObject returns the object of an A2A reply that carries its contextId: the result
+// itself in v0.3 (a Message or Task), the message or task under it in v1.0
+// ({"message": ...} or {"task": ...}).
+func resultObject(envelope map[string]any) (map[string]any, bool) {
+	result, ok := envelope["result"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	for _, key := range []string{"message", "task"} {
+		if inner, ok := result[key].(map[string]any); ok {
+			return inner, true
+		}
+	}
+	return result, true
+}
+
+// injectContextID sets the reply's contextId in an A2A JSON-RPC response body when the field
 // isn't already present, per the A2A spec's "MUST be included in the response" rule for a
 // server-generated context ID. Best-effort: a response body this can't parse as the
 // expected {"result": {...}} envelope is returned unchanged (nil) rather than erroring —
@@ -115,7 +166,7 @@ func injectContextID(body []byte, contextID string) []byte {
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil
 	}
-	result, ok := envelope["result"].(map[string]any)
+	result, ok := resultObject(envelope)
 	if !ok {
 		return nil
 	}
@@ -143,7 +194,7 @@ func responseContextID(body []byte) (contextID string, ok bool) {
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return "", false
 	}
-	result, isMap := envelope["result"].(map[string]any)
+	result, isMap := resultObject(envelope)
 	if !isMap {
 		return "", false
 	}

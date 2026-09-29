@@ -183,11 +183,11 @@ A `ManagedAgent` names its harness with `spec.harness.type`:
 [docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
 
 Any harness other than `Declarative` is a container that speaks the
-[Agent Runtime Contract](docs/spec/agent-runtime-contract.md): A2A JSON-RPC on port 8080 with an agent card, and its
-model, tools and public address handed to it as `AGENTIDP_*` and `TOOL_<NAME>_*` environment variables, never a model
-credential. To wrap an existing Python framework, subclass the adapter in `images/arc-shim/arc_shim.py` and implement
-`reply()`; `images/harness-langgraph` is a worked example, and `images/harness-echo` is a Go implementation without the
-shim.
+[Agent Runtime Contract](docs/spec/agent-runtime-contract.md): A2A JSON-RPC (v1.0 and v0.3) on port 8080 with an agent
+card, and its model, tools and public address handed to it as `AGENTIDP_*` and `TOOL_<NAME>_*` environment variables,
+never a model credential. To wrap an existing Python framework, subclass the adapter in `images/arc-shim/arc_shim.py` and
+implement `reply()`; `images/harness-langgraph` is a worked example. For Go, the SDK in `sdk/go/arc` does the same, plus
+the A2A gRPC binding; `images/harness-echo` is built on it.
 
 The platform then gives the harness a sandbox (gVisor by default, optionally one per session, with idle suspend or, on GKE, a
 memory snapshot), model access through the guardian sidecar and the agent's LiteLLM key, guardrails, bound tools and

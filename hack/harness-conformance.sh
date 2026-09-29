@@ -10,12 +10,13 @@
 #            over MCP and, in a second run, over UTCP
 #   ARC-10b  the model is offered only the tools TOOL_<NAME>_TOOLS allows (mock-mcp also offers
 #            "reverse", which the binding leaves out)
+#   ARC-13   the A2A v1.0 gRPC interface answers, for a harness that serves one: every run sets
+#            ARC_GRPC_PORT (the Go SDK's switch) and publishes it
 #
 #   hack/harness-conformance.sh ghcr.io/intutic/harness-langgraph:dev [extra docker run args...]
 #
-# ARC_SKIP lists check ids an image is exempt from (space-separated); ARC_TOOL_PROTOCOLS the tool
-# protocols it reads (default "mcp utcp"). Exits non-zero when the image is not conformant.
-# Needs docker and go.
+# ARC_TOOL_PROTOCOLS lists the tool protocols the image reads (default "mcp utcp"). Exits
+# non-zero when the image is not conformant. Needs docker and go.
 set -euo pipefail
 
 IMAGE="${1:?image reference}"
@@ -28,15 +29,14 @@ UTCP="arc-mock-utcp-$$"
 HARNESS="arc-harness-$$"
 PORT="${HARNESS_PORT:-18090}"
 MOCK_PORT=$((PORT + 1000))
+GRPC_PORT=$((PORT + 2000))
 MOCKLLM_IMAGE="${MOCKLLM_IMAGE:-ghcr.io/intutic/mockllm:dev}"
 MOCK_MCP_IMAGE="${MOCK_MCP_IMAGE:-ghcr.io/intutic/mock-mcp:dev}"
 MOCK_UTCP_IMAGE="${MOCK_UTCP_IMAGE:-ghcr.io/intutic/mock-utcp:dev}"
-ARC_SKIP="${ARC_SKIP:-}"
 ARC_TOOL_PROTOCOLS="${ARC_TOOL_PROTOCOLS:-mcp utcp}"
 MCP_TOKEN=conformance-mcp-token
 UTCP_TOKEN=conformance-utcp-token
 
-skipped() { [[ " ${ARC_SKIP} " == *" $1 "* ]]; }
 reads() { [[ " ${ARC_TOOL_PROTOCOLS} " == *" $1 "* ]]; }
 
 cleanup() {
@@ -59,14 +59,15 @@ docker run -d --rm --name "$UTCP" --network "$NET" --network-alias mock-utcp -e 
 
 # check runs the harness bound to the echo tool over protocol, then the checker against it.
 check() {
-  local protocol="$1" tool_env=() flags=(-url "http://127.0.0.1:${PORT}/" -timeout 3m)
+  local protocol="$1" tool_env=() flags=(-url "http://127.0.0.1:${PORT}/" -timeout 3m -grpc-addr "127.0.0.1:${GRPC_PORT}")
   shift
   case "$protocol" in
     mcp) tool_env=(-e TOOL_ECHO_URL=http://mock-mcp:8080/mcp -e TOOL_ECHO_TOKEN="$MCP_TOKEN" -e TOOL_ECHO_PROTOCOL=mcp -e TOOL_ECHO_TOOLS=echo) ;;
     utcp) tool_env=(-e TOOL_ECHO_URL=http://mock-utcp:8080/utcp -e TOOL_ECHO_TOKEN="$UTCP_TOKEN" -e TOOL_ECHO_PROTOCOL=utcp) ;;
   esac
   docker rm -f "$HARNESS" >/dev/null 2>&1 || true
-  docker run -d --name "$HARNESS" --network "$NET" -p "127.0.0.1:${PORT}:8080" \
+  docker run -d --name "$HARNESS" --network "$NET" -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${GRPC_PORT}:9090" \
+    -e ARC_GRPC_PORT=9090 \
     -e AGENTIDP_MODEL_BASE_URL="http://${MOCK}:8000/v1" \
     -e AGENTIDP_MODEL_NAME=mockllm \
     -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" \
@@ -75,11 +76,8 @@ check() {
     if curl -sSf -m 2 "http://127.0.0.1:${PORT}/.well-known/agent-card.json" >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  skipped ARC-11 || flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests")
-  if ! skipped ARC-10; then
-    flags+=(-tool-echo "mock-${protocol}-echo")
-    [[ "$protocol" == mcp ]] && flags+=(-forbidden-tools reverse)
-  fi
+  flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo")
+  [[ "$protocol" == mcp ]] && flags+=(-forbidden-tools reverse)
   echo "== ${IMAGE} with a bound ${protocol} tool"
   if ! (cd "$ROOT_DIR" && go run ./cmd/agent-conformance "${flags[@]}"); then
     echo "--- harness logs ---" >&2
@@ -88,8 +86,7 @@ check() {
   fi
 }
 
-[[ -n "$ARC_SKIP" ]] && echo "== exempt, until the image is migrated: ${ARC_SKIP}"
 check mcp "$@"
-if reads utcp && ! skipped ARC-10; then
+if reads utcp; then
   check utcp "$@"
 fi

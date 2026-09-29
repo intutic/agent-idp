@@ -117,7 +117,10 @@ func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, nam
 		}
 		return sessionrouter.Target{}, err
 	}
-	target := sessionrouter.Target{Endpoint: session.Status.Endpoint, Ended: session.Status.EndedAt != nil}
+	target := sessionrouter.Target{
+		Endpoint: session.Status.Endpoint, Ended: session.Status.EndedAt != nil,
+		Agent: session.Spec.AgentRef, ContextID: session.Spec.ContextID,
+	}
 	condType := platformv1beta1.ConditionSandboxReady
 	if session.Status.KagentInstanceID != "" {
 		// A kagent 1.0 conversation: the router bridges JSON-RPC to gRPC against the instance.

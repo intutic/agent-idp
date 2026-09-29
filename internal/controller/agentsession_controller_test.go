@@ -18,12 +18,15 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"k8s.io/utils/ptr"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -364,6 +367,8 @@ type fakeInstanceBroker struct {
 	ready     bool
 	instances map[string]instance.Instance
 	deleted   []string
+	// deleteErr, when set, is every Delete's answer (kagent refusing to delete).
+	deleteErr error
 }
 
 func (f *fakeInstanceBroker) Create(_ context.Context, _, _, _, requestID string) (instance.Instance, error) {
@@ -390,6 +395,9 @@ func (f *fakeInstanceBroker) Get(_ context.Context, id string) (instance.Instanc
 }
 
 func (f *fakeInstanceBroker) Delete(_ context.Context, id string) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
 	f.deleted = append(f.deleted, id)
 	for k, in := range f.instances {
 		if in.ID == id {
@@ -400,6 +408,45 @@ func (f *fakeInstanceBroker) Delete(_ context.Context, id string) error {
 }
 
 var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", func() {
+	It("lets go of an instance kagent refuses to delete once the namespace is being deleted and the grace is spent", func() {
+		ns := "abandon-" + randSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		s := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "stuck-sess", Namespace: ns, Finalizers: []string{kagentInstanceFinalizer}},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: "gone", ContextID: "ctx-stuck"},
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		s.Status.KagentInstanceID = "inst-stuck"
+		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
+		refused := status.Error(codes.Aborted, "lifecycle operation 84d2 is pending; runtime effects may be unresolved: resource conflict")
+		broker := &fakeInstanceBroker{instances: map[string]instance.Instance{}, deleteErr: fmt.Errorf("DeleteAgentInstance(inst-stuck): %w", refused)}
+		now := time.Now()
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker,
+			Kagent: KagentOptions{API: kagent.V1alpha3, Namespace: "kagent"}, Now: func() time.Time { return now }}
+		key := types.NamespacedName{Name: s.Name, Namespace: ns}
+		Expect(k8sClient.Delete(ctx, s)).To(Succeed())
+
+		By("within the grace, and while the namespace stays, kagent's refusal holds the session")
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("lifecycle operation")))
+		now = now.Add(kagentInstanceAbandonGrace + time.Minute)
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(HaveOccurred(), "a namespace that is not going away keeps the instance worth deleting")
+
+		By("once the namespace is being deleted, the finalizer lets go (envtest never finishes a namespace)")
+		Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &platformv1beta1.AgentSession{}))).To(BeTrue())
+
+		By("kagent being unreachable is never a reason to let go")
+		unreachable := status.Error(codes.Unavailable, "connection refused")
+		ok, err := r.abandonInstance(ctx, &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Namespace: ns,
+			DeletionTimestamp: &metav1.Time{Time: now.Add(-time.Hour)}}}, unreachable)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ok).To(BeFalse())
+	})
+
 	It("creates one instance per session once the template is ready, reports it, and deletes it with the session", func() {
 		ma := newTestManagedAgent("v1-session-agent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })

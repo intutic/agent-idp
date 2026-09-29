@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -33,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -48,6 +51,14 @@ import (
 // unlike a SandboxClaim, an instance is state in kagent's database, not a Kubernetes object an
 // ownerRef could collect.
 const kagentInstanceFinalizer = "platform.agentidp.io/kagent-instance"
+
+// kagentInstanceAbandonGrace is how long a session in a namespace that is being deleted keeps
+// asking kagent to delete an instance kagent refuses to delete before the finalizer lets go.
+// kagent refuses (Aborted: "lifecycle operation ... is pending") when an earlier operation on
+// the instance never completed — found when kagent's controller lost its leader lease mid-run —
+// and with the namespace going, the AgentTemplate, Harness and WorkerPool that operation needs
+// go too, so it never will. Holding the finalizer would hold the namespace forever.
+const kagentInstanceAbandonGrace = 10 * time.Minute
 
 // sessionMeteringRequeueInterval is the M9 plan's "60s heartbeat": how often a live
 // AgentSession's status.usage is re-rolled-up from Postgres. Matches this codebase's
@@ -114,6 +125,9 @@ type AgentSessionReconciler struct {
 	// kagent's ADK forwards it to the model, so LiteLLM attributes the call to the session
 	// (Part 1 S4). Deleted with the instance when the session ends.
 	LiteLLM *litellm.Client
+
+	// Now is overridable for tests.
+	Now func() time.Time
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentsessions,verbs=get;list;watch;create;update;patch;delete
@@ -236,7 +250,15 @@ func (r *AgentSessionReconciler) reconcileDelete(ctx context.Context, s *platfor
 	}
 	if r.Instances != nil && s.Status.KagentInstanceID != "" {
 		if err := r.Instances.Delete(ctx, s.Status.KagentInstanceID); err != nil {
-			return ctrl.Result{}, fmt.Errorf("deleting kagent AgentInstance %s: %w", s.Status.KagentInstanceID, err)
+			abandon, checkErr := r.abandonInstance(ctx, s, err)
+			if checkErr != nil {
+				return ctrl.Result{}, checkErr
+			}
+			if !abandon {
+				return ctrl.Result{}, fmt.Errorf("deleting kagent AgentInstance %s: %w", s.Status.KagentInstanceID, err)
+			}
+			logf.FromContext(ctx).Info("Abandoned kagent AgentInstance: kagent refused to delete it and the namespace is being deleted",
+				"instance", s.Status.KagentInstanceID, "reason", err.Error())
 		}
 	}
 	if err := r.releaseSessionKey(ctx, s); err != nil {
@@ -250,6 +272,27 @@ func (r *AgentSessionReconciler) reconcileDelete(ctx context.Context, s *platfor
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// abandonInstance reports whether a session being deleted may let go of an instance kagent
+// refused to delete (see kagentInstanceAbandonGrace): kagent answered, and refused, rather than
+// being unreachable; the session's namespace is being deleted; and the grace has passed.
+func (r *AgentSessionReconciler) abandonInstance(ctx context.Context, s *platformv1beta1.AgentSession, deleteErr error) (bool, error) {
+	if code := grpcstatus.Code(deleteErr); code != codes.Aborted && code != codes.FailedPrecondition {
+		return false, nil
+	}
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	if s.DeletionTimestamp == nil || now.Sub(s.DeletionTimestamp.Time) < kagentInstanceAbandonGrace {
+		return false, nil
+	}
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: s.Namespace}, ns); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return ns.DeletionTimestamp != nil, nil
 }
 
 // reconcileKagentInstance owns this session's kagent 1.0 AgentInstance (item 3, S6): created

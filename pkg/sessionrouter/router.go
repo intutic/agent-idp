@@ -75,6 +75,12 @@ type Target struct {
 	Endpoint string
 	// InstanceID is the kagent AgentInstance for TargetA2AGRPC.
 	InstanceID string
+	// Agent is the name of the ManagedAgent the session belongs to; a request routed to it on
+	// behalf of another agent is refused.
+	Agent string
+	// ContextID is the conversation's contextId, which the kagent bridge restores on replies
+	// (a kagent instance keeps a context id of its own).
+	ContextID string
 	// Ended reports a terminal session (status.endedAt set): nothing will ever serve it again.
 	Ended bool
 	// BearerToken, for TargetA2AGRPC, is the session's own model credential (its LiteLLM
@@ -131,10 +137,11 @@ func (r *Router) pollInterval() time.Duration {
 }
 
 // rejectUnrouted answers a request the ext-proc stamped no session onto. It only does that for
-// bodies that are not a parseable message/send, so the JSON-RPC answer can be the one the
-// agent itself would give (Agent Runtime Contract ARC-7/ARC-8, found live on the kagent 1.0
-// lane where both came back -32600): parse error → -32700, another method → -32601, and
-// -32600 only for a message/send that somehow arrived without its headers.
+// bodies that are not a parseable send, and for a task call whose id is not one this router
+// handed out, so the JSON-RPC answer can be the one the agent itself would give (Agent Runtime
+// Contract ARC-7/ARC-8, found live on the kagent 1.0 lane where both came back -32600): parse
+// error → -32700, a task call → -32001 (task not found), another method → -32601, and -32600
+// only for a send that somehow arrived without its headers.
 func (r *Router) rejectUnrouted(w http.ResponseWriter, req *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
 	if err != nil {
@@ -146,23 +153,51 @@ func (r *Router) rejectUnrouted(w http.ResponseWriter, req *http.Request) {
 		WriteJSONRPCError(w, http.StatusOK, -32700, "parse error: "+err.Error())
 		return
 	}
-	if rpc.Method != "message/send" && rpc.Method != "message/stream" {
+	switch {
+	case taskMethods[rpc.Method]:
+		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, taskNotFound,
+			"task not found: a task id of this agent is one its replies carried (agentidp:<session>:<id>)")
+	case !sendMethods[rpc.Method]:
 		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, -32601, "method not found: "+rpc.Method)
-		return
+	default:
+		writeJSONRPCErrorID(w, http.StatusBadRequest, rpc.ID, -32600,
+			fmt.Sprintf("session router: request carries no %s/%s headers (is it a message/send through the gateway?)", SessionHeader, AgentHeader))
 	}
-	writeJSONRPCErrorID(w, http.StatusBadRequest, rpc.ID, -32600,
-		fmt.Sprintf("session router: request carries no %s/%s headers (is it a message/send through the gateway?)", SessionHeader, AgentHeader))
 }
 
-// ServeHTTP resolves the session named by the request's headers and proxies to its sandbox.
+// taskNotFound is A2A's TaskNotFoundError code.
+const taskNotFound = -32001
+
+// ServeHTTP resolves the session named by the request's headers and proxies to its sandbox,
+// scoping the task ids that cross (see taskscope.go).
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	session := req.Header.Get(SessionHeader)
-	namespace, _, ok := ParseAgentHeader(req.Header.Get(AgentHeader))
+	namespace, agent, ok := ParseAgentHeader(req.Header.Get(AgentHeader))
 	if session == "" || !ok {
 		r.rejectUnrouted(w, req)
 		return
 	}
+	body, err := io.ReadAll(io.LimitReader(req.Body, 32<<20))
+	if err != nil {
+		WriteJSONRPCError(w, http.StatusBadRequest, -32700, "session router: reading request body: "+err.Error())
+		return
+	}
+	var rpc jsonrpcRequest
+	_ = json.Unmarshal(body, &rpc) // a body that does not parse is the upstream's to answer
+	if body, err = unscopeRequest(body, session); err != nil {
+		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, taskNotFound, "task not found: "+err.Error())
+		return
+	}
+	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 
+	if taskMethods[rpc.Method] {
+		// A send may arrive a moment before its session exists (the broker just created it);
+		// a task call never creates one, so a session the resolver does not know is no task.
+		if t, err := r.Resolver.Resolve(req.Context(), namespace, session); err == nil && t.Agent == "" && !t.Ended {
+			writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, taskNotFound, "task not found: no conversation "+session)
+			return
+		}
+	}
 	target, err := r.awaitTarget(req.Context(), namespace, session)
 	switch {
 	case errors.Is(err, errSessionEnded):
@@ -178,11 +213,21 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	if target.Agent != "" && target.Agent != agent {
+		// Only a forged task id names another agent's session: the ext-proc keys a send's
+		// session on the calling agent.
+		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, taskNotFound, "task not found: session "+session+" is not a conversation with agent "+agent)
+		return
+	}
+
 	if r.Activity != nil {
 		// The request is activity whether or not the upstream answers well; a failing turn
 		// still means someone is using the session.
 		r.Activity.Touch(context.WithoutCancel(req.Context()), namespace, session)
 	}
+	scoped := newScopingWriter(w, session, rpc.Method)
+	defer scoped.finish()
+	w = scoped
 	if target.Kind == TargetA2AGRPC {
 		r.serveGRPC(w, req, target)
 		return

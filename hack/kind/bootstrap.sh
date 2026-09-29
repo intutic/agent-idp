@@ -345,7 +345,7 @@ image mockllm "${ROOT_DIR}/images/mockllm"
 image mock-mcp "${ROOT_DIR}/images/mock-mcp"
 image mock-billing "${ROOT_DIR}/images/mock-billing"
 image mock-utcp "${ROOT_DIR}/images/mock-utcp"
-image harness-echo "${ROOT_DIR}/images/harness-echo"
+image harness-echo "${ROOT_DIR}" -f "${ROOT_DIR}/images/harness-echo/Dockerfile"
 # The model-onboarding pipeline step (images/model-onboard): the chart's workflowTemplates.onboardImage.
 image model-onboard "${ROOT_DIR}/images/model-onboard" \
   --build-arg "HUGGINGFACE_HUB_VERSION=${HUGGINGFACE_HUB_VERSION}" --build-arg "BOTO3_VERSION=${BOTO3_VERSION}" \

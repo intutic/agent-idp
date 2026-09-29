@@ -243,12 +243,14 @@ spec:
 			result, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c", script))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(result).To(HavePrefix("text/event-stream"), "content-type line: %.80s", result)
-			g.Expect(result).To(ContainSubstring(`"kind":"status-update"`), result)
-			g.Expect(result).To(ContainSubstring(`"final":true`), result)
+			g.Expect(result).To(ContainSubstring(`data: {"jsonrpc":"2.0","id":"s1"`), "each event a JSON-RPC response echoing the id: %s", result)
 			g.Expect(result).To(ContainSubstring("mockllm-echo: e2e-m15-stream"), result)
 			out = result
 		}, 2*time.Minute, 3*time.Second).Should(Succeed())
-		Expect(strings.Count(out, "data: ")).To(BeNumerically(">=", 3), "harness-echo streams three events: %s", out)
+		// harness-echo (the Go SDK) answers with one final message event; its servedBy metadata
+		// shows the event is the harness's own, not one the gateway made up.
+		Expect(out).To(ContainSubstring(`"kind":"message"`))
+		Expect(out).To(ContainSubstring(`"servedBy":"sandboxed-echo-sandbox"`))
 		Expect(out).To(ContainSubstring(`"contextId":"ctx-stream"`))
 	})
 

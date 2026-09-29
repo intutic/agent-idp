@@ -163,6 +163,8 @@ var _ = Describe("GatewayExtProcSessionEndpointResolver", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(target.Kind).To(Equal(sessionrouter.TargetA2AGRPC))
 		Expect(target.BearerToken).To(Equal("sk-session-key"))
+		Expect(target.Agent).To(Equal("planner"), "the router refuses a request for another agent's session")
+		Expect(target.ContextID).To(Equal("ctx-1"), "the bridge restores the conversation's contextId on replies")
 
 		session.Status.LiteLLMKeySecretRef = ""
 		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())

@@ -1,21 +1,21 @@
 # Agent Runtime Contract
 
-**Version:** 0.1 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
+**Version:** 0.2 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
 
 This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
 
-Agent-IDP implements the platform side. Its first-party reference harnesses (`images/harness-echo`, Go, single-turn; `images/harness-chat`, Python, multi-turn per `contextId`) implement the harness side, and kagent-routed agents conform through kagent's own A2A server. Everything below is what those implementations do today, verified on a live cluster — not an aspiration.
+Agent-IDP implements the platform side. Its first-party reference harnesses (`images/harness-echo`, Go, on the Go SDK `sdk/go/arc`; `images/harness-chat`, Python, on `images/arc-shim`) implement the harness side, and kagent-routed agents conform through kagent's own A2A server. Everything below is what those implementations do today, verified on a live cluster — not an aspiration.
 
 The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Requirements tagged **ARC-n** are checked by the conformance tool; the rest are normative but not yet machine-checked.
 
 ## 1. Transport
 
-The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with JSON-RPC 2.0, on one port (Agent-IDP uses `8080`). The wire format is A2A **v0.3** (`message/send`), what the reference harnesses implement and what the platform's session router bridges to kagent 1.0's A2A gRPC; A2A v1.0 (March 2026, now v1.0.1) is accommodated in discovery (ARC-3/ARC-4) and is the target of the next revision of this contract. Platforms place a gateway in front of it; everything in this section holds whether a client reaches the harness directly or through the gateway.
+The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with JSON-RPC 2.0, on one port (Agent-IDP uses `8080`), in two wire versions on the same endpoint: A2A **v1.0** (`SendMessage`, `SendStreamingMessage`; the JSON form of A2A's protobuf messages) and A2A **v0.3** (`message/send`, `message/stream`). The method name tells them apart: every v0.3 method has a `/`, no v1.0 method does. A harness MAY also serve A2A v1.0's **gRPC** binding on a port of its own, and says so on its card (ARC-13). Platforms place a gateway in front of it; everything in this section holds whether a client reaches the harness directly or through the gateway.
 
 | Endpoint | Purpose |
 |---|---|
 | `GET /.well-known/agent-card.json` | Agent discovery document (A2A AgentCard) |
-| `POST /` | JSON-RPC 2.0 requests, `message/send` at minimum |
+| `POST /` | JSON-RPC 2.0 requests: `SendMessage` and `message/send` at minimum |
 | `GET /healthz` | Liveness (optional; platforms MAY use the card endpoint instead) |
 
 ## 2. Discovery
@@ -23,7 +23,7 @@ The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with J
 - **ARC-1** — `GET /.well-known/agent-card.json` MUST return `200` with a JSON object.
 - **ARC-2** — The card MUST carry `name`, `description`, `version`, and `skills` (an array, possibly empty).
 - **ARC-3** — The card MUST advertise the address clients should invoke: a top-level `url` (A2A v0.3) or a `supportedInterfaces[].url` (A2A v1.0). When the platform tells the harness its public address (`AGENTIDP_A2A_URL`, §4), that value MUST be among the advertised URLs — a gateway that rewrites or proxies discovery depends on it.
-- **ARC-4** — The card SHOULD carry a `protocolVersion` (top-level, or on a `supportedInterfaces` entry) and `defaultInputModes`/`defaultOutputModes`.
+- **ARC-4** — The card SHOULD carry a `protocolVersion` (top-level, or on a `supportedInterfaces` entry) and `defaultInputModes`/`defaultOutputModes`. A card SHOULD list each version it answers as a `supportedInterfaces` entry (`protocolBinding` `JSONRPC`, `protocolVersion` `1.0` and `0.3`), and a gRPC interface (`GRPC`, `1.0`) when it serves one.
 - The card endpoint SHOULD answer without calling the model: platforms use it as a readiness probe, and a harness must be discoverable even while its model is unreachable.
 
 A platform MAY answer discovery itself instead of forwarding to the harness. Agent-IDP's gateway serves each agent's card from its `AgentCard` resource (M22): the same A2A document in both the v0.3 and v1.0 shapes, plus an `agentidp.io` extension carrying ownership, policies, permissions, cost and risk. A client cannot tell the difference except by richer content, which is the point. When a platform answers discovery, ARC-1–ARC-4 test the platform's card and ARC-5–ARC-8 still test the harness.
@@ -35,11 +35,23 @@ A platform MAY answer discovery itself instead of forwarding to the harness. Age
 - **ARC-7** — An unknown method SHOULD return JSON-RPC error `-32601`.
 - **ARC-8** — A malformed request SHOULD return JSON-RPC error `-32700`.
 - **ARC-9** — A harness SHOULD support `message/stream`: the same request shape, answered as `text/event-stream` with one JSON-RPC 2.0 response per event (`data: {...}`), each echoing the request `id`, whose `result` is an A2A Task, TaskStatusUpdateEvent (`kind: status-update`), TaskArtifactUpdateEvent (`kind: artifact-update`) or Message; the last event is a status update with `final: true` (or a Message). A card that advertises `capabilities.streaming: true` MUST satisfy this.
-- Text input arrives as `params.message.parts[]` entries of kind `text`; a harness concatenates them as its prompt.
+- **ARC-12** — `POST /` with an A2A v1.0 `SendMessage` request MUST return a JSON-RPC 2.0 response echoing the `id` whose `result` is `{"message": ...}` (role `ROLE_AGENT`, a part with non-empty `text`) or `{"task": ...}` whose artifacts, history or status message carry agent text.
+- **ARC-12b** — `SendStreamingMessage` SHOULD be answered as `text/event-stream`, one JSON-RPC 2.0 response per event echoing the `id`, each `result` one of `{"message"}`, `{"task"}`, `{"statusUpdate"}`, `{"artifactUpdate"}`; the last is a message, or a status update or task in a state that ends the turn (`TASK_STATE_COMPLETED`, `_FAILED`, `_CANCELED`, `_REJECTED`, `_INPUT_REQUIRED`, `_AUTH_REQUIRED`: v1.0 has no `final` flag). A card that advertises `capabilities.streaming: true` MUST satisfy this.
+- **ARC-13** — A harness whose card lists a `GRPC` interface SHOULD answer A2A v1.0 `SendMessage` there.
+- Text input arrives as `params.message.parts[]` text parts (v0.3: `{"kind": "text", "text": ...}`; v1.0: `{"text": ...}`); a harness concatenates them as its prompt.
 - A harness MUST accept a `params.message.contextId` and SHOULD return it in its result. A platform MAY supply one when the client did not (Agent-IDP's gateway does, to key sessions).
+- Task calls (`GetTask`, `CancelTask`, `SubscribeToTask`; v0.3 `tasks/get`, `tasks/cancel`, `tasks/resubscribe`) are optional. A harness that answers with messages and keeps no tasks SHOULD answer them with A2A's task-not-found error (`-32001`) rather than `-32601`. Clients MUST treat task ids as opaque: a platform MAY rewrite them on the way through (Agent-IDP scopes a session-scoped agent's task ids to their session, `agentidp:<session>:<id>`, and restores the harness's own id on the way back, so a task call reaches the sandbox that holds the task).
 
-Minimal exchange ([examples/](examples/)):
+Minimal exchange ([examples/](examples/)), in v1.0 and in v0.3:
 
+```json
+{"jsonrpc":"2.0","id":"1","method":"SendMessage",
+ "params":{"message":{"role":"ROLE_USER","messageId":"m1","parts":[{"text":"hello"}]}}}
+```
+```json
+{"jsonrpc":"2.0","id":"1",
+ "result":{"message":{"role":"ROLE_AGENT","messageId":"a1","parts":[{"text":"hi"}]}}}
+```
 ```json
 {"jsonrpc":"2.0","id":"1","method":"message/send",
  "params":{"message":{"role":"user","messageId":"m1","parts":[{"kind":"text","text":"hello"}]}}}
@@ -95,8 +107,9 @@ an agent's own values override. The chart ships one class per built-in framework
 `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`), and an
 installation adds its own with `kubectl apply`; an agent whose class does not exist reports
 `HarnessClassNotFound` until it does. Every built-in image is written to this contract on the shared `images/arc-shim` server: the framework adapter implements one
-`reply` and the shim does discovery, `message/send`, `message/stream`, the error codes, `contextId`
-continuity and the §5 header. A model base URL is all a framework gets, so a CLI-shaped harness (Claude Code,
+`reply` and the shim does discovery, both JSON-RPC versions, the error codes, `contextId`
+continuity, the §5 header and the tool clients. A Go harness gets the same from the SDK in `sdk/go/arc`,
+which adds the gRPC binding. A model base URL is all a framework gets, so a CLI-shaped harness (Claude Code,
 Goose, Aider, SWE-agent, OpenHands) points its own provider setting at it: Claude Code speaks the Anthropic
 Messages API, which the platform's LiteLLM serves at `/v1/messages` behind the same guardian (sent as
 `Authorization: Bearer` via `ANTHROPIC_AUTH_TOKEN`, the header the guardian replaces; LiteLLM v1.97 bridges
@@ -108,8 +121,8 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 > written to this contract satisfies it, so on kagent 1.0 — the platform's default path — **Custom
 > harnesses always run in agent-sandbox** (admission defaults an unset `sandbox.enabled` to true and refuses an explicit false) and kagent
 > serves Declarative agents only; those conform through the platform's session-router bridge, which is what
-> the gateway exposes. A gRPC binding of this contract is deferred to its next revision: an adapter inside a
-> byo Harness would need three upstream changes (a sidecar container, per-template env, credentials in env).
+> the gateway exposes, in both JSON-RPC versions. On kagent 0.10 a Declarative agent is answered by kagent's
+> own A2A server, which speaks v0.3 only; the platform's card for such an agent lists v0.3 alone.
 
 ## 5. Sessions and attribution
 
@@ -136,7 +149,12 @@ Agent-IDP's e2e suite runs the checker through the live gateway against a kagent
 - **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.
 - **ARC-11** (MUST, §5): the harness's model calls carry the `x-agentidp-session` header it was called with, read back from mockllm's request log.
 
-`hack/build-harness-images.sh` names each catalog image's exemptions while it is being migrated; the list only shrinks.
+The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions.
+
+## Changes
+
+- **0.2** (2026-09-28): A2A v1.0 JSON-RPC (`SendMessage`, `SendStreamingMessage`) on the same endpoint as v0.3 (ARC-12, ARC-12b); the optional A2A v1.0 gRPC binding (ARC-13); the card lists each version it answers; task calls and opaque, platform-scoped task ids (§3); bound tools (§4b) and the checks that go with them (ARC-10, ARC-10b, ARC-11); the author's own `command`, `args` and `env`; harness classes.
+- **0.1** (2026-09-18): the first draft: discovery, `message/send` and `message/stream` (A2A v0.3), the environment, session attribution.
 
 ## Annex A (legacy): `/v1/tasks`
 

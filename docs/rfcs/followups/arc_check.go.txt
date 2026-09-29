@@ -97,6 +97,9 @@ type Options struct {
 	// ForbiddenTools are tools the bound server offers but TOOL_<NAME>_TOOLS leaves out.
 	// With ModelLogURL and ToolEcho set, they enable ARC-10b: the model is never offered them.
 	ForbiddenTools []string
+	// GRPCAddr, when set, is where ARC-13 dials the gRPC interface the card advertises (a
+	// local run publishes the harness's port elsewhere than the card says).
+	GRPCAddr string
 }
 
 // SessionHeader is the header the platform sets on every call to a harness, which the harness
@@ -144,6 +147,21 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 
 	add("ARC-9", Should, "POST / message/stream answers text/event-stream with JSON-RPC events ending in a final one",
 		checkStream(ctx, c, endpoint, opts.Prompt))
+
+	v1, err := postJSON(ctx, c, endpoint, v1Request("arc-probe-12", "SendMessage", opts.Prompt))
+	add("ARC-12", Must, "POST / SendMessage (A2A v1.0) returns a message or task carrying agent output", checkV1Send(v1, err, "arc-probe-12"))
+	streamLevel := Should
+	if cardStreams(card) {
+		streamLevel = Must
+	}
+	add("ARC-12b", streamLevel, "POST / SendStreamingMessage (A2A v1.0) answers text/event-stream ending in a message or a turn-ending status",
+		checkV1Stream(ctx, c, endpoint, opts.Prompt))
+	if addr := cardGRPCAddress(card); addr != "" {
+		if opts.GRPCAddr != "" {
+			addr = opts.GRPCAddr
+		}
+		add("ARC-13", Should, "the A2A v1.0 gRPC interface the card lists answers SendMessage", checkGRPC(ctx, addr, opts.Prompt))
+	}
 
 	if opts.ModelLogURL != "" {
 		session := fmt.Sprintf("arc-11-%d", time.Now().UnixNano())
@@ -270,27 +288,33 @@ func agentText(reply map[string]any) string {
 // response echoing the request id with a result, at least one result carrying agent text, and
 // the last a final status update or a message.
 func checkStream(ctx context.Context, c *http.Client, endpoint, prompt string) error {
-	body, _ := json.Marshal(map[string]any{
+	events, err := streamResults(ctx, c, endpoint, map[string]any{
 		"jsonrpc": "2.0", "id": "arc-probe-9", "method": "message/stream",
 		"params": map[string]any{"message": map[string]any{
 			"role": "user", "messageId": "arc-probe-9",
 			"parts": []any{map[string]any{"kind": "text", "text": prompt}},
 		}},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	}, "arc-probe-9")
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
+	last := events[len(events)-1]
+	kind, _ := last["kind"].(string)
+	if final, _ := last["final"].(bool); kind != "message" && (kind != "status-update" || !final) {
+		return fmt.Errorf("last event must be a final status-update or a message, got kind=%q final=%v", kind, last["final"])
 	}
-	defer func() { _ = resp.Body.Close() }()
+	if slices.ContainsFunc(events, hasAgentText) {
+		return nil
+	}
+	return errors.New("no event carried agent text")
+}
+
+// readSSEResults reads a server-sent-events reply: each `data:` line a JSON-RPC 2.0 response
+// echoing id with a result object, which is returned in order.
+func readSSEResults(resp *http.Response, id string) ([]map[string]any, error) {
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("content-type %q, want text/event-stream (status %d, body %.200s)", ct, resp.StatusCode, raw)
+		return nil, fmt.Errorf("content-type %q, want text/event-stream (status %d, body %.200s)", ct, resp.StatusCode, raw)
 	}
 	var events []map[string]any
 	sc := bufio.NewScanner(resp.Body)
@@ -302,35 +326,27 @@ func checkStream(ctx context.Context, c *http.Client, endpoint, prompt string) e
 		}
 		var frame map[string]any
 		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &frame); err != nil {
-			return fmt.Errorf("event is not JSON: %w", err)
+			return nil, fmt.Errorf("event is not JSON: %w", err)
 		}
-		if frame["id"] != "arc-probe-9" {
-			return fmt.Errorf("event id %v does not echo the request id", frame["id"])
+		if frame["id"] != id {
+			return nil, fmt.Errorf("event id %v does not echo the request id", frame["id"])
 		}
 		if e, has := frame["error"]; has {
-			return fmt.Errorf("stream carried a JSON-RPC error: %v", e)
+			return nil, fmt.Errorf("stream carried a JSON-RPC error: %v", e)
 		}
 		result, _ := frame["result"].(map[string]any)
 		if result == nil {
-			return errors.New("event without a result object")
+			return nil, errors.New("event without a result object")
 		}
 		events = append(events, result)
 	}
 	if err := sc.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if len(events) == 0 {
-		return errors.New("no events received")
+		return nil, errors.New("no events received")
 	}
-	last := events[len(events)-1]
-	kind, _ := last["kind"].(string)
-	if final, _ := last["final"].(bool); kind != "message" && (kind != "status-update" || !final) {
-		return fmt.Errorf("last event must be a final status-update or a message, got kind=%q final=%v", kind, last["final"])
-	}
-	if slices.ContainsFunc(events, hasAgentText) {
-		return nil
-	}
-	return errors.New("no event carried agent text")
+	return events, nil
 }
 
 // hasAgentText reports whether an event (message, task, status-update or artifact-update) carries
@@ -566,6 +582,7 @@ func main() {
 	modelLog := flag.String("model-log", "", "request log of the model the harness calls (mockllm's /debug/requests): checks ARC-11")
 	toolEcho := flag.String("tool-echo", "", "prefix of the bound echo tool's result (mock-mcp-echo, mock-utcp-echo): checks ARC-10")
 	forbidden := flag.String("forbidden-tools", "", "comma-separated tools the bound server offers but TOOL_<NAME>_TOOLS leaves out: checks ARC-10b")
+	grpcAddr := flag.String("grpc-addr", "", "host:port to dial for ARC-13 instead of the gRPC address the card lists")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -576,7 +593,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	opts := Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho}
+	opts := Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho, GRPCAddr: *grpcAddr}
 	if *forbidden != "" {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
 	}

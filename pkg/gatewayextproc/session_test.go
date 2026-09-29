@@ -140,3 +140,37 @@ func TestInjectRequestContextID(t *testing.T) {
 		t.Errorf("unparseable bodies pass through: %s", got)
 	}
 }
+
+func TestA2AV1Shapes(t *testing.T) {
+	stream := `{"jsonrpc":"2.0","method":"SendStreamingMessage","params":{"message":{"contextId":"c-1","parts":[{"text":"hi"}]}}}`
+	if id, ok := extractContextID([]byte(stream)); !ok || id != "c-1" {
+		t.Errorf("v1.0 streaming send: %q %v", id, ok)
+	}
+	if id, ok := responseContextID([]byte(`{"jsonrpc":"2.0","id":1,"result":{"task":{"id":"t","contextId":"up-1"}}}`)); !ok || id != "up-1" {
+		t.Errorf("v1.0 task reply: %q %v", id, ok)
+	}
+	out := injectContextID([]byte(`{"jsonrpc":"2.0","id":1,"result":{"message":{"role":"ROLE_AGENT","parts":[{"text":"x"}]}}}`), "minted")
+	if !strings.Contains(string(out), `"message":{"contextId":"minted"`) && !strings.Contains(string(out), `"contextId":"minted","parts"`) {
+		t.Errorf("v1.0 message reply: the id goes on the message, not the result: %s", out)
+	}
+	var env map[string]any
+	_ = json.Unmarshal(out, &env)
+	if _, onResult := env["result"].(map[string]any)["contextId"]; onResult {
+		t.Errorf("contextId set on the v1.0 result wrapper: %s", out)
+	}
+}
+
+func TestScopedTaskSession(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"method":"GetTask","params":{"id":"agentidp:s-1:t-9"}}`:           "s-1",
+		`{"method":"tasks/resubscribe","params":{"id":"agentidp:s-2:a:b"}}`: "s-2",
+		`{"method":"GetTask","params":{"id":"t-9"}}`:                        "",
+		`{"method":"GetTask","params":{"id":"agentidp:s-1"}}`:               "",
+		`{"method":"SendMessage","params":{"id":"agentidp:s-1:t"}}`:         "",
+	} {
+		got, ok := scopedTaskSession([]byte(body))
+		if got != want || ok != (want != "") {
+			t.Errorf("%s → %q %v, want %q", body, got, ok, want)
+		}
+	}
+}
