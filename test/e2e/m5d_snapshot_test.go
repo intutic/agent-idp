@@ -83,7 +83,7 @@ var _ = Describe("M5d: memory-preserving pause [nightly] (hibernation=Snapshot c
 	// wake sends the resuming request (answered 503 while the sandbox comes back) and waits for
 	// the agent to be Ready.
 	wake := func() {
-		script := fmt.Sprintf(`curl -sS -m 10 -o /dev/null -w '%%{http_code}' -X POST %s -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":"w","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"wake"}],"messageId":"w-%d"}}}'`,
+		script := fmt.Sprintf(`curl -sS -m 10 -o /dev/null -w '%%{http_code}' -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":"w","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"wake"}],"messageId":"w-%d"}}}'`,
 			endpoint, time.Now().UnixNano())
 		first, err := kubectl("exec", curlPod, "--", "sh", "-c", script)
 		Expect(err).NotTo(HaveOccurred())

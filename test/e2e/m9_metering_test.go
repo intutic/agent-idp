@@ -145,7 +145,7 @@ spec:
 			g.Expect(out).To(Equal("True"))
 		}, 120*time.Second, 2*time.Second).Should(Succeed())
 		endpoint := fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agentName)
-		script := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
+		script := fmt.Sprintf(`curl -sS -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" `+
 			`-d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user",`+
 			`"parts":[{"kind":"text","text":"e2e-m9-probe"}],"messageId":"e2e-m9-1"}}}'`, endpoint)
 		Eventually(func(g Gomega) {
@@ -172,7 +172,7 @@ spec:
 		// calls are attributed to the agent, not a session, so the operator-side rollup this
 		// gate ends on is the per-agent one: the AgentCard's cost to date (M22).
 		By("S4: a second turn under a different contextId is attributed to its own session")
-		script2 := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
+		script2 := fmt.Sprintf(`curl -sS -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" `+
 			`-d '{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","contextId":"e2e-m9-ctx-two",`+
 			`"parts":[{"kind":"text","text":"e2e-m9-probe-two"}],"messageId":"e2e-m9-2"}}}'`, endpoint)
 		Eventually(func(g Gomega) {

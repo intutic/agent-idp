@@ -36,6 +36,7 @@ import (
 )
 
 // +kubebuilder:rbac:groups=agentgateway.dev,resources=agentgatewaybackends,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=agentgateway.dev,resources=agentgatewaypolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch
 
 // GatewayReconciler implements the M15 gateway sub-reconciler: per D14, agentgateway is
@@ -68,6 +69,11 @@ type GatewayReconciler struct {
 	// Kagent says which kagent API non-sandboxed agents run on. Under v1alpha3 there is no
 	// per-agent Service to front, so those agents route through the session router too.
 	Kagent KagentOptions
+
+	// InboundAuth are the issuers whose JWTs callers must present on every agent's A2A route
+	// (P7; pkg/gateway's auth.go). Empty leaves the routes open, which the chart allows in
+	// devMode only.
+	InboundAuth []gateway.JWTProvider
 }
 
 // errSessionRouterNotConfigured is backendTarget's answer for a session-scoped agent when no
@@ -120,12 +126,29 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.Outcome{}, fmt.Errorf("applying AgentgatewayBackend: %w", err)
 	}
 
+	// The auth policy goes first, and until the gateway reports it attached the route carries no
+	// backend: an agent is never reachable without the caller's token, not even for the moment
+	// between the route's acceptance and the policy's.
+	guarded, authMsg, err := r.reconcileAuthPolicy(ctx, ma)
+	if err != nil {
+		return subreconcilers.Outcome{}, err
+	}
 	route, err := gateway.BuildA2ARoute(r.GatewayName, r.GatewayNamespace, ma.Namespace, ma.Name, rewriteTo, port)
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building HTTPRoute: %w", err)
 	}
+	if !guarded {
+		gateway.DropBackends(route)
+	}
 	if err := r.Applier.Apply(ctx, route, ma); err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("applying HTTPRoute: %w", err)
+	}
+	card, err := gateway.BuildA2ACardRoute(r.GatewayName, r.GatewayNamespace, ma.Namespace, ma.Name, rewriteTo, port)
+	if err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("building card HTTPRoute: %w", err)
+	}
+	if err := r.Applier.Apply(ctx, card, ma); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("applying card HTTPRoute: %w", err)
 	}
 
 	// Set regardless of acceptance below, matching KagentHarnessReconciler's own doc: it
@@ -144,8 +167,54 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 			Status: metav1.ConditionUnknown, Reason: "RouteNotAccepted", Message: msg, RequeueAfter: 15 * time.Second,
 		}, nil
 	}
+	if !guarded {
+		return subreconcilers.Outcome{
+			Status: metav1.ConditionUnknown, Reason: "AuthPolicyNotAttached", Message: authMsg, RequeueAfter: 5 * time.Second,
+		}, nil
+	}
+	liveCard := &unstructured.Unstructured{}
+	liveCard.SetGroupVersionKind(gateway.HTTPRouteGVK)
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(card), liveCard); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("reading back card HTTPRoute: %w", err)
+	}
+	if accepted, msg := gateway.RouteAccepted(liveCard); !accepted {
+		return subreconcilers.Outcome{
+			Status: metav1.ConditionUnknown, Reason: "CardRouteNotAccepted", Message: msg, RequeueAfter: 15 * time.Second,
+		}, nil
+	}
 
 	return subreconcilers.Reconciled("RouteAccepted"), nil
+}
+
+// reconcileAuthPolicy applies the policy requiring a caller's JWT on ma's A2A route and reports
+// whether the gateway has attached it (with its message while it has not). Without inbound
+// auth the route is open by configuration: a policy left from before is removed, and the route
+// counts as guarded.
+func (r *GatewayReconciler) reconcileAuthPolicy(ctx context.Context, ma *platformv1beta1.ManagedAgent) (bool, string, error) {
+	if len(r.InboundAuth) == 0 {
+		stale := &unstructured.Unstructured{}
+		stale.SetGroupVersionKind(gateway.AgentgatewayPolicyGVK)
+		stale.SetNamespace(ma.Namespace)
+		stale.SetName(gateway.AuthPolicyName(ma.Name))
+		if err := r.Client.Delete(ctx, stale); client.IgnoreNotFound(err) != nil {
+			return false, "", fmt.Errorf("removing the A2A auth policy: %w", err)
+		}
+		return true, "", nil
+	}
+	policy, err := gateway.BuildA2AAuthPolicy(ma.Namespace, ma.Name, r.InboundAuth)
+	if err != nil {
+		return false, "", fmt.Errorf("building the A2A auth policy: %w", err)
+	}
+	if err := r.Applier.Apply(ctx, policy, ma); err != nil {
+		return false, "", fmt.Errorf("applying the A2A auth policy: %w", err)
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gateway.AgentgatewayPolicyGVK)
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(policy), live); err != nil {
+		return false, "", fmt.Errorf("reading back the A2A auth policy: %w", err)
+	}
+	attached, msg := gateway.PolicyAttached(live)
+	return attached, msg, nil
 }
 
 // backendTarget resolves the per-agent Service host:port this agent's AgentgatewayBackend

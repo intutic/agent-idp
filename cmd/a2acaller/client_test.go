@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -170,5 +172,32 @@ func TestA2AClient_Run_DeadlineExceededWhileTaskNeverResolves(t *testing.T) {
 	_, err := c.run(ctx, "ctx-1", "hi")
 	if err == nil {
 		t.Fatal("run() against a task that never resolves = nil error, want a deadline error")
+	}
+}
+
+func TestA2AClient_PresentsTheGatewayToken(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"message","messageId":"m1","role":"agent","parts":[{"kind":"text","text":"ok"}]}}`))
+	}))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("first\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &a2aClient{baseURL: srv.URL, httpClient: srv.Client(), tokenFile: tokenFile}
+	if _, err := c.run(context.Background(), "ctx-1", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	// The kubelet rotates a projected token in place: every call reads the current one.
+	if err := os.WriteFile(tokenFile, []byte("rotated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.run(context.Background(), "ctx-1", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "Bearer first" || got[1] != "Bearer rotated" {
+		t.Errorf("Authorization = %q", got)
 	}
 }

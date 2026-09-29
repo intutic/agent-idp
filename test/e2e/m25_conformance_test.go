@@ -157,7 +157,7 @@ spec:
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 				defer cancel()
 				rep = conformance.Run(ctx, &http.Client{Timeout: 90 * time.Second}, localBase+path,
-					conformance.Options{ExpectedURL: gatewayEndpoint + path})
+					conformance.Options{ExpectedURL: gatewayEndpoint + path, Token: gatewayToken()})
 				g.Expect(rep.Conformant()).To(BeTrue(), rep.String())
 			}, 4*time.Minute, 10*time.Second).Should(Succeed())
 			_, _ = fmt.Fprint(GinkgoWriter, rep.String())
@@ -186,7 +186,11 @@ spec:
 		for _, a := range agents {
 			base := fmt.Sprintf("%s/a2a/%s/%s/", localBase, testNamespace, a.name)
 
-			resp, err := http.Post(base, "application/json", bytes.NewReader(request))
+			req, err := http.NewRequest(http.MethodPost, base, bytes.NewReader(request))
+			Expect(err).NotTo(HaveOccurred())
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+gatewayToken())
+			resp, err := http.DefaultClient.Do(req)
 			Expect(err).NotTo(HaveOccurred())
 			body, err := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()

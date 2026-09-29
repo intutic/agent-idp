@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -387,6 +388,23 @@ func main() {
 		setupLog.Error(err, "Invalid GATEWAY_EXTPROC_POD_LABELS")
 		os.Exit(1)
 	}
+	// P7: the issuers callers' tokens are accepted from on every agent's A2A route.
+	inboundAuth, err := controller.InboundAuthProviders(os.Getenv, func() (string, error) {
+		clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+		if err != nil {
+			return "", err
+		}
+		discoverCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return controller.ServiceAccountIssuer(discoverCtx, clientset.Discovery().RESTClient())
+	})
+	if err != nil {
+		setupLog.Error(err, "Invalid gateway inbound authentication settings")
+		os.Exit(1)
+	}
+	for _, p := range inboundAuth {
+		setupLog.Info("Gateway inbound authentication accepts an issuer", "issuer", p.Issuer, "audiences", p.Audiences)
+	}
 	if err := (&controller.ManagedAgentReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
@@ -405,6 +423,7 @@ func main() {
 		GatewayName:             os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:        os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		SessionRouterAddr:       os.Getenv("SESSION_ROUTER_ADDR"),
+		InboundAuth:             inboundAuth,
 		GatewayExtProcPodLabels: extProcPodLabels,
 		SubstrateNamespace:      os.Getenv("SUBSTRATE_NAMESPACE"),
 		Kagent:                  kagentOptions,
@@ -616,6 +635,7 @@ func main() {
 		A2ACallerImage:   os.Getenv("A2ACALLER_IMAGE"),
 		GatewayName:      os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace: os.Getenv("AGENTGATEWAY_NAMESPACE"),
+		GatewayAudience:  os.Getenv("GATEWAY_AUTH_AUDIENCE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentworkflow")
 		os.Exit(1)

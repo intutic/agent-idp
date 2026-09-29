@@ -137,6 +137,25 @@ spec:
         {{- if .Values.agentgateway.enabled }}
         - {name: AGENTGATEWAY_NAME, value: {{ .Values.agentgateway.gatewayName | quote }}}
         - {name: AGENTGATEWAY_NAMESPACE, value: {{ .Release.Namespace | quote }}}
+        # P7: the issuers whose JWTs callers present on every agent's A2A route
+        # (internal/controller/gateway_auth.go).
+        {{- with .Values.agentgateway.inboundAuth }}
+        {{- if not (has .mode (list "jwt" "none")) }}
+        {{- fail (printf "agentgateway.inboundAuth.mode %q: want jwt or none" .mode) }}
+        {{- end }}
+        {{- if and (eq .mode "none") (not $.Values.devMode) }}
+        {{- fail "agentgateway.inboundAuth.mode none leaves every agent open to anything that reaches the Gateway; it is for devMode only. Use mode jwt (see values.yaml)." }}
+        {{- end }}
+        {{- if and (eq .mode "jwt") .kubernetes (not $.Values.agentgateway.extProc.enabled) }}
+        {{- fail "agentgateway.inboundAuth.kubernetes needs agentgateway.extProc.enabled: the ext-proc relays the cluster's service-account keys to the gateway" }}
+        {{- end }}
+        - {name: GATEWAY_INBOUND_AUTH, value: {{ .mode | quote }}}
+        - {name: GATEWAY_AUTH_AUDIENCE, value: {{ .audience | quote }}}
+        {{- if .kubernetes }}
+        - {name: GATEWAY_AUTH_KUBERNETES_JWKS_URL, value: "http://agentidp-gateway-extproc.{{ $.Release.Namespace }}.svc.cluster.local:8080/jwks/kubernetes"}
+        {{- end }}
+        - {name: GATEWAY_AUTH_PROVIDERS, value: {{ include "agent-idp.inboundAuthProviders" $ | quote }}}
+        {{- end }}
         {{- if .Values.memory.enabled }}
         - {name: MEMORY_MCP_SERVICE_NAME, value: "memory-mcp"}
         - {name: MEMORY_MCP_NAMESPACE, value: {{ .Release.Namespace | quote }}}

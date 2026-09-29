@@ -157,7 +157,9 @@ and the worker pool's NetworkPolicy take their place.
 - **Model access** through the guardian sidecar and the agent's LiteLLM key, attributed per session.
 - **Guardrails**: data-loss redaction, loop and cost breakers, approval holds and an egress allowlist.
 - **Tools and memory** bound with ToolBindings and MemoryBindings, as `TOOL_*` variables.
-- **A network policy** that lets it reach only the platform, and **a gateway address** with an AgentCard.
+- **A network policy** that lets it reach only the platform, and **a gateway address** with an AgentCard. The
+  gateway authenticates callers (a JWT, `agentgateway.inboundAuth`) and removes their credential, so the harness
+  needs no auth of its own and never sees a caller's token; the verified caller owns the conversation.
 
 ## Current limits
 

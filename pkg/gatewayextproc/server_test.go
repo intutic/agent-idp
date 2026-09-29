@@ -301,11 +301,21 @@ type fakeSessionBroker struct {
 	// calls records every (namespace, agentName, contextID) EnsureSession was invoked
 	// with, so tests can assert on the exact contextID the server resolved/generated.
 	calls [][3]string
+	// callers records the caller of every EnsureSession and CheckCaller call.
+	callers []Caller
+	// checkErr is CheckCaller's answer.
+	checkErr error
 }
 
-func (f *fakeSessionBroker) EnsureSession(_ context.Context, namespace, agentName, contextID string) (string, error) {
+func (f *fakeSessionBroker) EnsureSession(_ context.Context, namespace, agentName, contextID string, caller Caller) (string, error) {
 	f.calls = append(f.calls, [3]string{namespace, agentName, contextID})
+	f.callers = append(f.callers, caller)
 	return f.name, f.err
+}
+
+func (f *fakeSessionBroker) CheckCaller(_ context.Context, _, _ string, caller Caller) error {
+	f.callers = append(f.callers, caller)
+	return f.checkErr
 }
 
 func TestServer_Process_SessionHeaderSetOnAllow(t *testing.T) {

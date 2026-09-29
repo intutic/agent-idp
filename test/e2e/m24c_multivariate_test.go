@@ -68,7 +68,7 @@ var _ = Describe("M24c: multivariate anomaly model (fewer, bigger calls at an un
 		}
 	}
 	send := func(agent, text string, n int) {
-		script := fmt.Sprintf(`for i in $(seq %d); do curl -sS -m 60 -o /dev/null -X POST %s/a2a/%s/%s/ -H 'Content-Type: application/json' `+
+		script := fmt.Sprintf(`for i in $(seq %d); do curl -sS -m 60 -o /dev/null -X POST %s/a2a/%s/%s/ `+gatewayAuthShell()+` -H 'Content-Type: application/json' `+
 			`-d "{\"jsonrpc\":\"2.0\",\"id\":\"$i\",\"method\":\"message/send\",\"params\":{\"message\":{\"role\":\"user\",`+
 			`\"parts\":[{\"kind\":\"text\",\"text\":\"%s\"}],\"messageId\":\"m24c-$i-$(date +%%s%%N)\"}}}" & done; wait`,
 			n, gatewayEndpoint, testNamespace, agent, text)
@@ -154,7 +154,7 @@ spec:
 			}, 180*time.Second, 3*time.Second).Should(Succeed())
 			Eventually(func(g Gomega) {
 				out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "curl", "-sS", "-m", "30",
-					"-X", "POST", fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agent), "-H", "Content-Type: application/json",
+					"-X", "POST", fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agent), "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json",
 					"-d", `{"jsonrpc":"2.0","id":"w","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"warm"}],"messageId":"warm-`+agent+`"}}}`))
 				g.Expect(out).To(ContainSubstring("mockllm-echo"))
 			}, 90*time.Second, 5*time.Second).Should(Succeed())

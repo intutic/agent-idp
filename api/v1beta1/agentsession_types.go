@@ -24,6 +24,7 @@ import (
 
 // AgentSessionSpec defines the desired state of AgentSession — an ephemeral, live agent
 // session binding a sandbox claim and runtime, with aggregated usage counters in status.
+// +kubebuilder:validation:XValidation:rule="has(self.caller) == has(oldSelf.caller)",message="caller is set when the session is minted and never changes"
 type AgentSessionSpec struct {
 	// agentRef names the owning ManagedAgent.
 	// +required
@@ -44,6 +45,35 @@ type AgentSessionSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="contextId is immutable"
 	// +optional
 	ContextID string `json:"contextId,omitempty"`
+
+	// caller is the verified identity that opened this conversation through the gateway: the
+	// issuer and subject of the JWT the gateway validated (P7, agentgateway.inboundAuth). The
+	// conversation is the caller's: the gateway refuses a turn, or a task call, from anyone
+	// else. Unset when the gateway authenticates no one (inboundAuth mode none).
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="caller is immutable"
+	// +optional
+	Caller *AgentSessionCaller `json:"caller,omitempty"`
+}
+
+// AgentSessionCaller is one JWT identity: the token's iss and sub claims.
+type AgentSessionCaller struct {
+	// issuer is the token's iss claim.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Issuer string `json:"issuer"`
+	// subject is the token's sub claim (a service account's
+	// system:serviceaccount:<namespace>:<name>, or a person's id at their identity provider).
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Subject string `json:"subject"`
+}
+
+// String is "<subject> (<issuer>)", how decision logs and messages name a caller.
+func (c *AgentSessionCaller) String() string {
+	if c == nil {
+		return ""
+	}
+	return c.Subject + " (" + c.Issuer + ")"
 }
 
 // AgentSessionUsage aggregates metered usage for this session. Populated by the metering

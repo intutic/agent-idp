@@ -29,9 +29,9 @@ import (
 // it does not retry, so a redelivered record cannot occur the way a redelivered span can.
 func (s *Store) InsertDecision(ctx context.Context, e decisionlog.Event) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO decision_logs (ts, tenant, agent, session, source, direction, rule, verdict, reason)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-		e.Timestamp, e.Tenant, e.Agent, e.Session, e.Source, e.Direction, e.Rule, e.Verdict, e.Reason)
+		INSERT INTO decision_logs (ts, tenant, agent, session, caller, source, direction, rule, verdict, reason)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		e.Timestamp, e.Tenant, e.Agent, e.Session, e.Caller, e.Source, e.Direction, e.Rule, e.Verdict, e.Reason)
 	if err != nil {
 		return fmt.Errorf("insert decision_logs: %w", err)
 	}
@@ -41,7 +41,7 @@ func (s *Store) InsertDecision(ctx context.Context, e decisionlog.Event) error {
 // ListDecisions returns agent's decisions since the given time, newest first, at most limit.
 func (s *Store) ListDecisions(ctx context.Context, agent string, since time.Time, limit int) ([]decisionlog.Event, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT ts, tenant, agent, session, source, direction, rule, verdict, reason
+		SELECT ts, tenant, agent, session, caller, source, direction, rule, verdict, reason
 		FROM decision_logs WHERE agent = $1 AND ts >= $2
 		ORDER BY ts DESC LIMIT $3`, agent, since, limit)
 	if err != nil {
@@ -51,7 +51,7 @@ func (s *Store) ListDecisions(ctx context.Context, agent string, since time.Time
 	var out []decisionlog.Event
 	for rows.Next() {
 		var e decisionlog.Event
-		if err := rows.Scan(&e.Timestamp, &e.Tenant, &e.Agent, &e.Session, &e.Source, &e.Direction, &e.Rule, &e.Verdict, &e.Reason); err != nil {
+		if err := rows.Scan(&e.Timestamp, &e.Tenant, &e.Agent, &e.Session, &e.Caller, &e.Source, &e.Direction, &e.Rule, &e.Verdict, &e.Reason); err != nil {
 			return nil, fmt.Errorf("scan decision_logs: %w", err)
 		}
 		out = append(out, e)

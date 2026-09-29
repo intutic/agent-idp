@@ -42,6 +42,8 @@ func main() {
 	grpcAddr := flag.String("grpc-addr", "", "host:port to dial for ARC-13 instead of the gRPC address the card lists")
 	a2aVersions := flag.String("a2a-versions", "",
 		"comma-separated A2A versions the harness answers (1.0, 0.3), as its HarnessClass declares: check it in those only (default: both)")
+	tokenFile := flag.String("token-file", "",
+		"file holding the bearer the platform's gateway requires of callers (e.g. kubectl create token <sa> --audience agentidp-gateway)")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -58,6 +60,14 @@ func main() {
 	}
 	if *forbidden != "" {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
+	}
+	if *tokenFile != "" {
+		token, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agent-conformance: reading -token-file: %v\n", err)
+			os.Exit(2)
+		}
+		opts.Token = strings.TrimSpace(string(token))
 	}
 	rep := conformance.Run(ctx, &http.Client{Timeout: 60 * time.Second}, *url, opts)
 	fmt.Print(rep.String())

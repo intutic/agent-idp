@@ -299,14 +299,24 @@ spec:
     - "--input=draft a plan"
     - "--context-id=%s"
     - "--output-path=/tmp/output.json"
-`, podName, testNamespace, agentidpNS, testNamespace, contextID)
+    - "--token-file=/var/run/secrets/agentidp/gateway/token"
+    volumeMounts: [{name: gateway-token, mountPath: /var/run/secrets/agentidp/gateway, readOnly: true}]
+  # The same caller as the workflow's own step pod — it runs in the pipelines namespace as its
+  # default service account, with the same projected token for the gateway — so the replay
+  # continues that step's conversation, which the gateway keeps to the caller that opened it.
+  volumes:
+  - name: gateway-token
+    projected:
+      sources:
+      - serviceAccountToken: {audience: agentidp-gateway, expirationSeconds: 3600, path: token}
+`, podName, pipelinesNamespaceM19, agentidpNS, testNamespace, contextID)
 		applyManifestM19(manifest)
 		DeferCleanup(func() {
-			_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "pod", podName, "--ignore-not-found"))
+			_, _ = utils.Run(exec.Command("kubectl", "-n", pipelinesNamespaceM19, "delete", "pod", podName, "--ignore-not-found"))
 		})
 
 		Eventually(func(g Gomega) {
-			phase, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pod", podName, "-o", `jsonpath={.status.phase}`))
+			phase, err := utils.Run(exec.Command("kubectl", "-n", pipelinesNamespaceM19, "get", "pod", podName, "-o", `jsonpath={.status.phase}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(phase)).To(Equal("Succeeded"), "the retry-probe pod should complete like any other a2acaller invocation")
 		}, 45*time.Second, 2*time.Second).Should(Succeed())
@@ -315,6 +325,10 @@ spec:
 			"a step replayed with the identical deterministic identity must reuse the SAME AgentSession, not mint a second one")
 	})
 })
+
+// pipelinesNamespaceM19 is where every AgentWorkflow's Argo Workflow and its step pods run
+// (values argoWorkflows' pipelines namespace), as that namespace's default service account.
+const pipelinesNamespaceM19 = "agentidp-pipelines"
 
 func applyManifestM19(manifest string) {
 	cmd := exec.Command("kubectl", "apply", "-f", "-")

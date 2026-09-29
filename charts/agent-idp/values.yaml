@@ -289,6 +289,29 @@ agentgateway:
     image: {repository: ghcr.io/intutic/gateway-extproc, tag: dev}
     resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 128Mi}}
 
+  # inboundAuth (P7): who may call an agent. mode jwt requires a caller's JWT, from one of the
+  # issuers below, on every agent's A2A route: agentgateway validates it (401 without one),
+  # removes it before the agent, and hands the verified subject to the ext-proc, which records
+  # it on the conversation (AgentSession spec.caller) and refuses the conversation to anyone
+  # else. An agent's card stays anonymous. The tool routes on the same Gateway are not affected.
+  # mode none leaves agents open to anything that reaches the Gateway, and is refused outside
+  # devMode.
+  inboundAuth:
+    mode: jwt
+    # audience is what a workload requests its token for:
+    # kubectl create token <serviceaccount> --audience agentidp-gateway, or a projected
+    # serviceAccountToken volume (every AgentWorkflow step has one).
+    audience: agentidp-gateway
+    # kubernetes accepts workloads' projected service-account tokens: the cluster's own issuer,
+    # discovered by the operator, its keys relayed by the ext-proc (needs extProc.enabled).
+    kubernetes: true
+    # dex accepts ID tokens the chart's Dex (dex.enabled) issues to its agentidp-gateway
+    # client: people, with their identity provider's sign-in.
+    dex: true
+    # providers are further OpenID Connect issuers: [{issuer, audiences: [...], jwksURL}], the
+    # URL reachable from agentgateway's controller (agentgateway-system).
+    providers: []
+
 # externalSecrets (M17): declarative provider-key/tool-credential materialization via a
 # real External Secrets Operator install — like agentgateway/kagent/etc, ESO itself is a
 # genuine third-party upstream (hack/kind/bootstrap.sh step 12/14), not a Helm dependency of

@@ -52,7 +52,7 @@ var _ = Describe("M5b: per-session sandboxes (two contextIds land on two pods th
 	send := func(contextID, text string) (int, string) {
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m-%d","contextId":"%s","parts":[{"kind":"text","text":"%s"}]}}}`,
 			time.Now().UnixNano(), contextID, text)
-		script := fmt.Sprintf(`curl -sS -m 60 -o /tmp/out -w '%%{http_code}' -X POST %s -H "Content-Type: application/json" -d '%s'; echo; cat /tmp/out`, agentURL, body)
+		script := fmt.Sprintf(`curl -sS -m 60 -o /tmp/out -w '%%{http_code}' -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -d '%s'; echo; cat /tmp/out`, agentURL, body)
 		var status int
 		var out string
 		Eventually(func(g Gomega) {

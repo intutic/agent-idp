@@ -207,3 +207,53 @@ func passthroughFor(req *extprocv3.ProcessingRequest) *extprocv3.ProcessingRespo
 		return continueBody(nil, "", "")
 	}
 }
+
+// VerdictCallerRefused is the decision logged when a request continues a conversation, or
+// calls a task, that another caller opened.
+const VerdictCallerRefused = "CALLER_REFUSED"
+
+// forbiddenResponse refuses a request with 403 and a JSON-RPC error saying why (the request id
+// is not echoed: the refusal is the gateway's, not the agent's).
+func forbiddenResponse(reason string) *extprocv3.ProcessingResponse {
+	return &extprocv3.ProcessingResponse{
+		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
+			ImmediateResponse: &extprocv3.ImmediateResponse{
+				Status: &typev3.HttpStatus{Code: typev3.StatusCode_Forbidden},
+				Headers: &extprocv3.HeaderMutation{SetHeaders: []*corev3.HeaderValueOption{
+					{Header: &corev3.HeaderValue{Key: "content-type", RawValue: []byte("application/json")}},
+				}},
+				Body:    jsonRPCErrorBody(nil, reason),
+				Details: "agentidp-gatewayextproc",
+			},
+		},
+	}
+}
+
+// stripAuthorization adds the removal of the Authorization header to a request_headers-phase
+// response that lets the request continue (an immediate response has no request to change).
+func stripAuthorization(resp *extprocv3.ProcessingResponse) {
+	headers, ok := resp.Response.(*extprocv3.ProcessingResponse_RequestHeaders)
+	if !ok {
+		return
+	}
+	if headers.RequestHeaders.Response == nil {
+		headers.RequestHeaders.Response = &extprocv3.CommonResponse{}
+	}
+	common := headers.RequestHeaders.Response
+	if common.HeaderMutation == nil {
+		common.HeaderMutation = &extprocv3.HeaderMutation{}
+	}
+	common.HeaderMutation.RemoveHeaders = append(common.HeaderMutation.RemoveHeaders, "authorization")
+}
+
+// callerFrom reads the identity agentgateway verified from a request's metadataContext
+// (MetadataNamespace's "issuer" and "subject"). ok is false when there is none: no JWT policy
+// on the route, or an anonymous request (a card fetch).
+func callerFrom(md *corev3.Metadata) (Caller, bool) {
+	ns := md.GetFilterMetadata()[MetadataNamespace]
+	if ns == nil {
+		return Caller{}, false
+	}
+	c := Caller{Issuer: ns.GetFields()["issuer"].GetStringValue(), Subject: ns.GetFields()["subject"].GetStringValue()}
+	return c, !c.IsZero()
+}

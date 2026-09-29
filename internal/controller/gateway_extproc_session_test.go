@@ -26,6 +26,7 @@ import (
 	"time"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gatewayextproc"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
 	corev1 "k8s.io/api/core/v1"
@@ -44,7 +45,7 @@ var _ = Describe("GatewayExtProcSessionBroker", func() {
 		ma := newTestManagedAgent("session-mint-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		name, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-abc")
+		name, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-abc", gatewayextproc.Caller{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(name).NotTo(BeEmpty())
 
@@ -64,9 +65,9 @@ var _ = Describe("GatewayExtProcSessionBroker", func() {
 		ma := newTestManagedAgent("session-idempotent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		first, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-same")
+		first, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-same", gatewayextproc.Caller{})
 		Expect(err).NotTo(HaveOccurred())
-		second, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-same")
+		second, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-same", gatewayextproc.Caller{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(second).To(Equal(first))
 
@@ -85,16 +86,56 @@ var _ = Describe("GatewayExtProcSessionBroker", func() {
 		ma := newTestManagedAgent("session-distinct-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		nameA, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-a")
+		nameA, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-a", gatewayextproc.Caller{})
 		Expect(err).NotTo(HaveOccurred())
-		nameB, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-b")
+		nameB, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-b", gatewayextproc.Caller{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(nameA).NotTo(Equal(nameB))
 	})
 
 	It("errors when the ManagedAgent doesn't exist", func() {
-		_, err := b.EnsureSession(ctx, testDefaultNamespace, "does-not-exist-"+randSuffix(), "conv-x")
+		_, err := b.EnsureSession(ctx, testDefaultNamespace, "does-not-exist-"+randSuffix(), "conv-x", gatewayextproc.Caller{})
 		Expect(err).To(HaveOccurred())
+	})
+
+	It("records the caller that opened a conversation and refuses it to anyone else, on sends and task calls", func() {
+		alice := gatewayextproc.Caller{Issuer: "https://kubernetes.default.svc.cluster.local", Subject: "system:serviceaccount:team:alice"}
+		bob := gatewayextproc.Caller{Issuer: alice.Issuer, Subject: "system:serviceaccount:team:bob"}
+		ma := newTestManagedAgent("session-owned-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		name, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-owned", alice)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ma.Namespace}})
+		})
+		live := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: name}, live)).To(Succeed())
+		Expect(live.Spec.Caller).To(Equal(&platformv1beta1.AgentSessionCaller{Issuer: alice.Issuer, Subject: alice.Subject}))
+
+		again, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-owned", alice)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(again).To(Equal(name))
+		_, err = b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-owned", bob)
+		Expect(err).To(MatchError(gatewayextproc.ErrOtherCaller))
+		Expect(b.CheckCaller(ctx, ma.Namespace, name, bob)).To(MatchError(gatewayextproc.ErrOtherCaller))
+		Expect(b.CheckCaller(ctx, ma.Namespace, name, alice)).To(Succeed())
+		Expect(b.CheckCaller(ctx, ma.Namespace, "no-such-session", bob)).To(Succeed(), "the router answers for a session that does not exist")
+
+		By("the caller is fixed once set (CEL)")
+		live.Spec.Caller = &platformv1beta1.AgentSessionCaller{Issuer: bob.Issuer, Subject: bob.Subject}
+		Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("caller is immutable")))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ma.Namespace, Name: name}, live)).To(Succeed())
+		live.Spec.Caller = nil
+		Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("caller is set when the session is minted and never changes")))
+
+		By("a session opened without a caller is anyone's")
+		open, err := b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-open", gatewayextproc.Caller{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: open, Namespace: ma.Namespace}})
+		})
+		_, err = b.EnsureSession(ctx, ma.Namespace, ma.Name, "conv-open", bob)
+		Expect(err).NotTo(HaveOccurred())
 	})
 })
 

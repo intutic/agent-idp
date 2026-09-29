@@ -54,9 +54,14 @@ spec:
       - --input={{inputs.parameters.input}}
       - --context-id={{inputs.parameters.taskID}}
       - --output-path=/tmp/output.json
+      - --token-file=/var/run/secrets/agentidp/gateway/token
       command:
       - /a2acaller
       image: ghcr.io/intutic/a2acaller:dev
+      volumeMounts:
+      - mountPath: /var/run/secrets/agentidp/gateway
+        name: gateway-token
+        readOnly: true
     inputs:
       parameters:
       - name: agentNamespace
@@ -70,5 +75,13 @@ spec:
       - name: output
         valueFrom:
           path: /tmp/output.json
+    volumes:
+    - name: gateway-token
+      projected:
+        sources:
+        - serviceAccountToken:
+            audience: agentidp-gateway
+            expirationSeconds: 3600
+            path: token
   - name: approval-gate
     suspend: {}

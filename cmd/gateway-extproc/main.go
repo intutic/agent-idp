@@ -41,6 +41,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -147,7 +148,17 @@ func main() {
 		if ep := os.Getenv("KAGENT_GRPC_ENDPOINT"); ep != "" {
 			router.Bridge = &sessionrouter.A2ABridge{Endpoint: ep, Principal: os.Getenv("KAGENT_PRINCIPAL")}
 		}
-		routerServer = &http.Server{Addr: *routerAddr, Handler: router, ReadHeaderTimeout: 10 * time.Second}
+		// P7: the cluster's service-account signing keys, for the gateway's JWT policy.
+		clientset, err := kubernetes.NewForConfig(cfg)
+		if err != nil {
+			log.Fatalf("gateway-extproc: building clientset: %v", err)
+		}
+		mux := http.NewServeMux()
+		mux.Handle(gatewayextproc.JWKSRelayPath, &gatewayextproc.JWKSRelay{TTL: time.Minute, Fetch: func(ctx context.Context) ([]byte, error) {
+			return clientset.Discovery().RESTClient().Get().AbsPath("/openid/v1/jwks").DoRaw(ctx)
+		}})
+		mux.Handle("/", router)
+		routerServer = &http.Server{Addr: *routerAddr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			log.Printf("gateway-extproc: session router listening on %s", *routerAddr)
 			if err := routerServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {

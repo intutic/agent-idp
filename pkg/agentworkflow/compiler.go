@@ -40,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
 )
 
@@ -111,7 +112,16 @@ type CompileOptions struct {
 	// targets — see pkg/gateway.Endpoint's identical two fields.
 	GatewayName      string
 	GatewayNamespace string
+	// GatewayAudience is the audience of the projected service-account token every step
+	// presents to the gateway (P7); empty is gateway.DefaultAudience.
+	GatewayAudience string
 }
+
+// gatewayTokenDir is where a step's projected token for the gateway is mounted.
+const gatewayTokenDir = "/var/run/secrets/agentidp/gateway"
+
+// gatewayTokenTTL is the projected token's lifetime; the kubelet refreshes it well before.
+const gatewayTokenTTL = 3600
 
 // Compile renders aw into a full, standalone Argo Workflow. aw must already be persisted
 // (have a real UID) — see TaskID's own doc.
@@ -194,6 +204,10 @@ func Compile(aw *platformv1beta1.AgentWorkflow, opts CompileOptions) (*unstructu
 // a mounted ConfigMap/env var, since it has no per-agent identity to key one on ahead of
 // time (unlike guardian, which IS injected per-agent).
 func buildRunAgentTemplate(opts CompileOptions) map[string]any {
+	audience := opts.GatewayAudience
+	if audience == "" {
+		audience = gateway.DefaultAudience
+	}
 	return map[string]any{
 		"name": runAgentTemplate,
 		"inputs": map[string]any{
@@ -217,8 +231,18 @@ func buildRunAgentTemplate(opts CompileOptions) map[string]any {
 				"--input={{inputs.parameters.input}}",
 				"--context-id={{inputs.parameters.taskID}}",
 				"--output-path=" + outputPath,
+				"--token-file=" + gatewayTokenDir + "/token",
 			},
+			"volumeMounts": []any{map[string]any{"name": "gateway-token", "mountPath": gatewayTokenDir, "readOnly": true}},
 		},
+		// The step's own identity for the gateway, which requires a caller's JWT (P7): the
+		// workflow pod's service account, as a token for the gateway's audience only.
+		"volumes": []any{map[string]any{
+			"name": "gateway-token",
+			"projected": map[string]any{"sources": []any{map[string]any{
+				"serviceAccountToken": map[string]any{"audience": audience, "expirationSeconds": int64(gatewayTokenTTL), "path": "token"},
+			}}},
+		}},
 		"outputs": map[string]any{
 			"parameters": []any{
 				map[string]any{

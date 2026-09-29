@@ -425,12 +425,7 @@ func TestBridge_SendsTheSessionKeyAsBearer(t *testing.T) {
 	req = grpcRequest(body)
 	req.Header.Set("Authorization", "Bearer client-token")
 	r.ServeHTTP(httptest.NewRecorder(), req)
-	if got := svc.lastMD.Get("authorization"); len(got) != 1 || got[0] != "Bearer client-token" {
-		t.Errorf("without a session key the client's bearer passes through: %v", got)
-	}
-
-	r.ServeHTTP(httptest.NewRecorder(), grpcRequest(body))
 	if got := svc.lastMD.Get("authorization"); len(got) != 0 {
-		t.Errorf("no bearer anywhere → none sent: %v", got)
+		t.Errorf("a caller's credential is the gateway's and never reaches kagent: %v", got)
 	}
 }

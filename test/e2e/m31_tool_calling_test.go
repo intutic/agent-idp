@@ -166,7 +166,7 @@ func m31Ask(namespace, agent, toolEcho string, within time.Duration) string {
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m-%d","parts":[{"kind":"text","text":"what does the tool say"}]}}}`,
 			time.Now().UnixNano())
 		out, err := utils.Run(exec.Command("kubectl", "-n", namespace, "exec", curlPodNameM15, "--", "curl", "-sS", "-m", "600",
-			"-X", "POST", endpoint, "-H", "Content-Type: application/json", "-d", body))
+			"-X", "POST", endpoint, "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json", "-d", body))
 		g.Expect(err).NotTo(HaveOccurred())
 		// The tool's echo after mockllm's: coding agents frame a tool result ("OBSERVATION:") and
 		// hand the tool their own task text, so only the order is fixed (conformance's ARC-10 too).

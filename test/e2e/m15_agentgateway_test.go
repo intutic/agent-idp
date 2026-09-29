@@ -237,7 +237,7 @@ spec:
 		endpoint := waitForGatewayEndpointM15(testNamespace, "sandboxed-echo", gatewayEndpoint)
 		body := `{"jsonrpc":"2.0","id":"s1","method":"message/stream","params":{"message":{"role":"user","messageId":"m-s1","contextId":"ctx-stream",` +
 			`"parts":[{"kind":"text","text":"e2e-m15-stream"}]}}}`
-		script := fmt.Sprintf(`curl -sS -N -m 60 -o /tmp/sse -w '%%{content_type}' -X POST %s -H "Content-Type: application/json" -H "Accept: text/event-stream" -d '%s'; echo; cat /tmp/sse`, endpoint, body)
+		script := fmt.Sprintf(`curl -sS -N -m 60 -o /tmp/sse -w '%%{content_type}' -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -H "Accept: text/event-stream" -d '%s'; echo; cat /tmp/sse`, endpoint, body)
 		var out string
 		Eventually(func(g Gomega) {
 			result, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c", script))
@@ -385,7 +385,7 @@ func curlGatewayM15(namespace, url, body string) string {
 	if body == "" {
 		script = fmt.Sprintf(`curl -sS -m 10 %s`, url)
 	} else {
-		script = fmt.Sprintf(`curl -sS -m 10 -X POST %s -H "Content-Type: application/json" -d '%s'`, url, body)
+		script = fmt.Sprintf(`curl -sS -m 10 -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -d '%s'`, url, body)
 	}
 	var out string
 	Eventually(func(g Gomega) {
