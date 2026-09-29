@@ -1,5 +1,7 @@
 # harness-autogen: the AutoGen catalog harness. Build context is images/:
 #   docker build -f images/harness-autogen/Dockerfile --build-arg AUTOGEN_VERSION=... images
+ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
+FROM ${BRIDGE_IMAGE} AS bridge
 FROM python:3.12-slim
 ARG AUTOGEN_VERSION
 RUN pip install --no-cache-dir "autogen-agentchat==${AUTOGEN_VERSION}" "autogen-ext[openai]==${AUTOGEN_VERSION}"
@@ -10,4 +12,6 @@ RUN useradd --uid 65532 --create-home harness
 USER 65532:65532
 EXPOSE 8080
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness
+# kagent 1.0 byo: the Harness runs `arc-kagent-bridge -- <this image's command>`.
+COPY --from=bridge /arc-kagent-bridge /usr/local/bin/arc-kagent-bridge
 ENTRYPOINT ["python3", "/app/main.py"]

@@ -37,12 +37,13 @@ import (
 
 // a2aUpstreamVersions are the versions ma's upstream answers: both for a harness written to the
 // Agent Runtime Contract and for a kagent 1.0 instance (the router's bridge serves both), 0.3
-// for kagent 0.10's own A2A server, and what the class declares for a class-run harness.
+// for kagent 0.10's own A2A server (a Declarative agent there), and what the class declares for
+// a class-run harness, wherever it runs.
 func a2aUpstreamVersions(ctx context.Context, c client.Reader, api kagent.API, ma *platformv1beta1.ManagedAgent) ([]string, error) {
 	switch {
 	case servedByKagentInstance(api, ma):
 		return harness.A2AVersions(nil), nil
-	case harness.RuntimeOf(ma) == harness.RuntimeKagent:
+	case harness.RuntimeOf(ma) == harness.RuntimeKagent && ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative:
 		return []string{harness.A2AVersion03}, nil
 	case !harness.UsesClass(ma.Spec.Harness.Type):
 		return harness.A2AVersions(nil), nil

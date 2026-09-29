@@ -51,6 +51,14 @@ ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode ai
 TYPES=("$@")
 if [[ ${#TYPES[@]} -eq 0 ]]; then TYPES=("${ALL[@]}"); fi
 
+# Every harness image carries arc-kagent-bridge, the kagent 1.0 byo entrypoint, copied from its own
+# image: built first, from sdk/go/arc/cmd/arc-kagent-bridge (BRIDGE_IMAGE names one already built).
+BRIDGE_IMAGE="${BRIDGE_IMAGE:-ghcr.io/intutic/arc-kagent-bridge:${TAG}}"
+if [[ "${BUILD_BRIDGE:-1}" == "1" ]]; then
+  echo "== building ${BRIDGE_IMAGE}"
+  docker build --provenance=false -t "${BRIDGE_IMAGE}" -f "${ROOT_DIR}/sdk/go/arc/cmd/arc-kagent-bridge/Dockerfile" "${ROOT_DIR}"
+fi
+
 port="${HARNESS_PORT_BASE:-18100}"  # HARNESS_PORT_BASE lets parallel invocations keep distinct checker ports
 for t in "${TYPES[@]}"; do
   dir="${ROOT_DIR}/images/harness-${t}"
@@ -58,12 +66,11 @@ for t in "${TYPES[@]}"; do
     echo "skip ${t}: no ${dir}/Dockerfile yet" >&2
     continue
   fi
-  args=()
+  args=(--build-arg "BRIDGE_IMAGE=${BRIDGE_IMAGE}")
   for kv in $(build_args_for "$t"); do args+=(--build-arg "$kv"); done
   image="ghcr.io/intutic/harness-${t}:${TAG}"
   echo "== building ${image}"
-  # ${args[@]+...}: an empty array is an unbound variable to bash 3.2 under set -u.
-  docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" ${args[@]+"${args[@]}"} "$(context_for "$t")"
+  docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" "${args[@]}" "$(context_for "$t")"
   if [[ "${CHECK:-0}" == "1" ]]; then
     HARNESS_PORT=$port bash "${ROOT_DIR}/hack/harness-conformance.sh" "${image}"
     port=$((port + 1))

@@ -65,10 +65,10 @@ func resolveHarnessContainer(ctx context.Context, c client.Reader, ma *platformv
 // +kubebuilder:rbac:groups=kagent.dev,resources=agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
 // KagentHarnessReconciler implements the harness sub-reconciler for every harness the
-// platform routes through kagent: a Declarative Agent (kagent's own runtime), or on kagent
-// 0.10.x a BYO Agent on the harness's image — the agent's own for Custom, its HarnessClass's
-// for a class type. On kagent 1.0 every non-Declarative harness runs
-// in agent-sandbox instead (SandboxRequiredOnKagentV1), and SandboxReconciler owns it.
+// platform routes through kagent: a Declarative Agent (kagent's own runtime), or a harness of
+// the platform's own on the harness's image — the agent's own for Custom, its HarnessClass's
+// for a class type — as a BYO Agent on kagent 0.10.x, and on kagent 1.0 as a byo Harness that
+// runs arc-kagent-bridge in front of it. With sandbox.enabled, SandboxReconciler owns the harness.
 type KagentHarnessReconciler struct {
 	Client  client.Client
 	Applier *Applier
@@ -203,18 +203,6 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	ctx context.Context, ma *platformv1beta1.ManagedAgent, resolvedTools []resolvedAgentTool,
 ) (subreconcilers.Outcome, error) {
-	if ma.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative {
-		// On kagent 1.0 every non-Declarative harness's home is agent-sandbox: kagent's byo
-		// Harness speaks gRPC A2A on :80 with /readyz on :8081 and never puts credentials in env,
-		// which no Agent Runtime Contract image (Custom or catalog) satisfies
-		// (docs/spec/agent-runtime-contract.md §4). The webhook defaults sandbox.enabled=true for
-		// exactly this case, so this branch is reached only by an object admitted with webhooks
-		// disabled or written before that default existed — a state the user fixes with one
-		// field, hence False rather than Unknown.
-		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SandboxRequiredOnKagentV1",
-			Message: ma.Spec.Harness.Type + " harnesses run in agent-sandbox on kagent 1.0: set spec.sandbox.enabled=true (the admission webhook defaults this; this object predates it or was admitted with webhooks disabled)"}, nil
-	}
-
 	inputs := r.Kagent.harnessInputs()
 	if err := inputs.Validate(); err != nil {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
@@ -231,9 +219,25 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 		}
 		return subreconcilers.Outcome{}, fmt.Errorf("reading WorkerPool %s/%s: %w", ma.Namespace, inputs.WorkerPool, err)
 	}
-	harnessObj, err := kagent.BuildKagentHarness(r.Kagent.API, ma, inputs)
-	if err != nil {
-		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
+	var harnessObj *unstructured.Unstructured
+	var err error
+	if ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative {
+		if harnessObj, err = kagent.BuildKagentHarness(r.Kagent.API, ma, inputs); err != nil {
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
+		}
+	} else {
+		// A harness of the platform's own, as a kagent byo Harness: its image runs
+		// arc-kagent-bridge, which serves kagent's side and runs the harness behind it.
+		hc, missing, herr := resolveHarnessContainer(ctx, r.Client, ma)
+		if herr != nil {
+			return subreconcilers.Outcome{}, herr
+		}
+		if missing != nil {
+			return *missing, nil
+		}
+		if harnessObj, err = kagent.BuildBYOHarness(r.Kagent.API, ma, inputs, hc, r.a2aURL(ma)); err != nil {
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentBYOHarnessInvalid", Message: err.Error()}, nil
+		}
 	}
 	tools, dropped := mcpToolsV1alpha3(resolvedTools)
 	template, err := kagent.BuildAgentTemplate(r.Kagent.API, ma, tools)
@@ -270,12 +274,10 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "AgentTemplateNotReady", Message: msg + notes}, nil
 }
 
+// Teardown removes what this facet rendered for ma, whatever its harness type: a class-type agent
+// runs through kagent too (a BYO Agent on 0.10.x, a byo Harness on 1.0) and leaves those behind
+// when it moves into agent-sandbox otherwise.
 func (r *KagentHarnessReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
-	switch ma.Spec.Harness.Type {
-	case platformv1beta1.HarnessTypeDeclarative, platformv1beta1.HarnessTypeCustom:
-	default:
-		return nil
-	}
 	if r.Kagent.API.IsV1alpha3() {
 		for _, obj := range []struct {
 			gvk  schema.GroupVersionKind

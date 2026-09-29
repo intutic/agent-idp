@@ -180,6 +180,9 @@ A `ManagedAgent` names its harness with `spec.harness.type`:
   offers.
 - **`Custom`** with `spec.harness.image`: your own harness, for one agent.
 
+A class or Custom harness runs in agent-sandbox. On kagent 1.0 it can run in kagent itself instead
+(`sandbox.enabled: false`), as a kagent byo Harness through `arc-kagent-bridge`, which every built-in image carries.
+
 [docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
 
 Any harness other than `Declarative` is a container that speaks the

@@ -18,7 +18,7 @@ conversion), which is why this is a lane of its own.
 | Spec | Result (2026-09-23) |
 | --- | --- |
 | Declarative ManagedAgent → `AgentTemplate` + `Harness` + v1alpha3 `ModelConfig`, `HarnessReady=True/AgentTemplateReady`, endpoint is the gateway URL | pass, template Ready in ~40 s from apply |
-| Custom harness refused as `SandboxRequiredOnKagentV1` (it runs in agent-sandbox instead) | pass |
+| A Custom image and a HarnessClass harness with `sandbox.enabled: false` run as kagent byo Harnesses through arc-kagent-bridge, answer in kagent's task, call a RemoteMCPServer tool, and bill each session's own key (M33) | see "byo Harnesses" below |
 | `message/send` through our gateway answered by the mockllm echo; one `AgentInstance` per contextId; ending a session deletes its instance and the router answers 410 | pass |
 | Agent Runtime Contract ARC-1..8 through the gateway (the same checker M25 runs for the other harness shapes) | pass; every MUST held on the first run, the two SHOULDs after finding 7 below |
 
@@ -66,6 +66,27 @@ conversion), which is why this is a lane of its own.
    would (`-32601`, `-32700`) and keeps `-32600` for a `message/send` that lost its headers. This
    applies to every session-routed agent, not just kagent 1.0.
 
+## byo Harnesses (M33, 2026-09-29)
+
+`test/e2e/m33_kagent_byo_test.go`: a Custom harness-echo image and a LangGraph HarnessClass, both with
+`sandbox.enabled: false`, run as byo Harnesses through arc-kagent-bridge, answer in kagent's task (found again
+with `GetTask`), call a RemoteMCPServer tool with the brokered token, and every metered model call names one
+of the agent's sessions (the bridge adds the bearer kagent passes through). Pass, 4/4. The lane needs:
+
+- **kind-registry.** Substrate's atelet pulls actor images itself, by digest, so `kind load` cannot reach
+  them. `bootstrap.sh` runs `registry:${REGISTRY_VERSION}` as `kind-registry` on the kind network
+  (`localhost:5001` from the host), installs Substrate with atelet
+  `--localhost-registry-replacement=kind-registry:5000` (`ATELET_LOCAL_REGISTRY`), and pushes
+  `LOCAL_REGISTRY_IMAGES` (harness-echo and harness-langgraph) there; M33 resolves each tag's digest from it.
+  The registry outlives the cluster (`--restart=always`); `docker rm -f kind-registry` removes it.
+- **Found live: Python harnesses died on restore on Apple silicon.** kagent resumes each instance from the
+  template's golden snapshot, and gVisor on arm64 hosts with pointer authentication restores processes with
+  fresh PAC keys, so the restored CPython child died with `SIGILL` at once (google/gvisor#14856; Go binaries
+  such as harness-echo are unaffected, and amd64 hosts cannot hit it). arc-kagent-bridge now supervises the
+  harness: it starts a harness that died again, holds turns until it is ready, sends a turn the dead one never
+  took to its replacement, and exits only on a crash loop. On such hosts a Python byo harness therefore cold
+  starts after each restore; the snapshot still saves the rest of the actor's start.
+
 ## Recorded gaps (unchanged by the lane)
 
 (`message/stream` was one of these until 2026-09-24: the session router now relays the
@@ -83,8 +104,9 @@ translating v1.0 to the v0.3 kagent's own server speaks.)
   pool's workers), not per agent; no SPIFFE SVID attaches to an actor — Substrate runs its own PKI
   and identity toward tools flows through the gateway's SVID (M21).
 - v1alpha3 is the default since 2026-09-24 (Part 1 S1). Per-namespace WorkerPools and
-  credential-policy entries come from the Workspace reconciler (S2); Custom harnesses run in
-  agent-sandbox rather than a gRPC-bound byo Harness (S3, ARC §4). Fleet spokes run Substrate
+  credential-policy entries come from the Workspace reconciler (S2); a Custom or class harness
+  runs in agent-sandbox unless the agent says `sandbox.enabled: false`, when it runs as a kagent
+  byo Harness through arc-kagent-bridge (P6, ARC §4 note, gate M33). Fleet spokes run Substrate
   where `SUBSTRATE_SPOKES` names them (`hack/fleet/bootstrap-fleet.sh`, default the EU spoke;
   `WITH_SUBSTRATE=1` on the GKE fleet and serving lanes, which need the PodCertificateRequest and
   ClusterTrustBundle APIs GKE serves only as unstable APIs), and a placed agent carries its

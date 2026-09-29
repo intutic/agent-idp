@@ -64,8 +64,9 @@ test: manifests generate fmt vet setup-envtest test-images ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
 .PHONY: test-images
-test-images: ## Run the tests of the nested Go modules (the SDK under sdk/, harness-echo and the test doubles under images/), which ./... does not reach.
-	@for mod in $$(dirname $$(ls sdk/go/*/go.mod images/*/go.mod)); do (cd $$mod && go vet ./... && go test ./...) || exit 1; done
+test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-bridge under sdk/, harness-echo and the test doubles under images/), which ./... does not reach.
+	@# GOTOOLCHAIN=auto: arc-kagent-bridge imports kagent's module, which needs a newer Go than the root's.
+	@for mod in $$(dirname $$(ls sdk/go/*/go.mod sdk/go/*/cmd/*/go.mod images/*/go.mod)); do (cd $$mod && GOTOOLCHAIN=auto go vet ./... && GOTOOLCHAIN=auto go test ./...) || exit 1; done
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.

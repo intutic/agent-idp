@@ -164,16 +164,16 @@ func mcpTools(resolved []resolvedAgentTool) []map[string]any {
 }
 
 // mcpToolsV1alpha3 is mcpTools for an AgentTemplate: only RemoteMCPServer-kind tools are
-// admissible there (the CRD refuses any other kind), so kmcp MCPServer tools are dropped and
-// their names returned for the condition message.
+// admissible there (the CRD refuses any other kind), and kagent hands a runtime -- its own or a
+// byo one -- no other, so every other tool is dropped and its name returned for the condition
+// message.
 func mcpToolsV1alpha3(resolved []resolvedAgentTool) (tools []map[string]any, dropped []string) {
 	for _, rt := range resolved {
-		switch rt.Kind {
-		case toolRefKindRemoteMCPServer:
+		if rt.Kind == toolRefKindRemoteMCPServer {
 			tools = append(tools, kagent.BuildMCPToolBinding(rt.Name, rt.ToolNames))
-		case toolRefKindMCPServer:
-			dropped = append(dropped, rt.Name)
+			continue
 		}
+		dropped = append(dropped, rt.Name)
 	}
 	return tools, dropped
 }

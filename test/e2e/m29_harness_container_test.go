@@ -211,8 +211,9 @@ spec:
 		Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1", env: [{name: NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}]}`))).
 			To(ContainSubstring("fieldRef"), "a harness reads no pod field: the env type has no fieldRef at all")
 		if !kagentIsV1alpha2() {
+			// Out of agent-sandbox on kagent 1.0 is a kagent byo Harness, which runs images by digest (M33).
 			Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1"}`) + "  sandbox: {enabled: false}\n")).
-				To(ContainSubstring("only Declarative harnesses run in kagent itself"))
+				To(ContainSubstring("a kagent byo Harness runs a digest-pinned image"))
 		}
 	})
 

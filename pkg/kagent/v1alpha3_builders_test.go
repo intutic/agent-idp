@@ -17,10 +17,15 @@ limitations under the License.
 package kagent
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 const testADKImage = "ghcr.io/kagent-dev/kagent/golang-adk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -143,12 +148,12 @@ func TestBuildKagentHarness(t *testing.T) {
 }
 
 func TestAgentTemplateReadyFor(t *testing.T) {
-	entry := func(harness string, conds ...map[string]any) map[string]any {
+	entry := func(harnessName string, conds ...map[string]any) map[string]any {
 		cs := make([]any, len(conds))
 		for i, c := range conds {
 			cs[i] = c
 		}
-		return map[string]any{"harness": harness, "desiredRevision": "abc", "latestSuccessfulRevision": "abc", "conditions": cs}
+		return map[string]any{"harness": harnessName, "desiredRevision": "abc", "latestSuccessfulRevision": "abc", "conditions": cs}
 	}
 	cond := func(typ, status, reason, msg string) map[string]any {
 		return map[string]any{"type": typ, "status": status, "reason": reason, "message": msg}
@@ -184,5 +189,51 @@ func TestAgentTemplateReadyFor(t *testing.T) {
 	ready, rev, _ = AgentTemplateReadyFor(tmpl(entry("h", cond("Accepted", "True", "Accepted", ""), cond("Ready", "True", "Ready", "ok"))), "h")
 	if !ready || rev != "abc" {
 		t.Errorf("ready: %v %q", ready, rev)
+	}
+}
+
+func TestBuildBYOHarness(t *testing.T) {
+	const image = "localhost:5001/harness-langgraph@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	ma := testAgent("coding-helper")
+	c := harness.Container{Image: image, Command: []string{"python3", "/app/main.py"}, Args: []string{"--verbose"},
+		Env: []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}}}
+	u, err := BuildBYOHarness(V1alpha3, ma, testInputs(), c, "http://gw.agentidp-system/a2a/ns/coding-helper/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.GroupVersionKind() != V1alpha3.HarnessGVK() || u.GetName() != "coding-helper-harness" {
+		t.Errorf("identity = %s %s", u.GroupVersionKind(), u.GetName())
+	}
+	if _, ok, _ := unstructured.NestedMap(u.Object, "spec", "byo"); !ok {
+		t.Error("spec.byo must be set: kagent runs the image as a byo runtime")
+	}
+	if _, ok, _ := unstructured.NestedMap(u.Object, "spec", "kagent"); ok {
+		t.Error("spec.kagent and spec.byo are exclusive")
+	}
+	command, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "workload", "command")
+	args, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "workload", "args")
+	if !slices.Equal(command, []string{BridgeCommand}) || !slices.Equal(args, []string{"--", "python3", "/app/main.py", "--verbose"}) {
+		t.Errorf("workload command %v args %v: the bridge runs the harness's command after --", command, args)
+	}
+	env, _, _ := unstructured.NestedSlice(u.Object, "spec", "env")
+	want := []any{map[string]any{"name": "LOG_LEVEL", "value": "debug"},
+		map[string]any{"name": harness.A2AURLEnvVar, "value": "http://gw.agentidp-system/a2a/ns/coding-helper/"}}
+	if !reflect.DeepEqual(env, want) {
+		t.Errorf("env = %v", env)
+	}
+	pool, _, _ := unstructured.NestedString(u.Object, "spec", "substrate", "workerPoolRef", "name")
+	sel, _, _ := unstructured.NestedStringMap(u.Object, "spec", "allowedAgentTemplates", "selector", "matchLabels")
+	if pool != "kagent-default" || sel[AgentLabelKey] != "coding-helper" {
+		t.Errorf("workerPoolRef %q selector %v", pool, sel)
+	}
+
+	for name, bad := range map[string]harness.Container{
+		"pinned by digest":    {Image: "localhost:5001/harness-langgraph:dev", Command: c.Command},
+		"harness's command":   {Image: image},
+		"literal values only": {Image: image, Command: c.Command, Env: []corev1.EnvVar{{Name: "K", ValueFrom: &corev1.EnvVarSource{}}}},
+	} {
+		if _, err := BuildBYOHarness(V1alpha3, ma, testInputs(), bad, ""); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }

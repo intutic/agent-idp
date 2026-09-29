@@ -3,6 +3,8 @@
 # SWE-agent is installed from its git tag as the project documents (the PyPI name is taken by
 # an unrelated package): the checkout keeps config/ and tools/, which sweagent resolves relative
 # to the package at import time. SWE-ReX's local deployment runs the tools in this container.
+ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
+FROM ${BRIDGE_IMAGE} AS bridge
 FROM python:3.12-slim
 ARG SWE_AGENT_REF
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
@@ -24,4 +26,6 @@ VOLUME ["/workspace"]
 EXPOSE 8080
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/root LITELLM_LOCAL_MODEL_COST_MAP=True \
     SWE_AGENT_TRAJECTORY_DIR=/root/trajectories PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+# kagent 1.0 byo: the Harness runs `arc-kagent-bridge -- <this image's command>`.
+COPY --from=bridge /arc-kagent-bridge /usr/local/bin/arc-kagent-bridge
 ENTRYPOINT ["python3", "/app/main.py"]

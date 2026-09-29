@@ -1,6 +1,8 @@
 # harness-goose: the Goose catalog harness. Build context is images/:
 #   docker build -f images/harness-goose/Dockerfile --build-arg GOOSE_VERSION=v1.52.0 images
 # Goose is a Rust CLI shipped as a release tarball per architecture; Python is only for arc-shim.
+ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
+FROM ${BRIDGE_IMAGE} AS bridge
 FROM debian:bookworm-slim
 ARG GOOSE_VERSION
 ARG TARGETARCH
@@ -17,4 +19,6 @@ USER 65532:65532
 VOLUME ["/workspace"]
 EXPOSE 8080
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness GOOSE_DISABLE_KEYRING=1 GOOSE_TELEMETRY_ENABLED=false
+# kagent 1.0 byo: the Harness runs `arc-kagent-bridge -- <this image's command>`.
+COPY --from=bridge /arc-kagent-bridge /usr/local/bin/arc-kagent-bridge
 ENTRYPOINT ["python3", "/app/main.py"]

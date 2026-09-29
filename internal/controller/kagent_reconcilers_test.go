@@ -563,13 +563,44 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 
-	It("refuses a Custom harness (kagent's byo contract is incompatible with ours) and reports missing inputs", func() {
+	It("runs a harness of the platform's own as a byo Harness through arc-kagent-bridge, and reports missing inputs", func() {
+		const echo = "localhost:5001/harness-echo@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 		ma := newTestManagedAgent("v1-custom-" + randSuffix())
-		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/intutic/harness-echo:dev"}
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: echo,
+			Command: []string{"/harness-echo"}, Args: []string{"-v"}, Env: []platformv1beta1.HarnessEnvVar{{Name: "ECHO_DEBUG", Value: "1"}}}
+		ma.Spec.Sandbox.Enabled = ptr.To(false)
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		outcome, err := newReconciler(v1Options()).Reconcile(ctx, ma)
+		r := newReconciler(v1Options())
+		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Reason).To(Equal("SandboxRequiredOnKagentV1"))
+		Expect(outcome.Reason).To(Equal("AgentTemplateNotReady"))
+
+		harnessObj, err := get(kagent.V1alpha3.HarnessGVK(), ma.Namespace, kagent.HarnessName(ma))
+		Expect(err).NotTo(HaveOccurred())
+		_, byo, _ := unstructured.NestedMap(harnessObj.Object, "spec", "byo")
+		Expect(byo).To(BeTrue(), "a byo Harness, not kagent's own runtime")
+		image, _, _ := unstructured.NestedString(harnessObj.Object, "spec", "workload", "image")
+		Expect(image).To(Equal(echo))
+		command, _, _ := unstructured.NestedStringSlice(harnessObj.Object, "spec", "workload", "command")
+		Expect(command).To(Equal([]string{kagent.BridgeCommand}))
+		args, _, _ := unstructured.NestedStringSlice(harnessObj.Object, "spec", "workload", "args")
+		Expect(args).To(Equal([]string{"--", "/harness-echo", "-v"}))
+		env, _, _ := unstructured.NestedSlice(harnessObj.Object, "spec", "env")
+		Expect(env).To(ContainElement(map[string]any{"name": "ECHO_DEBUG", "value": "1"}))
+		_, template := get(kagent.V1alpha3.AgentTemplateGVK(), ma.Namespace, kagent.AgentTemplateName(ma))
+		Expect(template).NotTo(HaveOccurred(), "the template carries the model and tools kagent hands the bridge")
+
+		tagged := newTestManagedAgent("v1-custom-tag-" + randSuffix())
+		tagged.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "localhost:5001/harness-echo:dev", Command: []string{"/harness-echo"}}
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tagged) })
+		outcome, err = r.Reconcile(ctx, tagged)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal("KagentBYOHarnessInvalid"))
+		Expect(outcome.Message).To(ContainSubstring("pinned by digest"))
+
+		Expect(r.Teardown(ctx, ma)).To(Succeed())
+		_, err = get(kagent.V1alpha3.HarnessGVK(), ma.Namespace, kagent.HarnessName(ma))
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a class-type agent's Harness is torn down too")
 
 		plain := newTestManagedAgent("v1-misconfigured-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, plain) })

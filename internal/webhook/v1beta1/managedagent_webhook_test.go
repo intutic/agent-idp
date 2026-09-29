@@ -343,16 +343,78 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			}).Should(ContainSubstring("quotas.maxAgents"), "the cached index needs a moment to see the first agent")
 		})
 
-		It("defaults a Custom harness into agent-sandbox on kagent 1.0, and leaves it alone on kagent 0.10.x", func() {
-			// An explicit false is the author's and is not overwritten: kagent 1.0 cannot run a
-			// Custom harness itself, so admission says so instead.
-			refused := minimalAgent(uniqueName("custom-v1-off"), testNamespace)
-			refused.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/intutic/harness-echo:dev"}
-			refused.Spec.Sandbox.Enabled = ptr.To(false)
-			err := k8sClient.Create(ctx, refused) // the suite's webhook runs with kagent.Default (v1alpha3)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("only Declarative harnesses run in kagent itself"))
+		It("admits a kagent byo Harness only with a bridge-carrying, digest-pinned image, a command, MCP tools and room in its env", func() {
+			const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+			byo := func(name string) *platformv1beta1.ManagedAgent {
+				ma := minimalAgent(uniqueName(name), testNamespace)
+				ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom,
+					Image: "localhost:5001/harness-echo@" + digest, Command: []string{"/harness-echo"}}
+				ma.Spec.Sandbox.Enabled = ptr.To(false) // the author's choice: not overwritten
+				return ma
+			}
+			refused := func(ma *platformv1beta1.ManagedAgent, want string) {
+				GinkgoHelper()
+				err := k8sClient.Create(ctx, ma) // the suite's webhook runs with kagent.Default (v1alpha3)
+				Expect(err).To(HaveOccurred(), "%s should be refused", ma.Name)
+				Expect(err.Error()).To(ContainSubstring(want))
+			}
 
+			ok := byo("byo-custom")
+			ok.Spec.Harness.Env = []platformv1beta1.HarnessEnvVar{{Name: "ECHO_DEBUG", Value: "1"}}
+			Expect(k8sClient.Create(ctx, ok)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, ok) })
+			live := &platformv1beta1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ok), live)).To(Succeed())
+			Expect(live.Spec.Sandbox.IsEnabled()).To(BeFalse())
+
+			tagged := byo("byo-tag")
+			tagged.Spec.Harness.Image = "localhost:5001/harness-echo:dev"
+			refused(tagged, "a kagent byo Harness runs a digest-pinned image")
+
+			noCommand := byo("byo-nocmd")
+			noCommand.Spec.Harness.Command = nil
+			refused(noCommand, "needs the harness's command")
+
+			secret := byo("byo-secret")
+			secret.Spec.Harness.Env = []platformv1beta1.HarnessEnvVar{{Name: "API_TOKEN", ValueFrom: &platformv1beta1.HarnessEnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "s"}, Key: "k"}}}}
+			refused(secret, "takes literal values only")
+
+			utcp := byo("byo-utcp")
+			utcp.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "billing", Kind: platformv1beta1.ToolKindUTCP, URL: "http://mock-utcp:8080/utcp"}}
+			refused(utcp, "kind UTCP never reaches a kagent byo Harness")
+			service := byo("byo-service")
+			service.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "search", Kind: "Service", URL: "http://mock-mcp:8080/mcp"}}
+			refused(service, "kind Service never reaches a kagent byo Harness")
+
+			crowded := byo("byo-env")
+			for i := range kagentBYOEnvBudget {
+				crowded.Spec.Harness.Env = append(crowded.Spec.Harness.Env, platformv1beta1.HarnessEnvVar{Name: fmt.Sprintf("V%d", i), Value: "x"})
+			}
+			refused(crowded, fmt.Sprintf("has room for %d environment variables of its own", kagentBYOEnvBudget))
+
+			// A class harness runs this way only when its class says its image carries the bridge.
+			langgraph := byo("byo-langgraph")
+			langgraph.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
+			refused(langgraph, "only when its HarnessClass says so")
+
+			bridged := &platformv1beta1.HarnessClass{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("bridged")},
+				Spec: platformv1beta1.HarnessClassSpec{
+					Image:        platformv1beta1.HarnessClassImage{Repository: "localhost:5001/harness-langgraph", Digest: digest},
+					Capabilities: platformv1beta1.HarnessClassCapabilities{KagentBYO: true},
+					Defaults:     platformv1beta1.HarnessClassDefaults{Command: []string{"python3", "/app/main.py"}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, bridged)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, bridged) })
+			classed := byo("byo-class")
+			classed.Spec.Harness = platformv1beta1.HarnessSpec{Type: bridged.Name}
+			Eventually(func() error { return k8sClient.Create(ctx, classed) }).Should(Succeed(), "the class, pinned and bridged, is admitted")
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, classed) })
+		})
+
+		It("defaults a Custom harness into agent-sandbox on kagent 1.0, and leaves it alone on kagent 0.10.x", func() {
 			ma := minimalAgent(uniqueName("custom-v1"), testNamespace)
 			ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
 			ma.Spec.Harness.Image = "ghcr.io/intutic/harness-echo:dev"

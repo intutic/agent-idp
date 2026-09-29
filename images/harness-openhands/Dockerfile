@@ -2,6 +2,8 @@
 #   docker build -f images/harness-openhands/Dockerfile --build-arg OPENHANDS_SDK_VERSION=... images
 # openhands-sdk + openhands-tools are the agent core the OpenHands application (openhands-ai)
 # runs on; the application's own server, UI and browser runtime are not what a harness needs.
+ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
+FROM ${BRIDGE_IMAGE} AS bridge
 FROM python:3.12-slim
 ARG OPENHANDS_SDK_VERSION
 # uv resolves the SDK's OpenTelemetry pins where pip's backtracking gives up (lmnr pins one
@@ -18,4 +20,6 @@ USER 65532:65532
 VOLUME ["/workspace"]
 EXPOSE 8080
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness LITELLM_LOCAL_MODEL_COST_MAP=True
+# kagent 1.0 byo: the Harness runs `arc-kagent-bridge -- <this image's command>`.
+COPY --from=bridge /arc-kagent-bridge /usr/local/bin/arc-kagent-bridge
 ENTRYPOINT ["python3", "/app/main.py"]
