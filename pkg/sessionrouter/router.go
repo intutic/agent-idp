@@ -88,6 +88,9 @@ type Target struct {
 	// model, which is how the call is attributed to the session. Empty falls back to the
 	// client's own Authorization header, if any.
 	BearerToken string
+	// Versions are the A2A JSON-RPC versions the upstream answers ("1.0", "0.3"); empty means
+	// both. A request in the other version is translated (translate.go).
+	Versions []string
 	// Reason is the human-readable state used in error bodies when Endpoint is empty.
 	Reason string
 }
@@ -100,9 +103,40 @@ type ActivityRecorder interface {
 	Touch(ctx context.Context, namespace, session string)
 }
 
-// EndpointResolver answers "where does session S of agent NS/NAME run right now?".
+// EndpointResolver answers "where does session S of agent NS/NAME run right now?", and for an
+// agent routed here whole (AgentPathPrefix), where the agent itself runs. ResolveAgent's Target
+// carries no Agent and no Endpoint for an agent that does not exist.
 type EndpointResolver interface {
 	Resolve(ctx context.Context, namespace, sessionName string) (Target, error)
+	ResolveAgent(ctx context.Context, namespace, agentName string) (Target, error)
+}
+
+// AgentPathPrefix is where the gateway sends an agent routed to the router whole rather than per
+// session: an agent whose upstream speaks one A2A version, which the router translates for. The
+// gateway rewrites /a2a/<ns>/<name>/ to AgentPath(ns, name); the router forwards what follows to
+// the agent's upstream.
+const AgentPathPrefix = "/agents/"
+
+// AgentPath is the router path for agent namespace/name.
+func AgentPath(namespace, name string) string {
+	return AgentPathPrefix + namespace + "/" + name + "/"
+}
+
+// parseAgentPath splits a router path under AgentPathPrefix into the agent and the rest of the
+// path, which is the upstream's.
+func parseAgentPath(path string) (namespace, name, rest string, ok bool) {
+	after, found := strings.CutPrefix(path, AgentPathPrefix)
+	if !found {
+		return "", "", "", false
+	}
+	parts := strings.SplitN(after, "/", 3)
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", "", false
+	}
+	if len(parts) == 3 {
+		rest = parts[2]
+	}
+	return parts[0], parts[1], "/" + rest, true
 }
 
 // Router is the http.Handler. Zero values of the tunables take the documented defaults.
@@ -169,8 +203,13 @@ func (r *Router) rejectUnrouted(w http.ResponseWriter, req *http.Request) {
 const taskNotFound = -32001
 
 // ServeHTTP resolves the session named by the request's headers and proxies to its sandbox,
-// scoping the task ids that cross (see taskscope.go).
+// scoping the task ids that cross (see taskscope.go); a request under AgentPathPrefix goes to
+// the agent's own upstream instead.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if namespace, name, rest, ok := parseAgentPath(req.URL.Path); ok {
+		r.serveAgent(w, req, namespace, name, rest)
+		return
+	}
 	session := req.Header.Get(SessionHeader)
 	namespace, agent, ok := ParseAgentHeader(req.Header.Get(AgentHeader))
 	if session == "" || !ok {
@@ -232,12 +271,64 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.serveGRPC(w, req, target)
 		return
 	}
+	r.forward(w, req, rpc.Method, target)
+}
+
+// forward sends a request to an HTTP target: proxied as it is when the upstream answers its A2A
+// version, translated otherwise.
+func (r *Router) forward(w http.ResponseWriter, req *http.Request, method string, target Target) {
 	upstream, err := url.Parse(target.Endpoint)
 	if err != nil || upstream.Host == "" {
-		WriteJSONRPCError(w, http.StatusBadGateway, -32000, fmt.Sprintf("session router: session %s has an unusable endpoint %q", session, target.Endpoint))
+		WriteJSONRPCError(w, http.StatusBadGateway, -32000, fmt.Sprintf("session router: unusable upstream endpoint %q", target.Endpoint))
+		return
+	}
+	if needsTranslation(method, target.Versions) {
+		base := *upstream
+		base.Path = "/"
+		r.translate(w, req, method, base.String(), target.Versions)
 		return
 	}
 	r.proxy(w, req, upstream)
+}
+
+// serveAgent answers a request for an agent routed here whole: resolved by name, and forwarded
+// to its upstream at rest (the path after AgentPath).
+func (r *Router) serveAgent(w http.ResponseWriter, req *http.Request, namespace, name, rest string) {
+	body, err := io.ReadAll(io.LimitReader(req.Body, 32<<20))
+	if err != nil {
+		WriteJSONRPCError(w, http.StatusBadRequest, -32700, "session router: reading request body: "+err.Error())
+		return
+	}
+	var rpc jsonrpcRequest
+	_ = json.Unmarshal(body, &rpc)
+	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	req.URL.Path, req.URL.RawPath = rest, ""
+
+	deadline := time.Now().Add(r.readyTimeout())
+	for {
+		target, err := r.Resolver.ResolveAgent(req.Context(), namespace, name)
+		switch {
+		case err != nil:
+			WriteJSONRPCError(w, http.StatusBadGateway, -32000, fmt.Sprintf("session router: resolving agent %s/%s: %v", namespace, name, err))
+			return
+		case target.Agent == "":
+			writeJSONRPCErrorID(w, http.StatusNotFound, rpc.ID, -32000, fmt.Sprintf("session router: no agent %s/%s", namespace, name))
+			return
+		case target.Endpoint != "":
+			r.forward(w, req, rpc.Method, target)
+			return
+		case time.Now().After(deadline):
+			w.Header().Set("Retry-After", "5")
+			WriteJSONRPCError(w, http.StatusServiceUnavailable, -32000,
+				fmt.Sprintf("session router: agent %s/%s not ready within %s: %s", namespace, name, r.readyTimeout(), target.Reason))
+			return
+		}
+		select {
+		case <-req.Context().Done():
+			return
+		case <-time.After(r.pollInterval()):
+		}
+	}
 }
 
 var (

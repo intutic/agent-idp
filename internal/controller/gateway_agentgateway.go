@@ -32,6 +32,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
 
 // +kubebuilder:rbac:groups=agentgateway.dev,resources=agentgatewaybackends,verbs=get;list;watch;create;update;patch
@@ -91,7 +92,19 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.Outcome{Status: metav1.ConditionUnknown, Reason: "WaitingForHarnessEndpoint"}, nil
 	}
 
-	host, port, err := r.backendTarget(ma)
+	// An agent-scoped upstream that speaks one A2A version (kagent 0.10's own server, a class
+	// that declares a2aVersions) goes through the session router, which translates the other.
+	versions, err := a2aUpstreamVersions(ctx, r.Client, r.Kagent.API, ma)
+	if err != nil {
+		return subreconcilers.Outcome{}, err
+	}
+	translated := !r.viaSessionRouter(ma) && !speaksBoth(versions)
+	rewriteTo := "/"
+	if translated {
+		rewriteTo = sessionrouter.AgentPath(ma.Namespace, ma.Name)
+	}
+
+	host, port, err := r.backendTarget(ma, translated)
 	if errors.Is(err, errSessionRouterNotConfigured) {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SessionRouterNotConfigured", Message: err.Error()}, nil
 	}
@@ -107,7 +120,7 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.Outcome{}, fmt.Errorf("applying AgentgatewayBackend: %w", err)
 	}
 
-	route, err := gateway.BuildA2ARoute(r.GatewayName, r.GatewayNamespace, ma.Namespace, ma.Name, port)
+	route, err := gateway.BuildA2ARoute(r.GatewayName, r.GatewayNamespace, ma.Namespace, ma.Name, rewriteTo, port)
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("building HTTPRoute: %w", err)
 	}
@@ -157,8 +170,8 @@ func servedByKagentInstance(api kagent.API, ma *platformv1beta1.ManagedAgent) bo
 	return api.IsV1alpha3() && harness.RuntimeOf(ma) == harness.RuntimeKagent
 }
 
-func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent) (string, int32, error) {
-	if r.viaSessionRouter(ma) {
+func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent, translated bool) (string, int32, error) {
+	if r.viaSessionRouter(ma) || translated {
 		if r.SessionRouterHost == "" {
 			return "", 0, errSessionRouterNotConfigured
 		}

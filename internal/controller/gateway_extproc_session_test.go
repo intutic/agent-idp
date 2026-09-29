@@ -26,9 +26,11 @@ import (
 	"time"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 var _ = Describe("GatewayExtProcSessionBroker", func() {
@@ -171,5 +173,53 @@ var _ = Describe("GatewayExtProcSessionEndpointResolver", func() {
 		target, err = r.Resolve(ctx, ns, session.Name)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(target.BearerToken).To(BeEmpty())
+	})
+})
+
+var _ = Describe("GatewayExtProcSessionEndpointResolver A2A upstreams", func() {
+	It("resolves a kagent 0.10 agent to its own Service, speaking A2A 0.3, and a missing agent to none", func() {
+		ma := newTestManagedAgent("upstream-v010-" + randSuffix())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient, Kagent: kagent.V1alpha2}
+		target, err := r.ResolveAgent(ctx, ma.Namespace, ma.Name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target.Agent).To(Equal(ma.Name))
+		Expect(target.Endpoint).To(Equal("http://" + ma.Name + "." + ma.Namespace + ".svc.cluster.local:8080/"))
+		Expect(target.Versions).To(Equal([]string{"0.3"}))
+
+		target, err = r.ResolveAgent(ctx, ma.Namespace, "nobody-"+randSuffix())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target.Agent).To(BeEmpty())
+	})
+
+	It("gives a per-session sandbox the A2A versions its agent's class declares", func() {
+		class := &platformv1beta1.HarnessClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "legacy-" + randSuffix()},
+			Spec: platformv1beta1.HarnessClassSpec{
+				Image:        platformv1beta1.HarnessClassImage{Repository: "ghcr.io/x/legacy", Tag: "1"},
+				Capabilities: platformv1beta1.HarnessClassCapabilities{A2AVersions: []string{"0.3"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+		ma := newTestManagedAgent("upstream-session-" + randSuffix())
+		ma.Spec.Harness.Type = class.Name
+		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession}
+		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		session := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: ma.Name + "-session-1", Namespace: ma.Namespace},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-legacy"},
+		}
+		Expect(k8sClient.Create(ctx, session)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, session) })
+		session.Status.Endpoint = "http://legacy-session-1.default.svc.cluster.local:8080"
+		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())
+
+		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient, Kagent: kagent.V1alpha3}
+		target, err := r.Resolve(ctx, ma.Namespace, session.Name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target.Versions).To(Equal([]string{"0.3"}))
+		Expect(target.Endpoint).To(Equal(session.Status.Endpoint))
 	})
 })

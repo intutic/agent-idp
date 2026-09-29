@@ -34,7 +34,6 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
-	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 )
@@ -199,7 +198,6 @@ var _ = Describe("AgentCard", func() {
 		Expect(conditionTrue(st.Conditions, conditionAgentCardProjected)).To(BeTrue())
 		Expect(findCondition(st.Conditions, conditionAgentCardProjected).Reason).To(Equal(reasonAgentCardRefreshed))
 		Expect(st.Purpose).To(Equal("Plans release work"))
-		Expect(st.A2AProtocolVersions).To(Equal([]string{"1.0", "0.3"}), "on the default kagent 1.0, the session router bridges both versions")
 		Expect(st.Owner).To(Equal(platformv1beta1.AgentCardOwner{Tenant: "acme", Workspace: "release-ws"}))
 		Expect(st.AgentGeneration).To(Equal(ma.Generation))
 		Expect(st.Capabilities).To(ConsistOf(
@@ -295,17 +293,5 @@ var _ = Describe("AgentCard", func() {
 		_, ok, err := (&GatewayExtProcCardSource{Client: k8sClient}).Card(ctx, ns, "ghost")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ok).To(BeFalse())
-	})
-})
-
-var _ = Describe("AgentCard A2A versions", func() {
-	It("offers A2A 1.0 wherever the platform carries it, and 0.3 only on kagent 0.10's own server", func() {
-		sandboxed := &platformv1beta1.ManagedAgent{Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}}}
-		declarative := &platformv1beta1.ManagedAgent{Spec: platformv1beta1.ManagedAgentSpec{Sandbox: platformv1beta1.SandboxSpec{Enabled: ptr.To(false)}}}
-		v010 := &AgentCardReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}}
-		v1 := &AgentCardReconciler{Kagent: KagentOptions{API: kagent.V1alpha3}}
-		Expect(v010.a2aProtocolVersions(sandboxed)).To(Equal([]string{"1.0", "0.3"}))
-		Expect(v010.a2aProtocolVersions(declarative)).To(Equal([]string{"0.3"}))
-		Expect(v1.a2aProtocolVersions(declarative)).To(Equal([]string{"1.0", "0.3"}), "the session router bridges both to the instance")
 	})
 })

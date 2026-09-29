@@ -47,6 +47,18 @@ rules:
 - apiGroups: [""]
   resources: [secrets]
   verbs: [get]
+# The session router translates A2A 1.0 and 0.3 for an agent whose upstream speaks one: it reads
+# the agent's HarnessClass (capabilities.a2aVersions) and, for an agent-scoped sandbox, the
+# claim and Sandbox that say where it runs.
+- apiGroups: [platform.agentidp.io]
+  resources: [harnessclasses]
+  verbs: [get]
+- apiGroups: [extensions.agents.x-k8s.io]
+  resources: [sandboxclaims]
+  verbs: [get]
+- apiGroups: [agents.x-k8s.io]
+  resources: [sandboxes]
+  verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -103,6 +115,8 @@ spec:
         # keeps the ones the agent's TelemetryPolicy asks for (decisionLogs).
         - {name: USAGE_INGEST_URL, value: "http://usage-ingest.{{ .Release.Namespace }}.svc.cluster.local:4318"}
         {{- end }}
+        # The session router's resolver: kagent 0.10's own A2A server speaks 0.3 only.
+        - {name: KAGENT_API_VERSION, value: {{ .Values.kagent.apiVersion | quote }}}
         {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
         # Item 3: the session router bridges kagent 1.0 sessions to A2A gRPC on kagent's controller.
         - {name: KAGENT_GRPC_ENDPOINT, value: "grpc://kagent-controller.{{ .Values.kagent.namespace }}.svc.cluster.local:8083"}

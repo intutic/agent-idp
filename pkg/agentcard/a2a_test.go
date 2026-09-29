@@ -57,14 +57,9 @@ func TestToA2A(t *testing.T) {
 	if got.Name != "planner" || got.Description != "Plans release work" || got.URL != card.Status.Endpoint {
 		t.Errorf("identity fields = %q %q %q", got.Name, got.Description, got.URL)
 	}
-	if len(got.SupportedInterfaces) != 1 || got.SupportedInterfaces[0].URL != card.Status.Endpoint ||
-		got.SupportedInterfaces[0].ProtocolBinding != "JSONRPC" || got.SupportedInterfaces[0].ProtocolVersion != A2AProtocolVersion {
-		t.Errorf("supportedInterfaces = %+v, want the endpoint as a v0.3 JSONRPC interface when no versions are recorded", got.SupportedInterfaces)
-	}
-	card.Status.A2AProtocolVersions = []string{"1.0", "0.3"}
-	if got := ToA2A(card).SupportedInterfaces; len(got) != 2 || got[0].ProtocolVersion != "1.0" || got[1].ProtocolVersion != "0.3" ||
-		got[0].URL != card.Status.Endpoint {
-		t.Errorf("supportedInterfaces = %+v, want the endpoint in 1.0 then 0.3", got)
+	if got := got.SupportedInterfaces; len(got) != 2 || got[0].ProtocolVersion != "1.0" || got[1].ProtocolVersion != "0.3" ||
+		got[0].URL != card.Status.Endpoint || got[1].URL != card.Status.Endpoint || got[0].ProtocolBinding != "JSONRPC" {
+		t.Errorf("supportedInterfaces = %+v, want the endpoint as JSONRPC 1.0 then 0.3", got)
 	}
 	if got.Version != "3" || got.ProtocolVersion != A2AProtocolVersion {
 		t.Errorf("version = %q protocolVersion = %q", got.Version, got.ProtocolVersion)

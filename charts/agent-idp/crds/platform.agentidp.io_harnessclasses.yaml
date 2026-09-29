@@ -53,6 +53,19 @@ spec:
                 description: capabilities are what the harness does with the tools
                   and workspace it is given.
                 properties:
+                  a2aVersions:
+                    description: |-
+                      a2aVersions are the A2A JSON-RPC versions the harness answers: 1.0 (SendMessage) and 0.3
+                      (message/send). Unset means both, as the Agent Runtime Contract asks. A harness that
+                      answers only one still serves clients of both: the gateway translates the other.
+                    items:
+                      enum:
+                      - "1.0"
+                      - "0.3"
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: set
                   toolCalling:
                     description: |-
                       toolCalling says the harness lets the model call the tools bound to the agent, as opposed

@@ -354,9 +354,9 @@ harness-images: ## Build the catalog harness images (images/harness-*, on images
 	hack/build-harness-images.sh $(HARNESS_IMAGES)
 
 .PHONY: harness-conformance
-harness-conformance: ## Run the Agent Runtime Contract checker against mockllm: IMAGE=<ref> checks any image (yours, already built); otherwise the catalog harness images are built first (HARNESS_IMAGES narrows).
+harness-conformance: ## Run the Agent Runtime Contract checker against mockllm: IMAGE=<ref> checks any image (yours, already built), ARC_A2A_VERSIONS=0.3 in its class's versions only; otherwise the catalog harness images are built first (HARNESS_IMAGES narrows).
 ifdef IMAGE
-	hack/harness-conformance.sh $(IMAGE)
+	ARC_A2A_VERSIONS="$(ARC_A2A_VERSIONS)" hack/harness-conformance.sh $(IMAGE)
 else
 	CHECK=1 hack/build-harness-images.sh $(HARNESS_IMAGES)
 endif

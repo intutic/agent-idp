@@ -56,7 +56,7 @@ func TestBuildA2ABackend_RequiresHost(t *testing.T) {
 }
 
 func TestBuildA2ARoute(t *testing.T) {
-	u, err := BuildA2ARoute("agentidp-gateway", "agentidp-system", "default", "my-agent", 8080)
+	u, err := BuildA2ARoute("agentidp-gateway", "agentidp-system", "default", "my-agent", "/", 8080)
 	if err != nil {
 		t.Fatalf("BuildA2ARoute: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestBuildA2ARoute(t *testing.T) {
 }
 
 func TestBuildA2ARoute_OmitsParentNamespaceWhenSameAsRoute(t *testing.T) {
-	u, err := BuildA2ARoute("agentidp-gateway", "default", "default", "my-agent", 8080)
+	u, err := BuildA2ARoute("agentidp-gateway", "default", "default", "my-agent", "/", 8080)
 	if err != nil {
 		t.Fatalf("BuildA2ARoute: %v", err)
 	}
