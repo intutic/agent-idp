@@ -335,6 +335,25 @@ func TestServer_Process_SessionHeaderSetOnAllow(t *testing.T) {
 	}
 }
 
+func TestServer_Process_ScopedTaskCallFindsItsSession(t *testing.T) {
+	broker := &fakeSessionBroker{name: "unused"}
+	s := &Server{Sessions: broker, Resolver: &fakeResolver{ok: false}}
+	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
+		headersRequest("/a2a/default/my-agent/"),
+		bodyRequest(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"agentidp:my-agent-session-7:t-1"}}`),
+	}}
+	if err := s.Process(stream); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	set := stream.sent[1].Response.(*extprocv3.ProcessingResponse_RequestBody).RequestBody.Response.HeaderMutation.SetHeaders
+	if len(set) != 2 || set[0].Header.Value != "my-agent-session-7" || set[1].Header.Value != "default/my-agent" {
+		t.Errorf("SetHeaders = %+v, want the session the task id names and the agent", set)
+	}
+	if len(broker.calls) != 0 {
+		t.Errorf("a task call minted a session: %v", broker.calls)
+	}
+}
+
 func TestServer_Process_NoSessionHeaderWhenNotConfigured(t *testing.T) {
 	s := &Server{Resolver: &fakeResolver{ok: false}}
 	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{

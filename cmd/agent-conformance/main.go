@@ -39,6 +39,7 @@ func main() {
 	modelLog := flag.String("model-log", "", "request log of the model the harness calls (mockllm's /debug/requests): checks ARC-11")
 	toolEcho := flag.String("tool-echo", "", "prefix of the bound echo tool's result (mock-mcp-echo, mock-utcp-echo): checks ARC-10")
 	forbidden := flag.String("forbidden-tools", "", "comma-separated tools the bound server offers but TOOL_<NAME>_TOOLS leaves out: checks ARC-10b")
+	grpcAddr := flag.String("grpc-addr", "", "host:port to dial for ARC-13 instead of the gRPC address the card lists")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -49,7 +50,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	opts := conformance.Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho}
+	opts := conformance.Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho, GRPCAddr: *grpcAddr}
 	if *forbidden != "" {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
 	}

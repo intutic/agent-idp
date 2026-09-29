@@ -209,6 +209,11 @@ func (in *AgentCardSpec) DeepCopy() *AgentCardSpec {
 func (in *AgentCardStatus) DeepCopyInto(out *AgentCardStatus) {
 	*out = *in
 	out.Owner = in.Owner
+	if in.A2AProtocolVersions != nil {
+		in, out := &in.A2AProtocolVersions, &out.A2AProtocolVersions
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Capabilities != nil {
 		in, out := &in.Capabilities, &out.Capabilities
 		*out = make([]AgentCardCapability, len(*in))

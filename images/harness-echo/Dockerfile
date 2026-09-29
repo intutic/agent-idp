@@ -1,16 +1,19 @@
-# harness-echo: reference BYO harness implementing the Agent-IDP AGENTIDP_* env contract
-# and kagent's BYO A2A protocol surface (see main.go's doc comment for the verified shape).
+# harness-echo: the reference harness for the Agent Runtime Contract, on the Go SDK
+# (sdk/go/arc). Build context is the repository root, since the module replaces the SDK with
+# its source:  docker build -f images/harness-echo/Dockerfile .
 FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace
-COPY go.mod go.mod
-COPY main.go main.go
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o harness-echo main.go
+COPY sdk/go/arc/ sdk/go/arc/
+COPY images/harness-echo/ images/harness-echo/
+WORKDIR /workspace/images/harness-echo
+RUN go mod download
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -o /harness-echo .
 
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /
-COPY --from=builder /workspace/harness-echo .
+COPY --from=builder /harness-echo .
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/harness-echo"]

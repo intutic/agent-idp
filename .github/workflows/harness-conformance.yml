@@ -10,6 +10,7 @@ on:
   push:
     paths:
       - images/**
+      - sdk/**
       - hack/build-harness-images.sh
       - hack/harness-conformance.sh
       - hack/versions.env
@@ -19,6 +20,7 @@ on:
   pull_request:
     paths:
       - images/**
+      - sdk/**
       - hack/build-harness-images.sh
       - hack/harness-conformance.sh
       - hack/versions.env

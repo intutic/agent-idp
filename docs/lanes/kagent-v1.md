@@ -69,7 +69,9 @@ conversion), which is why this is a lane of its own.
 ## Recorded gaps (unchanged by the lane)
 
 (`message/stream` was one of these until 2026-09-24: the session router now relays the
-instance's A2A gRPC stream as A2A v0.3 server-sent events, one JSON-RPC response per event.)
+instance's A2A gRPC stream as server-sent events, one JSON-RPC response per event. Since
+2026-09-28 it carries A2A v1.0 as well as v0.3, and the task calls: `GetTask`, `CancelTask`,
+`SubscribeToTask` and their v0.3 names.)
 
 - Per-session metering attribution (M9): the model call leaves the actor through kagent's egress
   gateway, not our guardian, so LiteLLM sees the ModelConfig's key, never a session header.

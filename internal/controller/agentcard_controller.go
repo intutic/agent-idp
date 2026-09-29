@@ -36,6 +36,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/agentcard"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
@@ -79,6 +80,9 @@ type AgentCardReconciler struct {
 	// UsageStore is nil-able: without metering the card still projects everything else and
 	// reports Projected=True/PartialData, omitting cost and risk velocity.
 	UsageStore AgentCardUsageStore
+	// Kagent says which kagent API the agents run on: an agent kagent 0.10 serves itself
+	// speaks A2A v0.3 only.
+	Kagent KagentOptions
 	// Now is overridable for tests.
 	Now func() time.Time
 }
@@ -132,16 +136,27 @@ func (r *AgentCardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return ctrl.Result{RequeueAfter: agentCardRefreshInterval}, nil
 }
 
+// a2aProtocolVersions are the A2A versions a client can use for ma through the gateway: a
+// sandboxed harness speaks 1.0 and 0.3 (Agent Runtime Contract ARC-5, ARC-12), and so does the
+// session router's bridge to a kagent 1.0 instance; kagent 0.10's own A2A server speaks 0.3.
+func (r *AgentCardReconciler) a2aProtocolVersions(ma *platformv1beta1.ManagedAgent) []string {
+	if harness.RuntimeOf(ma) == harness.RuntimeKagent && !r.Kagent.API.IsV1alpha3() {
+		return []string{"0.3"}
+	}
+	return []string{"1.0", "0.3"}
+}
+
 // project builds ma's card status. gaps lists data that could not be read without the
 // projection being wrong (only metering today); err is reserved for API-server failures,
 // which fail the reconcile rather than publishing a card missing whole sections.
 func (r *AgentCardReconciler) project(ctx context.Context, ma *platformv1beta1.ManagedAgent, now time.Time) (platformv1beta1.AgentCardStatus, []string, error) {
 	st := platformv1beta1.AgentCardStatus{
-		Purpose:         ma.Spec.Purpose,
-		Endpoint:        ma.Status.Endpoint,
-		AgentGeneration: ma.Generation,
-		CurrentState:    ma.Status.Phase,
-		LastRefreshed:   &metav1.Time{Time: now},
+		Purpose:             ma.Spec.Purpose,
+		Endpoint:            ma.Status.Endpoint,
+		A2AProtocolVersions: r.a2aProtocolVersions(ma),
+		AgentGeneration:     ma.Generation,
+		CurrentState:        ma.Status.Phase,
+		LastRefreshed:       &metav1.Time{Time: now},
 	}
 	var err error
 

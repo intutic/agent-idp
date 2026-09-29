@@ -135,6 +135,13 @@ type AgentCardStatus struct {
 	// endpoint is the agent's invocation URL (ManagedAgent.status.endpoint).
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
+	// a2aProtocolVersions are the A2A versions a client can speak at endpoint over JSON-RPC,
+	// preferred first: 1.0 and 0.3, except for an agent kagent 0.10 serves itself, which speaks
+	// 0.3 only.
+	// +optional
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:items:Enum="1.0";"0.3"
+	A2AProtocolVersions []string `json:"a2aProtocolVersions,omitempty"`
 	// capabilities lists the agent's tools.
 	// +optional
 	Capabilities []AgentCardCapability `json:"capabilities,omitempty"`

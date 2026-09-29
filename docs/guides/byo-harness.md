@@ -16,8 +16,9 @@ guardrails, tools, memory, metering and a gateway address. There are two ways to
 
 Your container must:
 
-- serve A2A JSON-RPC on port **8080**: `POST /` with `message/send` (and `message/stream` if its card says
-  `capabilities.streaming: true`), and the agent card at `GET /.well-known/agent-card.json`;
+- serve A2A JSON-RPC on port **8080**, in v1.0 and v0.3 on the same `POST /`: `SendMessage` and `message/send`
+  (and `SendStreamingMessage` and `message/stream` if its card says `capabilities.streaming: true`), and the agent
+  card at `GET /.well-known/agent-card.json`;
 - send every model call to `AGENTIDP_MODEL_BASE_URL`, asking for `AGENTIDP_MODEL_NAME`, and forward the
   `x-agentidp-session` header it receives on those calls;
 - read its system prompt from `AGENTIDP_SYSTEM_MESSAGE` and its tools from `TOOL_<NAME>_URL`
@@ -28,8 +29,13 @@ It never receives a model credential: the base URL is a platform proxy that hold
 
 For a Python framework, the quickest route is `images/arc-shim/arc_shim.py`: subclass `Adapter`, implement
 `reply(prompt, history, session_id, context_id)`, and call `arc_shim.serve(...)`. The shim handles the card,
-`message/send`, `message/stream`, the error codes and the session header. `images/harness-langgraph/` is a
-worked example. `images/harness-echo/` is a Go harness written to the contract without the shim.
+both JSON-RPC versions, the error codes, the session header and the tool clients. `images/harness-langgraph/` is
+a worked example.
+
+For Go, use the SDK in `sdk/go/arc` (module `github.com/intutic/agent-idp/sdk/go/arc`): give `arc.Agent` a `Reply`
+function and call `arc.Serve`. It serves the card and both JSON-RPC versions, and A2A v1.0 gRPC when
+`ARC_GRPC_PORT` is set. It keeps each conversation's history, and `Runtime.Chat` calls the model with the session
+header and runs the bound tools the model asks for. `images/harness-echo/` is the example.
 
 Check the image before deploying it. This runs it next to a mock model and prints one line per requirement:
 
@@ -116,6 +122,7 @@ values can pin their images by digest or point them at a mirror.
   localhost (`arc_shim.local_mcp_url`). SWE-agent gets them as a tool bundle, and Aider through a tool
   step before each turn. A Python harness on `arc_shim` gets the same support from
   `arc_shim.bound_tools` and `arc_shim.openai_chat_with_tools`. `harness-echo` does not call tools yet.
-- The contract is A2A v0.3 JSON-RPC over HTTP.
+- Through the gateway, clients use A2A JSON-RPC, v1.0 or v0.3. A harness's own gRPC port is not routed. On kagent
+  0.10, a Declarative agent is answered by kagent's own server, which speaks v0.3 only.
 - On kagent 1.0, a harness other than `Declarative` runs in agent-sandbox; `sandbox.enabled: false` is refused
   for it.

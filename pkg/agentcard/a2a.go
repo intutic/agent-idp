@@ -24,7 +24,8 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
-// A2A protocol constants for the served card (A2A AgentCard, protocol v0.3).
+// A2A protocol constants for the served card: its top-level fields are the v0.3 shape, and
+// supportedInterfaces lists every version the agent answers (v1.0's shape).
 const (
 	A2AProtocolVersion = "0.3.0"
 	// ExtensionURI identifies the Agent-IDP twin extension carried in
@@ -142,7 +143,13 @@ func ToA2A(card *platformv1beta1.AgentCard) A2ACard {
 
 	var interfaces []A2AInterface
 	if st.Endpoint != "" {
-		interfaces = []A2AInterface{{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: A2AProtocolVersion}}
+		versions := st.A2AProtocolVersions
+		if len(versions) == 0 {
+			versions = []string{A2AProtocolVersion} // a card projected before the versions were recorded
+		}
+		for _, v := range versions {
+			interfaces = append(interfaces, A2AInterface{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: v})
+		}
 	}
 
 	return A2ACard{

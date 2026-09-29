@@ -7,14 +7,18 @@ a prompt (and the conversation so far) into the agent's text, using whatever fra
 image is about — LangGraph, CrewAI, AutoGen, Google ADK, Microsoft Agent Framework, or a coding
 agent driven through its CLI. Everything the contract asks for lives here, once:
 
-  - GET /.well-known/agent-card.json (and /agent.json): the AgentCard, with `url` set to
-    AGENTIDP_A2A_URL, `capabilities.streaming: true` (ARC-9) and the adapter's skills. Also the
+  - GET /.well-known/agent-card.json (and /agent.json): the AgentCard, in the A2A v0.3 shape
+    (`url` set to AGENTIDP_A2A_URL) and the v1.0 one (`supportedInterfaces`: JSON-RPC 1.0 and
+    0.3 at that address), `capabilities.streaming: true` and the adapter's skills. Also the
     readiness probe, so it answers before the model is reachable. (ARC-1..4)
-  - POST /: JSON-RPC 2.0. message/send answers one `message` result; message/stream answers
-    text/event-stream with a task, an artifact-update and a final status-update, each a
-    JSON-RPC response echoing the request id (ARC-5, 6, 9). Unknown method → -32601, malformed
-    request → -32700 (ARC-7, 8). The request's contextId is echoed on every result (ARC §3) and
-    keys a per-contextId conversation history the adapter receives on every turn.
+  - POST /: JSON-RPC 2.0, A2A v1.0 and v0.3 on one endpoint. SendMessage answers
+    {"message": ...} and SendStreamingMessage streams that one message (ARC-12); message/send
+    answers one `message` result, and message/stream a task, an artifact-update and a final
+    status-update, each a JSON-RPC response echoing the request id (ARC-5, 6, 9). The task
+    methods of both versions answer "task not found" (-32001): the shim replies with messages
+    and keeps no tasks. Unknown method → -32601, malformed request → -32700 (ARC-7, 8). The
+    request's contextId is echoed on every result (ARC §3) and keys a per-contextId
+    conversation history the adapter receives on every turn.
   - Environment: AGENTIDP_MODEL_BASE_URL, AGENTIDP_MODEL_NAME, AGENTIDP_SYSTEM_MESSAGE,
     AGENTIDP_A2A_URL, and TOOL_<NAME>_URL / _TOKEN / _PROTOCOL / _TOOLS for every bound tool
     (Runtime).
@@ -436,6 +440,10 @@ class Adapter:
             "description": self.description,
             "version": self.version,
             "protocolVersion": "0.3.0",
+            "supportedInterfaces": [
+                {"url": self.rt.a2a_url, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+                {"url": self.rt.a2a_url, "protocolBinding": "JSONRPC", "protocolVersion": "0.3"},
+            ],
             "capabilities": {"streaming": True},
             "defaultInputModes": ["text"],
             "defaultOutputModes": ["text"],
@@ -491,10 +499,20 @@ def _stream_frames(response: dict) -> list[dict]:
     return [{"jsonrpc": "2.0", "id": req_id, "result": ev} for ev in events]
 
 
+# The A2A methods the shim answers, by protocol version, and the task methods it answers
+# "task not found" to.
+_SEND_V03, _SEND_V10 = ("message/send", "message/stream"), ("SendMessage", "SendStreamingMessage")
+_TASK_METHODS = ("tasks/get", "tasks/cancel", "tasks/resubscribe", "GetTask", "CancelTask", "SubscribeToTask")
+_TASK_NOT_FOUND = -32001
+
+
 def _prompt_of(params: Optional[dict]) -> tuple[str, str]:
+    """The text of a message's text parts (v0.3: kind "text"; v1.0: a part with "text" and no
+    kind), and its contextId."""
     message = (params or {}).get("message") or {}
     parts = message.get("parts") or []
-    prompt = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("kind") == "text")
+    prompt = "".join(p.get("text", "") for p in parts
+                     if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("kind", "text") == "text")
     return prompt, message.get("contextId") or ""
 
 
@@ -544,7 +562,10 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
                 self._write_json(200, _jsonrpc_error(None, -32700, f"parse error: {e}"))
                 return
             req_id, method = req.get("id"), req.get("method")
-            if method not in ("message/send", "message/stream"):
+            if method in _TASK_METHODS:
+                self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_FOUND, "task not found: this agent answers with messages and keeps no tasks"))
+                return
+            if method not in _SEND_V03 + _SEND_V10:
                 self._write_json(200, _jsonrpc_error(req_id, -32601, f"method not found: {method}"))
                 return
             prompt, context_id = _prompt_of(req.get("params"))
@@ -556,6 +577,16 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
                 self._write_json(200, _jsonrpc_error(req_id, -32000, f"agent failed: {e}"))
                 return
             histories.record(context_id, prompt, text)
+            if method in _SEND_V10:
+                message = {"messageId": _new_id(), "role": "ROLE_AGENT", "parts": [{"text": text}]}
+                if context_id:
+                    message["contextId"] = context_id
+                response = {"jsonrpc": "2.0", "id": req_id, "result": {"message": message}}
+                if method == "SendStreamingMessage":
+                    self._write_sse([response])
+                else:
+                    self._write_json(200, response)
+                return
             result = {"kind": "message", "messageId": _new_id(), "role": "agent",
                       "parts": [{"kind": "text", "text": text}]}
             if context_id:

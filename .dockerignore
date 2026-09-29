@@ -6,9 +6,14 @@
 !**/*.go
 **/*_test.go
 
-# Re-include Go module files
+# Re-include Go module files: the root module's, and the SDK's and harness-echo's, which
+# builds from this context because it replaces the SDK with its source.
 !go.mod
 !go.sum
+!sdk/go/arc/go.mod
+!sdk/go/arc/go.sum
+!images/harness-echo/go.mod
+!images/harness-echo/go.sum
 
 # Re-include the console sources and the embedded placeholder (row 5); the container build
 # compiles the console itself, so node_modules and a local build stay out.

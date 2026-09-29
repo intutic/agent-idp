@@ -43,11 +43,13 @@ import (
 
 // The kagent 1.0 A2A bridge (item 3, S7). A kagent v1alpha3 agent has no HTTP endpoint: its
 // AgentInstance is reached over A2A v1.0 **gRPC** on the kagent controller, addressed by the
-// x-kagent-agent-instance-id metadata and scoped to the principal that created it. This
-// platform's clients, gateway and conformance suite speak A2A v0.3 JSON-RPC over HTTP. The
-// bridge translates one to the other for message/send (aggregated into one response) and
-// message/stream (relayed as server-sent events), and reports everything else as JSON-RPC "method not found"
-// rather than pretending: streaming, task queries and cancellation are not bridged.
+// x-kagent-agent-instance-id metadata and scoped to the principal that created it. Clients reach
+// it through the gateway with A2A JSON-RPC over HTTP, in v1.0 or v0.3. The bridge carries both:
+// a send (message/send, SendMessage) is aggregated into one response, a streaming send
+// (message/stream, SendStreamingMessage) is relayed as server-sent events, and the task calls
+// (tasks/get, tasks/cancel, tasks/resubscribe; GetTask, CancelTask, SubscribeToTask) go to the
+// instance as they are. v1.0 JSON-RPC is the protobuf JSON form of the gRPC messages, so it
+// crosses as protojson; v0.3 is translated. Anything else is JSON-RPC "method not found".
 
 // Metadata keys kagent's gateway reads.
 const (
@@ -82,23 +84,78 @@ func (b *A2ABridge) dial() (a2apb.A2AServiceClient, error) {
 	return b.client, nil
 }
 
-// jsonrpcRequest is the v0.3 envelope the bridge accepts.
+// jsonrpcRequest is a JSON-RPC 2.0 request; Params is decoded per method and version.
 type jsonrpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Method  string          `json:"method"`
-	Params  struct {
-		Message struct {
-			Role      string `json:"role"`
-			MessageID string `json:"messageId"`
-			ContextID string `json:"contextId"`
-			Parts     []struct {
-				Kind string          `json:"kind"`
-				Text string          `json:"text"`
-				Data json.RawMessage `json:"data"`
-			} `json:"parts"`
-		} `json:"message"`
-	} `json:"params"`
+	Params  json.RawMessage `json:"params"`
+}
+
+// v03SendParams is a v0.3 send's params: the message, with kind-tagged parts.
+type v03SendParams struct {
+	Message struct {
+		MessageID string `json:"messageId"`
+		ContextID string `json:"contextId"`
+		TaskID    string `json:"taskId"`
+		Parts     []struct {
+			Kind string          `json:"kind"`
+			Text string          `json:"text"`
+			Data json.RawMessage `json:"data"`
+		} `json:"parts"`
+	} `json:"message"`
+}
+
+var protoIn = protojson.UnmarshalOptions{DiscardUnknown: true}
+
+// isV1 reports whether a method is A2A v1.0's (v0.3 method names all have a "/").
+func isV1(method string) bool { return !strings.Contains(method, "/") }
+
+// sendMessage decodes a send's message for the instance, and returns the contextId the client
+// sent. No ContextId goes on the wire: a kagent AgentInstance IS one conversation and carries
+// its own context_id, and kagent rejects any other value ("message context does not match
+// AgentInstance" — found live, 2026-09-23). The client's id is restored on the reply.
+func sendMessage(rpc jsonrpcRequest) (*a2apb.Message, string, error) {
+	var msg *a2apb.Message
+	if isV1(rpc.Method) {
+		var req a2apb.SendMessageRequest
+		if len(rpc.Params) > 0 {
+			if err := protoIn.Unmarshal(rpc.Params, &req); err != nil {
+				return nil, "", err
+			}
+		}
+		msg = req.GetMessage()
+		if msg == nil {
+			msg = &a2apb.Message{}
+		}
+	} else {
+		var params v03SendParams
+		if len(rpc.Params) > 0 {
+			if err := json.Unmarshal(rpc.Params, &params); err != nil {
+				return nil, "", err
+			}
+		}
+		msg = &a2apb.Message{MessageId: params.Message.MessageID, ContextId: params.Message.ContextID, TaskId: params.Message.TaskID}
+		for _, p := range params.Message.Parts {
+			switch p.Kind {
+			case "text":
+				msg.Parts = append(msg.Parts, &a2apb.Part{Content: &a2apb.Part_Text{Text: p.Text}})
+			case "data":
+				var v any
+				if err := json.Unmarshal(p.Data, &v); err == nil {
+					if sv, err := structpb.NewValue(v); err == nil {
+						msg.Parts = append(msg.Parts, &a2apb.Part{Content: &a2apb.Part_Data{Data: sv}})
+					}
+				}
+			}
+		}
+	}
+	clientContext := msg.GetContextId()
+	msg.ContextId, msg.Role = "", a2apb.Role_ROLE_USER
+	if msg.MessageId == "" {
+		msg.MessageId = fmt.Sprintf("m-%d", time.Now().UnixNano())
+	}
+	return msg, clientContext, nil
 }
 
 // serveGRPC handles one HTTP JSON-RPC request against the session's AgentInstance.
@@ -117,34 +174,9 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 		WriteJSONRPCError(w, http.StatusBadRequest, -32700, "session router: parse error: "+err.Error())
 		return
 	}
-	if rpc.Method != "message/send" && rpc.Method != "message/stream" {
-		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, -32601, "method not found: "+rpc.Method+" (the kagent v1 bridge carries message/send and message/stream)")
+	if !sendMethods[rpc.Method] && !taskMethods[rpc.Method] {
+		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, -32601, "method not found: "+rpc.Method+" (the kagent v1 bridge carries sends and task calls)")
 		return
-	}
-
-	// No ContextId on the wire: a kagent AgentInstance IS one conversation and carries its own
-	// context_id, and kagent rejects any other value ("message context does not match
-	// AgentInstance" — found live, 2026-09-23). The session broker keyed the AgentSession on
-	// the client's contextId, so the client's id is restored on the reply below.
-	msg := &a2apb.Message{
-		MessageId: rpc.Params.Message.MessageID,
-		Role:      a2apb.Role_ROLE_USER,
-	}
-	if msg.MessageId == "" {
-		msg.MessageId = fmt.Sprintf("m-%d", time.Now().UnixNano())
-	}
-	for _, p := range rpc.Params.Message.Parts {
-		switch p.Kind {
-		case "text":
-			msg.Parts = append(msg.Parts, &a2apb.Part{Content: &a2apb.Part_Text{Text: p.Text}})
-		case "data":
-			var v any
-			if err := json.Unmarshal(p.Data, &v); err == nil {
-				if sv, err := structpb.NewValue(v); err == nil {
-					msg.Parts = append(msg.Parts, &a2apb.Part{Content: &a2apb.Part_Data{Data: sv}})
-				}
-			}
-		}
 	}
 
 	client, err := r.Bridge.dial()
@@ -169,6 +201,37 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	case auth != "":
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", auth)
 	}
+	call := bridgeCall{w: w, rpc: rpc, target: target, principal: principal}
+	if taskMethods[rpc.Method] {
+		r.bridgeTask(ctx, client, call)
+		return
+	}
+	r.bridgeSend(ctx, client, call)
+}
+
+// bridgeCall is one JSON-RPC call on its way to an instance.
+type bridgeCall struct {
+	w         http.ResponseWriter
+	rpc       jsonrpcRequest
+	target    Target
+	principal string
+	contextID string // the conversation's contextId, restored on every reply
+}
+
+func (c bridgeCall) conversation(clientContext string) string {
+	if c.target.ContextID != "" {
+		return c.target.ContextID
+	}
+	return clientContext
+}
+
+func (r *Router) bridgeSend(ctx context.Context, client a2apb.A2AServiceClient, call bridgeCall) {
+	msg, clientContext, err := sendMessage(call.rpc)
+	if err != nil {
+		writeJSONRPCErrorID(call.w, http.StatusOK, call.rpc.ID, -32602, "invalid params: "+err.Error())
+		return
+	}
+	call.contextID = call.conversation(clientContext)
 	// SendStreamingMessage, not SendMessage: kagent's ADK runtime emits the agent's reply as
 	// TaskArtifactUpdate events, and the unary call returns the bare Task before the store has
 	// the artifacts (found live, 2026-09-23: "completed", history = the user's message only).
@@ -178,47 +241,159 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	// gRPC failures below stay ordinary JSON-RPC errors with real status codes; once the stream
 	// is open the client only ever sees events.
 	stream, first, err := sendAccepted(ctx, client, &a2apb.SendMessageRequest{Message: msg}, time.Now().Add(r.readyTimeout()))
-	if err == nil && first != nil && rpc.Method == "message/stream" {
-		// A2A v0.3 message/stream: one JSON-RPC response per A2A event, as server-sent events.
-		if streamErr := writeSSEStream(w, stream, first, rpc.ID, rpc.Params.Message.ContextID); streamErr != nil {
-			log.Printf("sessionrouter: message/stream for instance %s ended with %v", target.InstanceID, streamErr)
+	if err == nil && first != nil && (call.rpc.Method == "message/stream" || call.rpc.Method == "SendStreamingMessage") {
+		if streamErr := call.relay(stream, first); streamErr != nil {
+			log.Printf("sessionrouter: %s for instance %s ended with %v", call.rpc.Method, call.target.InstanceID, streamErr)
 		}
 		return
 	}
-	var result map[string]any
+	var task *a2apb.Task
+	var message *a2apb.Message
 	if err == nil && first != nil {
-		result, err = aggregateStream(&replayFirst{stream, first})
+		task, message, err = aggregateStream(&replayFirst{stream, first})
+	}
+	if err != nil {
+		call.sendFailed(err)
+		return
+	}
+	if task == nil && message == nil {
+		WriteJSONRPCError(call.w, http.StatusBadGateway, -32000, "session router: kagent returned an empty A2A stream")
+		return
+	}
+	call.answer(task, message)
+}
+
+// sendFailed answers a send kagent refused, before any event reached the client.
+func (c bridgeCall) sendFailed(err error) {
+	switch status.Code(err) {
+	case codes.NotFound, codes.FailedPrecondition, codes.Unavailable:
+		c.w.Header().Set("Retry-After", "5")
+		WriteJSONRPCError(c.w, http.StatusServiceUnavailable, -32000,
+			"session router: kagent instance "+c.target.InstanceID+" not ready: "+status.Convert(err).Message())
+	case codes.PermissionDenied, codes.Unauthenticated:
+		WriteJSONRPCError(c.w, http.StatusBadGateway, -32000,
+			fmt.Sprintf("session router: kagent refused principal %q for instance %s: %s", c.principal, c.target.InstanceID, status.Convert(err).Message()))
+	default:
+		WriteJSONRPCError(c.w, http.StatusBadGateway, -32000, "session router: kagent "+c.rpc.Method+": "+err.Error())
+	}
+}
+
+// taskParams are a task call's params in either version: the task id and, for a get, how much
+// history to return.
+type taskParams struct {
+	ID            string `json:"id"`
+	HistoryLength *int32 `json:"historyLength"`
+}
+
+func (r *Router) bridgeTask(ctx context.Context, client a2apb.A2AServiceClient, call bridgeCall) {
+	var params taskParams
+	if len(call.rpc.Params) > 0 {
+		_ = json.Unmarshal(call.rpc.Params, &params)
+	}
+	if params.ID == "" {
+		writeJSONRPCErrorID(call.w, http.StatusOK, call.rpc.ID, -32602, "invalid params: a task call needs params.id")
+		return
+	}
+	call.contextID = call.target.ContextID
+	var task *a2apb.Task
+	var err error
+	switch call.rpc.Method {
+	case "tasks/get", "GetTask":
+		task, err = client.GetTask(ctx, &a2apb.GetTaskRequest{Id: params.ID, HistoryLength: params.HistoryLength})
+	case "tasks/cancel", "CancelTask":
+		task, err = client.CancelTask(ctx, &a2apb.CancelTaskRequest{Id: params.ID})
+	default: // tasks/resubscribe, SubscribeToTask
+		var stream grpc.ServerStreamingClient[a2apb.StreamResponse]
+		var first *a2apb.StreamResponse
+		if stream, err = client.SubscribeToTask(ctx, &a2apb.SubscribeToTaskRequest{Id: params.ID}); err == nil {
+			first, err = stream.Recv()
+		}
+		if err == nil {
+			if streamErr := call.relay(stream, first); streamErr != nil {
+				log.Printf("sessionrouter: %s for instance %s ended with %v", call.rpc.Method, call.target.InstanceID, streamErr)
+			}
+			return
+		}
+		if err == io.EOF {
+			writeJSONRPCErrorID(call.w, http.StatusOK, call.rpc.ID, -32000, "session router: kagent ended the task subscription without an event")
+			return
+		}
 	}
 	if err != nil {
 		switch status.Code(err) {
-		case codes.NotFound, codes.FailedPrecondition, codes.Unavailable:
-			w.Header().Set("Retry-After", "5")
-			WriteJSONRPCError(w, http.StatusServiceUnavailable, -32000,
-				"session router: kagent instance "+target.InstanceID+" not ready: "+status.Convert(err).Message())
-		case codes.PermissionDenied, codes.Unauthenticated:
-			WriteJSONRPCError(w, http.StatusBadGateway, -32000,
-				fmt.Sprintf("session router: kagent refused principal %q for instance %s: %s", principal, target.InstanceID, status.Convert(err).Message()))
+		case codes.NotFound:
+			writeJSONRPCErrorID(call.w, http.StatusOK, call.rpc.ID, taskNotFound, "task not found: "+status.Convert(err).Message())
+		case codes.FailedPrecondition:
+			writeJSONRPCErrorID(call.w, http.StatusOK, call.rpc.ID, -32002, "task not cancelable: "+status.Convert(err).Message())
 		default:
-			WriteJSONRPCError(w, http.StatusBadGateway, -32000, "session router: kagent SendStreamingMessage: "+err.Error())
+			call.sendFailed(err)
 		}
 		return
 	}
-	if result == nil {
-		WriteJSONRPCError(w, http.StatusBadGateway, -32000, "session router: kagent returned an empty A2A stream")
-		return
-	}
-	// Keep the client's contextId when kagent's instance reports its own: kagent routes by
-	// instance, and our session broker keyed the session on the client's id.
-	if rpc.Params.Message.ContextID != "" {
-		result["contextId"] = rpc.Params.Message.ContextID
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+	call.answer(task, nil)
 }
 
-// aggregateStream folds one turn's stream into a single v0.3 result: a Message event stands
-// alone; Task/StatusUpdate/ArtifactUpdate events accumulate into one Task whose artifacts are
-// assembled chunk by chunk. Ends when the server closes the stream.
+// answer writes one JSON-RPC result — a task, else a message — in the request's version, with
+// the conversation's contextId.
+func (c bridgeCall) answer(task *a2apb.Task, message *a2apb.Message) {
+	var result any
+	switch {
+	case isV1(c.rpc.Method) && c.rpc.Method != "SendMessage":
+		result = c.v1(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Task{Task: task}})["task"] // GetTask, CancelTask: the bare Task
+	case isV1(c.rpc.Method) && task != nil:
+		result = c.v1(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Task{Task: task}})
+	case isV1(c.rpc.Method):
+		result = c.v1(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_Message{Message: message}})
+	case task != nil:
+		v := taskToV03(task)
+		if c.contextID != "" {
+			v["contextId"] = c.contextID
+		}
+		result = v
+	default:
+		v := messageToV03(message)
+		if c.contextID != "" {
+			v["contextId"] = c.contextID
+		}
+		result = v
+	}
+	c.w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(c.w).Encode(map[string]any{"jsonrpc": "2.0", "id": c.rpc.ID, "result": result})
+}
+
+// v1 renders an A2A v1.0 event as its JSON-RPC form (the protobuf JSON of a StreamResponse:
+// {"task"|"message"|"statusUpdate"|"artifactUpdate": ...}) with the conversation's contextId.
+func (c bridgeCall) v1(ev *a2apb.StreamResponse) map[string]any {
+	if c.contextID != "" {
+		switch p := ev.GetPayload().(type) {
+		case *a2apb.StreamResponse_Task:
+			p.Task.ContextId = c.contextID
+		case *a2apb.StreamResponse_Message:
+			p.Message.ContextId = c.contextID
+		case *a2apb.StreamResponse_StatusUpdate:
+			p.StatusUpdate.ContextId = c.contextID
+		case *a2apb.StreamResponse_ArtifactUpdate:
+			p.ArtifactUpdate.ContextId = c.contextID
+		}
+	}
+	raw, err := protojson.Marshal(ev)
+	if err != nil {
+		return map[string]any{}
+	}
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// relay streams an instance's events to the client as server-sent events in the request's
+// version.
+func (c bridgeCall) relay(stream grpc.ServerStreamingClient[a2apb.StreamResponse], first *a2apb.StreamResponse) error {
+	if isV1(c.rpc.Method) {
+		return writeSSEStreamV1(c.w, stream, first, c)
+	}
+	return writeSSEStream(c.w, stream, first, c.rpc.ID, c.contextID)
+}
+
 // sendAccepted opens the stream and reads its first event, sending again while kagent reports
 // the input as not accepted. Since 1.0.0-alpha4 kagent reserves a dispatch per instance and,
 // when the instance's runtime cannot take the input yet, revokes it and answers
@@ -283,7 +458,10 @@ func (s *replayFirst) Recv() (*a2apb.StreamResponse, error) {
 	return s.ServerStreamingClient.Recv()
 }
 
-func aggregateStream(stream grpc.ServerStreamingClient[a2apb.StreamResponse]) (map[string]any, error) {
+// aggregateStream folds one turn's stream into a single result: a Message event stands alone;
+// Task/StatusUpdate/ArtifactUpdate events accumulate into one Task whose artifacts are
+// assembled chunk by chunk. Ends when the server closes the stream.
+func aggregateStream(stream grpc.ServerStreamingClient[a2apb.StreamResponse]) (*a2apb.Task, *a2apb.Message, error) {
 	var task *a2apb.Task
 	artifacts := map[string]*a2apb.Artifact{}
 	var order []string
@@ -295,7 +473,7 @@ func aggregateStream(stream grpc.ServerStreamingClient[a2apb.StreamResponse]) (m
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if debug {
 			// Diagnostic only (SESSION_ROUTER_DEBUG=1): what kagent actually streams for a turn.
@@ -336,10 +514,7 @@ func aggregateStream(stream grpc.ServerStreamingClient[a2apb.StreamResponse]) (m
 		}
 	}
 	if task == nil {
-		if lastMessage != nil {
-			return messageToV03(lastMessage), nil
-		}
-		return nil, nil
+		return nil, lastMessage, nil
 	}
 	task.Artifacts = task.Artifacts[:0]
 	for _, id := range order {
@@ -351,7 +526,7 @@ func aggregateStream(stream grpc.ServerStreamingClient[a2apb.StreamResponse]) (m
 		}
 		task.Status.Message = lastMessage
 	}
-	return taskToV03(task), nil
+	return task, nil, nil
 }
 
 // appendParts applies an append-mode artifact chunk: a text chunk following a text part is a
@@ -589,5 +764,52 @@ func artifactUpdateToV03(u *a2apb.TaskArtifactUpdateEvent) map[string]any {
 		"artifact":  map[string]any{"artifactId": a.GetArtifactId(), "name": a.GetName(), "parts": partsToV03(a.GetParts())},
 		"append":    u.GetAppend(),
 		"lastChunk": u.GetLastChunk(),
+	}
+}
+
+// writeSSEStreamV1 relays an A2A v1 event stream as A2A v1.0 JSON-RPC server-sent events: each
+// event one JSON-RPC 2.0 response whose result is the event's protobuf JSON, with the
+// conversation's contextId. The stream ends at EOF or after a terminal Task or status update
+// (v1.0 has no `final` flag).
+func writeSSEStreamV1(
+	w http.ResponseWriter, stream grpc.ServerStreamingClient[a2apb.StreamResponse], first *a2apb.StreamResponse, call bridgeCall,
+) error {
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	for ev := first; ; {
+		if ev == nil {
+			var err error
+			if ev, err = stream.Recv(); err == io.EOF {
+				return nil
+			} else if err != nil {
+				_ = emitError(w, flusher, call.rpc.ID, -32000, "session router: kagent stream ended: "+err.Error())
+				return err
+			}
+		}
+		final := false
+		switch p := ev.GetPayload().(type) {
+		case *a2apb.StreamResponse_Task:
+			final = isFinalState(p.Task.GetStatus().GetState())
+		case *a2apb.StreamResponse_StatusUpdate:
+			final = isFinalState(p.StatusUpdate.GetStatus().GetState())
+		}
+		frame, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": call.rpc.ID, "result": call.v1(ev)})
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", frame); err != nil {
+			return err
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		if final {
+			return nil
+		}
+		ev = nil
 	}
 }

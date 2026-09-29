@@ -392,6 +392,11 @@ func (s *Server) mintSession(ctx context.Context, state *streamState, body []byt
 	if s.Sessions == nil {
 		return ""
 	}
+	if session, ok := scopedTaskSession(body); ok {
+		// A task call finds its session through the task id the router scoped; nothing is
+		// minted, and the router checks the session belongs to this agent.
+		return session
+	}
 	contextID, isMessageSend := extractContextID(body)
 	if !isMessageSend {
 		return ""

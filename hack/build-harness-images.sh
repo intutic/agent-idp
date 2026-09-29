@@ -40,19 +40,11 @@ build_args_for() {
   esac
 }
 # context_for prints a type's build context: images/ (so a Dockerfile can COPY arc-shim), except
-# harness-echo, a self-contained Go module built from its own directory.
+# harness-echo, which builds from the repository root to reach the Go SDK (sdk/go/arc).
 context_for() {
   case "$1" in
-    echo) echo "${ROOT_DIR}/images/harness-echo" ;;
+    echo) echo "${ROOT_DIR}" ;;
     *) echo "${ROOT_DIR}/images" ;;
-  esac
-}
-# arc_skip_for prints the conformance checks an image is exempt from until it is migrated: only
-# harness-echo, which does not call its tools (ARC-10) until it is rewritten on the Go SDK. The
-# table goes with that.
-arc_skip_for() {
-  case "$1" in
-    echo) echo "ARC-10" ;;
   esac
 }
 ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose)
@@ -73,7 +65,7 @@ for t in "${TYPES[@]}"; do
   # ${args[@]+...}: an empty array is an unbound variable to bash 3.2 under set -u.
   docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" ${args[@]+"${args[@]}"} "$(context_for "$t")"
   if [[ "${CHECK:-0}" == "1" ]]; then
-    HARNESS_PORT=$port ARC_SKIP="$(arc_skip_for "$t")" bash "${ROOT_DIR}/hack/harness-conformance.sh" "${image}"
+    HARNESS_PORT=$port bash "${ROOT_DIR}/hack/harness-conformance.sh" "${image}"
     port=$((port + 1))
   fi
   if [[ $LOAD -eq 1 ]]; then

@@ -47,9 +47,11 @@ type fakeA2A struct {
 	// notAccepted refuses that many sends first, as kagent 1.0.0-alpha4 does while an
 	// instance's runtime cannot take input yet.
 	notAccepted int
-	sends       int
-	lastMD      metadata.MD
-	lastMsg     *a2apb.Message
+	// unknownTasks answers every task call NotFound.
+	unknownTasks bool
+	sends        int
+	lastMD       metadata.MD
+	lastMsg      *a2apb.Message
 }
 
 // terminal is the stream's last event: a completed status update, or with endWithTask the
@@ -137,6 +139,9 @@ func (f *fakeA2A) SendMessage(ctx context.Context, req *a2apb.SendMessageRequest
 
 // GetTask returns a completed task whose reply is only in the history, as kagent does.
 func (f *fakeA2A) GetTask(_ context.Context, req *a2apb.GetTaskRequest) (*a2apb.Task, error) {
+	if f.unknownTasks {
+		return nil, status.Error(codes.NotFound, "task not found")
+	}
 	return &a2apb.Task{Id: req.GetId(), ContextId: "kagent-ctx",
 		Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED},
 		History: []*a2apb.Message{
@@ -216,7 +221,7 @@ func TestBridge_TranslatesMessageSendBothWays(t *testing.T) {
 func TestBridge_UnknownInstanceIs503AndOtherMethodsAreMethodNotFound(t *testing.T) {
 	_, addr := startFakeA2A(t)
 	r := &Router{
-		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-unknown"}}},
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-unknown", Agent: "my-agent"}}},
 		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
 	}
 	rec := httptest.NewRecorder()
@@ -232,9 +237,14 @@ func TestBridge_UnknownInstanceIs503AndOtherMethodsAreMethodNotFound(t *testing.
 	}
 
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"tasks/get","params":{}}`))
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"tasks/pushNotificationConfig/get","params":{}}`))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32601`) {
-		t.Fatalf("tasks/get: status %d body %s", rec.Code, rec.Body.String())
+		t.Fatalf("an unbridged method: status %d body %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":4,"method":"GetTask","params":{}}`))
+	if !strings.Contains(rec.Body.String(), `"code":-32602`) {
+		t.Fatalf("a task call without an id: status %d body %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -376,7 +386,9 @@ func TestBridge_ArtifactStreamBecomesACompletedTask(t *testing.T) {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	for _, want := range []string{`"kind":"task"`, `"id":"task-1"`, `"state":"completed"`, `mockllm-echo: hi`, `"contextId":"ctx-a"`, `"artifacts"`} {
+	for _, want := range []string{
+		`"kind":"task"`, `"id":"agentidp:my-agent-session-abc123:task-1"`, `"state":"completed"`, `mockllm-echo: hi`, `"contextId":"ctx-a"`, `"artifacts"`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %s: %s", want, body)
 		}
