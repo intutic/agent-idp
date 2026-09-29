@@ -43,13 +43,17 @@ help: ## Display this help.
 
 ##@ Development
 
+# controller-gen reads the root module's own packages only (every marker lives under api/, internal/
+# and cmd/): with ./... it would load each nested module under sdk/ and images/ too, and fail on one
+# that needs a newer Go than the root's (arc-kagent-bridge imports kagent's module) under CI's
+# GOTOOLCHAIN=local.
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./api/...;./internal/...;./cmd/..." output:crd:artifacts:config=config/crd/bases
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
-	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."
+	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./api/...;./internal/...;./cmd/..."
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
