@@ -85,8 +85,7 @@ type Target struct {
 	Ended bool
 	// BearerToken, for TargetA2AGRPC, is the session's own model credential (its LiteLLM
 	// virtual key) sent as the call's authorization metadata; kagent's ADK forwards it to the
-	// model, which is how the call is attributed to the session. Empty falls back to the
-	// client's own Authorization header, if any.
+	// model, which is how the call is attributed to the session. Empty sends none.
 	BearerToken string
 	// Versions are the A2A JSON-RPC versions the upstream answers ("1.0", "0.3"); empty means
 	// both. A request in the other version is translated (translate.go).

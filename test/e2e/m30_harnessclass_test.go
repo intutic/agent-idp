@@ -142,7 +142,7 @@ spec:
 		endpoint := waitForGatewayEndpointM15(testNamespace, agentName, gatewayEndpoint)
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "curl", "-sS", "-m", "30",
-				"-X", "POST", endpoint, "-H", "Content-Type: application/json",
+				"-X", "POST", endpoint, "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json",
 				"-d", `{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m1","parts":[{"kind":"text","text":"hi"}]}}}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(ContainSubstring("mockllm-echo"), out)

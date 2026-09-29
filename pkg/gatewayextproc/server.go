@@ -46,6 +46,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -125,7 +126,7 @@ func (s *Server) recordDecision(ctx context.Context, state *streamState, dir gua
 		return
 	}
 	e := decisionlog.Event{
-		Agent: decisionlog.AgentKey(state.namespace, state.name), Session: state.session,
+		Agent: decisionlog.AgentKey(state.namespace, state.name), Session: state.session, Caller: state.caller.String(),
 		Source: decisionlog.SourceGateway, Direction: string(dir), Rule: rule, Verdict: verdictName, Reason: reason,
 	}
 	if tr, ok := s.Resolver.(TenantResolver); ok {
@@ -166,6 +167,8 @@ type streamState struct {
 	// session is the AgentSession this request was resolved to (its name), when minted —
 	// carried onto the response phase so both legs' decisions name it.
 	session string
+	// caller is the identity the gateway verified for this request (metadataContext).
+	caller Caller
 }
 
 // Process implements the bidirectional ext_proc stream: request_headers identifies which
@@ -186,6 +189,9 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			return err
 		}
 
+		if c, ok := callerFrom(req.GetMetadataContext()); ok {
+			state.caller = c
+		}
 		var resp *extprocv3.ProcessingResponse
 		switch r := req.Request.(type) {
 		case *extprocv3.ProcessingRequest_RequestHeaders:
@@ -213,6 +219,11 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 					resp = cardResponse(doc)
 				}
 			}
+			if state.agentPath {
+				// A caller's credential is for the gateway, never the agent: the gateway removes
+				// the JWT it validated, and anything else a client sent as Authorization stops here.
+				stripAuthorization(resp)
+			}
 		case *extprocv3.ProcessingRequest_RequestBody:
 			resp = s.handleRequestBody(stream.Context(), &state, r.RequestBody.Body)
 		case *extprocv3.ProcessingRequest_ResponseBody:
@@ -239,7 +250,11 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 	// resolved a session — passing SessionHeader unconditionally would set the header to
 	// an empty value for every request with no session broker configured, a real bug this
 	// guard fixes (caught by TestServer_Process_AllowsOnBypass).
-	sessionHeaderValue := s.mintSession(ctx, state, body)
+	sessionHeaderValue, err := s.mintSession(ctx, state, body)
+	if errors.Is(err, ErrOtherCaller) {
+		s.recordDecision(ctx, state, guardrails.DirectionRequest, VerdictCallerRefused, "session.caller", err.Error())
+		return forbiddenResponse(err.Error())
+	}
 	state.session = sessionHeaderValue
 	sessionHeaderKey, agentHeaderKey, agentHeaderValue := "", "", ""
 	if sessionHeaderValue != "" {
@@ -388,29 +403,38 @@ func orPending(phase string) string {
 // itself failed — all fail-open, matching this package's doc: minting a session is an
 // observability side effect, never a reason to block or even to skip the guardrail check
 // above).
-func (s *Server) mintSession(ctx context.Context, state *streamState, body []byte) string {
+func (s *Server) mintSession(ctx context.Context, state *streamState, body []byte) (string, error) {
 	if s.Sessions == nil {
-		return ""
+		return "", nil
 	}
 	if session, ok := scopedTaskSession(body); ok {
 		// A task call finds its session through the task id the router scoped; nothing is
-		// minted, and the router checks the session belongs to this agent.
-		return session
+		// minted, and the router checks the session belongs to this agent. The caller must be
+		// the session's own.
+		if err := s.Sessions.CheckCaller(ctx, state.namespace, session, state.caller); errors.Is(err, ErrOtherCaller) {
+			return "", err
+		} else if err != nil {
+			log.Printf("gatewayextproc: checking the caller of session %s/%s failed, continuing: %v", state.namespace, session, err)
+		}
+		return session, nil
 	}
 	contextID, isMessageSend := extractContextID(body)
 	if !isMessageSend {
-		return ""
+		return "", nil
 	}
 	if contextID == "" {
 		contextID = newContextID()
 		state.pendingContextID = contextID
 	}
-	sessionName, err := s.Sessions.EnsureSession(ctx, state.namespace, state.name, contextID)
+	sessionName, err := s.Sessions.EnsureSession(ctx, state.namespace, state.name, contextID, state.caller)
+	if errors.Is(err, ErrOtherCaller) {
+		return "", err
+	}
 	if err != nil {
 		log.Printf("gatewayextproc: minting session for %s/%s (context %s) failed, continuing without one: %v", state.namespace, state.name, contextID, err)
-		return ""
+		return "", nil
 	}
-	return sessionName
+	return sessionName, nil
 }
 
 // evaluate runs the agent's resolved GuardrailPolicy against body in direction dir. false
@@ -513,7 +537,7 @@ func (s *Server) reconcileSessionContextID(ctx context.Context, state *streamSta
 	if s.Sessions == nil {
 		return
 	}
-	if _, err := s.Sessions.EnsureSession(ctx, state.namespace, state.name, upstreamID); err != nil {
+	if _, err := s.Sessions.EnsureSession(ctx, state.namespace, state.name, upstreamID, state.caller); err != nil {
 		log.Printf("gatewayextproc: reconciling session for %s/%s to upstream context %s failed: %v", state.namespace, state.name, upstreamID, err)
 	}
 }

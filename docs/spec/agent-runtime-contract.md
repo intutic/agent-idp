@@ -144,6 +144,7 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 - A platform MAY also set `x-agentidp-agent` (`<namespace>/<agent name>`) alongside it. A harness MAY ignore both; it MUST NOT reject a request for carrying them.
 - A harness serving an agent whose sandbox is scoped per session MUST keep the inbound `params.message.contextId`: minting its own re-keys the conversation to a different session, and therefore to a different sandbox.
 - A harness MUST forward that header, unchanged, on the model calls made while handling the request. Without it the platform cannot attribute model spend to the session — only to the agent.
+- Callers authenticate to the platform, not to the harness. A platform SHOULD remove the caller's credential before the request reaches the harness (Agent-IDP's gateway validates the caller's JWT and removes it), so a harness never holds, logs or forwards it; a harness MUST NOT require an `Authorization` header on inbound requests unless it is run without a platform in front of it (the Go SDK's `ARC_INBOUND_TOKEN`).
 
 ## 6. Security posture expected of a harness
 
@@ -154,8 +155,11 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 A harness conforms when every MUST requirement passes against it — directly, or through the platform's gateway. Run:
 
 ```sh
-go run ./cmd/agent-conformance --url http://<gateway>/a2a/<namespace>/<agent>/
+kubectl -n <namespace> create token <serviceaccount> --audience agentidp-gateway > /tmp/token
+go run ./cmd/agent-conformance --url http://<gateway>/a2a/<namespace>/<agent>/ --token-file /tmp/token
 ```
+
+(`--token-file` carries the caller's token Agent-IDP's gateway requires; a harness reached directly needs none.)
 
 Agent-IDP's e2e suite runs the checker through the live gateway against a kagent-routed agent, both reference harnesses (`harness-echo`, `harness-chat`; sandboxed) and the five light catalog harnesses (`M25:`), and against the five coding-agent catalog harnesses in the nightly lane (`M25b:`). Before an image joins either matrix it passes the same checker locally (`make harness-conformance IMAGE=<ref>`; CI `harness-conformance.yml`), where the test doubles make three more requirements checkable:
 

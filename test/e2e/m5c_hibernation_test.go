@@ -211,7 +211,7 @@ spec:
 		Expect(workspaceFile("m5c-writer", "echo boot-before-resume >> /workspace/boots.log && cat /workspace/boots.log")).To(Equal("boot-before-resume"))
 
 		By("the first request through the gateway is answered 503 + Retry-After and resumes the sandbox")
-		script := fmt.Sprintf(`curl -sS -m 10 -o /dev/null -w '%%{http_code} %%{header_json}' -X POST %s -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"wake up"}],"messageId":"m2"}}}'`, endpoint)
+		script := fmt.Sprintf(`curl -sS -m 10 -o /dev/null -w '%%{http_code} %%{header_json}' -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","parts":[{"kind":"text","text":"wake up"}],"messageId":"m2"}}}'`, endpoint)
 		first, err := kubectl("exec", curlPod, "--", "sh", "-c", script)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(first).To(HavePrefix("503"), "the resume request itself cannot be served yet: %s", first)

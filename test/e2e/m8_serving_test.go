@@ -473,7 +473,7 @@ spec:
 		// generate, all inside one gateway request. The turn gets minutes and is retried.
 		turn := `{"jsonrpc":"2.0","id":"1","method":"message/send",` +
 			`"params":{"message":{"role":"user","parts":[{"kind":"text","text":"Reply with the single word: pineapple"}],"messageId":"m1"}}}`
-		script := fmt.Sprintf(`curl -sS -m 240 -X POST %s -H "Content-Type: application/json" -d '%s'`, endpoint, turn)
+		script := fmt.Sprintf(`curl -sS -m 240 -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -d '%s'`, endpoint, turn)
 		var reply string
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c", script))

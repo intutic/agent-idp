@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS decision_logs (
 	reason    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS decision_logs_agent_ts_idx ON decision_logs (agent, ts);
+ALTER TABLE decision_logs ADD COLUMN IF NOT EXISTS caller TEXT NOT NULL DEFAULT '';
 `
 
 // Store persists UsageEvents to Postgres and answers the rollup queries the

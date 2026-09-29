@@ -120,6 +120,10 @@ type Options struct {
 	// v0.3 checks ARC-5, 6, 9, or its v1.0 checks ARC-12, 12b), since the platform translates
 	// the other for it. Unset means both, as the contract asks.
 	A2AVersions []string
+	// Token, when set, is sent as the bearer on every request to the agent's endpoint: the
+	// platform's gateway requires a caller's JWT (a projected service-account token for its
+	// audience, agentgateway.inboundAuth).
+	Token string
 }
 
 // speaks reports whether the options' harness answers A2A version v.
@@ -135,6 +139,9 @@ const SessionHeader = "X-AgentIDP-Session"
 func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Report {
 	if !strings.HasSuffix(endpoint, "/") {
 		endpoint += "/"
+	}
+	if opts.Token != "" {
+		c = withBearer(c, endpoint, opts.Token)
 	}
 	if opts.Prompt == "" {
 		opts.Prompt = "agent-runtime-contract conformance probe"
@@ -617,4 +624,29 @@ func checkErrorCode(reply map[string]any, err error, want int) error {
 		return fmt.Errorf("error code %v, want %d", e["code"], want)
 	}
 	return nil
+}
+
+// withBearer is c sending token as the bearer on requests under endpoint only (never to the
+// model's request log, which is another server).
+func withBearer(c *http.Client, endpoint, token string) *http.Client {
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	out := *c
+	out.Transport = bearerTransport{base: base, prefix: endpoint, token: token}
+	return &out
+}
+
+type bearerTransport struct {
+	base          http.RoundTripper
+	prefix, token string
+}
+
+func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasPrefix(req.URL.String(), t.prefix) {
+		req = req.Clone(req.Context())
+		req.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	return t.base.RoundTrip(req)
 }

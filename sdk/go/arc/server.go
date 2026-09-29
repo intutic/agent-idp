@@ -36,6 +36,8 @@ type Turn struct {
 	History   []ChatMessage
 	SessionID string
 	ContextID string
+	// Headers are the call's request headers (JSON-RPC) or metadata (gRPC), names lower-cased.
+	Headers map[string][]string
 }
 
 // Reply is the agent's answer to a Turn; Metadata is carried on the A2A message.
@@ -195,7 +197,13 @@ func (s *Server) execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.S
 		if v, ok := ec.ServiceParams.Get(SessionHeader); ok && len(v) > 0 {
 			session = v[0]
 		}
-		turn := Turn{Prompt: prompt.String(), History: s.history.get(ec.ContextID), SessionID: session, ContextID: ec.ContextID}
+		headers := map[string][]string{}
+		if ec.ServiceParams != nil {
+			for k, v := range ec.ServiceParams.List() {
+				headers[strings.ToLower(k)] = v
+			}
+		}
+		turn := Turn{Prompt: prompt.String(), History: s.history.get(ec.ContextID), SessionID: session, ContextID: ec.ContextID, Headers: headers}
 		reply, err := s.agent.Reply(ctx, turn)
 		if err != nil {
 			yield(nil, err)

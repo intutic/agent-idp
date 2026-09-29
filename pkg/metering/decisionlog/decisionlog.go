@@ -55,6 +55,9 @@ type Event struct {
 	Agent string `json:"agent"`
 	// Session is the AgentSession the traffic belonged to, when known.
 	Session string `json:"session,omitempty"`
+	// Caller is the identity the gateway verified for the request, "<subject> (<issuer>)",
+	// when it authenticates callers (agentgateway.inboundAuth).
+	Caller string `json:"caller,omitempty"`
 	// Source is SourceGateway or SourceGuardian.
 	Source string `json:"source"`
 	// Direction is "request" or "response".

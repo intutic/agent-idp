@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gatewayextproc"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
@@ -47,13 +48,13 @@ type GatewayExtProcSessionBroker struct {
 	Client client.Client
 }
 
-func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespace, agentName, contextID string) (string, error) {
+func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespace, agentName, contextID string, caller gatewayextproc.Caller) (string, error) {
 	name := sessionName(agentName, contextID)
 
 	existing := &platformv1beta1.AgentSession{}
 	err := b.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, existing)
 	if err == nil {
-		return name, nil
+		return name, ownedBy(existing, caller)
 	}
 	if !apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("getting AgentSession %s/%s: %w", namespace, name, err)
@@ -75,6 +76,9 @@ func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespa
 	}
 	session.Spec.AgentRef = agentName
 	session.Spec.ContextID = contextID
+	if !caller.IsZero() {
+		session.Spec.Caller = &platformv1beta1.AgentSessionCaller{Issuer: caller.Issuer, Subject: caller.Subject}
+	}
 	if err := controllerutil.SetControllerReference(ma, session, b.Client.Scheme()); err != nil {
 		return "", fmt.Errorf("setting owner reference: %w", err)
 	}
@@ -82,13 +86,36 @@ func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespa
 	if err := b.Client.Create(ctx, session); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			// Lost a create race against another concurrent request for the same
-			// first-seen contextId — the loser just uses the winner's object, per this
-			// type's own get-or-create contract.
-			return name, nil
+			// first-seen contextId — the loser uses the winner's object, per this type's own
+			// get-or-create contract, if it is the same caller's.
+			if err := b.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, existing); err != nil {
+				return "", fmt.Errorf("getting AgentSession %s/%s: %w", namespace, name, err)
+			}
+			return name, ownedBy(existing, caller)
 		}
 		return "", fmt.Errorf("creating AgentSession %s/%s: %w", namespace, name, err)
 	}
 	return name, nil
+}
+
+// CheckCaller answers gatewayextproc.ErrOtherCaller when session was opened by someone other
+// than caller.
+func (b *GatewayExtProcSessionBroker) CheckCaller(ctx context.Context, namespace, session string, caller gatewayextproc.Caller) error {
+	s := &platformv1beta1.AgentSession{}
+	if err := b.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: session}, s); err != nil {
+		return client.IgnoreNotFound(err) // the router answers for a session that does not exist
+	}
+	return ownedBy(s, caller)
+}
+
+// ownedBy refuses caller a session another caller opened. A session opened without a caller, or
+// a request without one, has no identity to compare and is not refused.
+func ownedBy(s *platformv1beta1.AgentSession, caller gatewayextproc.Caller) error {
+	owner := s.Spec.Caller
+	if owner == nil || caller.IsZero() || (owner.Issuer == caller.Issuer && owner.Subject == caller.Subject) {
+		return nil
+	}
+	return gatewayextproc.ErrOtherCaller
 }
 
 // sessionName is the deterministic AgentSession name for (agentName, contextID) — bounded

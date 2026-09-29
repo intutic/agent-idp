@@ -95,7 +95,7 @@ data:
 			text, text)
 		out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--",
 			"curl", "-sS", "-m", "60", "-X", "POST", fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agentName),
-			"-H", "Content-Type: application/json", "-d", body))
+			"-H", gatewayAuthHeader(), "-H", "Content-Type: application/json", "-d", body))
 		return out
 	}
 

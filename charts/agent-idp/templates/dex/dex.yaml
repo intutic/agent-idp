@@ -41,6 +41,15 @@ stringData:
       public: true
       redirectURIs:
       - {{ trimSuffix "/" .Values.apiServer.externalURL }}/console/callback
+    {{- if and (eq (include "agent-idp.inboundAuthJWT" .) "true") .Values.agentgateway.inboundAuth.dex }}
+    # P7: people calling agents through the gateway sign in for this audience, so a console
+    # token is never accepted by the gateway, nor a gateway token by the console.
+    # Public, with no redirect URI of its own: Dex lets a public client use localhost and
+    # out-of-band redirects (a CLI's sign-in), and the password grant where devUsers enable it.
+    - id: {{ .Values.agentgateway.inboundAuth.audience }}
+      name: Agent-IDP gateway
+      public: true
+    {{- end }}
     {{- with .Values.dex.connectors }}
     connectors:
       {{- toYaml . | nindent 6 }}
@@ -108,10 +117,10 @@ spec:
     metadata:
       labels: {app: dex}
       annotations:
-        # A changed config (the issuer, the client, a connector, a user) restarts Dex; it reads
+        # A changed config (the issuer, a client, a connector, a user) restarts Dex; it reads
         # the file once. Hashed from the inputs, not the rendered Secret, whose dev password
-        # hashes are salted afresh on every render.
-        checksum/config: {{ list .Values.apiServer.externalURL .Values.apiServer.oidc .Values.dex | toYaml | sha256sum }}
+        # hashes are salted afresh on every render — every input, the gateway's client included.
+        checksum/config: {{ list .Values.apiServer.externalURL .Values.apiServer.oidc .Values.dex .Values.agentgateway.inboundAuth (include "agent-idp.inboundAuthJWT" .) | toYaml | sha256sum }}
     spec:
       serviceAccountName: dex
       securityContext:
@@ -158,6 +167,27 @@ spec:
   selector: {app: dex}
   ports:
   - {name: http, port: 5556, targetPort: http}
+{{- if and .Values.networkPolicy.enabled (eq (include "agent-idp.inboundAuthJWT" .) "true") .Values.agentgateway.inboundAuth.dex }}
+---
+# P7: agentgateway's controller (agentgateway-system) fetches Dex's signing keys to validate the
+# ID tokens people present to the gateway.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-dex-jwks-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: dex}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: agentgateway-system}
+    ports: [{protocol: TCP, port: 5556}]
+{{- end }}
 {{- if .Values.dex.devRoleBindings }}
 ---
 # dev-values only: the dev users' access, bound to their OIDC names as the API impersonates them.

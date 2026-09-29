@@ -152,7 +152,7 @@ spec:
 			g.Expect(out).To(Equal("True"))
 		}, 120*time.Second, 2*time.Second).Should(Succeed())
 		endpoint := fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agentName)
-		script := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
+		script := fmt.Sprintf(`curl -sS -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" `+
 			`-d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user",`+
 			`"parts":[{"kind":"text","text":"e2e-m7-probe"}],"messageId":"e2e-m7-1"}}}'`, endpoint)
 		Eventually(func(g Gomega) {

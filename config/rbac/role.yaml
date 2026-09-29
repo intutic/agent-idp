@@ -4,6 +4,10 @@ kind: ClusterRole
 metadata:
   name: manager-role
 rules:
+- nonResourceURLs:
+  - /.well-known/openid-configuration
+  verbs:
+  - get
 - apiGroups:
   - ""
   resources:
@@ -54,9 +58,20 @@ rules:
   - agentgateway.dev
   resources:
   - agentgatewaybackends
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - agentgateway.dev
+  resources:
   - agentgatewaypolicies
   verbs:
   - create
+  - delete
   - get
   - list
   - patch

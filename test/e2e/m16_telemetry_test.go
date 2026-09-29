@@ -657,7 +657,7 @@ func waitForGatewayEndpointM16(namespace, agentName, gatewayEndpoint string) str
 // curlGatewayM16 mirrors curlGatewayM15 exactly — see that function's doc for the retry
 // rationale (xDS convergence lag + guarding against a transient non-JSON response).
 func curlGatewayM16(namespace, url, body string) string {
-	script := fmt.Sprintf(`curl -sS -m 10 -X POST %s -H "Content-Type: application/json" -d '%s'`, url, body)
+	script := fmt.Sprintf(`curl -sS -m 10 -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -d '%s'`, url, body)
 	var out string
 	Eventually(func(g Gomega) {
 		result, err := utils.Run(exec.Command("kubectl", "-n", namespace, "exec", curlPodNameM16, "--", "sh", "-c", script))

@@ -77,3 +77,27 @@ spec:
   - toEntities: [kube-apiserver]
 {{- end }}
 {{- end }}
+
+{{/*
+agent-idp.inboundAuthProviders renders the OpenID Connect issuers (besides the cluster's own)
+whose tokens the gateway accepts, as the JSON list GATEWAY_AUTH_PROVIDERS carries: the chart's
+Dex (its agentidp-gateway client) when enabled, and agentgateway.inboundAuth.providers.
+*/}}
+{{- define "agent-idp.inboundAuthProviders" -}}
+{{- $auth := .Values.agentgateway.inboundAuth -}}
+{{- $providers := list -}}
+{{- if and $auth.dex .Values.dex.enabled -}}
+{{- $providers = append $providers (dict "issuer" (printf "%s/dex" (trimSuffix "/" .Values.apiServer.externalURL)) "audiences" (list $auth.audience) "jwksURL" (printf "http://dex.%s.svc.cluster.local:5556/dex/keys" .Release.Namespace)) -}}
+{{- end -}}
+{{- range $auth.providers -}}
+{{- $providers = append $providers . -}}
+{{- end -}}
+{{- toJson $providers -}}
+{{- end -}}
+
+{{/*
+agent-idp.inboundAuthJWT is "true" when the gateway requires callers' JWTs.
+*/}}
+{{- define "agent-idp.inboundAuthJWT" -}}
+{{- if and .Values.agentgateway.enabled (eq .Values.agentgateway.inboundAuth.mode "jwt") -}}true{{- end -}}
+{{- end -}}

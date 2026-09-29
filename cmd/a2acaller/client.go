@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -32,6 +33,10 @@ import (
 type a2aClient struct {
 	baseURL    string
 	httpClient *http.Client
+	// tokenFile, when set, holds the bearer the gateway requires of callers (P7): the pod's
+	// projected service-account token for the gateway's audience, read on every call because
+	// the kubelet rotates it.
+	tokenFile string
 	// pollInterval is overridden by tests to avoid real sleeps; production leaves it at
 	// its zero value (defaultPollInterval).
 	pollInterval time.Duration
@@ -212,6 +217,13 @@ func (c *a2aClient) call(ctx context.Context, method string, params any) (*a2aRe
 		return nil, fmt.Errorf("building request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.tokenFile != "" {
+		token, err := os.ReadFile(c.tokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading the gateway token: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

@@ -63,7 +63,7 @@ var _ = Describe("M4b: kagent v1alpha3 (AgentTemplate + Harness rendered; instan
 	send := func(contextID, text string) (int, string) {
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m-%d","contextId":"%s","parts":[{"kind":"text","text":"%s"}]}}}`,
 			time.Now().UnixNano(), contextID, text)
-		script := fmt.Sprintf(`curl -sS -m 90 -o /tmp/out -w '%%{http_code}' -X POST %s -H "Content-Type: application/json" -d '%s'; echo; cat /tmp/out`, agentURL, body)
+		script := fmt.Sprintf(`curl -sS -m 90 -o /tmp/out -w '%%{http_code}' -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -d '%s'; echo; cat /tmp/out`, agentURL, body)
 		var status int
 		var out string
 		Eventually(func(g Gomega) {
@@ -232,7 +232,7 @@ spec:
 	It("streams message/stream through the gateway as server-sent events, bridged from the AgentInstance's A2A gRPC stream", func() {
 		body := `{"jsonrpc":"2.0","id":"s1","method":"message/stream","params":{"message":{"role":"user","messageId":"m-s1","contextId":"ctx-stream",` +
 			`"parts":[{"kind":"text","text":"e2e-m4b-stream"}]}}}`
-		script := fmt.Sprintf(`curl -sS -N -m 120 -o /tmp/sse -w '%%{content_type}' -X POST %s -H "Content-Type: application/json" -H "Accept: text/event-stream" -d '%s'; echo; cat /tmp/sse`, agentURL, body)
+		script := fmt.Sprintf(`curl -sS -N -m 120 -o /tmp/sse -w '%%{content_type}' -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -H "Accept: text/event-stream" -d '%s'; echo; cat /tmp/sse`, agentURL, body)
 		var out string
 		Eventually(func(g Gomega) {
 			result, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "sh", "-c", script))
@@ -276,7 +276,7 @@ spec:
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
 			rep = conformance.Run(ctx, &http.Client{Timeout: 90 * time.Second}, fmt.Sprintf("http://127.0.0.1:%d%s", port, path),
-				conformance.Options{ExpectedURL: gatewayEndpoint + path})
+				conformance.Options{ExpectedURL: gatewayEndpoint + path, Token: gatewayToken()})
 			g.Expect(rep.Conformant()).To(BeTrue(), rep.String())
 		}, 4*time.Minute, 10*time.Second).Should(Succeed())
 		_, _ = fmt.Fprint(GinkgoWriter, rep.String())

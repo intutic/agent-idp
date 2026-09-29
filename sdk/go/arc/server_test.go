@@ -331,3 +331,20 @@ func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestTurnCarriesTheRequestHeaders(t *testing.T) {
+	var seen map[string][]string
+	rt := &Runtime{}
+	srv := httptest.NewServer(NewServer(rt, Agent{Name: "a", Description: "d", Version: "1",
+		Reply: func(_ context.Context, turn Turn) (Reply, error) {
+			seen = turn.Headers
+			return Reply{Text: "ok"}, nil
+		}}))
+	defer srv.Close()
+	rt.A2AURL = srv.URL + "/"
+	rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"x"}]}}}`,
+		http.Header{"X-Custom": {"v"}})
+	if got := seen["x-custom"]; len(got) != 1 || got[0] != "v" {
+		t.Errorf("turn headers = %v, want the request's, names lower-cased", seen)
+	}
+}

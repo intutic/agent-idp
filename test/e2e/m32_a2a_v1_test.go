@@ -69,7 +69,7 @@ var _ = Describe("M32: A2A v1.0 (v1.0 and v0.3 clients against the same sandboxe
 		if streaming {
 			accept = "text/event-stream"
 		}
-		script := fmt.Sprintf(`curl -sS -N -m 120 -o /tmp/out -w '%%{http_code}' -X POST %s/a2a/%s/%s/ -H "Content-Type: application/json" -H "Accept: %s" -d '%s'; echo; cat /tmp/out`,
+		script := fmt.Sprintf(`curl -sS -N -m 120 -o /tmp/out -w '%%{http_code}' -X POST %s/a2a/%s/%s/ `+gatewayAuthShell()+` -H "Content-Type: application/json" -H "Accept: %s" -d '%s'; echo; cat /tmp/out`,
 			gatewayEndpoint, testNamespace, agent, accept, body)
 		var status int
 		var out string

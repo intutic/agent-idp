@@ -59,6 +59,10 @@ rules:
 - apiGroups: [agents.x-k8s.io]
   resources: [sandboxes]
   verbs: [get]
+# P7: the session router's listener relays the cluster's service-account signing keys to the
+# gateway, which validates workloads' tokens with them (pkg/gatewayextproc's JWKSRelay).
+- nonResourceURLs: [/openid/v1/jwks]
+  verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -139,6 +143,27 @@ spec:
   - {name: session-router, port: 8080, targetPort: 8080}
 ---
 {{- if .Values.networkPolicy.enabled }}
+{{- if eq (include "agent-idp.inboundAuthJWT" .) "true" }}
+# P7: agentgateway's controller (agentgateway-system) fetches the cluster's service-account
+# signing keys from the relay on the session router's port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-gateway-extproc-jwks-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: agentidp-gateway-extproc}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: agentgateway-system}
+    ports: [{protocol: TCP, port: 8080}]
+---
+{{- end }}
 # Found live (kind, Aug 2026): unlike the operator's own controller-manager pod (exempted
 # from baseline.yaml's default-deny entirely via its control-plane=controller-manager
 # label), this pod has no such exemption and needs the K8s API server specifically. A
@@ -219,4 +244,14 @@ spec:
         responseBodyMode: Buffered
         {{- end }}
         responseTrailerMode: Skip
+      {{- if eq (include "agent-idp.inboundAuthJWT" .) "true" }}
+      # P7: the caller the gateway verified, for the ext-proc to record on the conversation and
+      # hold it to (pkg/gatewayextproc's Caller). The JWT itself never reaches the ext-proc or
+      # the agent: the gateway removes it once validated. A request without one (an agent's card,
+      # a tool route) has no claims, and the keys are left out.
+      metadataContext:
+        agentidp:
+          issuer: jwt.iss
+          subject: jwt.sub
+      {{- end }}
 {{- end }}

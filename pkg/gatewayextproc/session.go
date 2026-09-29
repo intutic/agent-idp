@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -37,15 +38,47 @@ const SessionHeader = "x-agentidp-session"
 // session name alone is only unique within its namespace.
 const AgentHeader = "x-agentidp-agent"
 
+// Caller is the identity the gateway verified for a request: the iss and sub of the caller's
+// JWT, which agentgateway validated and handed this hook in the extProc policy's
+// metadataContext (MetadataNamespace). Zero when the gateway authenticates no one.
+type Caller struct {
+	Issuer  string
+	Subject string
+}
+
+// IsZero reports an unauthenticated request.
+func (c Caller) IsZero() bool { return c.Subject == "" }
+
+// String is "<subject> (<issuer>)", how decision logs and refusals name a caller.
+func (c Caller) String() string {
+	if c.IsZero() {
+		return ""
+	}
+	return c.Subject + " (" + c.Issuer + ")"
+}
+
+// MetadataNamespace is the metadataContext namespace the chart's extProc policy fills with the
+// validated JWT's claims: "issuer" (jwt.iss) and "subject" (jwt.sub).
+const MetadataNamespace = "agentidp"
+
+// ErrOtherCaller is the one broker answer that stops a request: the conversation it continues
+// was opened by a different caller. A conversation is its caller's — its history, its sandbox,
+// its tasks — so a contextId or task id alone never reaches it.
+var ErrOtherCaller = errors.New("the conversation belongs to another caller")
+
 // SessionBroker mints (or looks up) the AgentSession governing one (namespace, agentName,
 // contextID) triple — see api/v1beta1's AgentSession.spec.contextId doc for the identity
-// contract (exactly one AgentSession per first-seen pair). ok reports whether the
-// broker actually knows about the underlying ManagedAgent (mirrors PolicyResolver's
-// fail-open shape) — an error or ok=false both mean "no session header this pass",
-// never "block the request": minting a session is an observability side effect, not a
-// security control, so it fails open unconditionally.
+// contract (exactly one AgentSession per first-seen pair) — recording the caller that opened
+// it. Every error but ErrOtherCaller means "no session header this pass", never "block the
+// request": minting a session is an observability side effect, so it fails open. Ownership is
+// the exception: a session whose recorded caller differs from the request's is refused
+// (ErrOtherCaller). A session opened without a caller, or a request without one, is never
+// refused: there is no identity to compare.
 type SessionBroker interface {
-	EnsureSession(ctx context.Context, namespace, agentName, contextID string) (sessionName string, err error)
+	EnsureSession(ctx context.Context, namespace, agentName, contextID string, caller Caller) (sessionName string, err error)
+	// CheckCaller answers ErrOtherCaller when session was opened by someone other than caller
+	// (a task call names its session through the scoped task id).
+	CheckCaller(ctx context.Context, namespace, session string, caller Caller) error
 }
 
 // a2aRequestEnvelope is the minimal subset of an A2A JSON-RPC request this hook reads — see

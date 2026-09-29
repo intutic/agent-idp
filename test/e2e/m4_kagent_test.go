@@ -136,7 +136,7 @@ spec:
 		Expect(endpoint).To(Equal(fmt.Sprintf("%s/a2a/%s/%s/", gatewayEndpoint, testNamespace, agentName)))
 
 		By("invoking the agent end-to-end and confirming the reply came from mockllm")
-		script := fmt.Sprintf(`curl -sS -X POST %s -H "Content-Type: application/json" `+
+		script := fmt.Sprintf(`curl -sS -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" `+
 			`-d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user",`+
 			`"parts":[{"kind":"text","text":"e2e-m4-probe"}],"messageId":"e2e-m4-1"}}}'`, endpoint)
 		Eventually(func(g Gomega) {

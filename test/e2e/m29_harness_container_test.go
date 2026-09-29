@@ -177,7 +177,7 @@ spec: {dlp: {pii: false, secrets: true, action: redact}}
 			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m-%d","contextId":"m29-ctx","parts":[{"kind":"text","text":"hi"}]}}}`,
 				time.Now().UnixNano())
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "curl", "-sS", "-m", "60",
-				"-X", "POST", agentURL, "-H", "Content-Type: application/json", "-d", body))
+				"-X", "POST", agentURL, "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json", "-d", body))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(ContainSubstring("mockllm-echo"), out)
 		}

@@ -203,6 +203,24 @@ requirement:
 make harness-conformance IMAGE=<your-image>
 ```
 
+### Calling an agent
+
+Every agent answers at `http://agentidp-gateway.<release-namespace>.svc.cluster.local/a2a/<namespace>/<agent>/`,
+and the gateway requires a JWT from the caller (`agentgateway.inboundAuth`). A workload presents a projected
+service-account token for the gateway's audience; a person, an ID token from the chart's Dex for its `agentidp-gateway`
+client, or from any issuer listed in `agentgateway.inboundAuth.providers`:
+
+```sh
+TOKEN=$(kubectl -n my-team create token my-caller --audience agentidp-gateway)
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/my-team/my-agent/ \
+  -d '{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"role":"ROLE_USER","messageId":"m1","parts":[{"text":"hello"}]}}}'
+```
+
+The gateway answers 401 without a valid token, removes the token before the agent sees the request, and records the
+caller on the conversation: a `contextId` continues only the caller's own conversations. An agent's card
+(`.well-known/agent-card.json`) needs no token. `mode: none` turns this off, in `devMode` only.
+
 ## Project Distribution
 
 Following the options to release and provide this solution to the users.

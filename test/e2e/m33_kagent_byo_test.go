@@ -125,7 +125,7 @@ spec:
 		var reply string
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "curl", "-sS", "-m", "300",
-				"-X", "POST", endpoint, "-H", "Content-Type: application/json", "-d", body))
+				"-X", "POST", endpoint, "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json", "-d", body))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).NotTo(ContainSubstring(`"error"`))
 			g.Expect(out).To(ContainSubstring("TASK_STATE_COMPLETED"), out)
@@ -254,7 +254,7 @@ spec:
 		Expect(task).To(ContainSubstring(`"contextId":"m33-echo"`))
 		endpoint := waitForGatewayEndpointM15(testNamespace, "byo-echo", m31GatewayEndpoint)
 		got, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "curl", "-sS", "-m", "60",
-			"-X", "POST", endpoint, "-H", "Content-Type: application/json",
+			"-X", "POST", endpoint, "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json",
 			"-d", fmt.Sprintf(`{"jsonrpc":"2.0","id":"g","method":"GetTask","params":{"id":"%s"}}`, sent.Result.Task.ID)))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(got).To(ContainSubstring(`"id":"`+sent.Result.Task.ID+`"`), "kagent's task store holds the bridge's task")

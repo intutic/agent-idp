@@ -123,6 +123,9 @@ type ManagedAgentReconciler struct {
 	GatewayName      string
 	GatewayNamespace string
 
+	// InboundAuth are the issuers whose JWTs callers must present on every agent's A2A route,
+	// threaded into GatewayReconciler (P7); empty leaves them open.
+	InboundAuth []gateway.JWTProvider
 	// SessionRouterAddr (host:port) is the gateway's session router (M5b), threaded into the
 	// sandbox and gateway facets for sandbox.scope=session agents. Empty leaves those agents
 	// reporting SessionScopeRequiresGateway / SessionRouterNotConfigured.
@@ -419,6 +422,8 @@ type SubReconcilerOptions struct {
 	GatewayNamespace string
 	// SessionRouterAddr is host:port; see ManagedAgentReconciler.SessionRouterAddr.
 	SessionRouterAddr string
+	// InboundAuth: see ManagedAgentReconciler.InboundAuth.
+	InboundAuth []gateway.JWTProvider
 	// GatewayExtProcPodLabels: see ManagedAgentReconciler.GatewayExtProcPodLabels.
 	GatewayExtProcPodLabels map[string]string
 	// SubstrateNamespace is where Agent Substrate runs (its egress gateway is the source of
@@ -484,7 +489,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			SubstrateNamespace: o.SubstrateNamespace, KagentNamespace: o.Kagent.namespace(), KagentAPI: o.Kagent.API},
 		facetGateway: &GatewayReconciler{
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
-			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent,
+			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent, InboundAuth: o.InboundAuth,
 		},
 		facetNetwork:   &NetworkReconciler{Client: c, Applier: applier, Kagent: o.Kagent, SystemIngressPodSelectors: o.sandboxIngressPodSelectors()},
 		facetTelemetry: &TelemetryReconciler{Client: c},
@@ -498,7 +503,7 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			BaseURLOverride: r.TestModelBaseURLOverride, LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL,
 			GuardianImage: r.GuardianImage, GuardianDefaults: r.GuardianDefaults, DecisionLogURL: r.DecisionLogURL,
 			GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
-			SessionRouterAddr: r.SessionRouterAddr, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
+			SessionRouterAddr: r.SessionRouterAddr, InboundAuth: r.InboundAuth, GatewayExtProcPodLabels: r.GatewayExtProcPodLabels,
 			SubstrateNamespace: r.SubstrateNamespace, Kagent: r.Kagent, Activity: r.Activity,
 			RuntimeClassNames: r.RuntimeClassNames, SnapshotStorageConfig: r.SnapshotStorageConfig,
 		})

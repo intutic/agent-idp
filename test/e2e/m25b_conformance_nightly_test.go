@@ -153,7 +153,7 @@ spec:
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 				defer cancel()
 				rep = conformance.Run(ctx, &http.Client{Timeout: 4 * time.Minute}, localBase+path,
-					conformance.Options{ExpectedURL: gatewayEndpoint + path})
+					conformance.Options{ExpectedURL: gatewayEndpoint + path, Token: gatewayToken()})
 				g.Expect(rep.Conformant()).To(BeTrue(), rep.String())
 			}, 10*time.Minute, 15*time.Second).Should(Succeed())
 			_, _ = fmt.Fprint(GinkgoWriter, rep.String())

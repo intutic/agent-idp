@@ -110,6 +110,8 @@ type AgentWorkflowReconciler struct {
 	A2ACallerImage   string
 	GatewayName      string
 	GatewayNamespace string
+	// GatewayAudience is the audience of the token each step presents to the gateway.
+	GatewayAudience string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=agentworkflows,verbs=get;list;watch;create;update;patch;delete
@@ -216,6 +218,7 @@ func (r *AgentWorkflowReconciler) submit(ctx context.Context, aw *platformv1beta
 		A2ACallerImage:   r.A2ACallerImage,
 		GatewayName:      r.GatewayName,
 		GatewayNamespace: r.GatewayNamespace,
+		GatewayAudience:  r.GatewayAudience,
 	})
 	if err != nil {
 		setCondition(&aw.Status.Conditions, aw.Generation, conditionAgentWorkflowSubmitted,

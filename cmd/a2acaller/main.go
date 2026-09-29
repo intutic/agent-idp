@@ -78,6 +78,7 @@ func main() {
 	input := flag.String("input", "", "the step's own prompt/task text")
 	contextID := flag.String("context-id", "", "deterministic A2A contextId/messageId (pkg/agentworkflow.TaskID)")
 	outputPath := flag.String("output-path", "/tmp/output.json", "where to write the final text result")
+	tokenFile := flag.String("token-file", "", "file holding the bearer token the gateway requires (a projected service-account token)")
 	flag.Parse()
 
 	for name, v := range map[string]string{
@@ -97,6 +98,7 @@ func main() {
 	client := &a2aClient{
 		baseURL:    endpoint(*gatewayName, *gatewayNamespace, *agentNamespace, *agentRef),
 		httpClient: &http.Client{Timeout: defaultHTTPCallTimeout},
+		tokenFile:  *tokenFile,
 	}
 
 	text, err := client.run(ctx, *contextID, *input)

@@ -16,7 +16,9 @@
 //
 // ECHO_DEBUG_ENV (a comma-separated list of variable names) adds GET /debug/env, serving the
 // process's arguments and those variables only: how a test sees what spec.harness.command,
-// args and env delivered.
+// args and env delivered. ECHO_DEBUG_HEADERS=1 adds the names (never the values) of the
+// headers each call arrived with to the reply's metadata ("headers"): how a test sees that the
+// platform kept a caller's credential from the harness.
 package main
 
 import (
@@ -27,6 +29,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -41,6 +44,7 @@ var (
 
 func main() {
 	rt := arc.FromEnv("")
+	debugHeaders := os.Getenv("ECHO_DEBUG_HEADERS") == "1"
 	agent := arc.Agent{
 		Name:        "harness-echo",
 		Description: "Agent-IDP reference harness: answers each message with the agent's model, calling its bound tools.",
@@ -56,9 +60,16 @@ func main() {
 			if err != nil {
 				return arc.Reply{}, fmt.Errorf("model call failed: %w", err)
 			}
-			return arc.Reply{Text: text, Metadata: map[string]any{
-				"servedBy": hostname(), "bootID": bootID, "handled": strconv.FormatInt(handled.Add(1), 10),
-			}}, nil
+			metadata := map[string]any{"servedBy": hostname(), "bootID": bootID, "handled": strconv.FormatInt(handled.Add(1), 10)}
+			if debugHeaders {
+				names := make([]string, 0, len(turn.Headers))
+				for name := range turn.Headers {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+				metadata["headers"] = names
+			}
+			return arc.Reply{Text: text, Metadata: metadata}, nil
 		},
 	}
 	srv := arc.NewServer(rt, agent)
