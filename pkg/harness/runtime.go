@@ -26,7 +26,8 @@ type Runtime string
 const (
 	// RuntimeSandbox is agent-sandbox: a SandboxClaim on the per-agent or a shared pool.
 	RuntimeSandbox Runtime = "Sandbox"
-	// RuntimeKagent is kagent itself: a Declarative agent, or on kagent 0.10.x a BYO Agent.
+	// RuntimeKagent is kagent itself: a Declarative agent, or a harness of the platform's own run
+	// by kagent (a BYO Agent on kagent 0.10.x, a byo Harness through arc-kagent-bridge on 1.0).
 	RuntimeKagent Runtime = "Kagent"
 )
 

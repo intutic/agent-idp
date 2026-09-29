@@ -85,6 +85,14 @@ type HarnessClassCapabilities struct {
 	// +kubebuilder:validation:items:Enum="1.0";"0.3"
 	// +optional
 	A2AVersions []string `json:"a2aVersions,omitempty"`
+
+	// kagentBYO says the image carries arc-kagent-bridge (/usr/local/bin/arc-kagent-bridge,
+	// sdk/go/arc/cmd/arc-kagent-bridge), so on kagent 1.0 an agent of this class can run as a
+	// kagent byo Harness (spec.sandbox.enabled: false) rather than in agent-sandbox. kagent runs
+	// the bridge with the harness's command after it, so the class names that command
+	// (defaults.command), and an agent running it this way needs the image pinned by digest.
+	// +optional
+	KagentBYO bool `json:"kagentBYO,omitempty"`
 }
 
 // HarnessClassDefaults are container settings every agent of the class starts from. An agent's
@@ -107,6 +115,8 @@ type HarnessClassDefaults struct {
 	// +optional
 	Env []HarnessEnvVar `json:"env,omitempty"`
 }
+
+// +kubebuilder:validation:XValidation:rule="!has(self.capabilities) || !has(self.capabilities.kagentBYO) || !self.capabilities.kagentBYO || (has(self.defaults) && has(self.defaults.command) && size(self.defaults.command) > 0)",message="capabilities.kagentBYO needs defaults.command: kagent runs arc-kagent-bridge with the harness's command after it"
 
 // HarnessClassSpec registers one harness type. A ManagedAgent's spec.harness.type names the
 // class it runs, matched case-insensitively (type LangGraph runs the class langgraph), so the

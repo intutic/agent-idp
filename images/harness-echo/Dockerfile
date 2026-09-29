@@ -1,6 +1,8 @@
 # harness-echo: the reference harness for the Agent Runtime Contract, on the Go SDK
 # (sdk/go/arc). Build context is the repository root, since the module replaces the SDK with
 # its source:  docker build -f images/harness-echo/Dockerfile .
+ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
+FROM ${BRIDGE_IMAGE} AS bridge
 FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
 ARG TARGETOS
 ARG TARGETARCH
@@ -16,4 +18,6 @@ WORKDIR /
 COPY --from=builder /harness-echo .
 USER 65532:65532
 EXPOSE 8080
+# kagent 1.0 byo: the Harness runs `arc-kagent-bridge -- <this image's command>`.
+COPY --from=bridge /arc-kagent-bridge /usr/local/bin/arc-kagent-bridge
 ENTRYPOINT ["/harness-echo"]

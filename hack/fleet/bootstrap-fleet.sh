@@ -54,7 +54,7 @@ if [[ ! -x "${CLUSTERADM}" ]]; then
   GOBIN="${ROOT_DIR}/bin" go install "open-cluster-management.io/clusteradm/cmd/clusteradm@${CLUSTERADM_VERSION}"
 fi
 
-if ! kind get clusters | grep -qx "${HUB_CLUSTER}"; then
+if ! kind get clusters | grep -x "${HUB_CLUSTER}" >/dev/null; then  # not -q: see hack/kind/bootstrap.sh
   echo "hub kind cluster ${HUB_CLUSTER} not found — run hack/kind/bootstrap.sh first" >&2
   exit 1
 fi
@@ -79,7 +79,7 @@ for spoke in "${SPOKES[@]}"; do
   if is_substrate_spoke "${name}"; then
     spoke_config=(--config "${ROOT_DIR}/hack/fleet/kind-spoke-substrate.yaml")
   fi
-  if ! kind get clusters | grep -qx "${name}"; then
+  if ! kind get clusters | grep -x "${name}" >/dev/null; then
     kind create cluster --name "${name}" --image "${KIND_NODE_IMAGE}" --kubeconfig "${FLEET_KUBECONFIG}" ${spoke_config[@]+"${spoke_config[@]}"}
   fi
   kind export kubeconfig --name "${name}" --kubeconfig "${FLEET_KUBECONFIG}"
@@ -88,7 +88,7 @@ for spoke in "${SPOKES[@]}"; do
   if is_substrate_spoke "${name}"; then
     # A spoke created before it was named in SUBSTRATE_SPOKES lacks the feature gates, which
     # cannot be turned on in place: every Substrate pod would crash-loop on its credential bundle.
-    if ! spokectl get --raw /apis/certificates.k8s.io/v1beta1 2>/dev/null | grep -q podcertificaterequests; then
+    if ! spokectl get --raw /apis/certificates.k8s.io/v1beta1 2>/dev/null | grep podcertificaterequests >/dev/null; then
       echo "${name} does not serve PodCertificateRequests; recreate it: kind delete cluster --name ${name}" >&2
       exit 1
     fi

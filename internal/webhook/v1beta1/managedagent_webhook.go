@@ -19,6 +19,7 @@ package v1beta1
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -93,10 +94,10 @@ type ManagedAgentCustomDefaulter struct {
 	// locally, where the cache syncs faster than the next request arrives. Validators only Get
 	// and List, so the extra API round trip per admission is the whole cost.
 	Client client.Reader
-	// KagentAPI selects the kagent API the operator renders. On kagent 1.0 (v1alpha3) a Custom
-	// harness cannot run as a kagent byo Harness (gRPC A2A on :80, /readyz on :8081, no env
-	// credentials — nothing an Agent Runtime Contract image satisfies), so its home is
-	// agent-sandbox and Default turns sandbox.enabled on. The zero value is kagent.Default.
+	// KagentAPI selects the kagent API the operator renders. On kagent 1.0 (v1alpha3) a harness of
+	// the platform's own runs in agent-sandbox unless its author asks otherwise, so Default turns
+	// sandbox.enabled on; an explicit false runs it as a kagent byo Harness behind
+	// arc-kagent-bridge, which the validator holds to what that needs. The zero value is kagent.Default.
 	KagentAPI kagent.API
 }
 
@@ -109,10 +110,9 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 	}
 
 	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative && obj.Spec.Sandbox.Enabled == nil {
-		// Decided 2026-09-24 (docs/spec/agent-runtime-contract.md §4): on kagent 1.0, Custom
-		// and catalog harnesses run in agent-sandbox; kagent serves Declarative agents only.
-		// Only an unset field is defaulted: an explicit false is the author's, and validation
-		// says why kagent 1.0 cannot honour it rather than this defaulter overwriting it.
+		// On kagent 1.0, Custom and catalog harnesses run in agent-sandbox by default
+		// (docs/spec/agent-runtime-contract.md §4). Only an unset field is defaulted: an explicit
+		// false is the author's choice of a kagent byo Harness, which validateKagentBYO checks.
 		obj.Spec.Sandbox.Enabled = ptr.To(true)
 	}
 	// sandbox.warmPool is never defaulted (Slice A2, 2026-09-24): a shared pool's template is
@@ -245,6 +245,9 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		return nil, err
 	}
 	warnings = append(warnings, classWarnings...)
+	if err := v.validateKagentBYO(ctx, ma); err != nil {
+		return nil, err
+	}
 
 	// A shared warm pool runs a fixed template: no guardian, no TOOL_* env, no per-session
 	// wiring. Anything in the spec that needs per-agent wiring is therefore refused with a
@@ -504,10 +507,9 @@ func sharedPoolConflict(ma *platformv1beta1.ManagedAgent) string {
 }
 
 // validateHarness refuses harness fields that would otherwise be dropped without a word: an
-// image on a type that runs someone else's, container settings or a sandbox on a Declarative
-// harness (kagent runs it, from kagent's image), and on kagent 1.0 an explicit
-// sandbox.enabled=false for a harness kagent cannot run outside agent-sandbox. Environment
-// names the platform sets itself are refused by the CRD's own schema.
+// image on a type that runs someone else's, and container settings or a sandbox on a Declarative
+// harness (kagent runs it, from kagent's image). Environment names the platform sets itself are
+// refused by the CRD's own schema.
 func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.ManagedAgent) error {
 	h := ma.Spec.Harness
 	switch h.Type {
@@ -524,9 +526,58 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 			return denyf("harness.image does not apply to type %s, whose HarnessClass supplies the image; use type Custom to run your own image", h.Type)
 		}
 	}
-	if v.KagentAPI.IsV1alpha3() && h.Type != platformv1beta1.HarnessTypeDeclarative &&
-		ma.Spec.Sandbox.Enabled != nil && !*ma.Spec.Sandbox.Enabled {
-		return denyf("sandbox.enabled=false: on kagent 1.0 a %s harness runs in agent-sandbox; only Declarative harnesses run in kagent itself", h.Type)
+	return nil
+}
+
+// kagentBYOEnvBudget is how many environment variables of its own a kagent byo Harness may carry.
+// Substrate runs an actor with at most 32 (kagent core/internal/substrate/actor_template.go); kagent
+// sets 11 itself (the egress trust bundle, its config and card, KAGENT_API_URL, the service
+// version), one per MCP credential it injects, and up to 5 for telemetry when that is on.
+const kagentBYOEnvBudget = 32 - 11 - 5
+
+var digestPinned = regexp.MustCompile(`^[^[:space:]@]+@sha256:[a-f0-9]{64}$`)
+
+// validateKagentBYO holds an agent that runs as a kagent 1.0 byo Harness (a harness of the
+// platform's own with sandbox.enabled=false on kagent 1.0) to what kagent and the bridge need:
+// an image that carries arc-kagent-bridge (a HarnessClass that says kagentBYO, or the author's
+// word for a Custom image), pinned by digest; the harness's command; literal env values only;
+// RemoteMCPServer tools only; and room in the actor's environment for the harness's variables, its gateway address and one
+// credential per tool.
+func (v *ManagedAgentCustomValidator) validateKagentBYO(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	h := ma.Spec.Harness
+	if !v.KagentAPI.IsV1alpha3() || h.Type == platformv1beta1.HarnessTypeDeclarative || ma.Spec.Sandbox.IsEnabled() {
+		return nil
+	}
+	var class *platformv1beta1.HarnessClass
+	if harness.UsesClass(h.Type) {
+		class = &platformv1beta1.HarnessClass{}
+		if err := v.Client.Get(ctx, client.ObjectKey{Name: harness.ClassName(h.Type)}, class); err != nil {
+			return denyf("harness.type %s: resolving HarnessClass %q: %v", h.Type, harness.ClassName(h.Type), err)
+		}
+		if !class.Spec.Capabilities.KagentBYO {
+			return denyf("sandbox.enabled=false: on kagent 1.0 a %s harness runs as a kagent byo Harness only when its HarnessClass says so (capabilities.kagentBYO: its image carries arc-kagent-bridge); run it in agent-sandbox instead", h.Type)
+		}
+	}
+	for _, t := range ma.Spec.Tools {
+		if t.Kind != "RemoteMCPServer" {
+			return denyf("tools[%q]: kind %s never reaches a kagent byo Harness (kagent 1.0 hands a runtime RemoteMCPServer tools only); bind it through a RemoteMCPServer, or run the agent in agent-sandbox", t.Name, t.Kind)
+		}
+	}
+	c := harness.Resolve(h, class)
+	if !digestPinned.MatchString(c.Image) {
+		return denyf("sandbox.enabled=false: a kagent byo Harness runs a digest-pinned image, and %q is not (<repository>@sha256:<64 hex>; for a class, image.digest)", c.Image)
+	}
+	if len(c.Command) == 0 {
+		return denyf("sandbox.enabled=false: a kagent byo Harness needs the harness's command (harness.command), which kagent runs after arc-kagent-bridge")
+	}
+	for _, e := range c.Env {
+		if e.ValueFrom != nil {
+			return denyf("harness.env %s: a kagent byo Harness takes literal values only (kagent refuses credential references for byo)", e.Name)
+		}
+	}
+	if used := len(c.Env) + 1 + len(ma.Spec.Tools); used > kagentBYOEnvBudget {
+		return denyf("a kagent byo Harness has room for %d environment variables of its own; this agent needs %d (%d in harness.env and its class's defaults, its gateway address, and one credential per tool)",
+			kagentBYOEnvBudget, used, len(c.Env))
 	}
 	return nil
 }

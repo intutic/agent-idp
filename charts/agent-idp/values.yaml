@@ -575,47 +575,60 @@ sandboxSnapshots:
 # Contract checker (cmd/agent-conformance) in CI. capabilities say what the harness does with
 # what it is given: admission refuses a UTCP tool on a class without utcp in toolProtocols, and
 # warns when an agent binds tools a class does not call or mounts a workspace it does not use.
+# kagentBYO: every image carries arc-kagent-bridge, so on kagent 1.0 an agent with
+# sandbox.enabled: false runs as a kagent byo Harness -- which needs the image pinned by digest
+# (image.digest), and the harness's command (defaults.command) that the bridge runs.
 harnessClasses:
   claudecode:
     description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   langgraph:
     description: A LangGraph graph around the agent's model.
     image: {repository: ghcr.io/intutic/harness-langgraph, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp]}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   crewai:
     description: A CrewAI crew of one agent.
     image: {repository: ghcr.io/intutic/harness-crewai, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp]}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   autogen:
     description: An AutoGen AgentChat assistant.
     image: {repository: ghcr.io/intutic/harness-autogen, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp]}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   googleadk:
     description: A Google Agent Development Kit agent.
     image: {repository: ghcr.io/intutic/harness-googleadk, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp]}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   msagentframework:
     description: A Microsoft Agent Framework agent.
     image: {repository: ghcr.io/intutic/harness-msagentframework, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp]}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   openhands:
     description: OpenHands, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-openhands, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   sweagent:
     description: SWE-agent, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-sweagent, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   goose:
     description: Goose, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-goose, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   aider:
     description: Aider, a coding assistant, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-aider, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
 
 testDoubles:
   # Gates mockllm (+ its litellm-config model_list entry). harness-echo's image is still

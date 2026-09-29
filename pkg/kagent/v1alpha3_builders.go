@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/harness"
 )
 
 // kagent v1alpha3 (kagent 1.0.0-alpha4) renders a ManagedAgent as TWO objects, per decision
@@ -136,27 +137,76 @@ func BuildMCPToolBinding(serverName string, toolNames []string) map[string]any {
 // ManagedAgent.spec.replicas has no home here — capacity is the WorkerPool's — so callers
 // surface it as ignored rather than pretend.
 //
-// Custom (BYO) harnesses are deliberately NOT rendered for v1alpha3: kagent's byo harness is
-// gRPC A2A on port 80 with /readyz on 8081, a digest-pinned image with an explicit command,
-// and no credentials in env — this platform's Agent Runtime Contract (HTTP JSON-RPC on 8080,
-// env-configured) cannot run there. See KagentHarnessReconciler for the condition that says so.
+// A harness of this platform's own (Custom, or a HarnessClass) is rendered by BuildBYOHarness.
 func BuildKagentHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs) (*unstructured.Unstructured, error) {
 	if err := in.Validate(); err != nil {
 		return nil, err
 	}
+	return buildHarness(api, ma, in, map[string]any{"kagent": map[string]any{}, "workload": map[string]any{"image": in.WorkloadImage}})
+}
+
+// BridgeCommand is where every byo-capable harness image carries arc-kagent-bridge
+// (sdk/go/arc/cmd/arc-kagent-bridge), the entrypoint that runs an Agent Runtime Contract harness
+// as a kagent byo runtime.
+const BridgeCommand = "/usr/local/bin/arc-kagent-bridge"
+
+// BuildBYOHarness renders ma's own byo Harness running an Agent Runtime Contract harness through
+// arc-kagent-bridge: kagent's byo runtime serves A2A gRPC on :80 with /readyz on :8081 and keeps
+// credentials out of env, which the bridge does on the harness's behalf -- it runs the harness's
+// command (after "--") as its child with the contract's environment built from kagent's config.
+// The image must be digest-pinned (kagent's CRD); env is literal values only (kagent refuses
+// credential references for byo); a2aURL, when set, is the agent's gateway address.
+func BuildBYOHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs, c harness.Container, a2aURL string) (*unstructured.Unstructured, error) {
+	if in.WorkerPool == "" || in.SnapshotLocation == "" {
+		return nil, fmt.Errorf("kagent v1alpha3 needs a Substrate WorkerPool and a snapshot location")
+	}
+	if !digestPinned.MatchString(c.Image) {
+		return nil, fmt.Errorf("image %q must be pinned by digest (<repo>@sha256:<64 hex>) to run as a kagent byo Harness", c.Image)
+	}
+	if len(c.Command) == 0 {
+		return nil, fmt.Errorf("a kagent byo Harness needs the harness's command, which kagent runs after %s --", BridgeCommand)
+	}
+	args := append(append([]any{"--"}, anySlice(c.Command)...), anySlice(c.Args)...)
+	env := []any{}
+	for _, e := range c.Env {
+		if e.ValueFrom != nil {
+			return nil, fmt.Errorf("env %s: a kagent byo Harness takes literal values only", e.Name)
+		}
+		env = append(env, map[string]any{"name": e.Name, "value": e.Value})
+	}
+	if a2aURL != "" {
+		env = append(env, map[string]any{"name": harness.A2AURLEnvVar, "value": a2aURL})
+	}
+	spec := map[string]any{
+		"byo":      map[string]any{},
+		"workload": map[string]any{"image": c.Image, "command": []any{BridgeCommand}, "args": args},
+	}
+	if len(env) > 0 {
+		spec["env"] = env
+	}
+	return buildHarness(api, ma, in, spec)
+}
+
+func anySlice(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
+}
+
+// buildHarness completes a Harness spec with what every runtime shares: the Substrate worker pool
+// and snapshot location, and the selector admitting exactly ma's AgentTemplate.
+func buildHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs, spec map[string]any) (*unstructured.Unstructured, error) {
 	if len(ma.Name) > maxLabelValue {
 		return nil, fmt.Errorf("ManagedAgent name %q exceeds the %d-character label value the Harness selects on", ma.Name, maxLabelValue)
 	}
-	spec := map[string]any{
-		"kagent":   map[string]any{},
-		"workload": map[string]any{"image": in.WorkloadImage},
-		"substrate": map[string]any{
-			"workerPoolRef":  map[string]any{"name": in.WorkerPool},
-			"snapshotPolicy": map[string]any{"location": in.SnapshotLocation},
-		},
-		"allowedAgentTemplates": map[string]any{
-			"selector": map[string]any{"matchLabels": map[string]any{AgentLabelKey: ma.Name}},
-		},
+	spec["substrate"] = map[string]any{
+		"workerPoolRef":  map[string]any{"name": in.WorkerPool},
+		"snapshotPolicy": map[string]any{"location": in.SnapshotLocation},
+	}
+	spec["allowedAgentTemplates"] = map[string]any{
+		"selector": map[string]any{"matchLabels": map[string]any{AgentLabelKey: ma.Name}},
 	}
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(api.HarnessGVK())

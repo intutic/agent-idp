@@ -117,13 +117,25 @@ Messages API, which the platform's LiteLLM serves at `/v1/messages` behind the s
 it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend behind LiteLLM must serve
 `/v1/responses` — OpenAI and vLLM do, and so does `images/mockllm`).
 
-> **kagent 1.0 note (2026-09-24).** kagent's own `byo` Harness is a different contract: A2A **gRPC** on
-> port 80, readiness HTTP `/readyz` on 8081, a digest-pinned image, and no credentials in env. No image
-> written to this contract satisfies it, so on kagent 1.0 — the platform's default path — **Custom
-> harnesses always run in agent-sandbox** (admission defaults an unset `sandbox.enabled` to true and refuses an explicit false) and kagent
-> serves Declarative agents only; those conform through the platform's session-router bridge, which is what
-> the gateway exposes, in both JSON-RPC versions. On kagent 0.10 a Declarative agent is answered by kagent's
-> own A2A server, which speaks v0.3 only; the gateway routes it through the session router, which translates
+> **kagent 1.0 note.** kagent's own `byo` Harness is a different contract: A2A **gRPC** on port 80,
+> readiness HTTP `/readyz` on 8081, every task recorded in the kagent controller's task store, its
+> configuration in `KAGENT_CONFIG_JSON`, a digest-pinned image, and no credentials in env. An image
+> written to this contract meets it through **arc-kagent-bridge** (`sdk/go/arc/cmd/arc-kagent-bridge`),
+> which every built-in harness image and harness-echo carry at `/usr/local/bin/arc-kagent-bridge`. On
+> kagent 1.0 an agent with an explicit `sandbox.enabled: false` whose image carries it — a Custom image,
+> or a HarnessClass with `capabilities.kagentBYO` — runs as a byo Harness: kagent runs the bridge, which
+> serves kagent's side with kagent's own runtime library and runs the harness's command as its child on
+> `127.0.0.1:8080` with this contract's environment built from kagent's config: `AGENTIDP_MODEL_*`
+> pointing at a model proxy on localhost, which adds the session's own LiteLLM key to each call
+> (kagent passes the caller's bearer through, and the proxy finds the session by the §5 header), the
+> template's system message, `AGENTIDP_WORKSPACE=/data` (kagent's durable directory), and a
+> `TOOL_<NAME>_*` set per RemoteMCPServer kagent resolved, `<NAME>` from the server's host. Admission
+> holds such an agent to a digest-pinned image, the harness's command, literal env values, RemoteMCPServer
+> tools only (kagent hands a runtime no other kind), and room in the actor's 32 variables. With
+> `sandbox.enabled` unset a Custom or class harness runs in agent-sandbox, as everywhere else.
+> Declarative agents conform through the platform's session-router bridge, which is what the gateway
+> exposes, in both JSON-RPC versions. On kagent 0.10 a Declarative agent is answered by kagent's own A2A
+> server, which speaks v0.3 only; the gateway routes it through the session router, which translates
 > v1.0 clients' calls, so it too is offered in both versions.
 
 ## 5. Sessions and attribution

@@ -66,6 +66,12 @@ for ns in ${AGENT_NAMESPACES}; do
     --set "credentialProvider.namespacePolicies[${i}].allowedNamespaces[0]=${ns}")
   i=$((i + 1))
 done
+# ATELET_LOCAL_REGISTRY (kind lanes: kind-registry:5000) is the in-cluster address of the
+# registry the host pushes to as localhost:5001; atelet pulls byo Harness images itself and
+# rewrites localhost:5001 references to it, as kagent's own kind setup does.
+if [ -n "${ATELET_LOCAL_REGISTRY:-}" ]; then
+  policy_args+=(--set-string "atelet.extraArgs[0]=--localhost-registry-replacement=${ATELET_LOCAL_REGISTRY}")
+fi
 hc upgrade --install substrate $(chart ghcr.io/kagent-dev/substrate/helm substrate "${SUBSTRATE_VERSION}") \
   --namespace ate-system \
   --set-string 'ateApi.extraArgs[0]=--template-resync-interval=250ms' \

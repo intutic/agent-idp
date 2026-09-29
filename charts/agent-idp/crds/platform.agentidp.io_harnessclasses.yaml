@@ -66,6 +66,14 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: set
+                  kagentBYO:
+                    description: |-
+                      kagentBYO says the image carries arc-kagent-bridge (/usr/local/bin/arc-kagent-bridge,
+                      sdk/go/arc/cmd/arc-kagent-bridge), so on kagent 1.0 an agent of this class can run as a
+                      kagent byo Harness (spec.sandbox.enabled: false) rather than in agent-sandbox. kagent runs
+                      the bridge with the harness's command after it, so the class names that command
+                      (defaults.command), and an agent running it this way needs the image pinned by digest.
+                    type: boolean
                   toolCalling:
                     description: |-
                       toolCalling says the harness lets the model call the tools bound to the agent, as opposed
@@ -228,6 +236,12 @@ spec:
             required:
             - image
             type: object
+            x-kubernetes-validations:
+            - message: 'capabilities.kagentBYO needs defaults.command: kagent runs
+                arc-kagent-bridge with the harness''s command after it'
+              rule: '!has(self.capabilities) || !has(self.capabilities.kagentBYO)
+                || !self.capabilities.kagentBYO || (has(self.defaults) && has(self.defaults.command)
+                && size(self.defaults.command) > 0)'
         required:
         - spec
         type: object

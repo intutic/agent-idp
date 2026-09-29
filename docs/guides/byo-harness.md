@@ -106,6 +106,48 @@ rolls every agent that runs it.
 The chart installs the built-in classes (`kubectl get harnessclasses`) from its `harnessClasses` values; the same
 values can pin their images by digest or point them at a mirror.
 
+## 2c. Run it in kagent 1.0 itself: a byo Harness
+
+On kagent 1.0 a Custom or class harness normally runs in agent-sandbox. With `sandbox.enabled: false` it runs
+in kagent instead, as a kagent byo Harness: each conversation is a kagent AgentInstance on the namespace's
+Substrate worker pool, snapshotted and resumed by kagent. kagent's byo contract is not this platform's
+(A2A gRPC, kagent's task store, configuration in `KAGENT_CONFIG_JSON`), so the image must carry
+**arc-kagent-bridge** at `/usr/local/bin/arc-kagent-bridge`. kagent runs the bridge, and the bridge runs your
+harness behind it, unchanged, with the contract's environment. The built-in images and harness-echo carry it
+already; for your own image, build the bridge (`docker build -f sdk/go/arc/cmd/arc-kagent-bridge/Dockerfile
+-t <registry>/arc-kagent-bridge:<tag> .` from this repository; `hack/build-harness-images.sh` does it first) and
+copy it in:
+
+```dockerfile
+FROM <registry>/arc-kagent-bridge:<tag> AS bridge
+FROM python:3.12-slim
+COPY --from=bridge /arc-kagent-bridge /usr/local/bin/arc-kagent-bridge
+# ... your harness, as before
+```
+
+```yaml
+spec:
+  harness:
+    type: Custom
+    image: ghcr.io/you/my-harness@sha256:...   # kagent runs byo images by digest only
+    command: [python3, /app/main.py]           # the bridge runs this after itself
+  sandbox: {enabled: false}
+  tools:
+  - {name: search, kind: RemoteMCPServer, toolBindingRef: search-binding}
+```
+
+A class offers this with `capabilities.kagentBYO: true`, which needs `defaults.command`; an agent of it still
+needs the class's image pinned by `image.digest`. Admission refuses a byo agent whose image is not pinned by
+digest, that has no command, whose env takes a value from a Secret or ConfigMap (kagent refuses credential
+references for byo), whose tools are not RemoteMCPServers (kagent hands a runtime no other kind), or whose env
+would not fit next to kagent's own in the actor's 32 variables.
+
+What changes for the harness: the model is a proxy on localhost that adds the session's own LiteLLM key to
+each call, so the harness must send the session header (§5) and needs no key; `AGENTIDP_WORKSPACE` is `/data`,
+which kagent keeps across snapshots; and each RemoteMCPServer arrives as `TOOL_<NAME>_*`, `<NAME>` from the
+server's host. There is no agent-sandbox pod, NetworkPolicy or guardian sidecar: kagent's own egress gateway
+and the worker pool's NetworkPolicy take their place.
+
 ## What the platform gives the harness
 
 - **A sandbox**: its own pod, gVisor by default, all capabilities dropped and no service-account token; with
@@ -123,11 +165,12 @@ values can pin their images by digest or point them at a mirror.
   interfaces. Claude Code, OpenHands and Goose reach the tools through an MCP server the shim runs on
   localhost (`arc_shim.local_mcp_url`). SWE-agent gets them as a tool bundle, and Aider through a tool
   step before each turn. A Python harness on `arc_shim` gets the same support from
-  `arc_shim.bound_tools` and `arc_shim.openai_chat_with_tools`. `harness-echo` does not call tools yet.
+  `arc_shim.bound_tools` and `arc_shim.openai_chat_with_tools`; a Go harness gets it from the SDK
+  (`sdk/go/arc`), as harness-echo does.
 - Through the gateway, clients use A2A JSON-RPC, v1.0 or v0.3, whatever the harness speaks: an existing image that
   answers only one version runs under a class that says so (`capabilities.a2aVersions`), and the session router
   translates the other. Check such an image with `make harness-conformance IMAGE=<ref> ARC_A2A_VERSIONS=0.3`. On
   kagent 0.10, kagent's own server answers Declarative agents in v0.3, and the router translates v1.0 for them the
   same way. A harness's own gRPC port is not routed through the gateway.
-- On kagent 1.0, a harness other than `Declarative` runs in agent-sandbox; `sandbox.enabled: false` is refused
-  for it.
+- A kagent 1.0 byo Harness (2c) reaches only RemoteMCPServer tools, so UTCP manuals and Service tools need
+  agent-sandbox; and its model must be OpenAI-compatible or Anthropic, the providers the bridge proxies.

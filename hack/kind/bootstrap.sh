@@ -42,6 +42,8 @@ READY_TIMEOUT="${READY_TIMEOUT:-180s}"
 source "${ROOT_DIR}/hack/versions.env"
 
 CLUSTER_NAME="${CLUSTER_NAME:-agentidp}"
+LOCAL_REGISTRY_NAME="${LOCAL_REGISTRY_NAME:-kind-registry}"
+LOCAL_REGISTRY_PORT="${LOCAL_REGISTRY_PORT:-5001}"
 KAGENT_NAMESPACE="kagent"
 # The default (since 2026-09-24) is kagent 1.0: Agent Substrate + kagent ${KAGENT_V1_VERSION}
 # (hack/kind/install-kagent-v1.sh) and the chart on its v1alpha3 path. KAGENT_API_VERSION=v1alpha2
@@ -98,7 +100,9 @@ if [[ "${TARGET}" == "gke" ]]; then
 log "1-2/15: GKE cluster ${lane_context} (created by the lane script; Dataplane V2 enforces NetworkPolicy)"
 else
 log "1/15: kind cluster '${CLUSTER_NAME}' (default CNI disabled; Cilium installed next)"
-if ! kind get clusters 2>/dev/null | grep -qx "${CLUSTER_NAME}"; then
+# grep without -q reads all of kind's output: under pipefail, -q's early exit can SIGPIPE kind
+# and fail the pipeline, which would read as "no such cluster" (found live, Sep 2026).
+if ! kind get clusters 2>/dev/null | grep -x "${CLUSTER_NAME}" >/dev/null; then
   kind create cluster --name "${CLUSTER_NAME}" \
     --config "${KIND_CONFIG:-${ROOT_DIR}/hack/kind/kind-dev.yaml}" \
     --image "${KIND_NODE_IMAGE}"
@@ -119,6 +123,19 @@ fi
 # this exact cluster's context into the default kubeconfig and sets it current, every run,
 # regardless of which branch above fired.
 kind export kubeconfig --name "${CLUSTER_NAME}"
+# kind-registry: the registry kagent 1.0 byo Harnesses pull from. Substrate's atelet pulls an
+# actor's image itself, by digest, never from a node's image store, so `kind load` cannot reach
+# it; as in kagent's own kind setup (scripts/kind/setup-kind.sh) a registry:2 on the kind
+# network serves localhost:5001 from the host, and atelet rewrites localhost:5001 to it
+# (ATELET_LOCAL_REGISTRY below). Step 14 pushes the byo-capable harness images there.
+if [[ "$(docker inspect -f '{{.State.Running}}' "${LOCAL_REGISTRY_NAME}" 2>/dev/null || true)" != "true" ]]; then
+  docker rm -f "${LOCAL_REGISTRY_NAME}" >/dev/null 2>&1 || true
+  docker run -d --restart=always -p "127.0.0.1:${LOCAL_REGISTRY_PORT}:5000" --network bridge \
+    --name "${LOCAL_REGISTRY_NAME}" "registry:${REGISTRY_VERSION}"
+fi
+if [[ "$(docker inspect -f '{{json .NetworkSettings.Networks.kind}}' "${LOCAL_REGISTRY_NAME}")" == "null" ]]; then
+  docker network connect kind "${LOCAL_REGISTRY_NAME}"
+fi
 
 log "2/15: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
@@ -149,8 +166,10 @@ if kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API
 fi
 if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
   log "4/15: kagent ${KAGENT_V1_VERSION} + Agent Substrate ${SUBSTRATE_VERSION} (hack/kind/install-kagent-v1.sh)"
+  atelet_registry=""
+  [[ "${TARGET}" == "gke" ]] || atelet_registry="${LOCAL_REGISTRY_NAME}:5000"
   KAGENT_ADK_IMAGE="$(KAGENT_ADK_IMAGE="${KAGENT_ADK_IMAGE}" KAGENT_NAMESPACE="${KAGENT_NAMESPACE}" READY_TIMEOUT="${READY_TIMEOUT}" \
-    "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
+    ATELET_LOCAL_REGISTRY="${atelet_registry}" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
   [[ -n "${KAGENT_ADK_IMAGE}" ]] || { echo "install-kagent-v1.sh did not print KAGENT_ADK_IMAGE" >&2; exit 1; }
 else
 log "4/15: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
@@ -345,7 +364,11 @@ image mockllm "${ROOT_DIR}/images/mockllm"
 image mock-mcp "${ROOT_DIR}/images/mock-mcp"
 image mock-billing "${ROOT_DIR}/images/mock-billing"
 image mock-utcp "${ROOT_DIR}/images/mock-utcp"
-image harness-echo "${ROOT_DIR}" -f "${ROOT_DIR}/images/harness-echo/Dockerfile"
+# arc-kagent-bridge, the kagent 1.0 byo entrypoint every harness image carries: built (and on GKE
+# pushed) first, since the harness images copy it in.
+BRIDGE_IMAGE="${IMG_PREFIX}/arc-kagent-bridge:${IMG_TAG}"
+image arc-kagent-bridge "${ROOT_DIR}" -f "${ROOT_DIR}/sdk/go/arc/cmd/arc-kagent-bridge/Dockerfile"
+image harness-echo "${ROOT_DIR}" -f "${ROOT_DIR}/images/harness-echo/Dockerfile" --build-arg "BRIDGE_IMAGE=${BRIDGE_IMAGE}"
 # The model-onboarding pipeline step (images/model-onboard): the chart's workflowTemplates.onboardImage.
 image model-onboard "${ROOT_DIR}/images/model-onboard" \
   --build-arg "HUGGINGFACE_HUB_VERSION=${HUGGINGFACE_HUB_VERSION}" --build-arg "BOTO3_VERSION=${BOTO3_VERSION}" \
@@ -356,10 +379,19 @@ image model-onboard "${ROOT_DIR}/images/model-onboard" \
 # empty unless set, and the catalog keeps its ghcr.io references.
 # shellcheck disable=SC2086
 if [[ "${TARGET}" != "gke" ]]; then
-  KIND_CLUSTER="${CLUSTER_NAME}" "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat langgraph crewai autogen googleadk msagentframework}
+  KIND_CLUSTER="${CLUSTER_NAME}" BRIDGE_IMAGE="${BRIDGE_IMAGE}" BUILD_BRIDGE=0 \
+    "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat langgraph crewai autogen googleadk msagentframework}
 else
   # The reference Python harness only (M8's GPU nightly runs it against a real model).
   image harness-chat "${ROOT_DIR}/images" -f "${ROOT_DIR}/images/harness-chat/Dockerfile"
+fi
+# The byo-capable harness images kagent 1.0 runs as byo Harnesses go to kind-registry too
+# (atelet pulls them by digest; M33 resolves each tag's digest from the registry).
+if [[ "${TARGET}" != "gke" && "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
+  for name in ${LOCAL_REGISTRY_IMAGES:-harness-echo harness-langgraph}; do
+    docker tag "${IMG_PREFIX}/${name}:${IMG_TAG}" "localhost:${LOCAL_REGISTRY_PORT}/${name}:${IMG_TAG}"
+    docker push "localhost:${LOCAL_REGISTRY_PORT}/${name}:${IMG_TAG}"
+  done
 fi
 image a2acaller "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.a2acaller"
 image memory-mcp "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.memory-mcp"

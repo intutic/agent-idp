@@ -92,4 +92,16 @@ var _ = Describe("HarnessClass schema", func() {
 		refused(hc, "valueFrom names exactly one of secretKeyRef and configMapKeyRef")
 	})
 
+	It("refuses kagentBYO without the harness's command, which kagent runs after the bridge (CEL)", func() {
+		hc := class(uniqueName("byo-nocmd"))
+		hc.Spec.Capabilities.KagentBYO = true
+		refused(hc, "capabilities.kagentBYO needs defaults.command")
+
+		hc = class(uniqueName("byo"))
+		hc.Spec.Capabilities.KagentBYO = true
+		hc.Spec.Defaults.Command = []string{"python3", "/app/main.py"}
+		Expect(k8sClient.Create(ctx, hc)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, hc) })
+	})
+
 })
