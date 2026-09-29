@@ -501,7 +501,6 @@ func main() {
 		Client:     mgr.GetClient(),
 		Scheme:     mgr.GetScheme(),
 		UsageStore: agentCardUsage,
-		Kagent:     kagentOptions,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "agentcard")
 		os.Exit(1)

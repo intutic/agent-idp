@@ -15,8 +15,10 @@
 #
 #   hack/harness-conformance.sh ghcr.io/intutic/harness-langgraph:dev [extra docker run args...]
 #
-# ARC_TOOL_PROTOCOLS lists the tool protocols the image reads (default "mcp utcp"). Exits
-# non-zero when the image is not conformant. Needs docker and go.
+# ARC_TOOL_PROTOCOLS lists the tool protocols the image reads (default "mcp utcp"), and
+# ARC_A2A_VERSIONS the A2A versions it answers, as its HarnessClass declares them (default both;
+# "0.3" checks a legacy image in v0.3 only, which the platform translates v1.0 clients for).
+# Exits non-zero when the image is not conformant. Needs docker and go.
 set -euo pipefail
 
 IMAGE="${1:?image reference}"
@@ -34,6 +36,7 @@ MOCKLLM_IMAGE="${MOCKLLM_IMAGE:-ghcr.io/intutic/mockllm:dev}"
 MOCK_MCP_IMAGE="${MOCK_MCP_IMAGE:-ghcr.io/intutic/mock-mcp:dev}"
 MOCK_UTCP_IMAGE="${MOCK_UTCP_IMAGE:-ghcr.io/intutic/mock-utcp:dev}"
 ARC_TOOL_PROTOCOLS="${ARC_TOOL_PROTOCOLS:-mcp utcp}"
+ARC_A2A_VERSIONS="${ARC_A2A_VERSIONS:-}"
 MCP_TOKEN=conformance-mcp-token
 UTCP_TOKEN=conformance-utcp-token
 
@@ -77,6 +80,7 @@ check() {
     sleep 1
   done
   flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo")
+  [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
   [[ "$protocol" == mcp ]] && flags+=(-forbidden-tools reverse)
   echo "== ${IMAGE} with a bound ${protocol} tool"
   if ! (cd "$ROOT_DIR" && go run ./cmd/agent-conformance "${flags[@]}"); then

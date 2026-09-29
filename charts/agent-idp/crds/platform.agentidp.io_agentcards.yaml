@@ -73,18 +73,6 @@ spec:
           status:
             description: status defines the observed state of AgentCard
             properties:
-              a2aProtocolVersions:
-                description: |-
-                  a2aProtocolVersions are the A2A versions a client can speak at endpoint over JSON-RPC,
-                  preferred first: 1.0 and 0.3, except for an agent kagent 0.10 serves itself, which speaks
-                  0.3 only.
-                items:
-                  enum:
-                  - "1.0"
-                  - "0.3"
-                  type: string
-                maxItems: 4
-                type: array
               agentGeneration:
                 description: |-
                   agentGeneration is the ManagedAgent metadata.generation this projection read — served

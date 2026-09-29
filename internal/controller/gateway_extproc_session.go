@@ -104,6 +104,34 @@ func sessionName(agentName, contextID string) string {
 // yet otherwise. Read-only, uncached, one Get per request — the same posture as the broker.
 type GatewayExtProcSessionEndpointResolver struct {
 	Client client.Client
+	// Kagent is the kagent API the agents run on: kagent 0.10's own A2A server speaks 0.3 only,
+	// and a kagent 1.0 instance is reached through the router's bridge.
+	Kagent kagent.API
+}
+
+// ResolveAgent reports where an agent routed to the router whole (an upstream that speaks one A2A
+// version) runs, and the versions it answers. A missing agent is a Target with no Agent.
+func (r *GatewayExtProcSessionEndpointResolver) ResolveAgent(ctx context.Context, namespace, name string) (sessionrouter.Target, error) {
+	ma := &platformv1beta1.ManagedAgent{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {
+		if apierrors.IsNotFound(err) {
+			return sessionrouter.Target{}, nil
+		}
+		return sessionrouter.Target{}, err
+	}
+	versions, err := a2aUpstreamVersions(ctx, r.Client, r.Kagent, ma)
+	if err != nil {
+		return sessionrouter.Target{}, err
+	}
+	endpoint, err := agentUpstreamURL(ctx, r.Client, r.Kagent, ma)
+	if err != nil {
+		return sessionrouter.Target{}, err
+	}
+	target := sessionrouter.Target{Agent: ma.Name, Endpoint: endpoint, Versions: versions}
+	if endpoint == "" {
+		target.Reason = "the agent's harness has no endpoint yet"
+	}
+	return target, nil
 }
 
 // Resolve reports the session's current target. A missing session is not an error: the
@@ -120,6 +148,17 @@ func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, nam
 	target := sessionrouter.Target{
 		Endpoint: session.Status.Endpoint, Ended: session.Status.EndedAt != nil,
 		Agent: session.Spec.AgentRef, ContextID: session.Spec.ContextID,
+	}
+	if session.Status.KagentInstanceID == "" && session.Status.Endpoint != "" {
+		// A per-session sandbox speaks what its agent's class declares.
+		ma := &platformv1beta1.ManagedAgent{}
+		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: session.Spec.AgentRef}, ma); err == nil {
+			if target.Versions, err = a2aUpstreamVersions(ctx, r.Client, r.Kagent, ma); err != nil {
+				return sessionrouter.Target{}, err
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return sessionrouter.Target{}, err
+		}
 	}
 	condType := platformv1beta1.ConditionSandboxReady
 	if session.Status.KagentInstanceID != "" {

@@ -83,6 +83,8 @@ spec:
     toolCalling: true         # the harness lets the model call bound tools
     toolProtocols: [mcp]      # add utcp if it reads UTCP manuals
     workspace: false          # true if it works in AGENTIDP_WORKSPACE
+    # a2aVersions: ["0.3"]    # only for an image that answers one A2A version; the gateway
+    #                         # translates the other, so clients still get both
   defaults:
     env:
     - {name: LOG_LEVEL, value: info}
@@ -122,7 +124,10 @@ values can pin their images by digest or point them at a mirror.
   localhost (`arc_shim.local_mcp_url`). SWE-agent gets them as a tool bundle, and Aider through a tool
   step before each turn. A Python harness on `arc_shim` gets the same support from
   `arc_shim.bound_tools` and `arc_shim.openai_chat_with_tools`. `harness-echo` does not call tools yet.
-- Through the gateway, clients use A2A JSON-RPC, v1.0 or v0.3. A harness's own gRPC port is not routed. On kagent
-  0.10, a Declarative agent is answered by kagent's own server, which speaks v0.3 only.
+- Through the gateway, clients use A2A JSON-RPC, v1.0 or v0.3, whatever the harness speaks: an existing image that
+  answers only one version runs under a class that says so (`capabilities.a2aVersions`), and the session router
+  translates the other. Check such an image with `make harness-conformance IMAGE=<ref> ARC_A2A_VERSIONS=0.3`. On
+  kagent 0.10, kagent's own server answers Declarative agents in v0.3, and the router translates v1.0 for them the
+  same way. A harness's own gRPC port is not routed through the gateway.
 - On kagent 1.0, a harness other than `Declarative` runs in agent-sandbox; `sandbox.enabled: false` is refused
   for it.

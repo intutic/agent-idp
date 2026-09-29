@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,16 +36,31 @@ import (
 // M32: A2A v1.0 through the gateway, beside v0.3 (Agent Runtime Contract 0.2). The same agent
 // answers a v1.0 client and a v0.3 one: a sandboxed harness (the Go SDK's harness-echo), a
 // session-scoped one, whose conversation stays on one sandbox whichever version each turn uses,
-// and on kagent 1.0 a Declarative agent through the session router's bridge. Task calls find
-// their task: a session-scoped agent's task ids come back scoped to their session, the ext-proc
-// routes a task call by that id, and the router refuses an id it did not hand out. Each agent's
-// card, served by the gateway, lists the versions it answers.
+// and a Declarative agent — on kagent 1.0 through the session router's bridge, on kagent 0.10
+// through the router's translation to kagent's own v0.3 server. A harness whose class declares
+// one A2A version is served in both: the router translates the other, agent- and session-scoped
+// alike (its log says so). Task calls find their task: a session-scoped agent's task ids come
+// back scoped to their session, the ext-proc routes a task call by that id, and the router
+// refuses an id it did not hand out. Every agent's card, served by the gateway, lists both.
 var _ = Describe("M32: A2A v1.0 (v1.0 and v0.3 clients against the same sandboxed, session-scoped and Declarative agents through the gateway; task calls routed by scoped task id)", Ordered, func() {
 	const (
 		testNamespace   = "e2e-m32"
 		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	)
 	kagentV1 := false
+	const (
+		legacyClass = "m32-legacy-a2a03"
+		v1OnlyClass = "m32-a2a10-only"
+	)
+	// translated waits until the session router has logged translating method into to for an
+	// upstream in this namespace: the proof a call went through translation, not around it.
+	translated := func(method, to string) {
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "logs", "deploy/agentidp-gateway-extproc", "--since=10m"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(MatchRegexp(`translating A2A [0-9.]+ `+regexp.QuoteMeta(method)+` to `+regexp.QuoteMeta(to)+` for http://[^ ]*`+testNamespace))
+		}, 30*time.Second, 3*time.Second).Should(Succeed())
+	}
 
 	// post sends one JSON-RPC body to agent through the gateway and returns the HTTP status and
 	// the reply; streaming asks for server-sent events.
@@ -156,6 +172,19 @@ spec:
 		kagentV1 = err == nil
 		onboardNamespaceForKagent(testNamespace, "")
 		echo := e2eImage("harness-echo")
+		// Classes for an image that answers one A2A version (harness-echo answers both; the
+		// router, told otherwise, translates, and says so in its log).
+		for _, c := range []struct{ name, versions string }{{legacyClass, `["0.3"]`}, {v1OnlyClass, `["1.0"]`}} {
+			applyManifestM15(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: HarnessClass
+metadata: {name: %s}
+spec:
+  description: harness-echo, declared as answering A2A %s only
+  image: {repository: %s, tag: %s}
+  capabilities: {a2aVersions: %s}
+`, c.name, c.versions, strings.Split(echo, ":")[0], strings.Split(echo, ":")[1], c.versions))
+		}
 		applyManifestM15(fmt.Sprintf(`
 apiVersion: v1
 kind: Secret
@@ -177,13 +206,17 @@ spec:
 `, testNamespace, curlPodNameM15) +
 			agent("sandboxed", "  harness:\n    type: Custom\n    image: "+echo+"\n  sandbox: {enabled: true}\n") +
 			agent("per-session", "  harness:\n    type: Custom\n    image: "+echo+"\n  sandbox: {enabled: true, scope: session, ttlSeconds: 600}\n") +
-			agent("declarative", "  harness:\n    type: Declarative\n    systemMessage: \"Answer briefly.\"\n"))
+			agent("declarative", "  harness:\n    type: Declarative\n    systemMessage: \"Answer briefly.\"\n") +
+			agent("legacy", "  harness:\n    type: "+legacyClass+"\n  sandbox: {enabled: true}\n") +
+			agent("legacy-per-session", "  harness:\n    type: "+legacyClass+"\n  sandbox: {enabled: true, scope: session, ttlSeconds: 600}\n") +
+			agent("v1-only", "  harness:\n    type: "+v1OnlyClass+"\n  sandbox: {enabled: true}\n"))
 		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "wait", "--for=condition=Ready", "pod/"+curlPodNameM15, "--timeout=120s"))
 		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterAll(func() {
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "harnessclass", legacyClass, v1OnlyClass, "--ignore-not-found"))
 	})
 
 	AfterEach(func() {
@@ -238,13 +271,49 @@ spec:
 		Expect(out).To(ContainSubstring("no conversation"))
 	})
 
-	It("a Declarative agent answers v1.0 on kagent 1.0, and its task is found again by its scoped id", func() {
+	It("a harness whose class declares one A2A version is served in both: the router translates the other", func() {
+		for _, a := range []string{"legacy", "v1-only"} {
+			Expect(cardVersions(a)).To(Equal([]string{"1.0", "0.3"}), a)
+		}
+		By("A2A 1.0 clients of a v0.3 harness: send and stream, translated")
+		reply := converse("legacy", v1Send("SendMessage", "m32-legacy", "legacy v1"), false)
+		Expect(reply).To(ContainSubstring(`"role":"ROLE_AGENT"`))
+		Expect(reply).To(ContainSubstring("mockllm-echo: legacy v1"))
+		Expect(reply).To(ContainSubstring(`"contextId":"m32-legacy"`))
+		translated("SendMessage", "0.3")
+		stream := converse("legacy", v1Send("SendStreamingMessage", "", "legacy stream"), true)
+		Expect(stream).To(ContainSubstring("data: {"))
+		Expect(stream).To(ContainSubstring("mockllm-echo: legacy stream"))
+		translated("SendStreamingMessage", "0.3")
+		Expect(converse("legacy", v03Send("m32-legacy", "legacy v03"), false)).To(ContainSubstring("mockllm-echo: legacy v03"),
+			"its own version passes untranslated")
+
+		By("A2A 0.3 clients of a v1.0 harness, translated")
+		reply = converse("v1-only", v03Send("m32-modern", "modern v03"), false)
+		Expect(reply).To(ContainSubstring(`"kind":"message"`))
+		Expect(reply).To(ContainSubstring("mockllm-echo: modern v03"))
+		translated("message/send", "1.0")
+
+		By("a session-scoped v0.3 harness: one conversation, one sandbox, across a translated turn and a native one")
+		first := converse("legacy-per-session", v1Send("SendMessage", "m32-legacy-conv", "turn one"), false)
+		second := converse("legacy-per-session", v03Send("m32-legacy-conv", "turn two"), false)
+		Expect(servedBy(second)).To(Equal(servedBy(first)))
+	})
+
+	It("a Declarative agent answers v1.0 (kagent 1.0's bridge, or kagent 0.10's server translated), and on kagent 1.0 its task is found again by its scoped id", func() {
+		Expect(cardVersions("declarative")).To(Equal([]string{"1.0", "0.3"}))
 		if !kagentV1 {
-			By("kagent 0.10 answers Declarative agents with its own A2A server: v0.3 only, and the card says so")
-			Expect(cardVersions("declarative")).To(Equal([]string{"0.3"}))
+			By("kagent 0.10 answers Declarative agents with its own v0.3 server; the router translates A2A 1.0 for it")
+			reply := converse("declarative", v1Send("SendMessage", "m32-declarative", "hello kagent"), false)
+			Expect(reply).To(ContainSubstring("mockllm-echo: hello kagent"))
+			Expect(reply).To(MatchRegexp(`"result":\{"(message|task)":`))
+			translated("SendMessage", "0.3")
+			stream := converse("declarative", v1Send("SendStreamingMessage", "m32-declarative", "stream kagent"), true)
+			Expect(stream).To(ContainSubstring("data: {"))
+			Expect(stream).To(ContainSubstring("mockllm-echo: stream kagent"))
+			Expect(converse("declarative", v03Send("m32-declarative", "plain v03"), false)).To(ContainSubstring("mockllm-echo: plain v03"))
 			return
 		}
-		Expect(cardVersions("declarative")).To(Equal([]string{"1.0", "0.3"}))
 		reply := converse("declarative", v1Send("SendMessage", "m32-declarative", "hello kagent"), false)
 		Expect(reply).To(ContainSubstring("mockllm-echo: hello kagent"))
 		var sent struct {

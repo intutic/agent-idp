@@ -76,6 +76,15 @@ type HarnessClassCapabilities struct {
 	// of use to it.
 	// +optional
 	Workspace bool `json:"workspace,omitempty"`
+
+	// a2aVersions are the A2A JSON-RPC versions the harness answers: 1.0 (SendMessage) and 0.3
+	// (message/send). Unset means both, as the Agent Runtime Contract asks. A harness that
+	// answers only one still serves clients of both: the gateway translates the other.
+	// +listType=set
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:Enum="1.0";"0.3"
+	// +optional
+	A2AVersions []string `json:"a2aVersions,omitempty"`
 }
 
 // HarnessClassDefaults are container settings every agent of the class starts from. An agent's

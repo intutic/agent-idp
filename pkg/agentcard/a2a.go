@@ -141,14 +141,14 @@ func ToA2A(card *platformv1beta1.AgentCard) A2ACard {
 		params.LastRefreshed = st.LastRefreshed.UTC().Format("2006-01-02T15:04:05Z")
 	}
 
+	// Every agent answers A2A 1.0 and 0.3 at its gateway endpoint: a harness speaks both (the
+	// Agent Runtime Contract), and where an upstream speaks one — kagent 0.10's own server, a
+	// class that declares a2aVersions — the gateway's session router translates the other.
 	var interfaces []A2AInterface
 	if st.Endpoint != "" {
-		versions := st.A2AProtocolVersions
-		if len(versions) == 0 {
-			versions = []string{A2AProtocolVersion} // a card projected before the versions were recorded
-		}
-		for _, v := range versions {
-			interfaces = append(interfaces, A2AInterface{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: v})
+		interfaces = []A2AInterface{
+			{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: "1.0"},
+			{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: "0.3"},
 		}
 	}
 

@@ -40,6 +40,8 @@ func main() {
 	toolEcho := flag.String("tool-echo", "", "prefix of the bound echo tool's result (mock-mcp-echo, mock-utcp-echo): checks ARC-10")
 	forbidden := flag.String("forbidden-tools", "", "comma-separated tools the bound server offers but TOOL_<NAME>_TOOLS leaves out: checks ARC-10b")
 	grpcAddr := flag.String("grpc-addr", "", "host:port to dial for ARC-13 instead of the gRPC address the card lists")
+	a2aVersions := flag.String("a2a-versions", "",
+		"comma-separated A2A versions the harness answers (1.0, 0.3), as its HarnessClass declares: check it in those only (default: both)")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -51,6 +53,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	opts := conformance.Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho, GRPCAddr: *grpcAddr}
+	if *a2aVersions != "" {
+		opts.A2AVersions = strings.Split(*a2aVersions, ",")
+	}
 	if *forbidden != "" {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
 	}

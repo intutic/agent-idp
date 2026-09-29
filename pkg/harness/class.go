@@ -85,3 +85,18 @@ func podEnv(defaults, own []platformv1beta1.HarnessEnvVar) []corev1.EnvVar {
 	}
 	return env
 }
+
+// A2A JSON-RPC versions a harness answers (HarnessClass capabilities.a2aVersions).
+const (
+	A2AVersion10 = "1.0"
+	A2AVersion03 = "0.3"
+)
+
+// A2AVersions are the A2A versions a class's harness answers: what the class declares, or both,
+// as the Agent Runtime Contract asks, when it declares none. A nil class (Custom) answers both.
+func A2AVersions(class *platformv1beta1.HarnessClass) []string {
+	if class == nil || len(class.Spec.Capabilities.A2AVersions) == 0 {
+		return []string{A2AVersion10, A2AVersion03}
+	}
+	return class.Spec.Capabilities.A2AVersions
+}

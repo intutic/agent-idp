@@ -10,7 +10,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Requiremen
 
 ## 1. Transport
 
-The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with JSON-RPC 2.0, on one port (Agent-IDP uses `8080`), in two wire versions on the same endpoint: A2A **v1.0** (`SendMessage`, `SendStreamingMessage`; the JSON form of A2A's protobuf messages) and A2A **v0.3** (`message/send`, `message/stream`). The method name tells them apart: every v0.3 method has a `/`, no v1.0 method does. A harness MAY also serve A2A v1.0's **gRPC** binding on a port of its own, and says so on its card (ARC-13). Platforms place a gateway in front of it; everything in this section holds whether a client reaches the harness directly or through the gateway.
+The harness serves the [A2A protocol](https://a2a-protocol.org) over HTTP with JSON-RPC 2.0, on one port (Agent-IDP uses `8080`), in two wire versions on the same endpoint: A2A **v1.0** (`SendMessage`, `SendStreamingMessage`; the JSON form of A2A's protobuf messages) and A2A **v0.3** (`message/send`, `message/stream`). The method name tells them apart: every v0.3 method has a `/`, no v1.0 method does. A harness MAY also serve A2A v1.0's **gRPC** binding on a port of its own, and says so on its card (ARC-13). A platform MAY run a harness that answers only one version, when told so (Agent-IDP: the class's `capabilities.a2aVersions`), by translating the other; clients see both either way. Platforms place a gateway in front of it; everything in this section holds whether a client reaches the harness directly or through the gateway.
 
 | Endpoint | Purpose |
 |---|---|
@@ -102,7 +102,8 @@ shared warm pool, whose template is fixed.
 **Harness classes.** Any `spec.harness.type` other than `Declarative` and `Custom` names a cluster-scoped
 `HarnessClass`, matched case-insensitively (`LangGraph` runs the class `langgraph`). The class supplies the image
 (tag or digest), what the harness does with what it is given (`capabilities`: whether it calls bound tools, which
-tool protocols it reads, whether it works in a workspace), and container defaults (`command`, `args`, `env`) that
+tool protocols it reads, whether it works in a workspace, and which A2A versions it answers — both unless it says
+otherwise, in which case the gateway's session router translates the other), and container defaults (`command`, `args`, `env`) that
 an agent's own values override. The chart ships one class per built-in framework (`LangGraph`, `CrewAI`,
 `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`), and an
 installation adds its own with `kubectl apply`; an agent whose class does not exist reports
@@ -122,7 +123,8 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 > harnesses always run in agent-sandbox** (admission defaults an unset `sandbox.enabled` to true and refuses an explicit false) and kagent
 > serves Declarative agents only; those conform through the platform's session-router bridge, which is what
 > the gateway exposes, in both JSON-RPC versions. On kagent 0.10 a Declarative agent is answered by kagent's
-> own A2A server, which speaks v0.3 only; the platform's card for such an agent lists v0.3 alone.
+> own A2A server, which speaks v0.3 only; the gateway routes it through the session router, which translates
+> v1.0 clients' calls, so it too is offered in both versions.
 
 ## 5. Sessions and attribution
 
@@ -149,11 +151,11 @@ Agent-IDP's e2e suite runs the checker through the live gateway against a kagent
 - **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.
 - **ARC-11** (MUST, §5): the harness's model calls carry the `x-agentidp-session` header it was called with, read back from mockllm's request log.
 
-The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions.
+The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions. A harness whose class declares one A2A version is checked in that version (`-a2a-versions`, `ARC_A2A_VERSIONS=0.3`): its v0.3 checks (ARC-5, 6, 9) or its v1.0 checks (ARC-12, 12b), with the tool and session checks sent in the version it answers.
 
 ## Changes
 
-- **0.2** (2026-09-28): A2A v1.0 JSON-RPC (`SendMessage`, `SendStreamingMessage`) on the same endpoint as v0.3 (ARC-12, ARC-12b); the optional A2A v1.0 gRPC binding (ARC-13); the card lists each version it answers; task calls and opaque, platform-scoped task ids (§3); bound tools (§4b) and the checks that go with them (ARC-10, ARC-10b, ARC-11); the author's own `command`, `args` and `env`; harness classes.
+- **0.2** (2026-09-28): A2A v1.0 JSON-RPC (`SendMessage`, `SendStreamingMessage`) on the same endpoint as v0.3 (ARC-12, ARC-12b); the optional A2A v1.0 gRPC binding (ARC-13); the card lists each version it answers; a harness that answers one version is run with the other translated; task calls and opaque, platform-scoped task ids (§3); bound tools (§4b) and the checks that go with them (ARC-10, ARC-10b, ARC-11); the author's own `command`, `args` and `env`; harness classes.
 - **0.1** (2026-09-18): the first draft: discovery, `message/send` and `message/stream` (A2A v0.3), the environment, session attribution.
 
 ## Annex A (legacy): `/v1/tasks`

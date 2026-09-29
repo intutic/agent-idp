@@ -74,16 +74,17 @@ func BuildA2ABackend(namespace, name, host string, port int32) (*unstructured.Un
 }
 
 // BuildA2ARoute renders an HTTPRoute matching AgentPath(namespace, name) on the shared
-// Gateway (gatewayName, in gatewayNamespace), rewriting the matched path down to "/" before
-// forwarding to the AgentgatewayBackend BuildA2ABackend built (backendPort mirrors the
-// backend's own spec.a2a.port — HTTPRoute backendRefs always carry a port even when the
-// referenced object is a non-Service kind).
-func BuildA2ARoute(gatewayName, gatewayNamespace, routeNamespace, name string, backendPort int32) (*unstructured.Unstructured, error) {
+// Gateway (gatewayName, in gatewayNamespace), rewriting the matched path to rewriteTo — "/"
+// for an agent served where the backend points, or the session router's path for the agent
+// when the router translates for it — before forwarding to the AgentgatewayBackend
+// BuildA2ABackend built (backendPort mirrors the backend's own spec.a2a.port — HTTPRoute
+// backendRefs always carry a port even when the referenced object is a non-Service kind).
+func BuildA2ARoute(gatewayName, gatewayNamespace, routeNamespace, name, rewriteTo string, backendPort int32) (*unstructured.Unstructured, error) {
 	if gatewayName == "" {
 		return nil, fmt.Errorf("BuildA2ARoute: gatewayName must not be empty")
 	}
 	return buildRewriteRoute(gatewayName, gatewayNamespace, routeNamespace, RouteName(name),
-		AgentPath(routeNamespace, name), "/", BackendName(name), backendPort)
+		AgentPath(routeNamespace, name), rewriteTo, BackendName(name), backendPort)
 }
 
 // Endpoint returns the gateway-fronted URL ManagedAgent.Status.Endpoint is set to for every

@@ -37,9 +37,9 @@ import (
 
 // fakeAgent serves the contract; the flags break one rule each.
 type fakeAgent struct {
-	noCardURL, taskResult, badUnknownCode, v1Card bool
-	noV1, v1StreamUnended, v1StreamEndsWithTask   bool
-	cardURL, grpcAddr                             string
+	noCardURL, taskResult, badUnknownCode, v1Card      bool
+	noV1, noV03, v1StreamUnended, v1StreamEndsWithTask bool
+	cardURL, grpcAddr                                  string
 }
 
 func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +67,10 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+		return
+	}
+	if f.noV03 && strings.Contains(req.Method, "/") {
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "v1.0 only"}})
 		return
 	}
 	if req.Method == "message/stream" {
@@ -198,6 +202,26 @@ func TestRunV1(t *testing.T) {
 	rep = run(t, &fakeAgent{v1StreamUnended: true}, "")
 	if rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-12b" {
 		t.Errorf("a v1.0 stream that never ends the turn, on a card that streams: conformant=%v failed=%v", rep.Conformant(), failed(rep))
+	}
+}
+
+func TestRunOneVersionHarness(t *testing.T) {
+	runWith := func(f *fakeAgent, versions []string) Report {
+		srv := httptest.NewServer(f)
+		t.Cleanup(srv.Close)
+		f.cardURL = srv.URL + "/"
+		return Run(context.Background(), srv.Client(), srv.URL, Options{A2AVersions: versions})
+	}
+	rep := runWith(&fakeAgent{noV1: true}, []string{"0.3"})
+	if !rep.Conformant() || strings.Contains(rep.String(), "ARC-12") || !strings.Contains(rep.String(), "checked in A2A 0.3 only") {
+		t.Errorf("a v0.3-only harness declared as such: %s", rep)
+	}
+	rep = runWith(&fakeAgent{noV03: true}, []string{"1.0"})
+	if !rep.Conformant() || strings.Contains(rep.String(), "ARC-5 ") || strings.Contains(rep.String(), "ARC-9 ") {
+		t.Errorf("a v1.0-only harness declared as such: %s", rep)
+	}
+	if rep = runWith(&fakeAgent{noV03: true}, nil); rep.Conformant() {
+		t.Errorf("a v1.0-only harness declared as speaking both must fail: %s", rep)
 	}
 }
 

@@ -33,6 +33,11 @@ type fakeResolver struct {
 	targets []Target // returned in order; the last one repeats
 	calls   atomic.Int32
 	err     error
+	agents  map[string]Target // ResolveAgent's answers, by "<ns>/<name>"
+}
+
+func (f *fakeResolver) ResolveAgent(_ context.Context, namespace, name string) (Target, error) {
+	return f.agents[namespace+"/"+name], nil
 }
 
 func (f *fakeResolver) Resolve(context.Context, string, string) (Target, error) {
