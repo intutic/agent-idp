@@ -589,7 +589,10 @@ type PlacementStatus struct {
 type ManagedAgentSpec struct {
 	// replicas is the desired harness replica count. Never written by the operator
 	// itself — only by users or the scale subresource (HPA/KEDA); hibernation is
-	// expressed in child resources, not by rewriting this field.
+	// expressed in child resources, not by rewriting this field. Only kagent 0.10, which runs
+	// an unsandboxed agent as a Deployment, has replicas to set; every other runtime ignores it
+	// (admission warns): a sandbox per agent or per session, a kagent 1.0 instance per session,
+	// or an External agent running off the platform.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
 	// +optional
@@ -650,12 +653,13 @@ type ManagedAgentStatus struct {
 	// +optional
 	Phase Phase `json:"phase,omitempty"`
 
-	// replicas mirrors the harness's current ready replica count (scale subresource).
+	// replicas mirrors the harness's current ready replica count (scale subresource): kagent
+	// 0.10's agent Deployment's ready replicas, and 0 on every runtime spec.replicas does not scale.
 	// +optional
 	Replicas int32 `json:"replicas,omitempty"`
 
 	// selector is a label selector string over the harness's runtime pods, required by
-	// the scale subresource for HPA/KEDA integration.
+	// the scale subresource for HPA/KEDA integration. Empty where spec.replicas scales nothing.
 	// +optional
 	Selector string `json:"selector,omitempty"`
 

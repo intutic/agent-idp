@@ -20,6 +20,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -95,6 +96,22 @@ var _ = Describe("ModelPool Webhook", func() {
 				Expect(k8sClient.Create(ctx, pool)).To(Succeed(), "serving %+v", serving)
 				DeferCleanup(func() { deleteAndWait(pool) })
 			}
+		})
+	})
+
+	Context("storage.cache", func() {
+		It("refuses a ReadWriteOnce cache on a Standalone pool its HPA can scale past one pod", func() {
+			pool := newPool(uniqueName("pool-rwo-hpa"), "")
+			pool.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "Standalone", Engine: platformv1beta1.ServingEngineVLLM}
+			pool.Spec.Autoscaling = platformv1beta1.ModelPoolAutoscaling{MinReplicas: 1, MaxReplicas: 3}
+			pool.Spec.Storage = &platformv1beta1.ModelPoolStorage{Cache: &platformv1beta1.ModelPoolCache{Size: resource.MustParse("1Gi"), AccessMode: "ReadWriteOnce"}}
+			err := k8sClient.Create(ctx, pool)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("this pool runs up to 3"))
+
+			pool.Spec.Autoscaling.MaxReplicas = 1
+			Expect(k8sClient.Create(ctx, pool)).To(Succeed(), "one replica, no HPA: the cache binds to its one pod")
+			DeferCleanup(func() { deleteAndWait(pool) })
 		})
 	})
 })

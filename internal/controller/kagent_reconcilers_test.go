@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -473,6 +474,41 @@ var _ = Describe("KagentHarnessReconciler", func() {
 		By("tearing down deletes the Agent")
 		Expect(r.Teardown(ctx, ma)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), live)).NotTo(Succeed())
+	})
+
+	It("reports kagent 0.10's Agent Deployment through the scale subresource's status, and no replicas for a sandboxed agent", func() {
+		ma := newKagentTestAgent("harness-scale-" + randSuffix())
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		ma.Status.Replicas, ma.Status.Selector = 3, "stale"
+		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
+		_, err := r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ma.Status.Replicas).To(BeZero(), "no Deployment yet: no replicas")
+		Expect(ma.Status.Selector).To(Equal(platformv1beta1.LabelAgent + "=" + ma.Name))
+
+		dep := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: kagent.AgentName(ma), Namespace: ma.Namespace},
+			Spec: appsv1.DeploymentSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": ma.Name}},
+				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": ma.Name}},
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "agent", Image: "agent"}}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, dep)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, dep) })
+		dep.Status.Replicas, dep.Status.ReadyReplicas = 2, 2
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ma.Status.Replicas).To(Equal(int32(2)))
+
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessEchoImage}
+		ma.Spec.Sandbox.Enabled = ptr.To(true)
+		_, err = r.Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ma.Status.Replicas).To(BeZero())
+		Expect(ma.Status.Selector).To(BeEmpty(), "one sandbox per agent or per session: nothing for an autoscaler to scale")
 	})
 })
 

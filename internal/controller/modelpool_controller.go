@@ -438,11 +438,19 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		svc = vllmstandalone.BuildService(pool)
 		endpoint, port = vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort
 	}
+	if pool.Spec.Autoscaling.StandaloneHPA() {
+		if err := r.handOffReplicas(ctx, dep.Namespace, dep.Name); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if err := r.Applier.Apply(ctx, dep, pool); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying Standalone Deployment: %w", err)
 	}
 	if err := r.Applier.Apply(ctx, svc, pool); err != nil {
 		return ctrl.Result{}, fmt.Errorf("applying Standalone Service: %w", err)
+	}
+	if err := r.reconcilePoolHPA(ctx, pool, dep.Name); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := r.applyPoolNetworkPolicy(ctx, pool, port); err != nil {
 		return ctrl.Result{}, err

@@ -291,6 +291,15 @@ EOF
   done
 fi
 
+if [[ "${TARGET}" != "gke" ]]; then
+log "7b/15: metrics-server ${METRICS_SERVER_CHART_VERSION} (the resource metrics API a Standalone ModelPool's HorizontalPodAutoscaler reads; GKE ships its own)"
+helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ >/dev/null 2>&1 || true
+helm repo update metrics-server >/dev/null
+# kind's kubelets serve self-signed certificates.
+helm upgrade --install metrics-server metrics-server/metrics-server --version "${METRICS_SERVER_CHART_VERSION}" \
+  -n kube-system --set 'args={--kubelet-insecure-tls}' --wait --timeout 3m
+fi
+
 log "8/15: Volcano ${VOLCANO_VERSION} (gang scheduler for RayService worker groups, M12e — installed BEFORE KubeRay so its CRDs/webhook exist before KubeRay's volcano batch-scheduler plugin starts)"
 helm repo add volcano-sh https://volcano-sh.github.io/helm-charts >/dev/null 2>&1 || true
 helm repo update volcano-sh >/dev/null

@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
@@ -126,7 +127,12 @@ wait $pid`
 // pool.Spec.BaseModel is the name it is served under. When pool.Spec.Hardware names a GPU,
 // the container requests it (pkg/backends/hardware) and Ollama uses it on its own.
 func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load) *appsv1.Deployment {
-	replicas := max(pool.Spec.Autoscaling.MinReplicas, 1)
+	// With an autoscaler (autoscaling.maxReplicas above the floor) the HorizontalPodAutoscaler owns
+	// the replica count, and the Deployment leaves it unset so the operator's apply never resets it.
+	var replicas *int32
+	if !pool.Spec.Autoscaling.StandaloneHPA() {
+		replicas = ptr.To(pool.Spec.Autoscaling.StandaloneReplicas())
+	}
 	memoryLimit := resource.MustParse(containerMemoryLimit)
 	cpuLimit := resource.MustParse(containerCPULimit)
 	container := corev1.Container{
@@ -178,7 +184,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 		TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
 		ObjectMeta: metav1.ObjectMeta{Name: DeploymentName(pool), Namespace: pool.Namespace},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
+			Replicas: replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool)}, Spec: podSpec},
 		},

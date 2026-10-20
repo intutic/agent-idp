@@ -21,9 +21,11 @@ import (
 	"fmt"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -122,6 +124,11 @@ func (r *KagentHarnessReconciler) ConditionType() string {
 }
 
 func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	// The scale subresource (status.replicas, status.selector) reflects a runtime that has
+	// replicas: kagent 0.10's Agent Deployment, set below. Every other runtime scales per session
+	// (kagent 1.0 instances, session sandboxes), is one pod by design (an agent sandbox), or runs
+	// elsewhere (External), so it reports none and an autoscaler pointed at it has nothing to act on.
+	ma.Status.Replicas, ma.Status.Selector = 0, ""
 	if isExternal(ma) {
 		// Nothing runs: the agent's own URL is its upstream, which the gateway facet fronts.
 		ma.Status.Endpoint = ma.Spec.Harness.External.URL
@@ -191,6 +198,16 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	// Set regardless of readiness: it becomes a valid, invokable URL exactly once the
 	// Ready condition below goes true, and callers should not have to re-derive it.
 	ma.Status.Endpoint = kagent.AgentEndpoint(ma, r.namespace())
+
+	// kagent 0.10 runs the agent as a Deployment named after it, its pods labelled with the
+	// operator's agent label: what the scale subresource reports, so an HPA can drive spec.replicas.
+	dep := &appsv1.Deployment{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, dep); err == nil {
+		ma.Status.Replicas = dep.Status.ReadyReplicas
+	} else if !apierrors.IsNotFound(err) {
+		return subreconcilers.Outcome{}, fmt.Errorf("reading the agent's Deployment: %w", err)
+	}
+	ma.Status.Selector = labels.SelectorFromSet(labels.Set{platformv1beta1.LabelAgent: ma.Name}).String()
 
 	ready, msg := kagent.AgentReady(live)
 	if ready {

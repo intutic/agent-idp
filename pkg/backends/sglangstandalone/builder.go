@@ -47,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
@@ -124,7 +125,12 @@ func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
 // toleration and GPU sizing; anything else is treated as CPU (which also requires a CPU
 // image, the caller's responsibility — see the package doc).
 func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load) *appsv1.Deployment {
-	replicas := max(pool.Spec.Autoscaling.MinReplicas, 1) // Standalone has no autoscaler; never zero pods
+	// With an autoscaler (autoscaling.maxReplicas above the floor) the HorizontalPodAutoscaler owns
+	// the replica count, and the Deployment leaves it unset so the operator's apply never resets it.
+	var replicas *int32
+	if !pool.Spec.Autoscaling.StandaloneHPA() {
+		replicas = ptr.To(pool.Spec.Autoscaling.StandaloneReplicas())
+	}
 
 	gpu := hardware.Accelerated(pool.Spec.Hardware)
 	cpuLimit, memoryLimit, memFraction := cpuCPULimit, cpuMemoryLimit, memFractionCPU
@@ -193,7 +199,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 		TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
 		ObjectMeta: metav1.ObjectMeta{Name: DeploymentName(pool), Namespace: pool.Namespace},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
+			Replicas: replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool)}, Spec: podSpec},
 		},

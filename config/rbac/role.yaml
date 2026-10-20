@@ -153,6 +153,18 @@ rules:
   verbs:
   - impersonate
 - apiGroups:
+  - autoscaling
+  resources:
+  - horizontalpodautoscalers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - cilium.io
   resources:
   - ciliumnetworkpolicies

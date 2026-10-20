@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -173,6 +175,53 @@ var _ = Describe("ModelPoolReconciler", func() {
 		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("DeploymentNotReady"))
+	})
+
+	It("scales a Standalone pool with an HPA when maxReplicas lies above its floor, without resetting replicas on the way in, and drops the HPA on the way out", func() {
+		artifact := newVerifiedArtifact("hpa-artifact-" + randSuffix())
+		name := "hpa-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Autoscaling = platformv1beta1.ModelPoolAutoscaling{MinReplicas: 2, MaxReplicas: 2, TargetQueueDepth: 4}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		key := types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}
+
+		reconcileTwice(name)
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(Equal(int32(2)), "a fixed pool's Deployment runs its floor")
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &autoscalingv2.HorizontalPodAutoscaler{}))).To(BeTrue(), "max == floor: nothing to scale")
+
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name}, pool)).To(Succeed())
+		pool.Spec.Autoscaling.MaxReplicas = 4
+		pool.Spec.Autoscaling.TargetCPUUtilizationPercentage = ptr.To(int32(60))
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		reconcileTwice(name)
+		hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+		Expect(k8sClient.Get(ctx, key, hpa)).To(Succeed())
+		Expect(hpa.Spec.ScaleTargetRef.Name).To(Equal(key.Name))
+		Expect(*hpa.Spec.MinReplicas).To(Equal(int32(2)))
+		Expect(hpa.Spec.MaxReplicas).To(Equal(int32(4)))
+		Expect(*hpa.Spec.Metrics[0].Resource.Target.AverageUtilization).To(Equal(int32(60)))
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(Equal(int32(2)), "the pool's apply let go of replicas without the Deployment snapping to 1")
+		Expect(ownsReplicas(dep.ManagedFields, platformv1beta1.FieldManager)).To(BeFalse(), "the HPA sets replicas now")
+		Expect(ownsReplicas(dep.ManagedFields, replicasHandoffFieldManager)).To(BeTrue())
+
+		// The HPA scales (an Update, as the HPA controller makes): the pool's next reconcile leaves it.
+		dep.Spec.Replicas = ptr.To(int32(3))
+		Expect(k8sClient.Update(ctx, dep)).To(Succeed())
+		reconcileTwice(name)
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(Equal(int32(3)))
+
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name}, pool)).To(Succeed())
+		pool.Spec.Autoscaling.MaxReplicas = 2
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		reconcileTwice(name)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &autoscalingv2.HorizontalPodAutoscaler{}))).To(BeTrue(), "back to fixed: the HPA goes")
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(Equal(int32(2)), "and the pool's floor is applied again")
 	})
 
 	It("builds an Ollama Standalone Deployment that pulls the artifact's model, and registers the pool in the router once Serving", func() {

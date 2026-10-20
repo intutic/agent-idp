@@ -253,6 +253,7 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		return nil, err
 	}
 	warnings = append(warnings, v.externalWarnings(ma)...)
+	warnings = append(warnings, v.replicasWarnings(ma)...)
 	classWarnings, err := v.validateHarnessClass(ctx, ma)
 	if err != nil {
 		return nil, err
@@ -546,6 +547,27 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 		}
 	}
 	return nil
+}
+
+// replicasWarnings says when spec.replicas (and an autoscaler driving it through the scale
+// subresource) changes nothing: only kagent 0.10 runs an agent as a Deployment of replicas.
+func (v *ManagedAgentCustomValidator) replicasWarnings(ma *platformv1beta1.ManagedAgent) admission.Warnings {
+	r := ma.Spec.Replicas
+	if r == nil || *r == 1 {
+		return nil
+	}
+	var why string
+	switch {
+	case ma.Spec.Harness.Type == platformv1beta1.HarnessTypeExternal:
+		why = "an External agent runs off the platform"
+	case ma.Spec.Sandbox.IsEnabled():
+		why = "a sandboxed agent runs one sandbox per agent, or one per session with sandbox.scope session"
+	case v.KagentAPI.IsV1alpha3():
+		why = "kagent 1.0 runs one instance per session, and its capacity is the Substrate WorkerPool's"
+	default:
+		return nil
+	}
+	return admission.Warnings{fmt.Sprintf("spec.replicas=%d has no effect: %s; it reports no replicas for an autoscaler to scale", *r, why)}
 }
 
 // externalWarnings tells the author of an External agent what the platform does not do for it.

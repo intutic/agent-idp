@@ -551,7 +551,10 @@ spec:
                 description: |-
                   replicas is the desired harness replica count. Never written by the operator
                   itself — only by users or the scale subresource (HPA/KEDA); hibernation is
-                  expressed in child resources, not by rewriting this field.
+                  expressed in child resources, not by rewriting this field. Only kagent 0.10, which runs
+                  an unsandboxed agent as a Deployment, has replicas to set; every other runtime ignores it
+                  (admission warns): a sandbox per agent or per session, a kagent 1.0 instance per session,
+                  or an External agent running off the platform.
                 format: int32
                 minimum: 0
                 type: integer
@@ -916,8 +919,9 @@ spec:
                     type: string
                 type: object
               replicas:
-                description: replicas mirrors the harness's current ready replica
-                  count (scale subresource).
+                description: |-
+                  replicas mirrors the harness's current ready replica count (scale subresource): kagent
+                  0.10's agent Deployment's ready replicas, and 0 on every runtime spec.replicas does not scale.
                 format: int32
                 type: integer
               sandboxTTLDeadline:
@@ -930,7 +934,7 @@ spec:
               selector:
                 description: |-
                   selector is a label selector string over the harness's runtime pods, required by
-                  the scale subresource for HPA/KEDA integration.
+                  the scale subresource for HPA/KEDA integration. Empty where spec.replicas scales nothing.
                 type: string
             type: object
         required:

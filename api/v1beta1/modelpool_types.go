@@ -33,10 +33,13 @@ type ModelPoolAdapter struct {
 	ArtifactRef string `json:"artifactRef"`
 }
 
-// ModelPoolAutoscaling configures Ray Serve's request-driven autoscaling, rendered into
-// serveConfigV2 (not rayClusterConfig — see pkg/ray/serveconfig for why the placement of
-// these bounds matters: rayClusterConfig replica-count changes are not propagated by
-// KubeRay, only serveConfigV2-level changes apply in place).
+// ModelPoolAutoscaling bounds the pool's replicas. Under serving.mode RayService it is Ray Serve's
+// request-driven autoscaling, rendered into serveConfigV2 (not rayClusterConfig — see
+// pkg/ray/serveconfig for why the placement of these bounds matters: rayClusterConfig
+// replica-count changes are not propagated by KubeRay, only serveConfigV2-level changes apply in
+// place). Under Standalone, maxReplicas above max(minReplicas, 1) gives the serving Deployment a
+// HorizontalPodAutoscaler on CPU utilization (targetCPUUtilizationPercentage), which then owns
+// its replica count; otherwise the pool runs max(minReplicas, 1) replicas.
 type ModelPoolAutoscaling struct {
 	// minReplicas is the minimum Ray Serve replica count. 0 enables scale-to-zero for
 	// worker pods; the RayService head pod never scales to zero regardless of this value.
@@ -57,7 +60,23 @@ type ModelPoolAutoscaling struct {
 	// +kubebuilder:default=4
 	// +optional
 	TargetQueueDepth int32 `json:"targetQueueDepth,omitempty"`
+
+	// targetCPUUtilizationPercentage is the average CPU utilization (of each replica's CPU
+	// request) a Standalone pool's HorizontalPodAutoscaler scales toward. Unset means 80. Needs
+	// the cluster's resource metrics API (metrics-server).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	// +optional
+	TargetCPUUtilizationPercentage *int32 `json:"targetCPUUtilizationPercentage,omitempty"`
 }
+
+// StandaloneReplicas is the replica count a Standalone pool runs without an autoscaler, and the
+// floor it scales from with one: never zero (a Standalone pool does not scale to zero).
+func (a ModelPoolAutoscaling) StandaloneReplicas() int32 { return max(a.MinReplicas, 1) }
+
+// StandaloneHPA reports whether a Standalone pool scales with a HorizontalPodAutoscaler: its
+// maxReplicas lies above its floor.
+func (a ModelPoolAutoscaling) StandaloneHPA() bool { return a.MaxReplicas > a.StandaloneReplicas() }
 
 // ModelPoolServing.engine values.
 const (

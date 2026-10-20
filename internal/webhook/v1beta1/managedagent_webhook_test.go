@@ -121,6 +121,22 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 	})
 
+	Context("spec.replicas", func() {
+		It("warns where replicas change nothing, and stays quiet on kagent 0.10's Deployment", func() {
+			ma := minimalAgent(uniqueName("replicas"), testNamespace)
+			ma.Spec.Replicas = ptr.To(int32(3))
+			v1 := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.V1alpha3}
+			Expect(v1.replicasWarnings(ma)).To(ContainElement(ContainSubstring("kagent 1.0 runs one instance per session")))
+			v010 := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.V1alpha2}
+			Expect(v010.replicasWarnings(ma)).To(BeEmpty(), "kagent 0.10 scales the agent's Deployment")
+
+			ma.Spec.Sandbox.Enabled = ptr.To(true)
+			Expect(v010.replicasWarnings(ma)).To(ContainElement(ContainSubstring("a sandboxed agent runs one sandbox per agent")))
+			ma.Spec.Replicas = ptr.To(int32(1))
+			Expect(v010.replicasWarnings(ma)).To(BeEmpty(), "one replica is what every runtime runs")
+		})
+	})
+
 	Context("External harnesses", func() {
 		external := func(name string) *platformv1beta1.ManagedAgent {
 			return &platformv1beta1.ManagedAgent{

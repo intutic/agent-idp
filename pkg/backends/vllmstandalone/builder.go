@@ -42,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
@@ -124,9 +125,12 @@ func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
 // load.Ref is the source reference vLLM fetches itself. aliases are further names the server
 // answers to besides spec.baseModel (a canary pool also serves its primary's).
 func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load, aliases ...string) *appsv1.Deployment {
-	replicas := pool.Spec.Autoscaling.MinReplicas
-	// Standalone has no autoscaler of its own; never deploy zero replicas.
-	replicas = max(replicas, 1)
+	// With an autoscaler (autoscaling.maxReplicas above the floor) the HorizontalPodAutoscaler owns
+	// the replica count, and the Deployment leaves it unset so the operator's apply never resets it.
+	var replicas *int32
+	if !pool.Spec.Autoscaling.StandaloneHPA() {
+		replicas = ptr.To(pool.Spec.Autoscaling.StandaloneReplicas())
+	}
 
 	memoryLimit := resource.MustParse(containerMemoryLimit)
 	cpuLimit := resource.MustParse(containerCPULimit)
@@ -193,7 +197,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 		TypeMeta:   metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"},
 		ObjectMeta: metav1.ObjectMeta{Name: DeploymentName(pool), Namespace: pool.Namespace},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
+			Replicas: replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool)}, Spec: podSpec},
 		},
