@@ -200,7 +200,7 @@ never a model credential. To wrap an existing Python framework, subclass the ada
 implement `reply()`; `images/harness-langgraph` is a worked example. For Go, the SDK in `sdk/go/arc` does the same, plus
 the A2A gRPC binding; `images/harness-echo` is built on it.
 
-The platform then gives the harness a sandbox (gVisor by default, optionally one per session, with idle suspend or, on GKE, a
+The platform then gives the harness a sandbox (gVisor by default, real `runsc` on the kind lane too, optionally one per session, with idle suspend or, on GKE, a
 memory snapshot), model access through the guardian sidecar and the agent's LiteLLM key, guardrails, bound tools and
 memory, metering, a default-deny network policy, and a gateway A2A address with an AgentCard.
 

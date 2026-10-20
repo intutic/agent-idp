@@ -20,6 +20,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -154,6 +155,28 @@ spec:
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 		Expect(endpoint).To(Equal(fmt.Sprintf(
 			"http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/%s/%s/", testNamespace, agentName)))
+
+		By("running the harness in gVisor where RuntimeClass gvisor is real (kind: runsc on every node)")
+		handler, err := utils.Run(exec.Command("kubectl", "get", "runtimeclass", "gvisor", "-o", "jsonpath={.handler}"))
+		Expect(err).NotTo(HaveOccurred())
+		if strings.TrimSpace(handler) == "runsc" {
+			pod := agentName + "-sandbox"
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pod", pod, "-o", "jsonpath={.spec.runtimeClassName}/{.spec.nodeName}"))
+			Expect(err).NotTo(HaveOccurred())
+			class, node, _ := strings.Cut(strings.TrimSpace(out), "/")
+			Expect(class).To(Equal("gvisor"))
+			// What containerd started the pod's sandbox with, read on its node.
+			pods, err := utils.Run(exec.Command("docker", "exec", node, "crictl", "pods", "--namespace", testNamespace, "--name", "^"+pod+"$", "-o", "json"))
+			Expect(err).NotTo(HaveOccurred())
+			var listed struct {
+				Items []struct {
+					RuntimeHandler string `json:"runtimeHandler"`
+				} `json:"items"`
+			}
+			Expect(json.Unmarshal([]byte(pods), &listed)).To(Succeed())
+			Expect(listed.Items).NotTo(BeEmpty(), pods)
+			Expect(listed.Items[0].RuntimeHandler).To(Equal("runsc"), "the sandbox pod runs in gVisor, not runc")
+		}
 
 		By("reaching the sandboxed harness's /healthz through its own NetworkPolicy's same-namespace ingress pinhole")
 		// Deliberately not "kubectl run --rm -i": curl against a healthy in-cluster Service

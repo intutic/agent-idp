@@ -13,6 +13,8 @@ testDoubles:
 
 sandboxPool:
   runtimeClass:
+    # bootstrap's kind lane installs real gVisor and turns this off; the GKE lane, whose nodes have
+    # no GKE Sandbox, keeps the stand-in (under another name, see values.yaml).
     installDummy: true
   harnessEcho:
     image:

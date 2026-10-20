@@ -137,6 +137,42 @@ if [[ "$(docker inspect -f '{{json .NetworkSettings.Networks.kind}}' "${LOCAL_RE
   docker network connect kind "${LOCAL_REGISTRY_NAME}"
 fi
 
+log "1b/15: gVisor ${GVISOR_RELEASE} on every node (runsc + its containerd shim; RuntimeClass \"gvisor\" runs sandboxed agents in it, created in step 15)"
+# The release tarball, fetched once per architecture and checked against the pinned digest.
+for node in $(kind get nodes --name "${CLUSTER_NAME}"); do
+  arch="$(docker exec "${node}" uname -m)"
+  case "${arch}" in
+    aarch64) want="${GVISOR_SHA512_AARCH64}" ;;
+    x86_64) want="${GVISOR_SHA512_X86_64}" ;;
+    *) echo "no gVisor release for node architecture ${arch}" >&2; exit 1 ;;
+  esac
+  dir="${ROOT_DIR}/bin/gvisor/${GVISOR_RELEASE}/${arch}"
+  if [[ ! -x "${dir}/runsc" ]]; then
+    mkdir -p "${dir}"
+    curl -fsSL -o "${dir}/gvisor.tar.bz2" "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/${arch}/gvisor.tar.bz2"
+    got="$(shasum -a 512 "${dir}/gvisor.tar.bz2" | cut -d' ' -f1)"
+    if [[ "${got}" != "${want}" ]]; then
+      rm -f "${dir}/gvisor.tar.bz2"
+      echo "gVisor ${GVISOR_RELEASE} ${arch}: sha512 ${got}, want ${want}" >&2
+      exit 1
+    fi
+    tar -xjf "${dir}/gvisor.tar.bz2" -C "${dir}" runsc containerd-shim-runsc-v1
+    rm -f "${dir}/gvisor.tar.bz2"
+  fi
+  # containerd's CRI plugin learns the runsc handler once; a rerun with the binaries and the stanza
+  # in place restarts nothing.
+  if ! docker exec "${node}" grep -q 'runtimes.runsc\]' /etc/containerd/config.toml ||
+    ! docker exec "${node}" cmp -s /usr/local/bin/runsc - <"${dir}/runsc"; then
+    docker cp "${dir}/runsc" "${node}:/usr/local/bin/runsc"
+    docker cp "${dir}/containerd-shim-runsc-v1" "${node}:/usr/local/bin/containerd-shim-runsc-v1"
+    if ! docker exec "${node}" grep -q 'runtimes.runsc\]' /etc/containerd/config.toml; then
+      docker exec "${node}" sh -c 'printf "\n[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc]\n  runtime_type = \"io.containerd.runsc.v1\"\n" >> /etc/containerd/config.toml'
+    fi
+    docker exec "${node}" systemctl restart containerd
+  fi
+done
+kubectl wait --for=condition=Ready nodes --all --timeout="${READY_TIMEOUT}" 2>/dev/null || true
+
 log "2/15: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
 helm repo update cilium >/dev/null
@@ -442,6 +478,10 @@ if [[ "${TARGET}" == "gke" ]]; then
   # GKE reserves RuntimeClass "gvisor" for GKE Sandbox nodes; this lane has none, so the dev
   # profile's runc stand-in gets its own name and the operator maps sandbox.runtime=gvisor to it.
   chart_extra+=(--set-string sandboxPool.runtimeClass.dummyName=agentidp-dev-runc)
+else
+  # kind runs real gVisor (step 1b): RuntimeClass "gvisor" is created below, not the chart's runc
+  # stand-in.
+  chart_extra+=(--set sandboxPool.runtimeClass.installDummy=false)
 fi
 # shellcheck disable=SC2206
 chart_extra+=(${CHART_EXTRA_ARGS:-})
@@ -452,6 +492,19 @@ helm upgrade --install agentidp "${CHART_DIR}" \
   -n "${AGENTIDP_NAMESPACE}" --create-namespace \
   -f "${CHART_DIR}/dev-values.yaml" "${chart_extra[@]}" \
   --wait --timeout 5m
+if [[ "${TARGET}" != "gke" ]]; then
+  # A RuntimeClass's handler is immutable: one left by an earlier bootstrap's runc stand-in goes.
+  if [[ "$(kubectl get runtimeclass gvisor -o jsonpath='{.handler}' 2>/dev/null)" != "runsc" ]]; then
+    kubectl delete runtimeclass gvisor --ignore-not-found
+  fi
+  kubectl apply -f - <<'RCEOF'
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runsc
+RCEOF
+fi
 # The image tags above are floating ":dev" tags reused on every rerun — `helm upgrade` sees
 # an unchanged Deployment spec and skips the rollout even though `kind load` just replaced
 # the tag's underlying image on every node, so a rerun would otherwise keep the OLD binaries
