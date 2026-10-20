@@ -18,7 +18,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -36,12 +35,7 @@ type memoryOps interface {
 
 var _ memoryOps = (*memoryStore)(nil)
 
-// The JSON-RPC/Streamable-HTTP wire shapes below duplicate images/mock-mcp/main.go's own
-// types verbatim (not shared: that image is a separate Go module with no dependency on this
-// one, and vice versa) — this binary is this codebase's SECOND MCP server implementation,
-// following the exact same minimum-viable-surface convention that one's own doc describes:
-// "initialize", "notifications/initialized", "tools/list", "tools/call" only.
-const protocolVersion = "2025-06-18"
+// The MCP envelope (both protocol eras) is mcpwire.go, kept identical to images/mock-mcp's.
 
 const (
 	toolWrite  = "memory_write"
@@ -51,81 +45,20 @@ const (
 
 const defaultSearchLimit = 10
 
-type jsonRPCRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type jsonRPCResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *jsonRPCError   `json:"error,omitempty"`
-}
-
-type jsonRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
 type toolsCallParams struct {
 	Name      string         `json:"name"`
 	Arguments map[string]any `json:"arguments"`
 }
 
-func writeResult(w http.ResponseWriter, id json.RawMessage, result any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(jsonRPCResponse{JSONRPC: "2.0", ID: id, Result: result})
-}
+// memoryTools offers a binding's memory as three tools. Every failure is reported as tool
+// output with isError (never a transport-level 5xx), so the calling agent's own model sees it.
+type memoryTools struct{ store memoryOps }
 
-func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(jsonRPCResponse{JSONRPC: "2.0", ID: id, Error: &jsonRPCError{Code: code, Message: message}})
-}
+func (memoryTools) list() []map[string]any { return toolDefinitions() }
 
-// toolResult renders one tools/call MCP response — a single text content block, isError
-// set when text itself represents a failure (a DLP block, a resolve failure) rather than a
-// genuine result. Every failure this binary can hit is reported this way (never a
-// transport-level 5xx) so the calling agent's own LLM sees the failure as ordinary tool
-// output, matching how images/mock-mcp/main.go's own tools/call handler never fails the
-// JSON-RPC envelope itself over a tool-level problem.
-func toolResult(w http.ResponseWriter, id json.RawMessage, text string, isError bool) {
-	writeResult(w, id, map[string]any{
-		"content": []map[string]any{{"type": "text", "text": text}},
-		"isError": isError,
-	})
-}
-
+// handleMCP serves one binding's tools: /mcp/{namespace}/{binding}.
 func handleMCP(store memoryOps) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		namespace := r.PathValue("namespace")
-		binding := r.PathValue("binding")
-
-		var req jsonRPCRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-
-		switch req.Method {
-		case "initialize":
-			writeResult(w, req.ID, map[string]any{
-				"protocolVersion": protocolVersion,
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "memory-mcp", "version": "0.1.0"},
-			})
-		case "notifications/initialized":
-			w.WriteHeader(http.StatusAccepted)
-		case "tools/list":
-			writeResult(w, req.ID, map[string]any{"tools": toolDefinitions()})
-		case "tools/call":
-			handleToolsCall(w, r.Context(), store, namespace, binding, req)
-		default:
-			writeRPCError(w, req.ID, -32601, fmt.Sprintf("method not found: %s", req.Method))
-		}
-	}
+	return mcpServer{name: "memory-mcp", version: "0.2.0", tools: memoryTools{store: store}}.ServeHTTP
 }
 
 func toolDefinitions() []map[string]any {
@@ -167,75 +100,61 @@ func toolDefinitions() []map[string]any {
 	}
 }
 
-func handleToolsCall(w http.ResponseWriter, ctx context.Context, store memoryOps, namespace, binding string, req jsonRPCRequest) {
-	var params toolsCallParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
-		writeRPCError(w, req.ID, -32602, "invalid params")
-		return
-	}
-
-	switch params.Name {
+func (t memoryTools) call(ctx context.Context, r *http.Request, name string, args map[string]any) (string, bool, *jsonRPCError) {
+	namespace, binding, store := r.PathValue("namespace"), r.PathValue("binding"), t.store
+	switch name {
 	case toolWrite:
-		id, _ := params.Arguments["id"].(string)
-		text, _ := params.Arguments["text"].(string)
+		id, _ := args["id"].(string)
+		text, _ := args["text"].(string)
 		if id == "" || text == "" {
-			toolResult(w, req.ID, "memory_write requires both id and text", true)
-			return
+			return "memory_write requires both id and text", true, nil
 		}
 		stored, err := store.write(ctx, namespace, binding, id, text)
 		if err != nil {
-			toolResult(w, req.ID, err.Error(), true)
-			return
+			return err.Error(), true, nil
 		}
 		if stored != text {
-			toolResult(w, req.ID, fmt.Sprintf("stored id %q (redacted by DLP policy before persisting)", id), false)
-			return
+			return fmt.Sprintf("stored id %q (redacted by DLP policy before persisting)", id), false, nil
 		}
-		toolResult(w, req.ID, fmt.Sprintf("stored id %q", id), false)
+		return fmt.Sprintf("stored id %q", id), false, nil
 
 	case toolRead:
-		id, _ := params.Arguments["id"].(string)
+		id, _ := args["id"].(string)
 		if id == "" {
-			toolResult(w, req.ID, "memory_read requires id", true)
-			return
+			return "memory_read requires id", true, nil
 		}
 		text, found, err := store.read(ctx, namespace, binding, id)
 		if err != nil {
-			toolResult(w, req.ID, err.Error(), true)
-			return
+			return err.Error(), true, nil
 		}
 		if !found {
-			toolResult(w, req.ID, fmt.Sprintf("no memory found for id %q", id), false)
-			return
+			return fmt.Sprintf("no memory found for id %q", id), false, nil
 		}
-		toolResult(w, req.ID, text, false)
+		return text, false, nil
 
 	case toolSearch:
-		query, _ := params.Arguments["query"].(string)
+		query, _ := args["query"].(string)
 		if query == "" {
-			toolResult(w, req.ID, "memory_search requires query", true)
-			return
+			return "memory_search requires query", true, nil
 		}
 		limit := defaultSearchLimit
-		if l, ok := params.Arguments["limit"].(float64); ok && l > 0 {
+		if l, ok := args["limit"].(float64); ok && l > 0 {
 			limit = int(l)
 		}
 		results, err := store.search(ctx, namespace, binding, query, limit)
 		if err != nil {
-			toolResult(w, req.ID, err.Error(), true)
-			return
+			return err.Error(), true, nil
 		}
 		if len(results) == 0 {
-			toolResult(w, req.ID, "no matching memories found", false)
-			return
+			return "no matching memories found", false, nil
 		}
 		var text strings.Builder
 		for _, r := range results {
 			fmt.Fprintf(&text, "%s: %s\n", r.ID, r.Text)
 		}
-		toolResult(w, req.ID, text.String(), false)
+		return text.String(), false, nil
 
 	default:
-		writeRPCError(w, req.ID, -32602, fmt.Sprintf("unknown tool %q", params.Name))
+		return "", false, &jsonRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", name)}
 	}
 }

@@ -1,6 +1,6 @@
 # Agent Runtime Contract
 
-**Version:** 0.2 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
+**Version:** 0.2.1 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
 
 This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
 
@@ -83,6 +83,12 @@ Credentials for the model are never in the environment: the model base URL is a 
 **Tools (§4b).** A harness calls a bound tool itself, over the protocol `TOOL_<NAME>_PROTOCOL` names:
 
 - `mcp`: MCP over Streamable HTTP at `TOOL_<NAME>_URL`, whose responses may be JSON or server-sent events.
+  A harness SHOULD speak MCP 2026-07-28, the current revision, which is stateless: no `initialize`, no
+  session, and the version in every request's `_meta` and its `MCP-Protocol-Version` header. It SHOULD
+  fall back to the `initialize` handshake (2025-11-25 and earlier) for a server that refuses a modern
+  request without a modern protocol error. Tool servers the platform runs (`memory-mcp`) answer both
+  revisions. The Go SDK (`sdk/go/arc`) and the Python shim (`arc_shim`) do both; a framework's own MCP
+  client speaks what its pinned version speaks.
 - `utcp`: `TOOL_<NAME>_URL` is a UTCP manual; the harness fetches it and calls the tools it describes through
   their HTTP call templates.
 
@@ -167,12 +173,14 @@ Agent-IDP's e2e suite runs the checker through the live gateway against a kagent
 
 - **ARC-10** (MUST for a harness that calls its tools): bound to mock-mcp's echo tool, and in a second run to mock-utcp's, the harness calls the tool when its model (mockllm) asks and answers with the result.
 - **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.
+- **ARC-10c** (SHOULD): in a third run, bound to a mock-mcp that speaks only MCP 2026-07-28 (`MOCK_MCP_STATELESS_ONLY=1`), the harness calls the tool. Both reference harnesses pass it.
 - **ARC-11** (MUST, §5): the harness's model calls carry the `x-agentidp-session` header it was called with, read back from mockllm's request log.
 
 The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions. A harness whose class declares one A2A version is checked in that version (`-a2a-versions`, `ARC_A2A_VERSIONS=0.3`): its v0.3 checks (ARC-5, 6, 9) or its v1.0 checks (ARC-12, 12b), with the tool and session checks sent in the version it answers.
 
 ## Changes
 
+- **0.2.1** (2026-10-20): MCP 2026-07-28 for bound tools (§4b): a harness SHOULD speak the stateless revision and fall back to the handshake; ARC-10c checks it.
 - **0.2** (2026-09-28): A2A v1.0 JSON-RPC (`SendMessage`, `SendStreamingMessage`) on the same endpoint as v0.3 (ARC-12, ARC-12b); the optional A2A v1.0 gRPC binding (ARC-13); the card lists each version it answers; a harness that answers one version is run with the other translated; task calls and opaque, platform-scoped task ids (§3); bound tools (§4b) and the checks that go with them (ARC-10, ARC-10b, ARC-11); the author's own `command`, `args` and `env`; harness classes.
 - **0.1** (2026-09-18): the first draft: discovery, `message/send` and `message/stream` (A2A v0.3), the environment, session attribution.
 

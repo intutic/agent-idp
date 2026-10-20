@@ -36,6 +36,7 @@ Standard library only: an adapter brings its own framework, the shim brings none
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -173,7 +174,40 @@ def openai_chat_with_tools(rt: Runtime, messages: list[dict], session_id: str = 
 
 # ---- Tools ------------------------------------------------------------------------------
 
-MCP_PROTOCOL_VERSION = "2025-06-18"
+# MCP over Streamable HTTP in both eras: 2026-07-28 first (stateless: version, client identity and
+# capabilities in every request's _meta, mirrored into headers; no session), and the initialize
+# handshake (MCP_LEGACY_PROTOCOL_VERSION) for a server that refuses a modern request without a
+# modern protocol error. The local server below answers both.
+MCP_PROTOCOL_VERSION = "2026-07-28"
+MCP_LEGACY_PROTOCOL_VERSION = "2025-11-25"
+_MCP_LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+_MCP_META_VERSION = "io.modelcontextprotocol/protocolVersion"
+# JSON-RPC codes only a 2026-07-28 server answers a modern request with.
+_MCP_MODERN_ERRORS = {-32020, -32022, -32601}
+
+
+class HTTPStatusError(RuntimeError):
+    """A non-2xx reply, kept whole so the MCP client can tell a modern server's protocol error
+    from a legacy server's refusal of a modern request."""
+
+    def __init__(self, url: str, status: int, body: str):
+        super().__init__(f"{url} returned {status}: {body[:200]}")
+        self.status, self.body = status, body
+
+
+def mcp_header_value(value: str) -> str:
+    """An Mcp-* header value: as is when plain visible ASCII, else in the Base64 sentinel form."""
+    plain = value != "" and value.strip() == value and not value.startswith("=?base64?") and all(0x20 <= ord(c) <= 0x7e for c in value)
+    return value if plain else "=?base64?" + base64.b64encode(value.encode()).decode() + "?="
+
+
+def _decode_header_value(value: str) -> str:
+    if value.startswith("=?base64?") and value.endswith("?="):
+        try:
+            return base64.b64decode(value[len("=?base64?"):-2]).decode()
+        except (ValueError, UnicodeDecodeError):
+            return value
+    return value
 
 
 @dataclass
@@ -205,7 +239,7 @@ def _http_json(url: str, token: str = "", body: Optional[dict] = None, method: s
             raw = resp.read().decode(errors="replace")
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"{url} returned {e.code}: {e.read().decode(errors='replace')[:200]}") from e
+        raise HTTPStatusError(url, e.code, e.read().decode(errors="replace")) from e
     except urllib.error.URLError as e:
         raise RuntimeError(f"{url} unreachable: {e.reason}") from e
     if not raw.strip():
@@ -223,44 +257,82 @@ def _http_json(url: str, token: str = "", body: Optional[dict] = None, method: s
 
 
 class _MCPClient:
-    """A minimal MCP client over Streamable HTTP: initialize, tools/list, tools/call."""
+    """A minimal dual-era MCP client over Streamable HTTP: tools/list and tools/call, in the
+    server's era (see MCP_PROTOCOL_VERSION), which it learns on the first request."""
 
     def __init__(self, binding: Tool):
         self.binding = binding
+        self.legacy = False
         self.session = ""
         self.next_id = 0
         self.lock = threading.Lock()
 
-    def _rpc(self, method: str, params: Optional[dict] = None, notify: bool = False) -> dict:
+    def _id(self) -> int:
+        with self.lock:
+            self.next_id += 1
+            return self.next_id
+
+    def _rpc(self, method: str, params: Optional[dict] = None) -> dict:
+        if not self.legacy:
+            try:
+                return self._modern(method, params or {})
+            except HTTPStatusError as e:
+                if not 400 <= e.status < 500 or _is_modern_error(e.body):
+                    raise
+            self._initialize()
+        return self._legacy(method, params)
+
+    def _modern(self, method: str, params: dict) -> dict:
+        params = dict(params, _meta={_MCP_META_VERSION: MCP_PROTOCOL_VERSION,
+                                     "io.modelcontextprotocol/clientInfo": {"name": "arc-shim", "version": "0.2.0"},
+                                     "io.modelcontextprotocol/clientCapabilities": {}})
+        extra = {"MCP-Protocol-Version": MCP_PROTOCOL_VERSION, "Mcp-Method": method}
+        if method == "tools/call":
+            extra["Mcp-Name"] = mcp_header_value(params.get("name", ""))
+        reply, _ = _http_json(self.binding.url, self.binding.token,
+                              {"jsonrpc": "2.0", "id": self._id(), "method": method, "params": params}, extra=extra)
+        return self._result(method, reply)
+
+    def _initialize(self):
+        self._legacy("initialize", {"protocolVersion": MCP_LEGACY_PROTOCOL_VERSION, "capabilities": {},
+                                    "clientInfo": {"name": "arc-shim", "version": "0.2.0"}})
+        self._legacy("notifications/initialized", notify=True)
+        self.legacy = True
+
+    def _legacy(self, method: str, params: Optional[dict] = None, notify: bool = False) -> dict:
         payload = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             payload["params"] = params
+        if not notify:
+            payload["id"] = self._id()
+        extra = {"MCP-Protocol-Version": MCP_LEGACY_PROTOCOL_VERSION}
         with self.lock:
-            if not notify:
-                self.next_id += 1
-                payload["id"] = self.next_id
-            extra = {"MCP-Protocol-Version": MCP_PROTOCOL_VERSION}
             if self.session:
                 extra["Mcp-Session-Id"] = self.session
         reply, headers = _http_json(self.binding.url, self.binding.token, payload, extra=extra)
         if headers.get("mcp-session-id"):
             self.session = headers["mcp-session-id"]
-        if notify:
-            return {}
+        return {} if notify else self._result(method, reply)
+
+    def _result(self, method: str, reply: dict) -> dict:
         if "error" in reply:
             raise RuntimeError(f"{self.binding.name}: {method}: {reply['error'].get('message', reply['error'])}")
         return reply.get("result") or {}
 
     def connect(self) -> list[dict]:
-        self._rpc("initialize", {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {},
-                                 "clientInfo": {"name": "arc-shim", "version": "0.2.0"}})
-        self._rpc("notifications/initialized", notify=True)
         return self._rpc("tools/list", {}).get("tools") or []
 
     def call(self, name: str, arguments: dict) -> str:
         result = self._rpc("tools/call", {"name": name, "arguments": arguments})
         text = "".join(c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text")
         return ("error: " + text) if result.get("isError") else text
+
+
+def _is_modern_error(body: str) -> bool:
+    try:
+        return (json.loads(body).get("error") or {}).get("code") in _MCP_MODERN_ERRORS
+    except (ValueError, AttributeError):
+        return False
 
 
 def _mcp_tools(binding: Tool) -> list[BoundTool]:
@@ -347,18 +419,28 @@ def _local_mcp_handler(rt: Runtime):
             except ValueError:
                 return self._send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
             method, rid = req.get("method", ""), req.get("id")
+            params = req.get("params") or {}
+            version = (params.get("_meta") or {}).get(_MCP_META_VERSION)
+            modern = isinstance(version, str)
             if rid is None:  # a notification (notifications/initialized): no reply
                 self.send_response(202)
                 self.end_headers()
                 return
+            if modern:
+                problem = self._modern_problem(method, params, version)
+                if problem:
+                    return self._send({"jsonrpc": "2.0", "id": rid, "error": problem[1]}, problem[0])
             tools = {t.name: t for t in bound_tools(rt)}
-            if method == "initialize":
-                result = {"protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "arc-shim-tools", "version": "0.2.0"}}
+            if method == "initialize" and not modern:
+                asked = params.get("protocolVersion")
+                result = {"protocolVersion": asked if asked in _MCP_LEGACY_VERSIONS else MCP_LEGACY_PROTOCOL_VERSION,
+                          "capabilities": {"tools": {}}, "serverInfo": {"name": "arc-shim-tools", "version": "0.2.0"}}
+            elif method == "server/discover" and modern:
+                result = {"supportedVersions": [MCP_PROTOCOL_VERSION, *_MCP_LEGACY_VERSIONS], "capabilities": {"tools": {}},
+                          "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "arc-shim-tools", "version": "0.2.0"}}}
             elif method == "tools/list":
                 result = {"tools": [{"name": t.name, "description": t.description, "inputSchema": t.parameters} for t in tools.values()]}
             elif method == "tools/call":
-                params = req.get("params") or {}
                 tool = tools.get(params.get("name", ""))
                 if tool is None:
                     return self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool {params.get('name')!r}"}})
@@ -367,15 +449,31 @@ def _local_mcp_handler(rt: Runtime):
                 except Exception as e:  # noqa: BLE001 - the calling agent sees the failure as the tool's result
                     text, is_error = str(e), True
                 result = {"content": [{"type": "text", "text": text}], "isError": is_error}
-            elif method == "ping":
+            elif method == "ping" and not modern:
                 result = {}
             else:
-                return self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}})
+                return self._send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}},
+                                  404 if modern else 200)
+            if modern:
+                result["resultType"] = "complete"
             self._send({"jsonrpc": "2.0", "id": rid, "result": result})
 
-        def _send(self, body: dict):
+        def _modern_problem(self, method: str, params: dict, version: str):
+            """The 2026-07-28 header and version checks: (status, error) or None."""
+            if self.headers.get("MCP-Protocol-Version") != version:
+                return 400, {"code": -32020, "message": "Header mismatch: MCP-Protocol-Version"}
+            if version != MCP_PROTOCOL_VERSION:
+                return 400, {"code": -32022, "message": "Unsupported protocol version",
+                             "data": {"supported": [MCP_PROTOCOL_VERSION, *_MCP_LEGACY_VERSIONS], "requested": version}}
+            if self.headers.get("Mcp-Method") != method:
+                return 400, {"code": -32020, "message": "Header mismatch: Mcp-Method"}
+            if method == "tools/call" and _decode_header_value(self.headers.get("Mcp-Name", "")) != params.get("name"):
+                return 400, {"code": -32020, "message": "Header mismatch: Mcp-Name"}
+            return None
+
+        def _send(self, body: dict, status: int = 200):
             raw = json.dumps(body).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()

@@ -77,11 +77,17 @@ func fakeMCP(t *testing.T, token string) *httptest.Server {
 			Params map[string]any `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		// A handshake-only (2025) server: anything but initialize needs the session it issued, so
+		// a modern request is refused with a plain 400 and the client falls back.
+		if req.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != "s-1" {
+			http.Error(w, "Bad Request: missing session", http.StatusBadRequest)
+			return
+		}
 		var result any
 		switch req.Method {
 		case "initialize":
 			w.Header().Set("Mcp-Session-Id", "s-1")
-			result = map[string]any{"protocolVersion": MCPProtocolVersion, "capabilities": map[string]any{}}
+			result = map[string]any{"protocolVersion": MCPLegacyProtocolVersion, "capabilities": map[string]any{}}
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 			return

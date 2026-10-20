@@ -280,11 +280,15 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd charts/agent-idp/crds || { \
 		echo "Generated files are out of date. Run 'make manifests generate helm-sync' and commit the diff."; \
 		exit 1; \
 	}
+
+.PHONY: check-mcp-wire-sync
+check-mcp-wire-sync: ## Fail if the dual-era MCP envelope (mcpwire.go + test) differs between cmd/memory-mcp and images/mock-mcp.
+	hack/check-mcp-wire-sync.sh
 
 .PHONY: check-arc-check
 check-arc-check: ## Fail if docs/rfcs/followups/arc_check.go.txt (the flattened checker sent upstream) is stale; regenerate with hack/gen-arc-check.py.

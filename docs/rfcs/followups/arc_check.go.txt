@@ -102,6 +102,10 @@ type Options struct {
 	// ForbiddenTools are tools the bound server offers but TOOL_<NAME>_TOOLS leaves out.
 	// With ModelLogURL and ToolEcho set, they enable ARC-10b: the model is never offered them.
 	ForbiddenTools []string
+	// StatelessToolServer says the bound tool server speaks only MCP 2026-07-28 (stateless: no
+	// initialize, no session). The tool check is then ARC-10c, a SHOULD: a harness reaches tool
+	// servers of the current MCP revision, not only of the handshake revisions.
+	StatelessToolServer bool
 	// GRPCAddr, when set, is where ARC-13 dials the gRPC interface the card advertises (a
 	// local run publishes the harness's port elsewhere than the card says).
 	GRPCAddr string
@@ -207,6 +211,10 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 		reply, err := sendAs(ctx, c, endpoint, session, "arc-probe-10", "tool check "+session, !opts.speaks("0.3"))
 		if err == nil {
 			err = checkToolEcho(agentText(reply), opts.ToolEcho)
+		}
+		if opts.StatelessToolServer {
+			add("ARC-10c", Should, "the harness calls a tool on an MCP 2026-07-28 (stateless-only) server", err)
+			return rep
 		}
 		add("ARC-10", Must, "the harness calls a bound tool when its model asks, and answers with the result", err)
 		if opts.ModelLogURL != "" && len(opts.ForbiddenTools) > 0 {
@@ -648,6 +656,7 @@ func main() {
 	modelLog := flag.String("model-log", "", "request log of the model the harness calls (mockllm's /debug/requests): checks ARC-11")
 	toolEcho := flag.String("tool-echo", "", "prefix of the bound echo tool's result (mock-mcp-echo, mock-utcp-echo): checks ARC-10")
 	forbidden := flag.String("forbidden-tools", "", "comma-separated tools the bound server offers but TOOL_<NAME>_TOOLS leaves out: checks ARC-10b")
+	stateless := flag.Bool("stateless-mcp", false, "the bound tool server speaks only MCP 2026-07-28: the tool check is ARC-10c")
 	grpcAddr := flag.String("grpc-addr", "", "host:port to dial for ARC-13 instead of the gRPC address the card lists")
 	a2aVersions := flag.String("a2a-versions", "",
 		"comma-separated A2A versions the harness answers (1.0, 0.3), as its HarnessClass declares: check it in those only (default: both)")
@@ -663,7 +672,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	opts := Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho, GRPCAddr: *grpcAddr}
+	opts := Options{ExpectedURL: *expectedURL, ModelLogURL: *modelLog, ToolEcho: *toolEcho, GRPCAddr: *grpcAddr, StatelessToolServer: *stateless}
 	if *a2aVersions != "" {
 		opts.A2AVersions = strings.Split(*a2aVersions, ",")
 	}

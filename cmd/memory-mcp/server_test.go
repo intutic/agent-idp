@@ -81,8 +81,8 @@ func TestHandleMCP_Initialize(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected a result, got %v", resp)
 	}
-	if result["protocolVersion"] != protocolVersion {
-		t.Errorf("protocolVersion = %v, want %q", result["protocolVersion"], protocolVersion)
+	if result["protocolVersion"] != mcpLatestLegacyVersion {
+		t.Errorf("protocolVersion = %v, want %q (a client naming no version gets the latest legacy one)", result["protocolVersion"], mcpLatestLegacyVersion)
 	}
 }
 

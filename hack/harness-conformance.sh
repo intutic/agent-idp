@@ -10,6 +10,9 @@
 #            over MCP and, in a second run, over UTCP
 #   ARC-10b  the model is offered only the tools TOOL_<NAME>_TOOLS allows (mock-mcp also offers
 #            "reverse", which the binding leaves out)
+#   ARC-10c  the harness calls a tool on an MCP server of the current revision only (2026-07-28,
+#            stateless: a second mock-mcp with MOCK_MCP_STATELESS_ONLY=1), in a third run; a SHOULD,
+#            since a framework's own MCP client may still speak only the handshake revisions
 #   ARC-13   the A2A v1.0 gRPC interface answers, for a harness that serves one: every run sets
 #            ARC_GRPC_PORT (the Go SDK's switch) and publishes it
 #
@@ -27,6 +30,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NET="arc-conf-$$"
 MOCK="arc-mockllm-$$"
 MCP="arc-mock-mcp-$$"
+MCP_MODERN="arc-mock-mcp-modern-$$"
 UTCP="arc-mock-utcp-$$"
 HARNESS="arc-harness-$$"
 PORT="${HARNESS_PORT:-18090}"
@@ -43,7 +47,7 @@ UTCP_TOKEN=conformance-utcp-token
 reads() { [[ " ${ARC_TOOL_PROTOCOLS} " == *" $1 "* ]]; }
 
 cleanup() {
-  docker rm -f "$HARNESS" "$MOCK" "$MCP" "$UTCP" >/dev/null 2>&1 || true
+  docker rm -f "$HARNESS" "$MOCK" "$MCP" "$MCP_MODERN" "$UTCP" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -57,6 +61,8 @@ done
 docker network create "$NET" >/dev/null
 docker run -d --rm --name "$MOCK" --network "$NET" -p "127.0.0.1:${MOCK_PORT}:8000" "$MOCKLLM_IMAGE" >/dev/null
 docker run -d --rm --name "$MCP" --network "$NET" --network-alias mock-mcp -e MOCK_MCP_TOKEN="$MCP_TOKEN" "$MOCK_MCP_IMAGE" >/dev/null
+docker run -d --rm --name "$MCP_MODERN" --network "$NET" --network-alias mock-mcp-modern -e MOCK_MCP_TOKEN="$MCP_TOKEN" \
+  -e MOCK_MCP_STATELESS_ONLY=1 "$MOCK_MCP_IMAGE" >/dev/null
 docker run -d --rm --name "$UTCP" --network "$NET" --network-alias mock-utcp -e MOCK_UTCP_TOKEN="$UTCP_TOKEN" \
   -e MOCK_UTCP_BASE_URL=http://mock-utcp:8080 "$MOCK_UTCP_IMAGE" >/dev/null
 
@@ -67,6 +73,7 @@ check() {
   case "$protocol" in
     mcp) tool_env=(-e TOOL_ECHO_URL=http://mock-mcp:8080/mcp -e TOOL_ECHO_TOKEN="$MCP_TOKEN" -e TOOL_ECHO_PROTOCOL=mcp -e TOOL_ECHO_TOOLS=echo) ;;
     utcp) tool_env=(-e TOOL_ECHO_URL=http://mock-utcp:8080/utcp -e TOOL_ECHO_TOKEN="$UTCP_TOKEN" -e TOOL_ECHO_PROTOCOL=utcp) ;;
+    mcp-stateless) tool_env=(-e TOOL_ECHO_URL=http://mock-mcp-modern:8080/mcp -e TOOL_ECHO_TOKEN="$MCP_TOKEN" -e TOOL_ECHO_PROTOCOL=mcp -e TOOL_ECHO_TOOLS=echo) ;;
   esac
   docker rm -f "$HARNESS" >/dev/null 2>&1 || true
   docker run -d --name "$HARNESS" --network "$NET" -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${GRPC_PORT}:9090" \
@@ -79,7 +86,8 @@ check() {
     if curl -sSf -m 2 "http://127.0.0.1:${PORT}/.well-known/agent-card.json" >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo")
+  flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol%-stateless}-echo")
+  [[ "$protocol" == mcp-stateless ]] && flags+=(-stateless-mcp)
   [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
   [[ "$protocol" == mcp ]] && flags+=(-forbidden-tools reverse)
   echo "== ${IMAGE} with a bound ${protocol} tool"
@@ -94,3 +102,4 @@ check mcp "$@"
 if reads utcp; then
   check utcp "$@"
 fi
+check mcp-stateless "$@"

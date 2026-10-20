@@ -112,6 +112,10 @@ type Options struct {
 	// ForbiddenTools are tools the bound server offers but TOOL_<NAME>_TOOLS leaves out.
 	// With ModelLogURL and ToolEcho set, they enable ARC-10b: the model is never offered them.
 	ForbiddenTools []string
+	// StatelessToolServer says the bound tool server speaks only MCP 2026-07-28 (stateless: no
+	// initialize, no session). The tool check is then ARC-10c, a SHOULD: a harness reaches tool
+	// servers of the current MCP revision, not only of the handshake revisions.
+	StatelessToolServer bool
 	// GRPCAddr, when set, is where ARC-13 dials the gRPC interface the card advertises (a
 	// local run publishes the harness's port elsewhere than the card says).
 	GRPCAddr string
@@ -217,6 +221,10 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 		reply, err := sendAs(ctx, c, endpoint, session, "arc-probe-10", "tool check "+session, !opts.speaks("0.3"))
 		if err == nil {
 			err = checkToolEcho(agentText(reply), opts.ToolEcho)
+		}
+		if opts.StatelessToolServer {
+			add("ARC-10c", Should, "the harness calls a tool on an MCP 2026-07-28 (stateless-only) server", err)
+			return rep
 		}
 		add("ARC-10", Must, "the harness calls a bound tool when its model asks, and answers with the result", err)
 		if opts.ModelLogURL != "" && len(opts.ForbiddenTools) > 0 {

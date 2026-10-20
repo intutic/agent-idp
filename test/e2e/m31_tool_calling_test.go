@@ -22,6 +22,7 @@ package e2e
 import (
 	"fmt"
 	"os/exec"
+	"strings"
 	"regexp"
 	"time"
 
@@ -46,6 +47,10 @@ const (
 	m31GatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	m31MCPService      = "tools-mcp"
 	m31MCPURL          = "http://" + m31MCPService + ":8080/mcp"
+	// m31MCPModernService is a second mock-mcp that speaks only MCP 2026-07-28 (stateless; Q3 of
+	// the AOS section 05 plan): a harness bound to it must speak the current revision.
+	m31MCPModernService = "tools-mcp-modern"
+	m31MCPModernURL     = "http://" + m31MCPModernService + ":8080/mcp"
 	m31UTCPManualURL   = "http://mock-utcp.agentidp-system.svc.cluster.local:8080/utcp"
 	m31MCPToken        = "mock-mcp-dev-token"       // values testDoubles.mockMCP.token
 	m31UTCPToken       = "e2e-m13b-mock-utcp-token" // values testDoubles.mockUTCP.token
@@ -99,6 +104,27 @@ spec:
   selector: {app: %[5]s}
   ports: [{port: 8080, targetPort: 8080}]
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: %[7]s, namespace: %[1]s}
+spec:
+  selector: {matchLabels: {app: %[7]s}}
+  template:
+    metadata: {labels: {app: %[7]s}}
+    spec:
+      containers:
+      - name: mock-mcp
+        image: %[6]s
+        env: [{name: MOCK_MCP_TOKEN, value: %[2]s}, {name: MOCK_MCP_STATELESS_ONLY, value: "1"}]
+        ports: [{containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: %[7]s, namespace: %[1]s}
+spec:
+  selector: {app: %[7]s}
+  ports: [{port: 8080, targetPort: 8080}]
+---
 apiVersion: v1
 kind: Pod
 metadata: {name: %[4]s, namespace: %[1]s, labels: {platform.agentidp.io/e2e-probe: "true"}}
@@ -106,11 +132,13 @@ spec:
   restartPolicy: Never
   containers:
   - {name: curl, image: "curlimages/curl:8.11.1", command: ["sleep", "3600"]}
-`, namespace, m31MCPToken, m31UTCPToken, curlPodNameM15, m31MCPService, e2eImage("mock-mcp")))
+`, namespace, m31MCPToken, m31UTCPToken, curlPodNameM15, m31MCPService, e2eImage("mock-mcp"), m31MCPModernService))
 	_, err = utils.Run(exec.Command("kubectl", "-n", namespace, "wait", "--for=condition=Ready", "pod/"+curlPodNameM15, "--timeout=120s"))
 	Expect(err).NotTo(HaveOccurred())
-	_, err = utils.Run(exec.Command("kubectl", "-n", namespace, "rollout", "status", "deployment/"+m31MCPService, "--timeout=120s"))
-	Expect(err).NotTo(HaveOccurred())
+	for _, d := range []string{m31MCPService, m31MCPModernService} {
+		_, err = utils.Run(exec.Command("kubectl", "-n", namespace, "rollout", "status", "deployment/"+d, "--timeout=120s"))
+		Expect(err).NotTo(HaveOccurred())
+	}
 }
 
 // m31AgentWithTool renders a sandboxed agent of harness (a type, and an image for Custom) bound
@@ -119,9 +147,12 @@ func m31AgentWithTool(namespace, name, harnessBlock, protocol string) string {
 	kind, toolRefBlock := "Service", "    kind: Service\n    name: "+m31MCPService
 	toolURL := "    url: " + m31MCPURL + "\n"
 	bindingExtra, secret := "", "m31-mcp-token"
-	if protocol == "utcp" {
+	switch protocol {
+	case "utcp":
 		kind, toolRefBlock, toolURL = "UTCP", fmt.Sprintf("    kind: UTCP\n    name: %s-tool", name), ""
 		bindingExtra, secret = "  utcp:\n    manualURL: "+m31UTCPManualURL+"\n", "m31-utcp-token"
+	case "mcp-stateless":
+		toolRefBlock, toolURL = "    kind: Service\n    name: "+m31MCPModernService, "    url: "+m31MCPModernURL+"\n"
 	}
 	return fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
@@ -210,10 +241,13 @@ var _ = Describe("M31: tool calling (sandboxed harnesses call their bound MCP an
 		{"chat-mcp", "    type: Custom\n    image: " + e2eImage("harness-chat"), "mcp"},
 		{"langgraph-utcp", "    type: LangGraph", "utcp"},
 		{"autogen-mcp", "    type: AutoGen", "mcp"},
+		// MCP 2026-07-28 only: the Go SDK's client and the Python shim's speak it first.
+		{"echo-mcp-stateless", "    type: Custom\n    image: " + e2eImage("harness-echo"), "mcp-stateless"},
+		{"chat-mcp-stateless", "    type: Custom\n    image: " + e2eImage("harness-chat"), "mcp-stateless"},
 	} {
 		It(fmt.Sprintf("%s answers from its %s tool's result", tc.agent, tc.protocol), func() {
 			applyManifestM15(m31AgentWithTool(testNamespace, tc.agent, tc.harness, tc.protocol))
-			m31Ask(testNamespace, tc.agent, "mock-"+tc.protocol+"-echo", 6*time.Minute)
+			m31Ask(testNamespace, tc.agent, "mock-"+strings.TrimSuffix(tc.protocol, "-stateless")+"-echo", 6*time.Minute)
 		})
 	}
 })
