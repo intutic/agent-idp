@@ -1,15 +1,19 @@
 # harness-sweagent: the SWE-Agent catalog harness. Build context is images/:
-#   docker build -f images/harness-sweagent/Dockerfile --build-arg SWE_AGENT_REF=v1.1.0 images
+#   docker build -f images/harness-sweagent/Dockerfile --build-arg SWE_AGENT_REF=v1.1.0 --build-arg LITELLM_PY_VERSION=... images
 # SWE-agent is installed from its git tag as the project documents (the PyPI name is taken by
 # an unrelated package): the checkout keeps config/ and tools/, which sweagent resolves relative
 # to the package at import time. SWE-ReX's local deployment runs the tools in this container.
+# litellm is pinned with it: SWE-agent accepts any release, and litellm 1.106.0 (resolved on
+# 2026-10-20) fails every completion with "No module named 'mcp'", which SWE-agent retries for
+# minutes on end, so the harness never answered a turn.
 ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
 FROM ${BRIDGE_IMAGE} AS bridge
 FROM python:3.12-slim
 ARG SWE_AGENT_REF
+ARG LITELLM_PY_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
  && git clone --depth 1 --branch "${SWE_AGENT_REF}" https://github.com/SWE-agent/SWE-agent.git /opt/swe-agent \
- && pip install --no-cache-dir -e /opt/swe-agent && rm -rf /opt/swe-agent/.git \
+ && pip install --no-cache-dir -e /opt/swe-agent "litellm==${LITELLM_PY_VERSION}" && rm -rf /opt/swe-agent/.git \
  # The default tool bundles `pip install` these at run start (tools/*/install.sh); a sandbox has
  # no route to an index, so they are installed here and pip is told never to look one up.
  && pip install --no-cache-dir "tree-sitter==0.21.3" tree-sitter-languages flake8
