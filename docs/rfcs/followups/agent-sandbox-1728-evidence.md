@@ -18,7 +18,7 @@ Every one passes the same executable checker in CI, with no per-image exemptions
 - Bound tools as env (`TOOL_<NAME>_URL`, `_PROTOCOL` mcp|utcp, `_TOKEN`, `_TOOLS` allowlist). The checker verifies a model-driven tool round trip against a real MCP server, including one that speaks only MCP 2026-07-28.
 - A session header the harness must forward on its model calls, so per-session cost is attributable without the harness knowing about billing.
 
-**It holds under real gVisor.** Our kind lane now installs runsc (gVisor release 20260831.0) on every node, and every sandboxed agent runs in RuntimeClass `gvisor` → handler `runsc`. The e2e suite checks the handler containerd actually used for the sandbox pod, not just the RuntimeClass name. The reference harnesses and the framework adapters our suite runs in sandboxes (Go echo, Python chat, LangGraph, AutoGen) pass their tool-calling and per-session specs under runsc exactly as they did under runc. The contract still names no RuntimeClass.
+**It holds under real gVisor.** Our kind lane now installs runsc (gVisor release 20260831.0) on every node, and every sandboxed agent runs in RuntimeClass `gvisor` → handler `runsc`. The e2e suite checks the handler containerd actually used for the sandbox pod, not just the RuntimeClass name. All twelve harness images run as sandboxed agents in our e2e suite under runsc, and each completes a model-driven tool round trip through the gateway there, exactly as it did under runc. The contract still names no RuntimeClass.
 
 **The Sandbox lifecycle parts it relies on** all run under that suite:
 - `SandboxTemplate` plus a `SandboxWarmPool` per agent;
