@@ -33,11 +33,16 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/inference"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/ray"
 )
 
@@ -328,6 +333,183 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(dep.Spec.Template.Spec.Containers[0].Name).To(Equal("vllm"))
 		Expect(k8sClient.Get(ctx, key, svc)).To(Succeed())
 		Expect(svc.Spec.Ports[0].Port).To(Equal(int32(8000)))
+	})
+
+	It("routes a pool through an InferencePool on the Gateway only once that path is whole, keeps serving on its Service until then, and goes back cleanly", func() {
+		artifact := newVerifiedArtifact("ip-artifact-" + randSuffix())
+		name := "ip-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Routing = platformv1beta1.ModelPoolRouting{Mode: platformv1beta1.RoutingModeInferencePool}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		router, registered := fakeLiteLLMModelServer()
+		defer router.Close()
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier,
+			LiteLLM: litellm.NewClient(router.URL, "sk-test", nil), GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system",
+			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		get := func(gvk schema.GroupVersionKind, objName string) *unstructured.Unstructured {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(gvk)
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: objName}, u)).To(Succeed(), objName)
+			return u
+		}
+		ip := get(inference.InferencePoolGVK, name)
+		Expect(ip.GetOwnerReferences()).To(HaveLen(1))
+		selector, _, _ := unstructured.NestedStringMap(ip.Object, "spec", "selector", "matchLabels")
+		Expect(selector).To(Equal(map[string]string{platformv1beta1.LabelModelPool: name}))
+		get(gateway.HTTPRouteGVK, inference.RouteName(name))
+		get(gateway.AgentgatewayPolicyGVK, inference.AuthPolicyName(name))
+		epp := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.EPPName(name)}, epp)).To(Succeed())
+		key := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.APIKeySecretName(name)}, key)).To(Succeed())
+		routeKey := string(key.Data[inference.APIKeySecretKey])
+		Expect(routeKey).To(HavePrefix("sk-pool-"))
+		apiServer := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.EPPName(name) + "-apiserver"}, apiServer)).To(Succeed())
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: "agentidp-modelpool-" + name}, np)).To(Succeed())
+		Expect(np.Spec.Ingress[0].From).To(ContainElement(HaveField("PodSelector.MatchLabels", HaveKeyWithValue(gateway.PodLabelGatewayName, "agentidp-gateway"))),
+			"the gateway proxy calls the replicas the picker chose")
+
+		By("the replicas Ready but the Gateway path not yet accepted: Serving on the pool's Service")
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		dep.Status.ReadyReplicas, dep.Status.Replicas = 1, 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		res, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).NotTo(BeZero())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		Expect(apimeta.IsStatusConditionTrue(pool.Status.Conditions, platformv1beta1.ConditionServing)).To(BeTrue())
+		Expect(apimeta.FindStatusCondition(pool.Status.Conditions, conditionInferencePoolRouted)).To(HaveField("Status", metav1.ConditionFalse))
+		Expect(pool.Status.ServingEndpoint).To(HaveSuffix(":8000/v1"))
+		want := litellm.PoolModelName(testDefaultNamespace, name)
+		Expect((*registered)[want]["api_base"]).To(Equal(pool.Status.ServingEndpoint))
+
+		By("the picker Ready and the Gateway accepting pool, route and policy: the router calls the pool there, with its key")
+		epp.Status.ReadyReplicas, epp.Status.Replicas = 1, 1
+		Expect(k8sClient.Status().Update(ctx, epp)).To(Succeed())
+		accepted := []any{map[string]any{"type": "Accepted", "status": "True", "reason": "Accepted", "message": "", "lastTransitionTime": "2026-10-20T00:00:00Z"},
+			map[string]any{"type": "ResolvedRefs", "status": "True", "reason": "ResolvedRefs", "message": "", "lastTransitionTime": "2026-10-20T00:00:00Z"}}
+		parent := map[string]any{"parentRef": map[string]any{"name": "agentidp-gateway", "namespace": "agentidp-system"}, "controllerName": "agentgateway.dev/agentgateway", "conditions": accepted}
+		ip = get(inference.InferencePoolGVK, name)
+		Expect(unstructured.SetNestedSlice(ip.Object, []any{parent}, "status", "parents")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, ip)).To(Succeed())
+		rt := get(gateway.HTTPRouteGVK, inference.RouteName(name))
+		Expect(unstructured.SetNestedSlice(rt.Object, []any{parent}, "status", "parents")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, rt)).To(Succeed())
+		pol := get(gateway.AgentgatewayPolicyGVK, inference.AuthPolicyName(name))
+		attached := []any{map[string]any{"type": "Accepted", "status": "True", "reason": "Valid", "message": "", "lastTransitionTime": "2026-10-20T00:00:00Z"},
+			map[string]any{"type": "Attached", "status": "True", "reason": "Attached", "message": "", "lastTransitionTime": "2026-10-20T00:00:00Z"}}
+		Expect(unstructured.SetNestedSlice(pol.Object, []any{map[string]any{"ancestorRef": map[string]any{"name": "agentidp-gateway"},
+			"controllerName": "agentgateway.dev/agentgateway", "conditions": attached}}, "status", "ancestors")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, pol)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		Expect(apimeta.IsStatusConditionTrue(pool.Status.Conditions, conditionInferencePoolRouted)).To(BeTrue())
+		Expect(pool.Status.ServingEndpoint).To(Equal(inference.Endpoint("agentidp-gateway", "agentidp-system", testDefaultNamespace, name)))
+		Expect(pool.Status.InferencePool).To(Equal(name))
+		Expect((*registered)[want]["api_base"]).To(Equal(pool.Status.ServingEndpoint))
+		Expect((*registered)[want]["api_key"]).To(Equal(routeKey), "the router presents the pool's route key, which the Gateway checks")
+
+		By("back to the Service: the Gateway objects go, and the router calls the Service again")
+		pool.Spec.Routing.Mode = platformv1beta1.RoutingModeService
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		Expect(pool.Status.InferencePool).To(BeEmpty())
+		Expect(pool.Status.ServingEndpoint).To(HaveSuffix(":8000/v1"))
+		Expect((*registered)[want]["api_base"]).To(Equal(pool.Status.ServingEndpoint))
+		for _, gone := range []client.Object{&appsv1.Deployment{}, &corev1.Secret{}} {
+			n := inference.EPPName(name)
+			if _, ok := gone.(*corev1.Secret); ok {
+				n = inference.APIKeySecretName(name)
+			}
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: n}, gone))).To(BeTrue(), n)
+		}
+		ipGone := &unstructured.Unstructured{}
+		ipGone.SetGroupVersionKind(inference.InferencePoolGVK)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name}, ipGone))).To(BeTrue())
+	})
+
+	It("refuses InferencePool routing where no endpoint picker can work, and a canary that cannot answer to its primary's name", func() {
+		for msg, mutate := range map[string]func(*platformv1beta1.ModelPool){
+			"needs serving.mode Standalone with engine vllm or sglang": func(p *platformv1beta1.ModelPool) {
+				p.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "Standalone", Engine: platformv1beta1.ServingEngineOllama}
+			},
+			"routing.canaryOf needs routing.mode InferencePool": func(p *platformv1beta1.ModelPool) {
+				p.Spec.Routing = platformv1beta1.ModelPoolRouting{CanaryOf: &platformv1beta1.ModelPoolCanary{ModelPoolRef: "primary", WeightPercent: 10}}
+			},
+			"routing.canaryOf needs engine vllm": func(p *platformv1beta1.ModelPool) {
+				p.Spec.Serving.Engine = platformv1beta1.ServingEngineSGLang
+				p.Spec.Routing.CanaryOf = &platformv1beta1.ModelPoolCanary{ModelPoolRef: "primary", WeightPercent: 10}
+			},
+		} {
+			p := newPool("ip-bad-"+randSuffix(), "any", "Standalone")
+			p.Spec.Routing = platformv1beta1.ModelPoolRouting{Mode: platformv1beta1.RoutingModeInferencePool}
+			mutate(p)
+			err := k8sClient.Create(ctx, p)
+			Expect(err).To(HaveOccurred(), msg)
+			Expect(err.Error()).To(ContainSubstring(msg))
+		}
+	})
+
+	It("splits a primary's route with its Serving canary by weight, and the canary also answers to the primary's model name", func() {
+		artifact := newVerifiedArtifact("canary-artifact-" + randSuffix())
+		primaryName, canaryName := "primary-"+randSuffix(), "canary-"+randSuffix()
+		primary := newPool(primaryName, artifact.Name, "Standalone")
+		primary.Spec.Routing = platformv1beta1.ModelPoolRouting{Mode: platformv1beta1.RoutingModeInferencePool}
+		canary := newPool(canaryName, artifact.Name, "Standalone")
+		canary.Spec.BaseModel = "qwen-0.5b-next"
+		canary.Spec.Routing = platformv1beta1.ModelPoolRouting{Mode: platformv1beta1.RoutingModeInferencePool,
+			CanaryOf: &platformv1beta1.ModelPoolCanary{ModelPoolRef: primaryName, WeightPercent: 20}}
+		for _, p := range []*platformv1beta1.ModelPool{primary, canary} {
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, p) })
+		}
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier,
+			GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system",
+			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
+		reconcileOnce := func(n string) {
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: n}}
+			_, _ = r.Reconcile(ctx, req)
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		reconcileOnce(canaryName)
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: canaryName + "-standalone"}, dep)).To(Succeed())
+		args := dep.Spec.Template.Spec.Containers[0].Args
+		Expect(args).To(ContainElements("qwen-0.5b-next", "qwen-0.5b"), "the canary serves its own name and its primary's")
+
+		routeBackends := func() []any {
+			rt := &unstructured.Unstructured{}
+			rt.SetGroupVersionKind(gateway.HTTPRouteGVK)
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.RouteName(primaryName)}, rt)).To(Succeed())
+			rules, _, _ := unstructured.NestedSlice(rt.Object, "spec", "rules")
+			return rules[0].(map[string]any)["backendRefs"].([]any)
+		}
+		reconcileOnce(primaryName)
+		Expect(routeBackends()).To(HaveLen(1), "a canary that is not Serving gets no traffic")
+
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: canaryName}, canary)).To(Succeed())
+		apimeta.SetStatusCondition(&canary.Status.Conditions, metav1.Condition{Type: platformv1beta1.ConditionServing, Status: metav1.ConditionTrue, Reason: "DeploymentReady"})
+		Expect(k8sClient.Status().Update(ctx, canary)).To(Succeed())
+		reconcileOnce(primaryName)
+		backends := routeBackends()
+		Expect(backends).To(HaveLen(2))
+		Expect(backends[0]).To(HaveKeyWithValue("weight", int64(80)))
+		Expect(backends[1]).To(And(HaveKeyWithValue("name", canaryName), HaveKeyWithValue("weight", int64(20))))
+		Expect(primaryOfCanary()(ctx, canary)).To(ConsistOf(reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: primaryName}}))
 	})
 
 	It("builds a RayService once the artifact is verified", func() {

@@ -188,6 +188,11 @@ A class or Custom harness runs in agent-sandbox. On kagent 1.0 it can run in kag
 
 [docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
 
+A self-hosted model (`ModelPool`) can be routed through the shared Gateway instead of its own Service
+(`routing.mode: InferencePool`): llm-d's endpoint picker then chooses the replica per request by load
+and prefix-cache hits, and a second pool can take a weighted share as a canary. See
+[docs/guides/inference-pool-routing.md](docs/guides/inference-pool-routing.md).
+
 Any harness other than `Declarative` is a container that speaks the
 [Agent Runtime Contract](docs/spec/agent-runtime-contract.md): A2A JSON-RPC (v1.0 and v0.3) on port 8080 with an agent
 card, and its model, tools and public address handed to it as `AGENTIDP_*` and `TOOL_<NAME>_*` environment variables,

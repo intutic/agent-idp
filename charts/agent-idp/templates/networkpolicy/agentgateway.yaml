@@ -65,6 +65,24 @@ spec:
     - {protocol: TCP, port: {{ . }}}
     {{- end }}
     {{- end }}
+  # AOS §05 Q2: a ModelPool in routing.mode InferencePool — the proxy asks the pool's endpoint
+  # picker (ext-proc gRPC 9002) for a replica, then calls that replica on its engine port (8000
+  # vLLM, 30000 SGLang), in whichever namespace the pool lives.
+  - to:
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - {key: platform.agentidp.io/endpoint-picker, operator: Exists}
+    ports:
+    - {protocol: TCP, port: 9002}
+  - to:
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - {key: platform.agentidp.io/model-pool, operator: Exists}
+    ports:
+    - {protocol: TCP, port: 8000}
+    - {protocol: TCP, port: 30000}
   {{- range .Values.agentgateway.externalEgress }}
   {{- if not (or .cidr .namespaceSelector) }}
   {{- fail "agentgateway.externalEgress entries need a cidr or a namespaceSelector" }}

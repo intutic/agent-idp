@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -94,6 +95,68 @@ type ModelPoolServing struct {
 	Engine string `json:"engine,omitempty"`
 }
 
+// ModelPoolRouting.mode values.
+const (
+	// RoutingModeService routes the pool's traffic to its own Service, which balances
+	// connections round-robin across replicas. The default.
+	RoutingModeService = "Service"
+	// RoutingModeInferencePool routes it through the shared Gateway to a Gateway API Inference
+	// Extension InferencePool, whose endpoint picker (llm-d's) chooses a replica per request by
+	// queue depth, KV-cache use and prefix-cache hits.
+	RoutingModeInferencePool = "InferencePool"
+)
+
+// ModelPoolRouting selects how the model router reaches the pool's replicas.
+// +kubebuilder:validation:XValidation:rule="!has(self.canaryOf) || (has(self.mode) && self.mode == 'InferencePool')",message="routing.canaryOf needs routing.mode InferencePool: the primary's route splits traffic between two InferencePools"
+type ModelPoolRouting struct {
+	// mode is Service (the default: the pool's Service balances round-robin) or InferencePool
+	// (an endpoint picker on the shared Gateway chooses the replica per request). InferencePool
+	// needs serving.mode Standalone and engine vllm or sglang, whose metrics the picker reads.
+	// +kubebuilder:validation:Enum=Service;InferencePool
+	// +kubebuilder:default=Service
+	// +optional
+	Mode string `json:"mode,omitempty"`
+
+	// endpointPicker sizes the pool's endpoint picker (InferencePool mode).
+	// +optional
+	EndpointPicker *ModelPoolEndpointPicker `json:"endpointPicker,omitempty"`
+
+	// canaryOf makes this pool a weighted canary of another pool in the namespace: the primary's
+	// route sends weightPercent of its requests here. This pool then also answers to the
+	// primary's model name (vLLM only: a canary serves both names). One canary per primary.
+	// +optional
+	CanaryOf *ModelPoolCanary `json:"canaryOf,omitempty"`
+}
+
+// ModelPoolEndpointPicker sizes a pool's endpoint picker.
+type ModelPoolEndpointPicker struct {
+	// failureMode is what the Gateway does while the picker does not answer: FailOpen (the
+	// default) routes to any ready replica, FailClose refuses the request.
+	// +kubebuilder:validation:Enum=FailOpen;FailClose
+	// +kubebuilder:default=FailOpen
+	// +optional
+	FailureMode string `json:"failureMode,omitempty"`
+
+	// resources are the picker container's requests and limits. Unset: 100m CPU and 128Mi
+	// requested, 512Mi limit.
+	// +optional
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+// ModelPoolCanary names the pool this one is a canary of, and its share of that pool's traffic.
+type ModelPoolCanary struct {
+	// modelPoolRef names the primary pool, in this namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	ModelPoolRef string `json:"modelPoolRef"`
+
+	// weightPercent is the share of the primary's requests this pool serves.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=99
+	// +required
+	WeightPercent int32 `json:"weightPercent"`
+}
+
 // ModelPoolCache is the pool's persistent local storage for model files.
 type ModelPoolCache struct {
 	// size is the volume's requested capacity (e.g. "20Gi").
@@ -121,6 +184,8 @@ type ModelPoolStorage struct {
 
 // ModelPoolSpec defines the desired state of ModelPool — a shared base model + LoRA
 // registry backing many ManagedAgents, mapping to one RayService.
+// +kubebuilder:validation:XValidation:rule="!has(self.routing) || !has(self.routing.mode) || self.routing.mode != 'InferencePool' || (has(self.serving) && has(self.serving.mode) && self.serving.mode == 'Standalone' && (!has(self.serving.engine) || self.serving.engine in ['vllm', 'sglang']))",message="routing.mode InferencePool needs serving.mode Standalone with engine vllm or sglang: Ray Serve routes its own replicas, and Ollama exports no load metrics for the endpoint picker"
+// +kubebuilder:validation:XValidation:rule="!has(self.routing) || !has(self.routing.canaryOf) || !has(self.serving) || !has(self.serving.engine) || self.serving.engine == 'vllm'",message="routing.canaryOf needs engine vllm: a canary also answers to its primary's model name, which only vLLM's --served-model-name can do"
 type ModelPoolSpec struct {
 	// baseModel is the public model identifier agents/router use to address this pool.
 	// +required
@@ -163,6 +228,11 @@ type ModelPoolSpec struct {
 	// storage configures the pool's local storage (a persistent model cache).
 	// +optional
 	Storage *ModelPoolStorage `json:"storage,omitempty"`
+
+	// routing selects how the model router reaches the pool's replicas: through the pool's
+	// Service (the default) or through an InferencePool on the shared Gateway.
+	// +optional
+	Routing ModelPoolRouting `json:"routing,omitempty"`
 }
 
 // ModelPoolStatus defines the observed state of ModelPool.
@@ -185,6 +255,10 @@ type ModelPoolStatus struct {
 	// replicas mirrors the current Ray Serve replica count.
 	// +optional
 	Replicas int32 `json:"replicas,omitempty"`
+
+	// inferencePool names the pool's InferencePool (routing.mode InferencePool).
+	// +optional
+	InferencePool string `json:"inferencePool,omitempty"`
 
 	// headReady reports whether the RayService head pod is up — surfaced separately
 	// because, unlike workers, the head never scales to zero and represents this pool's

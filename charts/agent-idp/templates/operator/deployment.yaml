@@ -178,6 +178,16 @@ spec:
         {{- if .Values.operator.env.ollamaStandaloneImage }}
         - {name: OLLAMA_STANDALONE_IMAGE, value: {{ .Values.operator.env.ollamaStandaloneImage | quote }}}
         {{- end }}
+        {{- if .Values.operator.env.endpointPickerImage }}
+        - {name: ENDPOINT_PICKER_IMAGE, value: {{ .Values.operator.env.endpointPickerImage | quote }}}
+        {{- end }}
+        # A ModelPool's endpoint picker reads the API server through its namespace's default-deny,
+        # by the same rule the chart's own API-reading pods get (networkPolicy.apiServerEgress).
+        {{- with .Values.networkPolicy.apiServerEgress }}
+        - {name: API_SERVER_EGRESS_MODE, value: {{ .mode | default "cilium" | quote }}}
+        - {name: API_SERVER_EGRESS_CIDRS, value: {{ join "," (.cidrs | default list) | quote }}}
+        - {name: API_SERVER_EGRESS_PORT, value: {{ .port | default 443 | quote }}}
+        {{- end }}
         {{- if .Values.minio.enabled }}
         # The model store: pools sync their weights from it (pkg/backends/modelsync) with this
         # MinIO client image; the operator copies minio-credentials into each pool's namespace.

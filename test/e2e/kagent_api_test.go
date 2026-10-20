@@ -76,8 +76,8 @@ const sharedKagentTenant = "e2e-kagent"
 // embedded rules); the suites' probe pods (curl, OTLP sinks) do not, so the same pinholes a
 // tenant would grant its own client workloads are applied here for every pod that is NOT an
 // agent runtime — DNS, the release namespace (gateway, LiteLLM, mockllm) and the namespace
-// itself. Substrate workers and sandbox pods are excluded by label so their isolation stays
-// exactly what the operator gives them.
+// itself. Substrate workers, sandbox pods, model-pool replicas and their endpoint pickers are
+// excluded by label so their isolation stays exactly what the operator gives them.
 //
 // Teardown: an onboarded namespace takes ~100 s to disappear (Substrate's worker Deployment
 // carries a 3600 s termination grace; the worker exits on its own well before that), so the
@@ -124,6 +124,8 @@ spec:
     matchExpressions:
     - {key: ate.dev/worker-pool, operator: DoesNotExist}
     - {key: agents.x-k8s.io/created-by, operator: DoesNotExist}
+    - {key: platform.agentidp.io/model-pool, operator: DoesNotExist}
+    - {key: platform.agentidp.io/endpoint-picker, operator: DoesNotExist}
   policyTypes: [Ingress, Egress]
   ingress:
   - from:

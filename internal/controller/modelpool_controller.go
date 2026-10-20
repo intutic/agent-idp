@@ -24,12 +24,14 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/modelsync"
@@ -138,6 +140,16 @@ type ModelPoolReconciler struct {
 	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
 	// ray.Options.VolcanoQueue's doc.
 	VolcanoQueue string
+
+	// GatewayName/GatewayNamespace locate the shared Gateway a pool in routing mode InferencePool
+	// is reached through; empty GatewayName refuses that mode (GatewayNotConfigured).
+	GatewayName      string
+	GatewayNamespace string
+	// EndpointPickerImage overrides llm-d's endpoint picker image (defaultEndpointPickerImage).
+	EndpointPickerImage string
+	// APIServerEgress lets a pool's endpoint picker reach the API server through its namespace's
+	// default-deny (the chart's networkPolicy.apiServerEgress).
+	APIServerEgress netpolicy.APIServerEgress
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools,verbs=get;list;watch;create;update;patch;delete
@@ -260,7 +272,11 @@ func (r *ModelPoolReconciler) ensureCachePVC(ctx context.Context, pool *platform
 // applyPoolNetworkPolicy gives pool's serving pods the one NetworkPolicy they need to work
 // under the platform's default deny: the router in, the model pull out (pkg/netpolicy).
 func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *platformv1beta1.ModelPool, servingPort int32) error {
-	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort)
+	var gatewayProxy map[string]string
+	if usesInferencePool(pool) && r.GatewayName != "" {
+		gatewayProxy = r.gatewayPodLabels()
+	}
+	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort, gatewayProxy)
 	if err := r.Applier.Apply(ctx, np, pool); err != nil {
 		return fmt.Errorf("applying ModelPool NetworkPolicy: %w", err)
 	}
@@ -278,7 +294,7 @@ func (r *ModelPoolReconciler) ollamaStandaloneImage() string {
 // routed to endpoint as an OpenAI-compatible upstream serving spec.baseModel, and records the
 // outcome in status (liteLLMModelName + RouterRegistered). Idempotent; a moved endpoint is
 // updated in place. The caller writes status.
-func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platformv1beta1.ModelPool, endpoint string) error {
+func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platformv1beta1.ModelPool, endpoint, apiKey string) error {
 	if r.LiteLLM == nil {
 		pool.Status.LiteLLMModelName = ""
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionRouterRegistered,
@@ -290,7 +306,7 @@ func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platform
 		Name: name, ID: name,
 		UpstreamModel: "openai/" + pool.Spec.BaseModel,
 		APIBase:       endpoint,
-		APIKey:        poolUpstreamAPIKey,
+		APIKey:        apiKey,
 		Info:          map[string]string{"agentidp_pool": pool.Namespace + "/" + pool.Name, "agentidp_engine": poolEngine(pool)},
 	})
 	if err != nil {
@@ -414,7 +430,11 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		svc = ollamastandalone.BuildService(pool)
 		endpoint, port = ollamastandalone.Endpoint(pool), ollamastandalone.ServingPort
 	default: // "" (pre-M8b objects) and vllm
-		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load)
+		aliases, err := r.canaryAliases(ctx, pool)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load, aliases...)
 		svc = vllmstandalone.BuildService(pool)
 		endpoint, port = vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort
 	}
@@ -426,6 +446,30 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	}
 	if err := r.applyPoolNetworkPolicy(ctx, pool, port); err != nil {
 		return ctrl.Result{}, err
+	}
+	// InferencePool mode: once the Gateway path is whole (picker Ready, pool, route and key
+	// policy accepted) the router calls the pool there, with the pool's route key. Until then it
+	// keeps calling the pool's Service, so switching a live pool's routing never interrupts its
+	// agents; InferencePoolRouted says what the Gateway path still waits for.
+	routeKey, requeue := poolUpstreamAPIKey, time.Duration(0)
+	if usesInferencePool(pool) {
+		gwEndpoint, key, routed, msg, err := r.reconcileInferencePool(ctx, pool, port)
+		switch {
+		case err != nil:
+			return ctrl.Result{}, err
+		case routed:
+			endpoint, routeKey = gwEndpoint, key
+			setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionTrue, "Routed", "")
+		case r.GatewayName == "":
+			setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionFalse, reasonGatewayNotConfigured, msg)
+		default:
+			setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionFalse, "Waiting", msg)
+			requeue = inferencePoolRequeue
+		}
+	} else if err := r.cleanupInferencePool(ctx, pool); err != nil {
+		return ctrl.Result{}, err
+	} else {
+		apimeta.RemoveStatusCondition(&pool.Status.Conditions, conditionInferencePoolRouted)
 	}
 
 	live := &appsv1.Deployment{}
@@ -458,11 +502,12 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	pool.Status.HeadReady = true // Standalone has no separate head; the single Deployment IS the pool.
 	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 		metav1.ConditionTrue, "DeploymentReady", "")
-	registerErr := r.registerRouter(ctx, pool, endpoint)
+	pool.Status.ServingEndpoint = endpoint
+	registerErr := r.registerRouter(ctx, pool, endpoint, routeKey)
 	if err := r.Status().Update(ctx, pool); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, registerErr
+	return ctrl.Result{RequeueAfter: requeue}, registerErr
 }
 
 func (r *ModelPoolReconciler) reconcileRayService(
@@ -516,7 +561,7 @@ func (r *ModelPoolReconciler) reconcileRayService(
 		pool.Status.HeadReady = true
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionTrue, "RayServiceRunning", "")
-		registerErr := r.registerRouter(ctx, pool, pool.Status.ServingEndpoint)
+		registerErr := r.registerRouter(ctx, pool, pool.Status.ServingEndpoint, poolUpstreamAPIKey)
 		if err := r.Status().Update(ctx, pool); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -632,5 +677,7 @@ func (r *ModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.ModelPool{}).
 		Named("modelpool").
+		// A canary's changes (created, Serving, weight) re-render its primary's weighted route.
+		Watches(&platformv1beta1.ModelPool{}, handler.EnqueueRequestsFromMapFunc(primaryOfCanary())).
 		Complete(r)
 }

@@ -149,6 +149,123 @@ spec:
                 - int4
                 - unsloth-dynamic
                 type: string
+              routing:
+                description: |-
+                  routing selects how the model router reaches the pool's replicas: through the pool's
+                  Service (the default) or through an InferencePool on the shared Gateway.
+                properties:
+                  canaryOf:
+                    description: |-
+                      canaryOf makes this pool a weighted canary of another pool in the namespace: the primary's
+                      route sends weightPercent of its requests here. This pool then also answers to the
+                      primary's model name (vLLM only: a canary serves both names). One canary per primary.
+                    properties:
+                      modelPoolRef:
+                        description: modelPoolRef names the primary pool, in this
+                          namespace.
+                        minLength: 1
+                        type: string
+                      weightPercent:
+                        description: weightPercent is the share of the primary's requests
+                          this pool serves.
+                        format: int32
+                        maximum: 99
+                        minimum: 1
+                        type: integer
+                    required:
+                    - modelPoolRef
+                    - weightPercent
+                    type: object
+                  endpointPicker:
+                    description: endpointPicker sizes the pool's endpoint picker (InferencePool
+                      mode).
+                    properties:
+                      failureMode:
+                        default: FailOpen
+                        description: |-
+                          failureMode is what the Gateway does while the picker does not answer: FailOpen (the
+                          default) routes to any ready replica, FailClose refuses the request.
+                        enum:
+                        - FailOpen
+                        - FailClose
+                        type: string
+                      resources:
+                        description: |-
+                          resources are the picker container's requests and limits. Unset: 100m CPU and 128Mi
+                          requested, 512Mi limit.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                    type: object
+                  mode:
+                    default: Service
+                    description: |-
+                      mode is Service (the default: the pool's Service balances round-robin) or InferencePool
+                      (an endpoint picker on the shared Gateway chooses the replica per request). InferencePool
+                      needs serving.mode Standalone and engine vllm or sglang, whose metrics the picker reads.
+                    enum:
+                    - Service
+                    - InferencePool
+                    type: string
+                type: object
+                x-kubernetes-validations:
+                - message: 'routing.canaryOf needs routing.mode InferencePool: the
+                    primary''s route splits traffic between two InferencePools'
+                  rule: '!has(self.canaryOf) || (has(self.mode) && self.mode == ''InferencePool'')'
               scaleToZero:
                 default: true
                 description: |-
@@ -226,6 +343,19 @@ spec:
             - artifactRef
             - baseModel
             type: object
+            x-kubernetes-validations:
+            - message: 'routing.mode InferencePool needs serving.mode Standalone with
+                engine vllm or sglang: Ray Serve routes its own replicas, and Ollama
+                exports no load metrics for the endpoint picker'
+              rule: '!has(self.routing) || !has(self.routing.mode) || self.routing.mode
+                != ''InferencePool'' || (has(self.serving) && has(self.serving.mode)
+                && self.serving.mode == ''Standalone'' && (!has(self.serving.engine)
+                || self.serving.engine in [''vllm'', ''sglang'']))'
+            - message: 'routing.canaryOf needs engine vllm: a canary also answers
+                to its primary''s model name, which only vLLM''s --served-model-name
+                can do'
+              rule: '!has(self.routing) || !has(self.routing.canaryOf) || !has(self.serving)
+                || !has(self.serving.engine) || self.serving.engine == ''vllm'''
           status:
             description: status defines the observed state of ModelPool
             properties:
@@ -297,6 +427,10 @@ spec:
                   because, unlike workers, the head never scales to zero and represents this pool's
                   floor cost.
                 type: boolean
+              inferencePool:
+                description: inferencePool names the pool's InferencePool (routing.mode
+                  InferencePool).
+                type: string
               liteLLMModelName:
                 description: |-
                   liteLLMModelName is the model name this pool is registered under in the platform's

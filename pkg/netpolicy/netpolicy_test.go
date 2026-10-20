@@ -100,7 +100,7 @@ func TestBuildAgentNetworkPolicy(t *testing.T) {
 }
 
 func TestBuildModelPoolNetworkPolicy(t *testing.T) {
-	np := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 11434)
+	np := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 11434, nil)
 	if np.Name != "agentidp-modelpool-qwen" || np.Namespace != "team-a" {
 		t.Fatalf("identity = %s/%s", np.Namespace, np.Name)
 	}

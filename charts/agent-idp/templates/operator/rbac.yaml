@@ -26,6 +26,7 @@ rules:
   resources:
   - configmaps
   - persistentvolumeclaims
+  - pods
   - resourcequotas
   - secrets
   - services
@@ -48,7 +49,6 @@ rules:
   - ""
   resources:
   - groups
-  - serviceaccounts
   - users
   verbs:
   - impersonate
@@ -64,9 +64,16 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - pods
+  - serviceaccounts
   verbs:
+  - create
+  - delete
   - get
+  - impersonate
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - agentgateway.dev
   resources:
@@ -159,6 +166,18 @@ rules:
   verbs:
   - impersonate
 - apiGroups:
+  - cilium.io
+  resources:
+  - ciliumnetworkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - cluster.open-cluster-management.io
   resources:
   - clusterclaims
@@ -228,10 +247,33 @@ rules:
   - httproutes
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - inference.networking.k8s.io
+  resources:
+  - inferencepools
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - inference.networking.x-k8s.io
+  - llm-d.ai
+  resources:
+  - inferencemodelrewrites
+  - inferenceobjectives
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - kagent.dev

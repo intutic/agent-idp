@@ -121,20 +121,21 @@ func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
 // the same way — vLLM treats the flag identically for both). load is the model's load plan
 // (pkg/backends/modelsync): an onboarded artifact is mirrored from the model store into the
 // pool's model volume by an init container and load.Ref is that local directory; otherwise
-// load.Ref is the source reference vLLM fetches itself.
-func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load) *appsv1.Deployment {
+// load.Ref is the source reference vLLM fetches itself. aliases are further names the server
+// answers to besides spec.baseModel (a canary pool also serves its primary's).
+func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load, aliases ...string) *appsv1.Deployment {
 	replicas := pool.Spec.Autoscaling.MinReplicas
 	// Standalone has no autoscaler of its own; never deploy zero replicas.
 	replicas = max(replicas, 1)
 
 	memoryLimit := resource.MustParse(containerMemoryLimit)
 	cpuLimit := resource.MustParse(containerCPULimit)
+	served := append([]string{"--served-model-name", pool.Spec.BaseModel}, aliases...)
 	container := corev1.Container{
 		Name:  ContainerName,
 		Image: image,
 		Args: []string{
 			"--model", load.Ref,
-			"--served-model-name", pool.Spec.BaseModel,
 			"--port", fmt.Sprintf("%d", ServingPort),
 			// vLLM's CPU backend's default (--gpu-memory-utilization, yes that flag name
 			// even on CPU) sizes the KV cache as a FRACTION of detected memory — verified
@@ -170,6 +171,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 			FailureThreshold:    60, // real model download+load on CPU can take minutes
 		},
 	}
+	container.Args = append(container.Args, served...)
 
 	shmSizeLimit := resource.MustParse(shmSizeLimitValue)
 	podSpec := corev1.PodSpec{

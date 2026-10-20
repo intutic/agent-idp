@@ -85,6 +85,10 @@ operator:
     vllmStandaloneImage: ""
     sglangStandaloneImage: ""
     ollamaStandaloneImage: ""
+    # endpointPickerImage: llm-d's endpoint picker a ModelPool in routing.mode InferencePool
+    # runs (empty = the operator's pinned llm-d-router release, hack/versions.env
+    # LLM_D_ROUTER_VERSION).
+    endpointPickerImage: ""
     pipelinesNamespace: ""
     volcanoQueue: ""
     kueueEnabled: false

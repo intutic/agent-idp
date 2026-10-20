@@ -58,6 +58,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/memory/milvus"
 	"github.com/intutic/agent-idp/pkg/memory/pgvector"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 	argopipeline "github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
 	// +kubebuilder:scaffold:imports
 )
@@ -442,6 +443,11 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "telemetryrender")
 		os.Exit(1)
 	}
+	apiServerEgress, err := netpolicy.APIServerEgressFromEnv(os.Getenv)
+	if err != nil {
+		setupLog.Error(err, "Invalid API server egress configuration")
+		os.Exit(1)
+	}
 	if err := (&controller.ModelPoolReconciler{
 		Client:                mgr.GetClient(),
 		Scheme:                mgr.GetScheme(),
@@ -455,6 +461,10 @@ func main() {
 		MCImage:               os.Getenv("MINIO_CLIENT_IMAGE"),
 		ModelStoreEndpoint:    os.Getenv("MODEL_STORE_ENDPOINT"),
 		VolcanoQueue:          os.Getenv("VOLCANO_QUEUE"),
+		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
+		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),
+		EndpointPickerImage:   os.Getenv("ENDPOINT_PICKER_IMAGE"),
+		APIServerEgress:       apiServerEgress,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelpool")
 		os.Exit(1)
