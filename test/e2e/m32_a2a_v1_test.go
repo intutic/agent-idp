@@ -58,7 +58,7 @@ var _ = Describe("M32: A2A v1.0 (v1.0 and v0.3 clients against the same sandboxe
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "logs", "deploy/agentidp-gateway-extproc", "--since=10m"))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(MatchRegexp(`translating A2A [0-9.]+ `+regexp.QuoteMeta(method)+` to `+regexp.QuoteMeta(to)+` for http://[^ ]*`+testNamespace))
+			g.Expect(out).To(MatchRegexp(`translating A2A [0-9.]+ ` + regexp.QuoteMeta(method) + ` to ` + regexp.QuoteMeta(to) + ` for http://[^ ]*` + testNamespace))
 		}, 30*time.Second, 3*time.Second).Should(Succeed())
 	}
 

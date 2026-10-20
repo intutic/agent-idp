@@ -22,8 +22,8 @@ package e2e
 import (
 	"fmt"
 	"os/exec"
-	"strings"
 	"regexp"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -51,9 +51,9 @@ const (
 	// the AOS section 05 plan): a harness bound to it must speak the current revision.
 	m31MCPModernService = "tools-mcp-modern"
 	m31MCPModernURL     = "http://" + m31MCPModernService + ":8080/mcp"
-	m31UTCPManualURL   = "http://mock-utcp.agentidp-system.svc.cluster.local:8080/utcp"
-	m31MCPToken        = "mock-mcp-dev-token"       // values testDoubles.mockMCP.token
-	m31UTCPToken       = "e2e-m13b-mock-utcp-token" // values testDoubles.mockUTCP.token
+	m31UTCPManualURL    = "http://mock-utcp.agentidp-system.svc.cluster.local:8080/utcp"
+	m31MCPToken         = "mock-mcp-dev-token"       // values testDoubles.mockMCP.token
+	m31UTCPToken        = "e2e-m13b-mock-utcp-token" // values testDoubles.mockUTCP.token
 )
 
 // m31Setup creates namespace with the model key, the tool tokens, a guardrail policy, the

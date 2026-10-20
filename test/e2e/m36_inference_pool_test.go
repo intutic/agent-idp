@@ -213,7 +213,7 @@ spec:
 			return n
 		}
 		toCanary, toPrimary := sum(beforeCanary, served(canary)), sum(beforePrimary, served(primary))
-		Expect(toCanary+toPrimary).To(Equal(16))
+		Expect(toCanary + toPrimary).To(Equal(16))
 		Expect(toCanary).To(BeNumerically(">=", 3), "a 50%% canary took %d of 16", toCanary)
 		Expect(toPrimary).To(BeNumerically(">=", 3), "the primary kept %d of 16", toPrimary)
 	})

@@ -280,11 +280,15 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync check-gofmt ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd charts/agent-idp/crds || { \
 		echo "Generated files are out of date. Run 'make manifests generate helm-sync' and commit the diff."; \
 		exit 1; \
 	}
+
+.PHONY: check-gofmt
+check-gofmt: ## Fail if a tracked Go file is not gofmt-clean, build-tagged ones (test/e2e) included: lint loads packages without their tags.
+	@out="$$(gofmt -l $$(git ls-files '*.go'))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 .PHONY: check-mcp-wire-sync
 check-mcp-wire-sync: ## Fail if the dual-era MCP envelope (mcpwire.go + test) differs between cmd/memory-mcp and images/mock-mcp.
@@ -318,8 +322,8 @@ DEV_KIND_CLUSTER ?= agentidp
 
 .PHONY: ai-conformance
 ai-conformance: ## M25: run the e2e gates cited by docs/conformance/k8s-ai-conformance-self-assessment.md against the dev kind cluster.
-	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=$(DEV_KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -timeout 90m -ginkgo.v \
-		-ginkgo.focus="M5:|M9:|M11:|M12e:|M15:|M16:|M24:|M25:"
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=$(DEV_KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -timeout 180m -ginkgo.v \
+		-ginkgo.timeout=175m -ginkgo.focus="M5:|M9:|M11:|M12e:|M15:|M16:|M21:|M22:|M24:|M25:|M36:|M37:"
 
 .PHONY: agent-conformance
 agent-conformance: ## M25: check one agent against the Agent Runtime Contract, e.g. make agent-conformance URL=http://.../a2a/ns/name/
