@@ -180,6 +180,10 @@ spec:
     apiKeySecret: %s
   sandbox:
     enabled: true
+    # runc, not gVisor: this spec reaches guardian (bound to the pod's loopback) with kubectl
+    # port-forward, which cannot enter a gVisor sandbox's network stack (it lives in runsc, not
+    # in the pod's network namespace). Guardian's own behavior is the same under either runtime.
+    runtime: runc
   guardrails:
     policyRef: %s
 `, agentName, testNamespace, apiKeySecret, policyName)
@@ -277,6 +281,10 @@ spec:
     apiKeySecret: %s
   sandbox:
     enabled: true
+    # runc, not gVisor: this spec reaches guardian (bound to the pod's loopback) with kubectl
+    # port-forward, which cannot enter a gVisor sandbox's network stack (it lives in runsc, not
+    # in the pod's network namespace). Guardian's own behavior is the same under either runtime.
+    runtime: runc
   guardrails:
     policyRef: %s
 `, agentName, testNamespace, apiKeySecret, killPolicyName)
