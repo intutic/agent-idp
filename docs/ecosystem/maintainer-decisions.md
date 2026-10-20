@@ -15,21 +15,25 @@ Sandbox application (item 2) needs, can happen at the same time or later.
 **What it costs:** it can't be undone in any meaningful way. Clones, forks and caches outlive a
 flip back to private. Everything in the history becomes readable, not just the current tree.
 
-**Pre-publication check, run 2026-10-20 (read-only):**
+**Pre-publication check, 2026-10-20.** The repository stays private until the maintainers decide
+otherwise; everything below was done or checked on that date.
 
 | Check | Result |
 |---|---|
 | LICENSE | present: Apache-2.0, canonical text |
-| NOTICE | **missing.** Apache-2.0 does not require one, but CNCF projects conventionally ship one (copyright line plus third-party attributions) |
-| CODEOWNERS | **missing.** With one maintainer it would name one person; add it when a second maintainer joins, or now to make review routing explicit |
+| NOTICE | present: the copyright line and the third-party material in the repository (upstream CRDs under `test/crds/external/`, kagent's protos under `third_party/`), all Apache-2.0. None of those upstreams ships a NOTICE of its own. |
+| CODEOWNERS | present: `.github/CODEOWNERS` names `@ishangupta-ds`, the one maintainer in MAINTAINERS.md; add each new maintainer there too |
 | SECURITY.md | present: GitHub private vulnerability reporting |
 | MAINTAINERS.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md | present |
-| Credentials in history | A pattern scan of every commit as of 2026-10-20 (AWS, GitHub, Slack, Anthropic, OpenAI and Google key shapes; PEM private keys; kubeconfig, `.env`, `.pem`, `.key` and credential-file names) finds only DLP test fixtures: AWS's documented example key `AKIAIOSFODNN7EXAMPLE`, and obvious fakes such as `AKIAABCDEFGHIJKLMNOP` and `-----BEGIN RSA PRIVATE KEY-----\nMII...`. This is not a full scanner: run `gitleaks detect` (or GitHub's secret scanning, which turns on with public visibility) before the flip. |
-| Infrastructure names in history | The GCP project ID of the live GKE lanes appears in three commits from 2026-09-20 (`docs/lanes/live-gke-lanes.md` and `hack/fleet/bootstrap-fleet-gke.sh`). `3ed7c74` removed it from the tree. A project ID is not a credential, but it names the account. Either accept that, or rewrite history before the flip. A rewrite changes every later commit hash, so do it before anyone else has a clone. |
-| The `intutic-staging` cluster name | named in `hack/kind/bootstrap.sh`'s guard against targeting it. Same choice as the project ID. |
-| Open Dependabot alerts | none after `af6ee2d` (source-map-js); GitHub re-scans on push |
+| Credentials in history | gitleaks 8.30.1, run before the rewrite, over all 185 commits on every ref (PR refs included): 53 findings, every one a test fixture. They are AWS's documented example key `AKIAIOSFODNN7EXAMPLE`, alphabet-sequence keys (`AKIAABCDEFGHIJKLMNOP`, `glpat-ABCDEFGHIJKLMNOPQRST`, `sk-ZYXW…`), JWTs whose signature decodes to `signature`, and strings such as `placeholder-not-real`. No real credential. GitHub's secret scanning turns on with public visibility as a second check. |
+| GCP project ID in history | **Rewritten 2026-10-20.** `git filter-repo --replace-text` replaced it with `example-gcp-project` in every commit on `main`, which was then force-pushed. The final tree was byte-identical before and after, and 113 commits from 2026-09-20 on got new hashes. Hash references in docs were remapped. The old history is in a local bundle outside the repository (`~/agent-idp-history-backup-2026-10-20.bundle`), with filter-repo's old-to-new commit map beside it. |
+| Author emails | `main` has one author address throughout (ishangupta.ds@gmail.com, also in every Signed-off-by line). The older `ishangupta-dvible@example.com` survives only in pull-request refs (below). |
+| **Still on GitHub: pull-request refs** | GitHub keeps `refs/pull/<n>/head` forever, and no push can rewrite it. PRs #1, #8, #9 and #10 still point at commits carrying the project ID, and PRs #1 to #9 at commits with the old author address. Their pages show those commits to anyone who can read the repository. **Before going public:** open a GitHub Support request ("remove sensitive data from a repository": [support.github.com](https://support.github.com/contact)), name repository `intutic/agent-idp`, PRs #1 to #10, and the two strings, and ask them to dereference the PR refs and purge cached views. Then check that a PR's Commits tab no longer opens those commits. |
+| The `intutic-staging` cluster name | kept on purpose (decided 2026-10-20). It names a cluster in the `intutic` organization, which the repository path already names, and `hack/kind/bootstrap.sh` uses it to refuse to target that cluster. |
+| Open Dependabot alerts | none after `6f15fed` (source-map-js); GitHub re-scans on push |
 
-**What's ready:** every file the CNCF form asks for, except NOTICE and CODEOWNERS. Also ready:
+**What's ready:** every file the CNCF form asks for, NOTICE and CODEOWNERS included. What's left
+before the flip is the GitHub Support request above. Also ready:
 the module-rename runbook for the move to a neutral organization
 ([docs/migration/module-rename.md](../migration/module-rename.md)), and RFC texts written to
 stand alone either way.
@@ -81,8 +85,20 @@ row by row against the 1.37 checklist, each row backed by an e2e spec (`make ai-
 | Issue | Status | Prepared |
 |---|---|---|
 | kagent-dev/kagent#2884 | open, no maintainer reply since our 2026-09-24 follow-up | nothing new to send until they reply |
-| kubernetes-sigs/agent-sandbox#1728 | triaged `priority/awaiting-more-evidence` | [followups/agent-sandbox-1728-evidence.md](../rfcs/followups/agent-sandbox-1728-evidence.md): the evidence the label asks for, written to stand alone |
+| kubernetes-sigs/agent-sandbox#1728 | triaged `priority/awaiting-more-evidence` | [followups/agent-sandbox-1728-evidence.md](../rfcs/followups/agent-sandbox-1728-evidence.md): the evidence the label asks for, written to stand alone; how to post it is at the top of that file |
 | agentgateway/agentgateway#3587 | open, no comments; agentgateway 1.6.0's release notes list no agent-card source | nothing new to send |
 
 **What it costs:** little, but a comment speaks for the project, so each one is posted only on
 the maintainers' go-ahead, per issue.
+
+## 5. Propose the runtime contract to AAIF itself
+
+**What it takes:** the architecture note's move 4 says to propose the Agent Runtime Contract
+"through agent-sandbox and the AAIF". It has gone to agent-sandbox (#1728), and to agentgateway
+(#3587), which is one AAIF project, but not to AAIF as a body. Next steps:
+1. Find out how AAIF takes proposals: its technical committee, any working group, or a project
+   proposal process.
+2. Draft a standalone proposal in `docs/rfcs/`, under the same no-links-back rule as the others.
+3. Post it on the maintainers' go-ahead.
+
+Not drafted yet. Tracked in [docs/rfcs/README.md](../rfcs/README.md) under "Not yet proposed".

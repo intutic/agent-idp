@@ -29,6 +29,20 @@ it closes — that is the whole tracking mechanism; there is no other list.
 | [agentgateway#3587](https://github.com/agentgateway/agentgateway/issues/3587) | agentgateway/agentgateway | A card source for A2A backends (we use an ext_proc workaround today) and a shared A2A governance extension. Filed 2026-09-21. Re-checked 2026-10-20: open, no comments, no labels (agentgateway 1.6.0's release notes list no agent-card source, so the ext_proc workaround stays). |
 | [#2365](https://github.com/kaito-project/kaito/issues/2365) | kaito-project/kaito | RAGEngine silently ignores `spec.embedding.remote`. Drew [#2366](https://github.com/kaito-project/kaito/pull/2366) the next day, which found a deeper cause (controller/service env-name mismatch, affecting the local path too). Re-checked 2026-10-20: both open, #2366 last updated 2026-10-13, unmerged. Our side: the kaito-rag provider was built on 2026-09-25 pinned to the one embedder KAITO really loads (bge-small); the allowlist widens when a release fixes both paths (docs/roadmap/deferred.md). |
 
+## Not yet proposed
+
+| Venue | What | Status |
+|---|---|---|
+| AAIF (Agentic AI Foundation), as a body | The Agent Runtime Contract, as the architecture note's move 4 asks ("through agent-sandbox and the AAIF") | Not drafted. So far it has reached AAIF only through agentgateway#3587, one AAIF project. Next: find AAIF's proposal route, then draft here. See [maintainer-decisions.md](../ecosystem/maintainer-decisions.md) item 5. |
+
+## How these are tracked
+
+This file is the tracker; there is no other list. Re-read each filed issue (read-only:
+`gh issue view <n> -R <repo> --comments`) at every milestone exit, and at least weekly while
+one awaits a reply. Record the date and what changed in its Outcome cell. When a maintainer
+replies, draft the answer from [followups/](followups/), and post it only on the maintainers'
+go-ahead. Last re-checked: 2026-10-20 (no maintainer reply on any of the three).
+
 Follow-up material — the checker, the harnesses, what to send when — is prepared in
 [followups/](followups/), because every one of these issues ends by offering it and the
 window between "yes please" and a maintainer moving on is short.

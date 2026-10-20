@@ -1,0 +1,32 @@
+Agent-IDP
+Copyright 2026 Agent-IDP Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party material in this repository
+---------------------------------------
+
+test/crds/external/ holds CustomResourceDefinition YAML copied from upstream
+projects, pinned in hack/versions.env, so the envtest suites run against a real
+API server. Each upstream is licensed under the Apache License, Version 2.0:
+
+  kagent                           https://github.com/kagent-dev/kagent
+  Agent Substrate                  https://github.com/kagent-dev/substrate
+  agent-sandbox                    https://github.com/kubernetes-sigs/agent-sandbox
+  agentgateway                     https://github.com/agentgateway/agentgateway
+  Gateway API                      https://github.com/kubernetes-sigs/gateway-api
+  Gateway API Inference Extension  https://github.com/kubernetes-sigs/gateway-api-inference-extension
+  Argo Workflows                   https://github.com/argoproj/argo-workflows
+  Argo Events                      https://github.com/argoproj/argo-events
+  KubeRay                          https://github.com/ray-project/kuberay
+  Kueue                            https://github.com/kubernetes-sigs/kueue
+  KAITO                            https://github.com/kaito-project/kaito
+  Open Cluster Management          https://github.com/open-cluster-management-io/api
+
+test/crds/external/gke-podsnapshot.yaml is this project's own stand-in for the
+GKE Pod Snapshots CRDs, not a copy.
+
+third_party/proto/kagent/ holds protocol buffer definitions from kagent
+(Apache License, Version 2.0).
+
+None of these upstream projects publishes a NOTICE file of its own.

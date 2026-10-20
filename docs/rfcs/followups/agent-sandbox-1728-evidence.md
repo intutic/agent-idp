@@ -4,6 +4,23 @@
 to stand alone like the issue itself: no links back to our repository. It is posted only on the
 maintainers' go-ahead.
 
+**How to post it** (about ten minutes):
+1. **Re-run the evidence on current agent-sandbox first.** The text cites v0.5.5, but agent-sandbox
+   shipped v1.0.0 on 2026-08-28 (v1.0.5 is the newest at least two weeks old). Evidence from a release
+   two majors back reads as stale to the people who wrote v1.0. Bump `AGENT_SANDBOX_VERSION` (item R1
+   in the pending plan), re-run M5, M5b, M29, M31 and M31b under runsc, then change "v0.5.5" below to
+   the new version.
+2. Re-read the issue (`gh issue view 1728 -R kubernetes-sigs/agent-sandbox --comments`) in case
+   something changed. Adjust the opening line if a maintainer has asked a specific question.
+3. Copy everything between the two `---` lines below, and paste it as a new comment on
+   https://github.com/kubernetes-sigs/agent-sandbox/issues/1728, signed in as the account that filed
+   the issue. Post it as written, with no links to this repository; it is private.
+4. Keep `arc_check.go.txt` ready (this folder). The comment offers to paste the checker, and the
+   reply window is short.
+5. Record the comment's URL and date in the issue's Outcome cell in [../README.md](../README.md).
+
+Or say so in a Claude Code session, and it posts the comment with `gh issue comment` and records it.
+
 ---
 
 Thanks for triaging this. Here is the evidence we have, all of it re-run this week against agent-sandbox v0.5.5:
@@ -29,3 +46,5 @@ Every one passes the same executable checker in CI, with no per-image exemptions
 **Answering our own second question with a data point:** we keep conformance out of the `SandboxTemplate` API. What travels with the template is the image. Whether that image "speaks contract vX" is checked once per image, in CI, by the checker. A field would be a claim no controller verifies.
 
 Happy to paste the checker (one Go file, standard library only) or the reproduction here if useful.
+
+---
