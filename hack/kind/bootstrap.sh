@@ -207,10 +207,14 @@ helm upgrade --install spire spiffe/spire --version "${SPIRE_CHART_VERSION}" \
   --wait --timeout 5m
 kubectl -n spire-server wait --for=condition=Ready pods -l app.kubernetes.io/name=agent --timeout=120s
 
-log "7/15: Gateway API ${GATEWAY_API_VERSION} CRDs + agentgateway ${AGENTGATEWAY_VERSION} (M15 traffic plane — fronts both kagent's per-agent Services and sandboxed agents' headless Services; installed after both exist as API groups so HTTPRoutes/AgentgatewayBackends this operator creates always have a real target group to validate against, even though neither hard-depends on live objects existing yet)"
+log "7/15: Gateway API ${GATEWAY_API_VERSION} CRDs + Inference Extension ${GATEWAY_API_INFERENCE_EXTENSION_VERSION} + agentgateway ${AGENTGATEWAY_VERSION} (M15 traffic plane — fronts both kagent's per-agent Services and sandboxed agents' headless Services; installed after both exist as API groups so HTTPRoutes/AgentgatewayBackends this operator creates always have a real target group to validate against, even though neither hard-depends on live objects existing yet)"
 # Gateway API's own CRDs (Gateway/HTTPRoute/GatewayClass/...) are a separate k8s-sigs
 # project agentgateway does NOT bundle — install the standard channel first.
 kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml"
+# Gateway API Inference Extension's InferencePool (its stable v1 only): a ModelPool with
+# spec.routing.mode InferencePool routes its model traffic through the Gateway to an endpoint
+# picker. Before agentgateway, whose controller watches InferencePools when the extension is on.
+kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/${GATEWAY_API_INFERENCE_EXTENSION_VERSION}/v1-manifests.yaml"
 # CRD chart before control plane — verified live (kind, Aug 2026): installing the
 # "agentgateway" control-plane chart before agentgateway-crds' CRDs exist crash-loops the
 # controller (it watches AgentgatewayBackend/AgentgatewayModel/AgentgatewayParameters/
@@ -220,6 +224,7 @@ helm upgrade --install agentgateway-crds "oci://cr.agentgateway.dev/charts/agent
   --wait --timeout 3m
 helm upgrade --install agentgateway "oci://cr.agentgateway.dev/charts/agentgateway" \
   -n agentgateway-system --version "${AGENTGATEWAY_VERSION}" \
+  --set inferenceExtension.enabled=true \
   --wait --timeout 3m
 # gatewayClassName/controllerName are left at their built-in defaults ("agentgateway" /
 # "agentgateway.dev/agentgateway") — the controller self-registers the GatewayClass on
