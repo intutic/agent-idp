@@ -124,6 +124,17 @@ func TestMCPWire_ModernRules(t *testing.T) {
 		t.Errorf("server/discover = %d %v", status, body)
 	}
 
+	// Discover and list results MUST carry caching hints: a strict client (Claude Code's) rejects
+	// a tools/list without them, and so drops every tool.
+	for _, method := range []string{"server/discover", "tools/list"} {
+		_, body, _ := post(t, srv.URL, modernCall(method, nil), headers(method, ""))
+		result, _ := body["result"].(map[string]any)
+		ttl, isNumber := result["ttlMs"].(float64)
+		if !isNumber || ttl < 0 || (result["cacheScope"] != "public" && result["cacheScope"] != "private") {
+			t.Errorf("%s carries ttlMs %v and cacheScope %v, want a number >= 0 and public or private", method, result["ttlMs"], result["cacheScope"])
+		}
+	}
+
 	// The base64 sentinel form of Mcp-Name is decoded before comparison.
 	status, _, _ = post(t, srv.URL, modernCall("tools/call", map[string]any{"name": "shout", "arguments": map[string]any{"text": "x"}}),
 		headers("tools/call", "=?base64?c2hvdXQ=?="))

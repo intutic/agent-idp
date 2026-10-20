@@ -37,6 +37,10 @@ const (
 	mcpMetaServerInfo      = "io.modelcontextprotocol/serverInfo"
 	errHeaderMismatch      = -32020
 	errUnsupportedVersion  = -32022
+	// mcpListTTLMs is the caching hint (ttlMs) a modern server/discover and tools/list result MUST
+	// carry: this server's tools are fixed for its lifetime and the same for every caller
+	// (cacheScope "public"), so a client may reuse the list for five minutes.
+	mcpListTTLMs = 300000
 )
 
 // mcpLegacyVersions are the handshake revisions initialize accepts.
@@ -159,19 +163,25 @@ func (s mcpServer) serveModern(w http.ResponseWriter, r *http.Request, req jsonR
 		result["resultType"] = "complete"
 		writeRPC(w, http.StatusOK, jsonRPCResponse{ID: req.ID, Result: result})
 	}
+	// cacheable adds the caching hints a modern discover or list result MUST carry
+	// (https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching).
+	cacheable := func(result map[string]any) map[string]any {
+		result["ttlMs"], result["cacheScope"] = mcpListTTLMs, "public"
+		return result
+	}
 	switch req.Method {
 	case "server/discover":
 		supported := []string{mcpModernVersion}
 		if !s.modernOnly {
 			supported = append(supported, mcpLegacyVersions...)
 		}
-		complete(map[string]any{
+		complete(cacheable(map[string]any{
 			"supportedVersions": supported,
 			"capabilities":      map[string]any{"tools": map[string]any{}},
 			"_meta":             map[string]any{mcpMetaServerInfo: map[string]any{"name": s.name, "version": s.version}},
-		})
+		}))
 	case "tools/list":
-		complete(map[string]any{"tools": s.tools.list()})
+		complete(cacheable(map[string]any{"tools": s.tools.list()}))
 	case "tools/call":
 		text, isError, rpcErr := s.tools.call(r.Context(), r, name, args)
 		if rpcErr != nil {

@@ -456,6 +456,10 @@ def _local_mcp_handler(rt: Runtime):
                                   404 if modern else 200)
             if modern:
                 result["resultType"] = "complete"
+                if method in ("server/discover", "tools/list"):
+                    # The caching hints these results MUST carry. The list is this agent's bindings,
+                    # re-read on every call: private to it, and never fresh past the call.
+                    result["ttlMs"], result["cacheScope"] = 0, "private"
             self._send({"jsonrpc": "2.0", "id": rid, "result": result})
 
         def _modern_problem(self, method: str, params: dict, version: str):
