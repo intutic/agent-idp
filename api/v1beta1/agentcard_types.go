@@ -124,6 +124,50 @@ type AgentCardDependency struct {
 	Step string `json:"step"`
 }
 
+// AgentCardRemote is the part of an External agent's own A2A card the platform's card serves:
+// its skills, and the A2A versions it answers (the gateway forwards; it translates nothing for
+// an agent it does not run).
+type AgentCardRemote struct {
+	// url is where the card was read.
+	URL string `json:"url"`
+	// name and description are the card's own.
+	// +optional
+	Name string `json:"name,omitempty"`
+	// +optional
+	Description string `json:"description,omitempty"`
+	// skills are the card's skills.
+	// +optional
+	Skills []AgentCardSkill `json:"skills,omitempty"`
+	// protocolVersions are the A2A versions the card advertises over JSON-RPC ("1.0", "0.3").
+	// +optional
+	ProtocolVersions []string `json:"protocolVersions,omitempty"`
+	// streaming is the card's capabilities.streaming.
+	// +optional
+	Streaming bool `json:"streaming,omitempty"`
+	// fetchedAt is when the card was last read successfully, for agentGeneration.
+	// +optional
+	FetchedAt *metav1.Time `json:"fetchedAt,omitempty"`
+	// agentGeneration is the ManagedAgent generation the card was read for: a changed spec
+	// (another URL, credential or CA) reads it again at once.
+	// +optional
+	AgentGeneration int64 `json:"agentGeneration,omitempty"`
+}
+
+// AgentCardSkill is one A2A skill an External agent's card declares.
+type AgentCardSkill struct {
+	// id is the skill's id.
+	ID string `json:"id"`
+	// name is the skill's display name.
+	// +optional
+	Name string `json:"name,omitempty"`
+	// description is the skill's description.
+	// +optional
+	Description string `json:"description,omitempty"`
+	// tags are the skill's tags.
+	// +optional
+	Tags []string `json:"tags,omitempty"`
+}
+
 // AgentCardStatus is the projected digital twin of one agent.
 type AgentCardStatus struct {
 	// owner is the agent's tenant/workspace.
@@ -172,7 +216,12 @@ type AgentCardStatus struct {
 	// lastRefreshed is when this projection was last computed.
 	// +optional
 	LastRefreshed *metav1.Time `json:"lastRefreshed,omitempty"`
-	// conditions: Projected (Refreshed / PartialData / AgentNotFound).
+	// remote is what an External agent's own card says, read from the agent by the operator
+	// (every 10 minutes, and whenever the agent changes). Unset for agents the platform runs.
+	// +optional
+	Remote *AgentCardRemote `json:"remote,omitempty"`
+	// conditions: Projected (Refreshed / PartialData / AgentNotFound), and for an External
+	// agent RemoteCardFetched (Fetched / FetchFailed).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

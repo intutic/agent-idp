@@ -93,6 +93,9 @@ type AgentSessionUsage struct {
 	// sandboxSeconds is the cumulative sandbox wall-clock time attributed to this session.
 	// +optional
 	SandboxSeconds int64 `json:"sandboxSeconds,omitempty"`
+	// a2aCalls is how many A2A sends the gateway forwarded in this session.
+	// +optional
+	A2ACalls int64 `json:"a2aCalls,omitempty"`
 	// lastEventTime is the timestamp of the most recent usage event rolled up.
 	// +optional
 	LastEventTime *metav1.Time `json:"lastEventTime,omitempty"`

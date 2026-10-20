@@ -55,6 +55,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
 	"github.com/intutic/agent-idp/pkg/kagent"
+	"github.com/intutic/agent-idp/pkg/metering/callspan"
 	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
@@ -103,15 +104,20 @@ func main() {
 
 	// Slice G: decision logs go to usage-ingest, which keeps them for the agents whose
 	// TelemetryPolicy asks (decisionLogs). Unset records nothing.
+	// Every A2A send forwarded to an agent is one span there, metered as a2a_calls.
 	var decisions *decisionlog.Sink
+	var calls *callspan.Sink
 	if url := os.Getenv("USAGE_INGEST_URL"); url != "" {
 		decisions = decisionlog.NewSink(strings.TrimRight(url, "/") + "/v1/decisions")
 		defer decisions.Close()
-		log.Printf("gateway-extproc: decision logs posted to %s", url)
+		calls = callspan.NewSink(strings.TrimRight(url, "/") + "/v1/traces")
+		defer calls.Close()
+		log.Printf("gateway-extproc: decision logs and a2a calls posted to %s", url)
 	}
 	grpcServer := grpc.NewServer()
 	extprocv3.RegisterExternalProcessorServer(grpcServer, &gatewayextproc.Server{
 		Decisions: decisions,
+		Calls:     calls,
 		Resolver:  &controller.GatewayExtProcResolver{Client: k8sClient},
 		Sessions:  &controller.GatewayExtProcSessionBroker{Client: k8sClient},
 		// A request for an agent whose sandbox is suspended (spec.sandbox.hibernation=Suspend)

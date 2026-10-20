@@ -224,8 +224,8 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		setCondition(&ma.Status.Conditions, ma.Generation, sr.ConditionType(), outcome.Status, outcome.Reason, outcome.Message)
 	}
 
-	allReady := allSubConditionsReady(ma.Status.Conditions)
-	anyFailed := anySubConditionFailed(ma.Status.Conditions)
+	allReady := allSubConditionsReady(ma)
+	anyFailed := anySubConditionFailed(ma)
 	sandboxReason := conditionReason(ma.Status.Conditions, platformv1beta1.ConditionSandboxReady)
 	hibernated := sandboxReason == reasonSandboxSuspended || sandboxReason == reasonSandboxResuming
 	switch {
@@ -472,6 +472,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 		facetModel: &KagentModelReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, KagentAPI: o.Kagent.API,
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,

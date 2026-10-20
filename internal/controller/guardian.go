@@ -201,7 +201,7 @@ func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.
 	if err != nil {
 		return "", "", err
 	}
-	secret, err := ensureLiteLLMVirtualKeySecret(ctx, g.Client, g.Applier.Scheme, g.LiteLLM, ma, target.RouterModelName)
+	secret, err := ensureLiteLLMVirtualKeySecret(ctx, g.Client, g.Applier.Scheme, g.LiteLLM, ma, target.RouterModelName, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
 	}

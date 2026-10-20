@@ -229,22 +229,34 @@ func forbiddenResponse(reason string) *extprocv3.ProcessingResponse {
 	}
 }
 
-// stripAuthorization adds the removal of the Authorization header to a request_headers-phase
-// response that lets the request continue (an immediate response has no request to change).
-func stripAuthorization(resp *extprocv3.ProcessingResponse) {
-	headers, ok := resp.Response.(*extprocv3.ProcessingResponse_RequestHeaders)
+// stripCallerHeaders removes, from the request a request_headers-phase response continues, the
+// caller's Authorization and every x-agentidp-* header the caller sent (headers): the platform
+// sets those itself, for its own upstreams only.
+func stripCallerHeaders(resp *extprocv3.ProcessingResponse, headers *extprocv3.HttpHeaders) {
+	remove := []string{"authorization"}
+	if headers != nil && headers.Headers != nil {
+		for _, kv := range headers.Headers.Headers {
+			if name := strings.ToLower(kv.Key); strings.HasPrefix(name, platformHeaderPrefix) {
+				remove = append(remove, name)
+			}
+		}
+	}
+	r, ok := resp.Response.(*extprocv3.ProcessingResponse_RequestHeaders)
 	if !ok {
 		return
 	}
-	if headers.RequestHeaders.Response == nil {
-		headers.RequestHeaders.Response = &extprocv3.CommonResponse{}
+	if r.RequestHeaders.Response == nil {
+		r.RequestHeaders.Response = &extprocv3.CommonResponse{}
 	}
-	common := headers.RequestHeaders.Response
+	common := r.RequestHeaders.Response
 	if common.HeaderMutation == nil {
 		common.HeaderMutation = &extprocv3.HeaderMutation{}
 	}
-	common.HeaderMutation.RemoveHeaders = append(common.HeaderMutation.RemoveHeaders, "authorization")
+	common.HeaderMutation.RemoveHeaders = append(common.HeaderMutation.RemoveHeaders, remove...)
 }
+
+// platformHeaderPrefix marks the headers the platform sets on requests to its own upstreams.
+const platformHeaderPrefix = "x-agentidp-"
 
 // callerFrom reads the identity agentgateway verified from a request's metadataContext
 // (MetadataNamespace's "issuer" and "subject"). ok is false when there is none: no JWT policy

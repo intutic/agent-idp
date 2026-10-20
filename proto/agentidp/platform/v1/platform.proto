@@ -66,6 +66,7 @@ message Usage {
   int64 tokens_out = 2;
   double usd_cost = 3;
   int64 sandbox_seconds = 4;
+  int64 a2a_calls = 5;
 }
 
 message Condition {

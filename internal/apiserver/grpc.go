@@ -306,7 +306,7 @@ func usagePB(u *Usage) *platformpb.Usage {
 	if u == nil {
 		return nil
 	}
-	return &platformpb.Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, UsdCost: u.USDCost, SandboxSeconds: u.SandboxSeconds}
+	return &platformpb.Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, UsdCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls}
 }
 
 func sessionPB(s *SessionSummary) *platformpb.Session {

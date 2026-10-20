@@ -125,6 +125,7 @@ spec:
                       - tokens_out
                       - usd_cost
                       - sandbox_seconds
+                      - a2a_calls
                       type: string
                     type: array
                   subjectFrom:

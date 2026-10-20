@@ -40,6 +40,7 @@ func TestRiskScore(t *testing.T) {
 		{"no ceiling means no velocity", RiskInputs{Sandboxed: true, GuardrailPolicy: true, TrailingUSD: f(1e6)}, 0, 0},
 		{"zero ceiling means no velocity", RiskInputs{Sandboxed: true, GuardrailPolicy: true, TrailingUSD: f(1), CostCeilingUSD: f(0)}, 0, 0},
 		{"no metering means no velocity", RiskInputs{Sandboxed: true, GuardrailPolicy: true, CostCeilingUSD: f(10)}, 0, 0},
+		{"an External agent: off the platform and so not sandboxed", RiskInputs{GuardrailPolicy: true, OffPlatform: true}, 35, 2},
 		{"recent anomalies add behavior risk", RiskInputs{Sandboxed: true, GuardrailPolicy: true, RecentAnomalies: 3}, 20, 1},
 		{"everything at once is capped at 100", RiskInputs{DLPOff: true, PromptInjectionOff: true, PRCProvider: true,
 			TrailingUSD: f(12), CostCeilingUSD: f(10), RecentAnomalies: 1}, 100, 7},

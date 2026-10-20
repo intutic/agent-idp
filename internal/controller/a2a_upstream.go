@@ -72,7 +72,7 @@ func speaksBoth(versions []string) bool {
 // or the agent's own sandbox. "" while the sandbox is not up yet. Session-scoped agents and
 // kagent 1.0 instances have no agent-level upstream: their sessions do.
 func agentUpstreamURL(ctx context.Context, c client.Reader, api kagent.API, ma *platformv1beta1.ManagedAgent) (string, error) {
-	if ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(api, ma) {
+	if ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(api, ma) || isExternal(ma) {
 		return "", nil
 	}
 	if harness.RuntimeOf(ma) == harness.RuntimeKagent {

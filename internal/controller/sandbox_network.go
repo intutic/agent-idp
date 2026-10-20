@@ -64,6 +64,11 @@ func (*NetworkReconciler) Name() string { return facetNetwork }
 func (*NetworkReconciler) ConditionType() string { return platformv1beta1.ConditionNetworkReady }
 
 func (r *NetworkReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	if isExternal(ma) {
+		// No pod of the agent's runs here; the gateway's own egress policy (the chart's
+		// agentgateway.externalEgress) is what lets the gateway reach it.
+		return subreconcilers.NotRequested(reasonExternalHarness), nil
+	}
 	if ma.Spec.Sandbox.IsEnabled() {
 		if r.Client != nil {
 			// A sandboxed agent has no kagent pod of its own; drop a policy left from before.

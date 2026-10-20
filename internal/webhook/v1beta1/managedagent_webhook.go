@@ -65,15 +65,24 @@ const sandboxRuntimeRunc = "runc"
 
 // SetupManagedAgentWebhookWithManager registers the webhook for ManagedAgent in the manager.
 func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
-	return SetupManagedAgentWebhookWithManagerForAPI(mgr, kagent.Default)
+	return SetupManagedAgentWebhookWithManagerFor(mgr, ManagedAgentWebhookOptions{KagentAPI: kagent.Default})
 }
 
-// SetupManagedAgentWebhookWithManagerForAPI registers the webhooks for an operator rendering the
-// given kagent API (cmd/main.go passes KAGENT_API_VERSION's value).
-func SetupManagedAgentWebhookWithManagerForAPI(mgr ctrl.Manager, api kagent.API) error {
+// ManagedAgentWebhookOptions is what the ManagedAgent webhooks need to know about the operator
+// they run in.
+type ManagedAgentWebhookOptions struct {
+	// KagentAPI is the kagent API the operator renders (KAGENT_API_VERSION).
+	KagentAPI kagent.API
+	// GatewayEnabled says the operator fronts agents with agentgateway (AGENTGATEWAY_NAME set):
+	// an External agent is admitted only then, since the gateway is its only path and guard.
+	GatewayEnabled bool
+}
+
+// SetupManagedAgentWebhookWithManagerFor registers the webhooks for an operator configured as o.
+func SetupManagedAgentWebhookWithManagerFor(mgr ctrl.Manager, o ManagedAgentWebhookOptions) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.ManagedAgent{}).
-		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader(), Cache: mgr.GetClient(), KagentAPI: api}).
-		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader(), KagentAPI: api}).
+		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader(), Cache: mgr.GetClient(), KagentAPI: o.KagentAPI, GatewayEnabled: o.GatewayEnabled}).
+		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader(), KagentAPI: o.KagentAPI}).
 		Complete()
 }
 
@@ -109,7 +118,8 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
-	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative && obj.Spec.Sandbox.Enabled == nil {
+	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative &&
+		obj.Spec.Harness.Type != platformv1beta1.HarnessTypeExternal && obj.Spec.Sandbox.Enabled == nil {
 		// On kagent 1.0, Custom and catalog harnesses run in agent-sandbox by default
 		// (docs/spec/agent-runtime-contract.md §4). Only an unset field is defaulted: an explicit
 		// false is the author's choice of a kagent byo Harness, which validateKagentBYO checks.
@@ -196,6 +206,8 @@ type ManagedAgentCustomValidator struct {
 	// KagentAPI selects the kagent API the operator renders; on kagent 1.0 only Declarative
 	// harnesses may run outside agent-sandbox.
 	KagentAPI kagent.API
+	// GatewayEnabled: see ManagedAgentWebhookOptions.GatewayEnabled.
+	GatewayEnabled bool
 }
 
 // indexManagedAgentByTenant mirrors controller.IndexManagedAgentByTenant (internal/controller/
@@ -240,6 +252,7 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 	if err := v.validateHarness(ma); err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, v.externalWarnings(ma)...)
 	classWarnings, err := v.validateHarnessClass(ctx, ma)
 	if err != nil {
 		return nil, err
@@ -521,12 +534,30 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 			return denyf("sandbox.enabled: a Declarative harness runs in kagent, not in agent-sandbox; use type Custom or a HarnessClass to run a sandboxed harness")
 		}
 	case platformv1beta1.HarnessTypeCustom:
+	case platformv1beta1.HarnessTypeExternal:
+		// The CRD's rules hold the shape (external set, nothing to run, no sandbox, tools or
+		// placement); what they cannot see is whether this operator has a gateway.
+		if !v.GatewayEnabled {
+			return denyf("harness.type External: an External agent is reached only through the gateway, and this installation runs without one (agentgateway.enabled)")
+		}
 	default:
 		if h.Image != "" {
 			return denyf("harness.image does not apply to type %s, whose HarnessClass supplies the image; use type Custom to run your own image", h.Type)
 		}
 	}
 	return nil
+}
+
+// externalWarnings tells the author of an External agent what the platform does not do for it.
+func (v *ManagedAgentCustomValidator) externalWarnings(ma *platformv1beta1.ManagedAgent) admission.Warnings {
+	if ma.Spec.Harness.Type != platformv1beta1.HarnessTypeExternal {
+		return nil
+	}
+	warnings := admission.Warnings{"harness.type External: guardrails apply at the gateway only, to the agent's requests and replies; its own model and tool calls run off the platform"}
+	if ma.Spec.Guardrails.CostCeilingUSD != nil && ma.Spec.Model.Backend == "" {
+		warnings = append(warnings, "guardrails.costCeilingUSD: an External agent without spec.model calls its own model, whose spend the platform cannot see or cap; the ceiling applies only to a key the platform issues")
+	}
+	return warnings
 }
 
 // kagentBYOEnvBudget is how many environment variables of its own a kagent byo Harness may carry.
@@ -545,7 +576,7 @@ var digestPinned = regexp.MustCompile(`^[^[:space:]@]+@sha256:[a-f0-9]{64}$`)
 // credential per tool.
 func (v *ManagedAgentCustomValidator) validateKagentBYO(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	h := ma.Spec.Harness
-	if !v.KagentAPI.IsV1alpha3() || h.Type == platformv1beta1.HarnessTypeDeclarative || ma.Spec.Sandbox.IsEnabled() {
+	if !v.KagentAPI.IsV1alpha3() || h.Type == platformv1beta1.HarnessTypeDeclarative || h.Type == platformv1beta1.HarnessTypeExternal || ma.Spec.Sandbox.IsEnabled() {
 		return nil
 	}
 	var class *platformv1beta1.HarnessClass

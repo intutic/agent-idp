@@ -179,6 +179,9 @@ A `ManagedAgent` names its harness with `spec.harness.type`:
   The chart installs the built-in ones (`harnessClasses` values); `kubectl get harnessclasses` lists what a cluster
   offers.
 - **`Custom`** with `spec.harness.image`: your own harness, for one agent.
+- **`External`** with `spec.harness.external.url`: an A2A agent that runs off the platform. Nothing runs for it;
+  the gateway fronts its URL with its own TLS and credential, and it gets caller authentication, guardrails at the
+  gateway, metering and a card like any agent. See [docs/guides/external-agents.md](docs/guides/external-agents.md).
 
 A class or Custom harness runs in agent-sandbox. On kagent 1.0 it can run in kagent itself instead
 (`sandbox.enabled: false`), as a kagent byo Harness through `arc-kagent-bridge`, which every built-in image carries.

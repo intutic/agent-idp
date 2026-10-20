@@ -73,6 +73,11 @@ type KagentModelReconciler struct {
 	// is non-nil; ignored otherwise.
 	LiteLLMBaseURL string
 
+	// GatewayName/GatewayNamespace locate the shared Gateway, whose /llm/ route is where an
+	// External agent with a model calls the router (status.modelAccess).
+	GatewayName      string
+	GatewayNamespace string
+
 	// KagentAPI is the kagent API version the ModelConfig is rendered at (zero = v1alpha2).
 	// The spec fields this adapter sets are identical across both, so only the apiVersion moves.
 	KagentAPI kagent.API
@@ -87,6 +92,9 @@ func (r *KagentModelReconciler) ConditionType() string {
 }
 
 func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	if isExternal(ma) {
+		return r.reconcileExternal(ctx, ma)
+	}
 	routed := r.LiteLLM != nil
 	target, err := resolveModelTarget(ctx, r.Client, routed, ma, r.BaseURLOverride)
 	if o, ok := modelTargetOutcome(err); ok {
@@ -118,7 +126,7 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 	baseURL := target.DirectBaseURL
 	var apiKeySecretOverride string
 	if routed {
-		secretName, err := ensureLiteLLMVirtualKeySecret(ctx, r.Client, r.Applier.Scheme, r.LiteLLM, ma, target.RouterModelName)
+		secretName, err := ensureLiteLLMVirtualKeySecret(ctx, r.Client, r.Applier.Scheme, r.LiteLLM, ma, target.RouterModelName, nil)
 		if err != nil {
 			return subreconcilers.Outcome{}, fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
 		}

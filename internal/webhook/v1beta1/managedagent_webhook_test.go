@@ -121,6 +121,49 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 	})
 
+	Context("External harnesses", func() {
+		external := func(name string) *platformv1beta1.ManagedAgent {
+			return &platformv1beta1.ManagedAgent{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+				Spec: platformv1beta1.ManagedAgentSpec{Harness: platformv1beta1.HarnessSpec{
+					Type: platformv1beta1.HarnessTypeExternal, External: &platformv1beta1.ExternalHarness{URL: "https://remote.partner.example/a2a/"},
+				}},
+			}
+		}
+
+		It("refuses an External agent where there is no gateway to front it", func() {
+			err := k8sClient.Create(ctx, external(uniqueName("external-no-gateway")))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("reached only through the gateway"))
+		})
+
+		It("admits one with a gateway, says what the platform does not do for it, and holds it to its tenant's residency", func() {
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.V1alpha3, GatewayEnabled: true}
+			ma := external(uniqueName("external"))
+			ceiling := resource.MustParse("5")
+			ma.Spec.Guardrails.CostCeilingUSD = &ceiling
+			Expect((&ManagedAgentCustomDefaulter{Client: k8sClient, KagentAPI: kagent.V1alpha3}).Default(ctx, ma)).To(Succeed())
+			Expect(ma.Spec.Sandbox.Enabled).To(BeNil(), "an External agent is never defaulted into a sandbox")
+			warnings, err := v.validate(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(ContainElements(ContainSubstring("guardrails apply at the gateway only"),
+				ContainSubstring("costCeilingUSD: an External agent without spec.model")))
+
+			tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("eu-tenant")}, Spec: platformv1beta1.TenantSpec{Residency: "EU"}}
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+			ma.Spec.TenantRef = tenant.Name
+			_, err = v.validate(ctx, ma)
+			Expect(err).To(MatchError(ContainSubstring("declares no harness.external.residency")))
+			ma.Spec.Harness.External.Residency = "US"
+			_, err = v.validate(ctx, ma)
+			Expect(err).To(MatchError(ContainSubstring("runs in US, which violates tenant residency")))
+			ma.Spec.Harness.External.Residency = "EU"
+			_, err = v.validate(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+		})
+	})
+
 	Context("harness fields", func() {
 		denied := func(ma *platformv1beta1.ManagedAgent, want string) {
 			GinkgoHelper()

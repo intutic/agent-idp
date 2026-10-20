@@ -24,14 +24,12 @@ limitations under the License.
 package decisionlog
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
-	"sync"
 	"time"
+
+	"github.com/intutic/agent-idp/pkg/metering/batchpost"
 )
 
 // Source identifies which enforcement point produced a decision.
@@ -75,32 +73,19 @@ type Event struct {
 // that package; pkg/litellm's tests pin the two together).
 func AgentKey(namespace, name string) string { return fmt.Sprintf("ma-%s-%s", namespace, name) }
 
-// Sink posts Events to usage-ingest without ever blocking the request path: Record queues
-// and returns; a background goroutine posts small batches. A full queue or a failed post
-// drops records with a log line — a decision log is an audit trail, not a control; losing a
+// Sink posts Events to usage-ingest's POST /v1/decisions without ever blocking the request
+// path (pkg/metering/batchpost): a decision log is an audit trail, not a control; losing a
 // record must never stall or fail the traffic it describes.
 type Sink struct {
-	url    string
-	client *http.Client
-	queue  chan Event
-	wg     sync.WaitGroup
-	once   sync.Once
-	done   chan struct{}
+	posts *batchpost.Sink[Event]
 }
-
-const (
-	queueSize     = 1024
-	batchSize     = 64
-	flushInterval = time.Second
-	postTimeout   = 5 * time.Second
-)
 
 // NewSink starts a Sink posting to url (usage-ingest's .../v1/decisions).
 func NewSink(url string) *Sink {
-	s := &Sink{url: url, client: &http.Client{Timeout: postTimeout}, queue: make(chan Event, queueSize), done: make(chan struct{})}
-	s.wg.Add(1)
-	go s.run()
-	return s
+	return &Sink{posts: batchpost.New("decisionlog", url, func(batch []Event) ([]byte, string, error) {
+		body, err := json.Marshal(batch)
+		return body, "application/json", err
+	})}
 }
 
 // Record queues e; never blocks.
@@ -108,75 +93,10 @@ func (s *Sink) Record(e Event) {
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now().UTC()
 	}
-	select {
-	case s.queue <- e:
-	default:
+	if !s.posts.Record(e) {
 		log.Printf("decisionlog: queue full, dropping %s/%s decision for %s", e.Source, e.Direction, e.Agent)
 	}
 }
 
 // Close flushes what is queued and stops the poster.
-func (s *Sink) Close() {
-	s.once.Do(func() { close(s.done) })
-	s.wg.Wait()
-}
-
-func (s *Sink) run() {
-	defer s.wg.Done()
-	ticker := time.NewTicker(flushInterval)
-	defer ticker.Stop()
-	var batch []Event
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		s.post(batch)
-		batch = nil
-	}
-	for {
-		select {
-		case e := <-s.queue:
-			batch = append(batch, e)
-			if len(batch) >= batchSize {
-				flush()
-			}
-		case <-ticker.C:
-			flush()
-		case <-s.done:
-			for {
-				select {
-				case e := <-s.queue:
-					batch = append(batch, e)
-				default:
-					flush()
-					return
-				}
-			}
-		}
-	}
-}
-
-func (s *Sink) post(batch []Event) {
-	body, err := json.Marshal(batch)
-	if err != nil {
-		log.Printf("decisionlog: encoding %d decision(s): %v", len(batch), err)
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), postTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(body))
-	if err != nil {
-		log.Printf("decisionlog: building request: %v", err)
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		log.Printf("decisionlog: posting %d decision(s) to %s: %v", len(batch), s.url, err)
-		return
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		log.Printf("decisionlog: %s answered %d for %d decision(s)", s.url, resp.StatusCode, len(batch))
-	}
-}
+func (s *Sink) Close() { s.posts.Close() }

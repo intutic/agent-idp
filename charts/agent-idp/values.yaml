@@ -312,6 +312,16 @@ agentgateway:
     # URL reachable from agentgateway's controller (agentgateway-system).
     providers: []
 
+  # externalEgress (P8) is where the gateway may dial External agents (harness.type External):
+  # the agents the platform fronts but does not run. Each entry opens the listed ports to a
+  # cidr, or to pods in the namespaces a namespaceSelector picks (an agent that runs in another
+  # cluster of the same network, or, in a dev cluster, a test double):
+  #   - {cidr: 203.0.113.0/24, ports: [443]}
+  #   - {namespaceSelector: {matchLabels: {team: partners}}, ports: [8443]}
+  # Empty reaches none: an External agent then reports nothing until its owner opens its way.
+  # The operator reads each agent's card itself and is not restricted.
+  externalEgress: []
+
 # externalSecrets (M17): declarative provider-key/tool-credential materialization via a
 # real External Secrets Operator install — like agentgateway/kagent/etc, ESO itself is a
 # genuine third-party upstream (hack/kind/bootstrap.sh step 12/14), not a Helm dependency of

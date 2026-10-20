@@ -25,9 +25,14 @@ import (
 )
 
 // UsesClass reports whether a harness type is run from a HarnessClass: anything but the
-// built-in Declarative (kagent's own runtime) and Custom (the agent's own image).
+// built-in Declarative (kagent's own runtime), Custom (the agent's own image) and External
+// (nothing runs).
 func UsesClass(harnessType string) bool {
-	return harnessType != "" && harnessType != platformv1beta1.HarnessTypeDeclarative && harnessType != platformv1beta1.HarnessTypeCustom
+	switch harnessType {
+	case "", platformv1beta1.HarnessTypeDeclarative, platformv1beta1.HarnessTypeCustom, platformv1beta1.HarnessTypeExternal:
+		return false
+	}
+	return true
 }
 
 // ClassName is the HarnessClass a harness type names: the type, lowercased, since class names

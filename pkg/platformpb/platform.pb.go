@@ -328,6 +328,7 @@ type Usage struct {
 	TokensOut      int64                  `protobuf:"varint,2,opt,name=tokens_out,json=tokensOut,proto3" json:"tokens_out,omitempty"`
 	UsdCost        float64                `protobuf:"fixed64,3,opt,name=usd_cost,json=usdCost,proto3" json:"usd_cost,omitempty"`
 	SandboxSeconds int64                  `protobuf:"varint,4,opt,name=sandbox_seconds,json=sandboxSeconds,proto3" json:"sandbox_seconds,omitempty"`
+	A2ACalls       int64                  `protobuf:"varint,5,opt,name=a2a_calls,json=a2aCalls,proto3" json:"a2a_calls,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -386,6 +387,13 @@ func (x *Usage) GetUsdCost() float64 {
 func (x *Usage) GetSandboxSeconds() int64 {
 	if x != nil {
 		return x.SandboxSeconds
+	}
+	return 0
+}
+
+func (x *Usage) GetA2ACalls() int64 {
+	if x != nil {
+		return x.A2ACalls
 	}
 	return 0
 }
@@ -1948,13 +1956,14 @@ const file_agentidp_platform_v1_platform_proto_rawDesc = "" +
 	"\x16ListNamespacesResponse\x12\x1e\n" +
 	"\n" +
 	"namespaces\x18\x01 \x03(\tR\n" +
-	"namespaces\"\x87\x01\n" +
+	"namespaces\"\xa4\x01\n" +
 	"\x05Usage\x12\x1b\n" +
 	"\ttokens_in\x18\x01 \x01(\x03R\btokensIn\x12\x1d\n" +
 	"\n" +
 	"tokens_out\x18\x02 \x01(\x03R\ttokensOut\x12\x19\n" +
 	"\busd_cost\x18\x03 \x01(\x01R\ausdCost\x12'\n" +
-	"\x0fsandbox_seconds\x18\x04 \x01(\x03R\x0esandboxSeconds\"\xb7\x01\n" +
+	"\x0fsandbox_seconds\x18\x04 \x01(\x03R\x0esandboxSeconds\x12\x1b\n" +
+	"\ta2a_calls\x18\x05 \x01(\x03R\ba2aCalls\"\xb7\x01\n" +
 	"\tCondition\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x16\n" +

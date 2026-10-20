@@ -29,6 +29,7 @@ type RiskInputs struct {
 	DLPOff             bool
 	PromptInjectionOff bool
 	PRCProvider        bool // any provider the agent may call is PRC-hosted
+	OffPlatform        bool // an External agent: it runs, and holds what it is sent, elsewhere
 
 	// TrailingUSD is spend over the last 24h; nil when metering is unavailable.
 	TrailingUSD *float64
@@ -39,13 +40,14 @@ type RiskInputs struct {
 	RecentAnomalies int
 }
 
-// Weights of each factor. Exposure factors sum to at most 70; velocity contributes at most 30.
+// Weights of each factor. Exposure factors sum to at most 85; velocity contributes at most 30.
 const (
 	weightNoSandbox           = 20
 	weightOpenEgress          = 15
 	weightNoDLP               = 15
 	weightNoPromptInjection   = 10
 	weightPRCProvider         = 10
+	weightOffPlatform         = 15
 	weightVelocityAtCeiling   = 30
 	weightVelocityHalfCeiling = 15
 	weightAnomalies           = 20
@@ -55,9 +57,10 @@ const (
 // RiskScore is the v1 AgentCard risk score, 0–100, with one human-readable factor per point
 // contribution.
 //
-// Exposure (0–70) scores declared configuration: no sandbox +20; no GuardrailPolicy or an
+// Exposure (0–85) scores declared configuration: no sandbox +20; no GuardrailPolicy or an
 // egress default of allow +15; DLP off +15; prompt-injection scanning off +10; a PRC-hosted
-// model provider +10. It scores what the agent is configured to have, not proof that each
+// model provider +10; running off the platform (an External agent, whose sandbox and egress
+// the platform cannot see, and which keeps whatever it is sent) +15. It scores what the agent is configured to have, not proof that each
 // control is enforced for its harness type — that is the ManagedAgent's GuardrailReady and
 // SandboxReady conditions.
 //
@@ -93,6 +96,9 @@ func RiskScore(in RiskInputs) (int32, []string) {
 	}
 	if in.PRCProvider {
 		add(weightPRCProvider, "PRC-hosted model provider")
+	}
+	if in.OffPlatform {
+		add(weightOffPlatform, "runs off the platform")
 	}
 
 	if in.TrailingUSD != nil && in.CostCeilingUSD != nil && *in.CostCeilingUSD > 0 {

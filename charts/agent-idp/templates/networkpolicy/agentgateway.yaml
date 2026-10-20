@@ -65,4 +65,23 @@ spec:
     - {protocol: TCP, port: {{ . }}}
     {{- end }}
     {{- end }}
+  {{- range .Values.agentgateway.externalEgress }}
+  {{- if not (or .cidr .namespaceSelector) }}
+  {{- fail "agentgateway.externalEgress entries need a cidr or a namespaceSelector" }}
+  {{- end }}
+  {{- if not .ports }}
+  {{- fail "agentgateway.externalEgress entries need ports" }}
+  {{- end }}
+  # P8: External agents (values.yaml's agentgateway.externalEgress).
+  - to:
+    {{- if .cidr }}
+    - ipBlock: {cidr: {{ .cidr }}}
+    {{- else }}
+    - namespaceSelector: {{- toYaml .namespaceSelector | nindent 8 }}
+    {{- end }}
+    ports:
+    {{- range .ports }}
+    - {protocol: TCP, port: {{ . }}}
+    {{- end }}
+  {{- end }}
 {{- end }}

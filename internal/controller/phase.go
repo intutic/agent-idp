@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,9 +41,20 @@ var subConditionTypes = []string{
 	platformv1beta1.ConditionNetworkReady,
 }
 
-// allSubConditionsReady reports whether every sub-reconciler condition is True.
-func allSubConditionsReady(conditions []metav1.Condition) bool {
-	for _, t := range subConditionTypes {
+// requiredConditionTypes are the sub-reconciler conditions ma's Ready aggregates: for an External
+// agent GatewayReady too, since the gateway is not an overlay on a working direct endpoint there
+// but the agent's only path and only guard.
+func requiredConditionTypes(ma *platformv1beta1.ManagedAgent) []string {
+	if isExternal(ma) {
+		return append(slices.Clone(subConditionTypes), platformv1beta1.ConditionGatewayReady)
+	}
+	return subConditionTypes
+}
+
+// allSubConditionsReady reports whether every condition ma's Ready aggregates is True.
+func allSubConditionsReady(ma *platformv1beta1.ManagedAgent) bool {
+	conditions := ma.Status.Conditions
+	for _, t := range requiredConditionTypes(ma) {
 		if !conditionTrue(conditions, t) {
 			return false
 		}
@@ -53,8 +65,9 @@ func allSubConditionsReady(conditions []metav1.Condition) bool {
 // anySubConditionFailed reports whether any sub-reconciler condition is explicitly False
 // (a real reconcile error) — as opposed to Unknown (a facet that has not reported yet),
 // which does not fail the ManagedAgent, only keeps it Provisioning.
-func anySubConditionFailed(conditions []metav1.Condition) bool {
-	for _, t := range subConditionTypes {
+func anySubConditionFailed(ma *platformv1beta1.ManagedAgent) bool {
+	conditions := ma.Status.Conditions
+	for _, t := range requiredConditionTypes(ma) {
 		if conditionStatus(conditions, t) == metav1.ConditionFalse {
 			return true
 		}

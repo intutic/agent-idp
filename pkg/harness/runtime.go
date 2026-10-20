@@ -29,10 +29,15 @@ const (
 	// RuntimeKagent is kagent itself: a Declarative agent, or a harness of the platform's own run
 	// by kagent (a BYO Agent on kagent 0.10.x, a byo Harness through arc-kagent-bridge on 1.0).
 	RuntimeKagent Runtime = "Kagent"
+	// RuntimeExternal is off the platform: an External agent the gateway fronts and nothing runs.
+	RuntimeExternal Runtime = "External"
 )
 
 // RuntimeOf reports where ma's harness runs.
 func RuntimeOf(ma *platformv1beta1.ManagedAgent) Runtime {
+	if ma.Spec.Harness.Type == platformv1beta1.HarnessTypeExternal {
+		return RuntimeExternal
+	}
 	if ma.Spec.Sandbox.IsEnabled() {
 		return RuntimeSandbox
 	}

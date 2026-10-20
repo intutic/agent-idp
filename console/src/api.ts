@@ -2,7 +2,7 @@
 // API impersonates that identity for every Kubernetes read and write, so what the console
 // shows is exactly what the token's RBAC allows.
 
-export type Usage = { tokensIn: number; tokensOut: number; usdCost: number; sandboxSeconds: number };
+export type Usage = { tokensIn: number; tokensOut: number; usdCost: number; sandboxSeconds: number; a2aCalls: number };
 export type Condition = { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string };
 export type Agent = {
   namespace: string; name: string; phase: string; ready: boolean; harness: string; model: string; sandboxed: boolean;

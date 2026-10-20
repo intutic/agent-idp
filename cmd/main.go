@@ -642,7 +642,8 @@ func main() {
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1beta1.SetupManagedAgentWebhookWithManagerForAPI(mgr, kagentAPI); err != nil {
+		if err := webhookv1beta1.SetupManagedAgentWebhookWithManagerFor(mgr, webhookv1beta1.ManagedAgentWebhookOptions{
+			KagentAPI: kagentAPI, GatewayEnabled: os.Getenv("AGENTGATEWAY_NAME") != ""}); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ManagedAgent")
 			os.Exit(1)
 		}
