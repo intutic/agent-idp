@@ -54,6 +54,17 @@ func (r *GatewayExtProcResolver) Tenant(ctx context.Context, namespace, name str
 	return ma.Spec.TenantRef
 }
 
+// External reports whether the agent runs off the platform (gatewayextproc.ExternalResolver). An
+// agent that cannot be read is treated as the platform's, the fail-open posture of this hook:
+// the worst that follows is a session id reaching an upstream.
+func (r *GatewayExtProcResolver) External(ctx context.Context, namespace, name string) bool {
+	ma := &platformv1beta1.ManagedAgent{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {
+		return false
+	}
+	return isExternal(ma)
+}
+
 func (r *GatewayExtProcResolver) Resolve(ctx context.Context, namespace, name string) (guardrails.Provider, guardrails.GuardrailConfig, bool, error) {
 	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {

@@ -18,6 +18,7 @@ package agentcard
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -141,29 +142,50 @@ func ToA2A(card *platformv1beta1.AgentCard) A2ACard {
 		params.LastRefreshed = st.LastRefreshed.UTC().Format("2006-01-02T15:04:05Z")
 	}
 
-	// Every agent answers A2A 1.0 and 0.3 at its gateway endpoint: a harness speaks both (the
-	// Agent Runtime Contract), and where an upstream speaks one — kagent 0.10's own server, a
-	// class that declares a2aVersions — the gateway's session router translates the other.
+	// Every agent the platform runs answers A2A 1.0 and 0.3 at its gateway endpoint: a harness
+	// speaks both (the Agent Runtime Contract), and where an upstream speaks one — kagent 0.10's
+	// own server, a class that declares a2aVersions — the gateway's session router translates the
+	// other. An External agent answers what its own card says: the gateway forwards to it as is.
+	versions := []string{"1.0", "0.3"}
+	protocolVersion := A2AProtocolVersion
+	streaming := true
+	if r := st.Remote; r != nil {
+		versions, streaming = slices.Clone(r.ProtocolVersions), r.Streaming
+		slices.Reverse(versions)
+		if !slices.Contains(versions, "0.3") {
+			protocolVersion = versions[0]
+		}
+		if st.Purpose == "" && r.Description != "" {
+			description = r.Description
+		}
+		for _, s := range r.Skills {
+			tags := s.Tags
+			if tags == nil {
+				tags = []string{}
+			}
+			skills = append(skills, A2ASkill{ID: s.ID, Name: s.Name, Description: s.Description, Tags: tags})
+		}
+	}
 	var interfaces []A2AInterface
 	if st.Endpoint != "" {
-		interfaces = []A2AInterface{
-			{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: "1.0"},
-			{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: "0.3"},
+		for _, v := range versions {
+			interfaces = append(interfaces, A2AInterface{URL: st.Endpoint, ProtocolBinding: "JSONRPC", ProtocolVersion: v})
 		}
 	}
 
 	return A2ACard{
 		SupportedInterfaces: interfaces,
-		ProtocolVersion:     A2AProtocolVersion,
+		ProtocolVersion:     protocolVersion,
 		Name:                card.Spec.AgentRef,
 		Description:         description,
 		URL:                 st.Endpoint,
 		PreferredTransport:  "JSONRPC",
 		Version:             strconv.FormatInt(st.AgentGeneration, 10),
 		Capabilities: A2ACapabilities{
-			// message/stream is served for every shape since 2026-09-24: the session router bridges
-			// kagent 1.0 instances to SSE and relays sandboxed harnesses' own streams (ARC-9).
-			Streaming: true,
+			// message/stream is served for every shape the platform runs since 2026-09-24: the
+			// session router bridges kagent 1.0 instances to SSE and relays sandboxed harnesses' own
+			// streams (ARC-9). An External agent streams if its card says it does.
+			Streaming: streaming,
 			Extensions: []A2AExtension{{
 				URI:         ExtensionURI,
 				Description: "Agent-IDP governance twin: ownership, policies, permissions, cost, and risk",

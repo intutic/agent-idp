@@ -1,0 +1,29 @@
+{{- if and .Values.agentgateway.enabled .Values.litellm.enabled }}
+# P8: the model router on the shared Gateway, for External agents with a spec.model — an agent
+# off the platform cannot reach LiteLLM's in-cluster Service, and the Gateway is where it reaches
+# the platform at all. <gateway>/llm/v1 is an OpenAI-compatible base URL (ManagedAgent
+# status.modelAccess.baseURL). Only LiteLLM's /v1 inference API is routed, never its admin API
+# (/key, /team, /user, ...). The caller authenticates with the agent's virtual key, which
+# LiteLLM checks: scoped to the agent's model, budgeted at its guardrails.costCeilingUSD, and
+# revoked when the agent goes. No gateway JWT is asked for here, because an OpenAI-compatible
+# client sends one credential, and the key is the one that scopes and bills the call.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: agentidp-llm
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - name: {{ .Values.agentgateway.gatewayName }}
+  rules:
+  - matches:
+    - path: {type: PathPrefix, value: /llm/v1}
+    filters:
+    - type: URLRewrite
+      urlRewrite:
+        path: {type: ReplacePrefixMatch, replacePrefixMatch: /v1}
+    backendRefs:
+    - {name: litellm, port: 4000}
+{{- end }}

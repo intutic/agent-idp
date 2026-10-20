@@ -26,6 +26,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -118,6 +119,18 @@ func (r *AgentCardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	status.Conditions = card.Status.Conditions
+	if isExternal(ma) {
+		remote, fetched, err := r.refreshRemote(ctx, ma, card.Status.Remote, now)
+		status.Remote = remote
+		switch {
+		case err != nil:
+			setCondition(&status.Conditions, card.Generation, conditionRemoteCardFetched, metav1.ConditionFalse, reasonRemoteCardFailed, err.Error())
+		case fetched:
+			setCondition(&status.Conditions, card.Generation, conditionRemoteCardFetched, metav1.ConditionTrue, reasonRemoteCardFetched, "")
+		}
+	} else {
+		apimeta.RemoveStatusCondition(&status.Conditions, conditionRemoteCardFetched)
+	}
 	if len(gaps) > 0 {
 		setCondition(&status.Conditions, card.Generation, conditionAgentCardProjected, metav1.ConditionTrue,
 			reasonAgentCardPartialData, strings.Join(gaps, "; "))
@@ -185,6 +198,7 @@ func (r *AgentCardReconciler) project(ctx context.Context, ma *platformv1beta1.M
 		PRCProvider: slices.ContainsFunc(providers, func(p string) bool {
 			return providerrouter.DefaultJurisdictions[p] == providerrouter.JurisdictionPRC
 		}),
+		OffPlatform: isExternal(ma),
 	}
 	if c := ma.Spec.Guardrails.CostCeilingUSD; c != nil {
 		ceiling := c.AsApproximateFloat64()
@@ -411,6 +425,11 @@ func permissions(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.Guardrail
 		}
 	}
 	p.PromptInjection = gp.Spec.PromptInjection.Enabled
+	if isExternal(ma) {
+		// The policy's egress rules bind what the platform runs; an External agent reaches
+		// whatever it likes from wherever it runs.
+		p.EgressDefault, p.EgressAllow = "allow", nil
+	}
 	return p
 }
 

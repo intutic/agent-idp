@@ -50,10 +50,11 @@ type Usage struct {
 	TokensOut      int64   `json:"tokensOut"`
 	USDCost        float64 `json:"usdCost"`
 	SandboxSeconds int64   `json:"sandboxSeconds"`
+	A2ACalls       int64   `json:"a2aCalls"`
 }
 
 func usageOf(u metering.AgentUsage) Usage {
-	return Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, USDCost: u.USDCost, SandboxSeconds: u.SandboxSeconds}
+	return Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, USDCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls}
 }
 
 // AgentSummary is one agent in the list: the object's identity and phase, its card's risk

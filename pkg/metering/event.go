@@ -41,6 +41,8 @@ const (
 	MeterTokensOut      Meter = "tokens_out"
 	MeterUSDCost        Meter = "usd_cost"
 	MeterSandboxSeconds Meter = "sandbox_seconds"
+	// MeterA2ACalls counts the A2A sends the gateway forwarded to an agent (pkg/metering/callspan).
+	MeterA2ACalls Meter = "a2a_calls"
 )
 
 // Source identifies which system produced a UsageEvent — see the package doc's authority
@@ -51,6 +53,8 @@ const (
 	SourceLiteLLM  Source = "litellm"
 	SourceGuardian Source = "guardian"
 	SourceOperator Source = "operator"
+	// SourceGateway is the gateway ext-proc, the one place every call into an agent crosses.
+	SourceGateway Source = "gateway"
 )
 
 // UsageEvent is one metered observation — the row shape persisted into Postgres'
@@ -59,13 +63,16 @@ const (
 // LiteLLM echoed back into span attributes.
 // BillingAuthoritative reports whether a (meter, source) pair counts for billing — the
 // authority table SumByAgent applies: tokens and cost from LiteLLM, sandbox_seconds from the
-// operator. Guardian rows are an audit copy and never billed or exported.
+// operator, a2a_calls from the gateway. Guardian rows are an audit copy and never billed or
+// exported.
 func BillingAuthoritative(meter Meter, source Source) bool {
 	switch meter {
 	case MeterTokensIn, MeterTokensOut, MeterUSDCost:
 		return source == SourceLiteLLM
 	case MeterSandboxSeconds:
 		return source == SourceOperator
+	case MeterA2ACalls:
+		return source == SourceGateway
 	}
 	return false
 }

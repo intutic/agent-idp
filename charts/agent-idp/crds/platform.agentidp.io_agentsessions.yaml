@@ -204,6 +204,11 @@ spec:
                 description: usage aggregates metered token/cost/sandbox usage for
                   this session.
                 properties:
+                  a2aCalls:
+                    description: a2aCalls is how many A2A sends the gateway forwarded
+                      in this session.
+                    format: int64
+                    type: integer
                   lastEventTime:
                     description: lastEventTime is the timestamp of the most recent
                       usage event rolled up.

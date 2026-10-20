@@ -36,6 +36,11 @@ const DefaultSystemNamespace = "agentidp-system"
 // with the owning Tenant's residency), and the jurisdiction table (JurisdictionsConfigMap over
 // DefaultJurisdictions), then applies Evaluate and CheckResidency.
 //
+// An External agent (harness.type External) is checked first for where it runs itself: its
+// harness.external.residency must satisfy the Tenant's (CheckExternalResidency), since every
+// message a caller sends it leaves the platform for that jurisdiction. Its model, when it has
+// one, is then checked like any agent's.
+//
 // A lookup failure is returned as an error, not a denial: the webhook denies on it (fail
 // closed at admission), the controller retries it.
 func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, systemNamespace string) (Decision, error) {
@@ -47,13 +52,15 @@ func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1beta1.Manage
 		return Decision{}, err
 	}
 
-	var tenantResidency string
-	if ma.Spec.TenantRef != "" {
-		tenant := &platformv1beta1.Tenant{}
-		if err := c.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
-			return Decision{}, fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
+	tenantResidency, err := tenantResidencyOf(ctx, c, ma)
+	if err != nil {
+		return Decision{}, err
+	}
+
+	if ext := ma.Spec.Harness.External; ext != nil {
+		if d := CheckExternalResidency(ext.Residency, tenantResidency); !d.Allowed {
+			return d, nil
 		}
-		tenantResidency = tenant.Spec.Residency
 	}
 
 	var providers []string
@@ -112,4 +119,49 @@ func AgentPlacementJurisdiction(ctx context.Context, c client.Reader, ma *platfo
 		policyResidency = pp.Spec.DataResidency
 	}
 	return PlacementJurisdiction(policyResidency, tenantResidency)
+}
+
+// ExternalAgentResidency is CheckExternalResidency for an External agent against its own
+// Tenant: what the gateway re-checks before it routes to the agent, since the Tenant's
+// residency can change after admission. Any other agent is allowed.
+func ExternalAgentResidency(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (Decision, error) {
+	ext := ma.Spec.Harness.External
+	if ext == nil {
+		return Decision{Allowed: true}, nil
+	}
+	tenantResidency, err := tenantResidencyOf(ctx, c, ma)
+	if err != nil {
+		return Decision{}, err
+	}
+	return CheckExternalResidency(ext.Residency, tenantResidency), nil
+}
+
+func tenantResidencyOf(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (string, error) {
+	if ma.Spec.TenantRef == "" {
+		return "", nil
+	}
+	tenant := &platformv1beta1.Tenant{}
+	if err := c.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
+		return "", fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
+	}
+	return tenant.Spec.Residency, nil
+}
+
+// CheckExternalResidency reports whether an External agent declaring agentResidency may serve a
+// Tenant whose residency is tenantResidency. An unconstrained tenant allows any agent; a regional
+// one needs an agent declaring that region, so an agent that declares none cannot be verified
+// and is denied; and "in-cluster" is never satisfied by an agent that runs off the platform.
+func CheckExternalResidency(agentResidency, tenantResidency string) Decision {
+	want := normalizeResidency(tenantResidency)
+	switch got := normalizeResidency(agentResidency); {
+	case want == "":
+		return Decision{Allowed: true}
+	case want == JurisdictionInCluster:
+		return Decision{Reason: fmt.Sprintf("tenant residency %q keeps data in the cluster, and an External agent runs off the platform", tenantResidency)}
+	case got == "":
+		return Decision{Reason: fmt.Sprintf("the External agent declares no harness.external.residency, so tenant residency %q cannot be verified", tenantResidency)}
+	case got != want:
+		return Decision{Reason: fmt.Sprintf("the External agent runs in %s, which violates tenant residency %q", got, tenantResidency)}
+	}
+	return Decision{Allowed: true}
 }

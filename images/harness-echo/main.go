@@ -34,6 +34,8 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+
 	"github.com/intutic/agent-idp/sdk/go/arc"
 )
 
@@ -49,6 +51,9 @@ func main() {
 		Name:        "harness-echo",
 		Description: "Agent-IDP reference harness: answers each message with the agent's model, calling its bound tools.",
 		Version:     "0.2.0",
+		// Its own skill, beside one per bound tool: what an External agent's card brings the
+		// platform's (M35).
+		Skills: []a2a.AgentSkill{{ID: "answer", Name: "Answer", Description: "Answers a message with the agent's model.", Tags: []string{"chat"}}},
 		Reply: func(ctx context.Context, turn arc.Turn) (arc.Reply, error) {
 			var msgs []arc.ChatMessage
 			if rt.SystemMessage != "" {

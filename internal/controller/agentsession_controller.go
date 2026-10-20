@@ -703,6 +703,7 @@ func agentSessionUsageFrom(u metering.AgentUsage) platformv1beta1.AgentSessionUs
 		TokensIn:       u.TokensIn,
 		TokensOut:      u.TokensOut,
 		SandboxSeconds: u.SandboxSeconds,
+		A2ACalls:       u.A2ACalls,
 	}
 	// resource.Quantity has no float constructor; NewMilliQuantity(cost * 1000) gives three
 	// decimal places of USD precision (tenths of a cent) — enough for a token-cost sum

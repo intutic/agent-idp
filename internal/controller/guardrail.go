@@ -103,6 +103,9 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 	if (g.DLP == "" || g.DLP == guardrailDisabledValue) && (g.PromptInjection == "" || g.PromptInjection == guardrailDisabledValue) {
 		return subreconcilers.NotRequested("GuardrailsDisabled"), nil
 	}
+	if isExternal(ma) {
+		return r.reconcileExternal(ctx, ma)
+	}
 	if r.LiteLLM == nil {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "GuardianUnavailable",
 			Message: "guardrails requested but this operator has no LiteLLM configured: no credential for a guardian to hold, so no guardian runs"}, nil

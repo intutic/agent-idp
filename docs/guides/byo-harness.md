@@ -176,3 +176,5 @@ and the worker pool's NetworkPolicy take their place.
   same way. A harness's own gRPC port is not routed through the gateway.
 - A kagent 1.0 byo Harness (2c) reaches only RemoteMCPServer tools, so UTCP manuals and Service tools need
   agent-sandbox; and its model must be OpenAI-compatible or Anthropic, the providers the bridge proxies.
+- An agent you run yourself, elsewhere, needs no harness image at all: register it as `type: External`
+  ([external-agents.md](external-agents.md)), and the gateway fronts it.

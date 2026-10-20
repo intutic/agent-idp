@@ -88,7 +88,16 @@ func (r *GatewayReconciler) ConditionType() string { return platformv1beta1.Cond
 
 func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	if r.GatewayName == "" {
+		if isExternal(ma) {
+			// The gateway is an External agent's only path, and its only guard (admission
+			// refuses one without it; this is an operator started without the gateway since).
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "GatewayDisabled",
+				Message: "an External agent is reached only through the gateway, which this operator runs without"}, nil
+		}
 		return subreconcilers.NotRequested("GatewayDisabled"), nil
+	}
+	if isExternal(ma) {
+		return r.reconcileExternal(ctx, ma)
 	}
 	if ma.Status.Endpoint == "" && !r.viaSessionRouter(ma) {
 		// facetHarness/facetSandbox haven't resolved their own direct endpoint yet (e.g.

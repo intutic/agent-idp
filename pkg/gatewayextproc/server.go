@@ -56,6 +56,7 @@ import (
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
 	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/metering/callspan"
 	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 )
 
@@ -100,6 +101,10 @@ type Server struct {
 	// TelemetryPolicy asks for). Nil records nothing. Recording never blocks the stream.
 	Decisions *decisionlog.Sink
 
+	// Calls receives one span per A2A send the hook lets through to an agent, which
+	// usage-ingest meters as a2a_calls. Nil counts nothing.
+	Calls *callspan.Sink
+
 	// Wake resumes a suspended sandbox on the first request for it — see Waker.
 	Wake Waker
 }
@@ -117,6 +122,25 @@ type Waker interface {
 // decision record carries it. Optional — the gateway records without one.
 type TenantResolver interface {
 	Tenant(ctx context.Context, namespace, name string) string
+}
+
+// ExternalResolver is what a PolicyResolver may additionally offer: whether an agent runs off
+// the platform (harness.type External), so that nothing the platform tells its own upstreams —
+// the session and agent headers — leaves it. Without one every agent is the platform's.
+type ExternalResolver interface {
+	External(ctx context.Context, namespace, name string) bool
+}
+
+// recordCall counts one forwarded send toward the agent's a2a_calls.
+func (s *Server) recordCall(ctx context.Context, state *streamState, method string) {
+	if s.Calls == nil {
+		return
+	}
+	c := callspan.Call{Agent: decisionlog.AgentKey(state.namespace, state.name), Session: state.session, Caller: state.caller.String(), Method: method}
+	if tr, ok := s.Resolver.(TenantResolver); ok {
+		c.Tenant = tr.Tenant(ctx, state.namespace, state.name)
+	}
+	s.Calls.Record(c)
 }
 
 // recordDecision posts one decision for the stream's agent. verdict.Action BYPASS is not a
@@ -169,6 +193,9 @@ type streamState struct {
 	session string
 	// caller is the identity the gateway verified for this request (metadataContext).
 	caller Caller
+	// external is set for an agent that runs off the platform: the request reaches it without
+	// the session and agent headers.
+	external bool
 }
 
 // Process implements the bidirectional ext_proc stream: request_headers identifies which
@@ -197,6 +224,9 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 		case *extprocv3.ProcessingRequest_RequestHeaders:
 			path := headerValue(r.RequestHeaders, ":path")
 			state.namespace, state.name, state.agentPath = parseAgentPath(path)
+			if er, ok := s.Resolver.(ExternalResolver); ok && state.agentPath {
+				state.external = er.External(stream.Context(), state.namespace, state.name)
+			}
 			resp = continueHeaders()
 			if state.agentPath && headerValue(r.RequestHeaders, ":method") == "POST" && !acceptsEventStream(headerValue(r.RequestHeaders, "accept")) {
 				// A JSON-RPC call whose reply is one document: have the gateway buffer it so
@@ -221,8 +251,10 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 			}
 			if state.agentPath {
 				// A caller's credential is for the gateway, never the agent: the gateway removes
-				// the JWT it validated, and anything else a client sent as Authorization stops here.
-				stripAuthorization(resp)
+				// the JWT it validated, and anything else a client sent as Authorization stops
+				// here. So does every x-agentidp-* header a client sent: those are the platform's
+				// to set (the session and agent headers below), never a caller's to forge.
+				stripCallerHeaders(resp, r.RequestHeaders)
 			}
 		case *extprocv3.ProcessingRequest_RequestBody:
 			resp = s.handleRequestBody(stream.Context(), &state, r.RequestBody.Body)
@@ -257,7 +289,7 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 	}
 	state.session = sessionHeaderValue
 	sessionHeaderKey, agentHeaderKey, agentHeaderValue := "", "", ""
-	if sessionHeaderValue != "" {
+	if sessionHeaderValue != "" && !state.external {
 		sessionHeaderKey = SessionHeader
 		// M5b: the router reads both; the path that carried namespace/name is rewritten
 		// away by the HTTPRoute before the request leaves the gateway.
@@ -273,12 +305,19 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 		}
 	}
 
+	// forward lets the (possibly rewritten) request through to the agent, counting a send.
+	forward := func(payload []byte) *extprocv3.ProcessingResponse {
+		if method, ok := sendMethod(body); ok {
+			s.recordCall(ctx, state, method)
+		}
+		return continueBody(payload, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
+	}
 	if s.Resolver == nil {
-		return continueBody(mutated, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
+		return forward(mutated)
 	}
 	verdict, evaluated := s.evaluate(ctx, state, guardrails.DirectionRequest, body)
 	if !evaluated {
-		return continueBody(mutated, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
+		return forward(mutated)
 	}
 	payload := verdict.Payload
 	if payload == nil {
@@ -288,7 +327,7 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 	switch {
 	case verdict.Allow():
 		s.recordDecision(ctx, state, guardrails.DirectionRequest, string(verdict.Action), verdict.Rule, verdict.Reason)
-		return continueBody(payload, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
+		return forward(payload)
 	case verdict.Hold():
 		// M18/D15: create-or-check a durable ApprovalRequest and continue ONLY if it's
 		// already Approved right now — never wait for a decision (see ApprovalsAPIURL's
@@ -296,7 +335,7 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 		// minted above) is NOT rolled back either way — the attempt genuinely happened.
 		if s.resolveHold(ctx, state, verdict) {
 			s.recordDecision(ctx, state, guardrails.DirectionRequest, "HOLD_APPROVED", verdict.Rule, verdict.Reason)
-			return continueBody(payload, sessionHeaderKey, sessionHeaderValue, agentHeaderKey, agentHeaderValue)
+			return forward(payload)
 		}
 		s.recordDecision(ctx, state, guardrails.DirectionRequest, "HOLD_DENIED", verdict.Rule, verdict.Reason)
 		return blockResponse(verdict.Reason)

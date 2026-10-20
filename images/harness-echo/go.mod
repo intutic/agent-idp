@@ -2,11 +2,13 @@ module github.com/intutic/agent-idp/images/harness-echo
 
 go 1.26.0
 
-require github.com/intutic/agent-idp/sdk/go/arc v0.0.0
+require (
+	github.com/a2aproject/a2a-go/v2 v2.5.0
+	github.com/intutic/agent-idp/sdk/go/arc v0.0.0
+)
 
 require (
 	github.com/a2aproject/a2a-go v0.3.15 // indirect
-	github.com/a2aproject/a2a-go/v2 v2.5.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	golang.org/x/mod v0.38.0 // indirect
 	golang.org/x/net v0.58.0 // indirect

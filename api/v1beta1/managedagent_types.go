@@ -33,7 +33,14 @@ import (
 // sandbox.enabled is false. kagent's own AgentHarness CRD is not used: its backend enum
 // (openclaw|nemoclaw|hermes) is closed and cannot host this catalog.
 //
+// External registers an A2A agent that runs off the platform (spec.harness.external): nothing
+// is deployed, and the gateway fronts the agent's own URL — the platform's caller
+// authentication, guardrails at the gateway, session ownership, metering and card apply to it.
+//
 // +kubebuilder:validation:XValidation:rule="self.type != 'Custom' || (has(self.image) && size(self.image) > 0)",message="image is required when harness.type is Custom"
+// +kubebuilder:validation:XValidation:rule="(self.type == 'External') == (oldSelf.type == 'External')",message="an agent cannot become, or stop being, External: nothing of a platform-run agent carries over to one that runs elsewhere, or back; recreate it"
+// +kubebuilder:validation:XValidation:rule="(self.type == 'External') == has(self.external)",message="harness.external is set exactly when harness.type is External"
+// +kubebuilder:validation:XValidation:rule="self.type != 'External' || (!has(self.image) && !has(self.systemMessage) && !has(self.command) && !has(self.args) && !has(self.env))",message="an External harness runs off the platform: image, systemMessage, command, args and env do not apply"
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="harness.env may not set a name the platform sets itself: any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
 type HarnessSpec struct {
 	// type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
@@ -74,6 +81,91 @@ type HarnessSpec struct {
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	Env []HarnessEnvVar `json:"env,omitempty"`
+
+	// external locates an agent that runs off the platform. Set exactly when type is External.
+	// +optional
+	External *ExternalHarness `json:"external,omitempty"`
+}
+
+// ExternalHarness is an A2A agent the platform fronts but does not run: the gateway forwards
+// each authenticated caller's request to url over TLS, presenting the agent's own credential.
+// The caller's token, and every x-agentidp-* header, stay at the gateway.
+type ExternalHarness struct {
+	// url is the agent's A2A JSON-RPC endpoint, over https. Its card is read from
+	// <url>.well-known/agent-card.json (a missing trailing slash is implied).
+	// +kubebuilder:validation:Pattern=`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^?#\s]*)?$`
+	// +kubebuilder:validation:MaxLength=2048
+	// +required
+	URL string `json:"url"`
+
+	// auth is the credential the gateway presents to the agent. Unset sends none.
+	// +optional
+	Auth *ExternalAuth `json:"auth,omitempty"`
+
+	// tls configures how the gateway verifies the agent's certificate. Unset trusts the
+	// gateway's system roots and sends the URL's host as SNI.
+	// +optional
+	TLS *ExternalTLS `json:"tls,omitempty"`
+
+	// residency is the jurisdiction the agent runs in and keeps its data in. An agent of a
+	// Tenant with a residency must declare one that satisfies it: admission refuses it
+	// otherwise, and the gateway stops routing to it if the Tenant's residency changes.
+	// +kubebuilder:validation:Enum=US;EU;PRC;RU
+	// +optional
+	Residency string `json:"residency,omitempty"`
+}
+
+// ExternalAuth is the credential the gateway presents to an External agent: a bearer token,
+// a client certificate, or both.
+type ExternalAuth struct {
+	// bearerTokenSecretRef selects a key of a Secret in the agent's namespace; the gateway
+	// sends its value as Authorization: Bearer <value>.
+	// +optional
+	BearerTokenSecretRef *SecretKeyRef `json:"bearerTokenSecretRef,omitempty"`
+
+	// clientCertificateSecretRef names a kubernetes.io/tls Secret in the agent's namespace
+	// (tls.crt and tls.key) the gateway presents as its client certificate (mTLS).
+	// +optional
+	ClientCertificateSecretRef *LocalSecretRef `json:"clientCertificateSecretRef,omitempty"`
+}
+
+// ExternalTLS configures how the gateway verifies an External agent's server certificate.
+type ExternalTLS struct {
+	// caSecretRef names a Secret in the agent's namespace whose ca.crt is the CA bundle that
+	// verifies the agent's certificate (a cert-manager Certificate's Secret has one), in
+	// place of the gateway's system roots.
+	// +optional
+	CASecretRef *LocalSecretRef `json:"caSecretRef,omitempty"`
+
+	// sni is the server name sent in the TLS handshake and verified against the certificate,
+	// when it differs from the URL's host.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	SNI string `json:"sni,omitempty"`
+}
+
+// SecretKeyRef selects one key of a Secret in the referring object's namespace.
+type SecretKeyRef struct {
+	// name is the Secret's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+	// key is the key within the Secret.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Key string `json:"key"`
+}
+
+// LocalSecretRef names a Secret in the referring object's namespace.
+type LocalSecretRef struct {
+	// name is the Secret's name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
 }
 
 // HarnessEnvVar is an environment variable for a harness container: a literal value, or a key
@@ -490,6 +582,10 @@ type PlacementStatus struct {
 // top-level abstraction fanning out to kagent, agent-sandbox, KubeRay/RayService, the
 // guardian sidecar, and NetworkPolicy.
 // +kubebuilder:validation:XValidation:rule="has(self.placement) == has(oldSelf.placement)",message="placement cannot be added to or removed from an existing agent; recreate it"
+// +kubebuilder:validation:XValidation:rule="has(self.model) || self.harness.type == 'External'",message="model is required, except for an External harness, which brings its own"
+// +kubebuilder:validation:XValidation:rule="self.harness.type != 'External' || !has(self.sandbox) || !has(self.sandbox.enabled) || !self.sandbox.enabled",message="an External harness runs off the platform and cannot be sandboxed"
+// +kubebuilder:validation:XValidation:rule="self.harness.type != 'External' || !has(self.tools) || size(self.tools) == 0",message="an External harness calls its own tools; the platform cannot bind tools to it"
+// +kubebuilder:validation:XValidation:rule="self.harness.type != 'External' || !has(self.placement)",message="an External harness runs off the platform and cannot be placed on fleet clusters"
 type ManagedAgentSpec struct {
 	// replicas is the desired harness replica count. Never written by the operator
 	// itself — only by users or the scale subresource (HPA/KEDA); hibernation is
@@ -509,9 +605,11 @@ type ManagedAgentSpec struct {
 	// +required
 	Harness HarnessSpec `json:"harness"`
 
-	// model selects and configures the model backend.
-	// +required
-	Model ModelSpec `json:"model"`
+	// model selects and configures the model backend. Required, except for an External
+	// harness: one that sets it gets a virtual key for the platform's model router, served
+	// on the gateway (status.modelAccess), with guardrails.costCeilingUSD as the key's budget.
+	// +optional
+	Model ModelSpec `json:"model,omitzero"`
 
 	// tools lists the tool bindings available to the agent.
 	// +optional
@@ -583,12 +681,28 @@ type ManagedAgentStatus struct {
 	// +optional
 	Placement *PlacementStatus `json:"placement,omitempty"`
 
+	// modelAccess is where an External agent with spec.model calls the platform's model
+	// router, and the Secret holding its key. Unset for every other agent, whose model
+	// access the platform wires itself.
+	// +optional
+	ModelAccess *ModelAccessStatus `json:"modelAccess,omitempty"`
+
 	// conditions represent the current state of the ManagedAgent resource. See the
 	// Condition* constants in common_types.go for the full taxonomy this operator emits.
 	// +listType=map
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// ModelAccessStatus is how an External agent reaches the platform's model router.
+type ModelAccessStatus struct {
+	// baseURL is the OpenAI-compatible base URL on the gateway (…/llm/v1).
+	BaseURL string `json:"baseURL"`
+	// apiKeySecret names the Secret in the agent's namespace whose api-key is the agent's
+	// virtual key, sent as Authorization: Bearer <key>. Its budget is
+	// spec.guardrails.costCeilingUSD.
+	APIKeySecret string `json:"apiKeySecret"`
 }
 
 // +kubebuilder:object:root=true

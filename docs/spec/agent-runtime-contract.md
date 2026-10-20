@@ -145,6 +145,8 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 - A harness serving an agent whose sandbox is scoped per session MUST keep the inbound `params.message.contextId`: minting its own re-keys the conversation to a different session, and therefore to a different sandbox.
 - A harness MUST forward that header, unchanged, on the model calls made while handling the request. Without it the platform cannot attribute model spend to the session — only to the agent.
 - Callers authenticate to the platform, not to the harness. A platform SHOULD remove the caller's credential before the request reaches the harness (Agent-IDP's gateway validates the caller's JWT and removes it), so a harness never holds, logs or forwards it; a harness MUST NOT require an `Authorization` header on inbound requests unless it is run without a platform in front of it (the Go SDK's `ARC_INBOUND_TOKEN`).
+- A platform MUST NOT pass a caller's `x-agentidp-*` headers to a harness: those are the platform's to set. Agent-IDP's gateway removes every such header a caller sends.
+- An agent the platform fronts but does not run (Agent-IDP's `harness.type: External`, [docs/guides/external-agents.md](../guides/external-agents.md)) is outside this contract, except for its A2A JSON-RPC interface and card. It receives no `x-agentidp-*` header and no `AGENTIDP_*` environment. It may require its own credential, which the platform presents for it.
 
 ## 6. Security posture expected of a harness
 

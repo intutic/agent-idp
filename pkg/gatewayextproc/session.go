@@ -120,6 +120,15 @@ func extractContextID(body []byte) (contextID string, isMessageSend bool) {
 	return req.Params.Message.ContextID, true
 }
 
+// sendMethod is the method of an A2A send (any version); ok is false for anything else.
+func sendMethod(body []byte) (method string, ok bool) {
+	var req a2aRequestEnvelope
+	if err := json.Unmarshal(body, &req); err != nil || !sendMethods[req.Method] {
+		return "", false
+	}
+	return req.Method, true
+}
+
 // scopedTaskIDPrefix marks a task id the session router scoped to a session; it must match
 // pkg/sessionrouter.TaskIDPrefix and its "<prefix><session>:<id>" form (duplicated, not
 // imported, like the header names).

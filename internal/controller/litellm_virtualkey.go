@@ -40,9 +40,12 @@ import (
 // attributes on every later pass" behavior against the same alias convention
 // (litellm.KeyAlias(ma.Namespace, ma.Name)), and letting them diverge would risk the two
 // paths fighting over the same LiteLLM key under different assumptions. modelName is the
-// router model the key is scoped to (modelTarget.RouterModelName).
+// router model the key is scoped to (modelTarget.RouterModelName). maxBudget caps the key's
+// total spend (nil for none): an External agent's key carries guardrails.costCeilingUSD, since
+// no guardian of the platform's sits in its model calls to enforce it per run.
 func ensureLiteLLMVirtualKeySecret(
 	ctx context.Context, c client.Client, scheme *runtime.Scheme, liteLLM *litellm.Client, ma *platformv1beta1.ManagedAgent, modelName string,
+	maxBudget *float64,
 ) (string, error) {
 	alias := litellm.KeyAlias(ma.Namespace, ma.Name)
 
@@ -52,8 +55,9 @@ func ensureLiteLLMVirtualKeySecret(
 	}
 
 	result, err := liteLLM.EnsureKey(ctx, alias, litellm.KeyOptions{
-		Models: []string{modelName},
-		TeamID: teamID,
+		Models:    []string{modelName},
+		MaxBudget: maxBudget,
+		TeamID:    teamID,
 		Metadata: map[string]string{
 			"tenant": ma.Spec.TenantRef,
 			"agent":  ma.Name,

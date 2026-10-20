@@ -79,6 +79,7 @@ const (
 const (
 	HarnessTypeDeclarative = "Declarative"
 	HarnessTypeCustom      = "Custom"
+	HarnessTypeExternal    = "External"
 )
 
 // ManagedAgent.spec.model.backend values (matching ModelSpec's Enum marker).

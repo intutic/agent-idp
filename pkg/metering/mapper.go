@@ -25,6 +25,7 @@ import (
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering/callspan"
 )
 
 // Span attribute keys this mapper reads — verified live (Aug 2026) against a real captured
@@ -114,6 +115,14 @@ func MapSpan(resourceAttrs []*commonv1.KeyValue, span *tracev1.Span) []UsageEven
 	traceID := hex.EncodeToString(span.GetTraceId())
 	spanID := hex.EncodeToString(span.GetSpanId())
 	ts := time.Unix(0, int64(span.GetEndTimeUnixNano())).UTC()
+	if attrs.str(callspan.AttrMeter) == callspan.MeterA2ACalls {
+		// The gateway's account of one call into an agent (pkg/metering/callspan).
+		return []UsageEvent{{
+			IdempotencyKey: BuildSpanIdempotencyKey(traceID, spanID, MeterA2ACalls), Timestamp: ts,
+			Tenant: attrs.str(callspan.AttrTenant), Agent: attrs.str(callspan.AttrAgent), Session: attrs.str(callspan.AttrSession),
+			Meter: MeterA2ACalls, Value: 1, Source: SourceGateway, TraceID: traceID, SpanID: spanID,
+		}}
+	}
 	tenant := attrs.str(attrKeyTeamID)
 	// A per-session virtual key's alias names both (litellm.SessionKeyAlias — the kagent 1.0
 	// path, where nothing of ours is in the model call to carry a header); the guardian path

@@ -601,4 +601,34 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", fu
 		Expect(got.Finalizers).To(BeEmpty())
 		Expect(broker.instances).To(BeEmpty())
 	})
+
+	It("runs nothing for a conversation with an External agent, which lives off the platform", func() {
+		ma := &platformv1beta1.ManagedAgent{
+			ObjectMeta: metav1.ObjectMeta{Name: "external-session-agent-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec: platformv1beta1.ManagedAgentSpec{Harness: platformv1beta1.HarnessSpec{
+				Type: platformv1beta1.HarnessTypeExternal, External: &platformv1beta1.ExternalHarness{URL: "https://partner.example/a2a/"}}},
+		}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		s := &platformv1beta1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "external-sess-" + randSuffix(), Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "c1"},
+		}
+		Expect(k8sClient.Create(ctx, s)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, s) })
+		broker := &fakeInstanceBroker{ready: true, instances: map[string]instance.Instance{}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker,
+			Applier: NewApplier(k8sClient, k8sClient.Scheme()), Kagent: KagentOptions{API: kagent.V1alpha3}}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		for range 2 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Finalizers).To(BeEmpty(), "no kagent instance to release")
+		Expect(broker.instances).To(BeEmpty())
+		Expect(got.Status.SandboxClaimRef).To(BeEmpty())
+		Expect(got.Status.KagentInstanceID).To(BeEmpty())
+	})
 })

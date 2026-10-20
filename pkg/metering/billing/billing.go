@@ -53,7 +53,7 @@ type Event struct {
 	ID      string
 	Time    time.Time
 	Subject string
-	// Meter is the usage meter (tokens_in, tokens_out, usd_cost, sandbox_seconds).
+	// Meter is the usage meter (tokens_in, tokens_out, usd_cost, sandbox_seconds, a2a_calls).
 	Meter string
 	Value float64
 	// Agent and Session travel as event properties for the invoice's own drill-down.

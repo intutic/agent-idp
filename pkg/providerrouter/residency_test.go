@@ -124,3 +124,28 @@ func TestPlacementJurisdiction(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckExternalResidency(t *testing.T) {
+	cases := []struct {
+		agent, tenant string
+		allowed       bool
+	}{
+		{"", "", true},
+		{"US", "", true},
+		{"US", "any", true},
+		{"EU", "eu", true},
+		{"eu", "EU", true},
+		{"US", "EU", false},
+		{"", "EU", false},
+		{"EU", "in-cluster", false},
+	}
+	for _, c := range cases {
+		d := CheckExternalResidency(c.agent, c.tenant)
+		if d.Allowed != c.allowed {
+			t.Errorf("CheckExternalResidency(%q, %q) = %+v, want allowed=%v", c.agent, c.tenant, d, c.allowed)
+		}
+		if !d.Allowed && d.Reason == "" {
+			t.Errorf("CheckExternalResidency(%q, %q) denied without a reason", c.agent, c.tenant)
+		}
+	}
+}

@@ -184,6 +184,9 @@ func (r *SandboxReconciler) ConditionType() string {
 }
 
 func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	if isExternal(ma) {
+		return subreconcilers.NotRequested(reasonExternalHarness), nil
+	}
 	if !ma.Spec.Sandbox.IsEnabled() {
 		return subreconcilers.NotRequested("SandboxDisabled"), nil
 	}

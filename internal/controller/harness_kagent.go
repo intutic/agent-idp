@@ -122,6 +122,11 @@ func (r *KagentHarnessReconciler) ConditionType() string {
 }
 
 func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	if isExternal(ma) {
+		// Nothing runs: the agent's own URL is its upstream, which the gateway facet fronts.
+		ma.Status.Endpoint = ma.Spec.Harness.External.URL
+		return subreconcilers.NotRequested(reasonExternalHarness), nil
+	}
 	// A sandboxed harness runs directly inside an agent-sandbox Sandbox (SandboxReconciler
 	// owns it end-to-end, including ma.Status.Endpoint) — kagent has no role for it. Without
 	// this check, a Custom harness with sandbox.enabled=true got BOTH a kagent BYO

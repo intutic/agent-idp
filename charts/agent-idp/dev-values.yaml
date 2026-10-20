@@ -71,6 +71,11 @@ agentgateway:
   # every other M15+ prerequisite already turned on here.
   extProc:
     enabled: true
+  # P8: M35's "remote" agent runs in a namespace carrying this label and serves TLS on 9443
+  # (not 8443, which spiffe.gatewayEgressPorts already opens to anywhere).
+  externalEgress:
+  - namespaceSelector: {matchLabels: {agentidp.io/e2e-external-agent: "true"}}
+    ports: [9443]
 
 # M17: External Secrets Operator itself is installed imperatively by hack/kind/bootstrap.sh
 # (step 12/14) before this chart's own `helm upgrade` — enabling this here only turns on the
