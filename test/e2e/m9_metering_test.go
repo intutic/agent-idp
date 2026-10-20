@@ -171,6 +171,10 @@ spec:
 		// m16_telemetry_test.go's note on kagent-routed attribution). This kagent-routed agent's
 		// calls are attributed to the agent, not a session, so the operator-side rollup this
 		// gate ends on is the per-agent one: the AgentCard's cost to date (M22).
+		// kagent 1.0 calls the model with each session's own key (AgentSessionReconciler), so its
+		// rows name their session; kagent 0.10 has no such key.
+		_, crdErr := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.kagent.dev"))
+		kagentV1 := crdErr == nil
 		By("S4: a second turn under a different contextId is attributed to its own session")
 		script2 := fmt.Sprintf(`curl -sS -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" `+
 			`-d '{"jsonrpc":"2.0","id":"2","method":"message/send","params":{"message":{"role":"user","contextId":"e2e-m9-ctx-two",`+
@@ -192,8 +196,13 @@ spec:
 				"psql", "-U", "usage", "-d", "usage", "-t", "-A", "-c",
 				fmt.Sprintf(`SELECT DISTINCT session FROM usage_events WHERE agent = '%s' AND meter = 'tokens_in' AND source = 'litellm' AND ts > now() - interval '10 minutes';`, agentAlias)))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(strings.Fields(out)).To(ConsistOf(sessions[0], sessions[1]),
-				"every metered row of a kagent 1.0 agent names its session — the session key's alias carries it; out=%q", out)
+			if kagentV1 {
+				g.Expect(strings.Fields(out)).To(ConsistOf(sessions[0], sessions[1]),
+					"every metered row of a kagent 1.0 agent names its session — the session key's alias carries it; out=%q", out)
+			} else {
+				// kagent 0.10 calls the model with the agent's own key, so its rows name no session.
+				g.Expect(strings.TrimSpace(out)).To(BeEmpty(), "a kagent 0.10 agent's calls are attributed to the agent only; out=%q", out)
+			}
 		}, 90*time.Second, 3*time.Second).Should(Succeed())
 
 		By("waiting for the operator's per-agent rollup to reflect the metered request")
