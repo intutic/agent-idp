@@ -19,13 +19,14 @@ package inference
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 var pool = Pool{Namespace: "team", Name: "qwen", PodLabels: map[string]string{"platform.agentidp.io/model-pool": "qwen"},
-	TargetPort: 8000, Image: "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.11.0"}
+	TargetPort: 8000, Image: "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.0.0"}
 
 func TestBuildInferencePool(t *testing.T) {
 	u, err := BuildInferencePool(pool)
@@ -88,8 +89,12 @@ func TestBuildEPP(t *testing.T) {
 	if c.Resources.Requests.Cpu().String() != "100m" {
 		t.Errorf("cpu request = %s: the default is small, not llm-d's 8 CPU", c.Resources.Requests.Cpu())
 	}
-	if c.ReadinessProbe.GRPC.Port != EPPHealthPort || *c.ReadinessProbe.GRPC.Service != "inference-extension" {
-		t.Errorf("readiness = %+v", c.ReadinessProbe)
+	if c.ReadinessProbe.GRPC.Port != EPPHealthPort || *c.ReadinessProbe.GRPC.Service != "readiness" ||
+		*c.LivenessProbe.GRPC.Service != "liveness" {
+		t.Errorf("probes = %+v / %+v", c.ReadinessProbe, c.LivenessProbe)
+	}
+	if !strings.HasPrefix(cm.Data["plugins.yaml"], "apiVersion: llm-d.ai/v1\n") {
+		t.Errorf("plugin config is not llm-d.ai/v1: %q", cm.Data["plugins.yaml"][:40])
 	}
 	if svc.Spec.Ports[0].Port != EPPGRPCPort || *svc.Spec.Ports[0].AppProtocol != "kubernetes.io/h2c" {
 		t.Errorf("service ports = %+v", svc.Spec.Ports)

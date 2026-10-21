@@ -44,7 +44,7 @@ import (
 )
 
 // +kubebuilder:rbac:groups=inference.networking.k8s.io,resources=inferencepools,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=inference.networking.x-k8s.io;llm-d.ai,resources=inferenceobjectives;inferencemodelrewrites,verbs=get;list;watch
+// +kubebuilder:rbac:groups=llm-d.ai,resources=inferenceobjectives;inferencemodelrewrites,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods;serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=delete
@@ -55,7 +55,7 @@ import (
 // servingEndpoint, and so the router's api_base for it, is that route.
 
 // defaultEndpointPickerImage is llm-d-router's endpoint picker (hack/versions.env LLM_D_ROUTER_VERSION).
-const defaultEndpointPickerImage = "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.11.0"
+const defaultEndpointPickerImage = "ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.0.0"
 
 // Condition and reasons of the endpoint picker path.
 const (

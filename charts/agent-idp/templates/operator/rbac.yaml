@@ -278,7 +278,6 @@ rules:
   - update
   - watch
 - apiGroups:
-  - inference.networking.x-k8s.io
   - llm-d.ai
   resources:
   - inferencemodelrewrites

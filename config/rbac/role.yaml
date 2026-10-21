@@ -265,16 +265,6 @@ rules:
   - update
   - watch
 - apiGroups:
-  - inference.networking.x-k8s.io
-  - llm-d.ai
-  resources:
-  - inferencemodelrewrites
-  - inferenceobjectives
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
   - kagent.dev
   resources:
   - agents
@@ -324,6 +314,15 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - llm-d.ai
+  resources:
+  - inferencemodelrewrites
+  - inferenceobjectives
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - networking.k8s.io

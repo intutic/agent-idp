@@ -142,7 +142,7 @@ func BuildInferencePool(p Pool) (*unstructured.Unstructured, error) {
 
 // eppConfig is llm-d's default scheduling profile: queue depth and KV-cache use (weight 2 each)
 // and prefix-cache hits (3), read from each replica's /metrics.
-const eppConfig = `apiVersion: llm-d.ai/v1alpha1
+const eppConfig = `apiVersion: llm-d.ai/v1
 kind: EndpointPickerConfig
 plugins:
 - type: queue-scorer
@@ -178,7 +178,7 @@ func BuildEPP(p Pool) (*corev1.ConfigMap, *corev1.ServiceAccount, *rbacv1.Role, 
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: read},
 			{APIGroups: []string{Group}, Resources: []string{"inferencepools"}, Verbs: read},
-			{APIGroups: []string{"inference.networking.x-k8s.io", "llm-d.ai"}, Resources: []string{"inferenceobjectives", "inferencemodelrewrites"}, Verbs: read},
+			{APIGroups: []string{"llm-d.ai"}, Resources: []string{"inferenceobjectives", "inferencemodelrewrites"}, Verbs: read},
 		}}
 	binding := &rbacv1.RoleBinding{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding"}, ObjectMeta: meta(),
 		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: ns}},
@@ -192,10 +192,14 @@ func BuildEPP(p Pool) (*corev1.ConfigMap, *corev1.ServiceAccount, *rbacv1.Role, 
 	if p.Resources != nil {
 		resources = *p.Resources
 	}
-	health := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{GRPC: &corev1.GRPCAction{Port: EPPHealthPort, Service: ptr.To("inference-extension")}}}
-	readiness := health.DeepCopy()
+	// The picker's gRPC health service answers "readiness" and "liveness" (llm-d-router v1.0's own
+	// chart probes those names; with leader election off, as here, both report the same state).
+	probe := func(service string) *corev1.Probe {
+		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{GRPC: &corev1.GRPCAction{Port: EPPHealthPort, Service: ptr.To(service)}}}
+	}
+	readiness := probe("readiness")
 	readiness.PeriodSeconds = 2
-	liveness := health.DeepCopy()
+	liveness := probe("liveness")
 	liveness.InitialDelaySeconds, liveness.PeriodSeconds = 5, 10
 	dep := &appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: meta(),
 		Spec: appsv1.DeploymentSpec{

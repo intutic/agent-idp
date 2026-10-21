@@ -64,8 +64,8 @@ to the pool keep answering through either switch.
 | `FailOpen` (default) | Sends the request to any ready replica. A picker outage costs only smart placement. |
 | `FailClose` | Refuses the request until the picker is back. |
 
-Both were measured on agentgateway 1.6.0 with llm-d-router v0.11.0: FailOpen kept answering 200,
-FailClose answered 500.
+Both were measured on agentgateway 1.6.0 with llm-d-router v0.11.0 and again with v1.0.0 (2026-10-20,
+the picker scaled to zero under a Serving pool): FailOpen kept answering 200, FailClose answered 500.
 
 ## A weighted canary
 
@@ -101,4 +101,4 @@ Promote the canary by giving the primary the canary's artifact and removing `can
 - The Gateway must be enabled (`agentgateway.enabled`). Without it the pool reports
   `GatewayNotConfigured` and stays on its Service.
 - Versions: Gateway API Inference Extension v1.6.2 (`inference.networking.k8s.io/v1`), agentgateway
-  1.6.0, llm-d-router v0.11.0 (`hack/versions.env`).
+  1.6.0, llm-d-router v1.0.0 (`hack/versions.env`).
