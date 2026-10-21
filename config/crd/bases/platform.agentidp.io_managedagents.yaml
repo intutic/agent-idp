@@ -498,9 +498,59 @@ spec:
                   agent is then only a fleet template here: its object graph is propagated to the chosen
                   clusters and their status is fed back into status.placement.
                 properties:
+                  clusterSelector:
+                    description: |-
+                      clusterSelector selects FleetClusters by their spec.labels and the derived labels
+                      fleet.agentidp.io/jurisdiction, /region, /operator, /backend and /cluster-set. Unset
+                      selects every eligible cluster.
+                    properties:
+                      matchExpressions:
+                        description: matchExpressions is a list of label selector
+                          requirements. The requirements are ANDed.
+                        items:
+                          description: |-
+                            A label selector requirement is a selector that contains values, a key, and an operator that
+                            relates the key and values.
+                          properties:
+                            key:
+                              description: key is the label key that the selector
+                                applies to.
+                              type: string
+                            operator:
+                              description: |-
+                                operator represents a key's relationship to a set of values.
+                                Valid operators are In, NotIn, Exists and DoesNotExist.
+                              type: string
+                            values:
+                              description: |-
+                                values is an array of string values. If the operator is In or NotIn,
+                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                the values array must be empty. This array is replaced during a strategic
+                                merge patch.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - key
+                          - operator
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      matchLabels:
+                        additionalProperties:
+                          type: string
+                        description: |-
+                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                          map is equivalent to an element of matchExpressions, whose key field is "key", the
+                          operator is "In", and the values array contains only "value". The requirements are ANDed.
+                        type: object
+                    type: object
+                    x-kubernetes-map-type: atomic
                   clusterSet:
-                    description: clusterSet is the OCM ManagedClusterSet eligible
-                      clusters belong to.
+                    description: |-
+                      clusterSet limits the agent to members of an OCM ManagedClusterSet. This field is
+                      deprecated: use clusterSelector with fleet.agentidp.io/cluster-set.
                     minLength: 1
                     type: string
                   numberOfClusters:
@@ -511,20 +561,22 @@ spec:
                     type: integer
                   requiredClaims:
                     description: |-
-                      requiredClaims further restrict eligible clusters. The owning Tenant's residency is
-                      enforced on top of these through the jurisdiction.agentidp.io claim; a jurisdiction
-                      claim here that contradicts it is denied at admission.
+                      requiredClaims further restrict eligible clusters. This field is deprecated: use
+                      clusterSelector. See PlacementClaim for the mapping.
                     items:
                       description: |-
-                        PlacementClaim restricts eligible clusters to those whose OCM ClusterClaim name has one of
-                        values.
+                        PlacementClaim restricts eligible clusters by one property and its acceptable values.
+
+                        This form is deprecated in favour of PlacementSpec.clusterSelector. A claim named jurisdiction.agentidp.io or
+                        region.agentidp.io selects the FleetCluster's jurisdiction or region; any other name selects
+                        the FleetCluster label of that name. The cluster's own ClusterClaims are no longer read.
                       properties:
                         name:
-                          description: name is the ClusterClaim name, e.g. region.agentidp.io.
+                          description: name is the property name, e.g. region.agentidp.io.
                           minLength: 1
                           type: string
                         values:
-                          description: values lists the acceptable claim values.
+                          description: values lists the acceptable values.
                           items:
                             type: string
                           minItems: 1
@@ -537,9 +589,11 @@ spec:
                     x-kubernetes-list-map-keys:
                     - name
                     x-kubernetes-list-type: map
-                required:
-                - clusterSet
                 type: object
+                x-kubernetes-validations:
+                - message: clusterSelector replaces clusterSet and requiredClaims;
+                    use one form
+                  rule: '!has(self.clusterSelector) || (!has(self.clusterSet) && !has(self.requiredClaims))'
               purpose:
                 description: |-
                   purpose is a short human-readable statement of what this agent is for — projected onto
@@ -884,15 +938,19 @@ spec:
                     description: clusters lists the clusters the agent is placed on.
                     items:
                       description: |-
-                        ClusterPlacementStatus is one managed cluster's copy of a placed agent, as fed back through
-                        its ManifestWork.
+                        ClusterPlacementStatus is one member cluster's copy of a placed agent, as its backend reports
+                        it.
                       properties:
                         applied:
                           description: applied reports whether the cluster's work
                             agent applied the agent's manifests.
                           type: boolean
+                        backend:
+                          description: backend is the system that delivers the agent
+                            there (ocm).
+                          type: string
                         cluster:
-                          description: cluster is the ManagedCluster name.
+                          description: cluster is the FleetCluster name.
                           type: string
                         endpoint:
                           description: endpoint is the spoke agent's status.endpoint.

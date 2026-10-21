@@ -232,7 +232,6 @@ rules:
   - cluster.open-cluster-management.io
   resources:
   - clusterclaims
-  - placementdecisions
   verbs:
   - get
   - list
@@ -246,32 +245,9 @@ rules:
 - apiGroups:
   - cluster.open-cluster-management.io
   resources:
-  - managedclustersetbindings
-  verbs:
-  - create
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - cluster.open-cluster-management.io
-  resources:
-  - managedclustersets/bind
-  verbs:
-  - create
-- apiGroups:
-  - cluster.open-cluster-management.io
-  resources:
   - placements
   verbs:
-  - create
   - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
 - apiGroups:
   - extensions.agents.x-k8s.io
   resources:

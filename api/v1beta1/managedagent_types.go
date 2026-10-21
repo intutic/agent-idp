@@ -511,26 +511,51 @@ type TelemetrySpec struct {
 	PolicyRef string `json:"policyRef,omitempty"`
 }
 
-// PlacementClaim restricts eligible clusters to those whose OCM ClusterClaim name has one of
-// values.
+// PlacementClaim restricts eligible clusters by one property and its acceptable values.
+//
+// This form is deprecated in favour of PlacementSpec.clusterSelector. A claim named jurisdiction.agentidp.io or
+// region.agentidp.io selects the FleetCluster's jurisdiction or region; any other name selects
+// the FleetCluster label of that name. The cluster's own ClusterClaims are no longer read.
 type PlacementClaim struct {
-	// name is the ClusterClaim name, e.g. region.agentidp.io.
+	// name is the property name, e.g. region.agentidp.io.
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	Name string `json:"name"`
-	// values lists the acceptable claim values.
+	// values lists the acceptable values.
 	// +kubebuilder:validation:MinItems=1
 	// +required
 	Values []string `json:"values"`
 }
 
-// PlacementSpec places the agent onto managed clusters of an Open Cluster Management fleet
-// (M23) instead of running it on this (hub) cluster.
+// Label keys a placement's clusterSelector matches besides a FleetCluster's own spec.labels.
+// They are derived from the record and cannot be set as labels.
+const (
+	FleetLabelJurisdiction = "fleet.agentidp.io/jurisdiction"
+	FleetLabelRegion       = "fleet.agentidp.io/region"
+	FleetLabelOperator     = "fleet.agentidp.io/operator"
+	FleetLabelBackend      = "fleet.agentidp.io/backend"
+	FleetLabelClusterSet   = "fleet.agentidp.io/cluster-set"
+)
+
+// PlacementSpec places the agent onto member clusters of the fleet instead of running it on
+// this (hub) cluster. The hub chooses the clusters from its FleetCluster records: Ready ones,
+// reserved for the agent's tenant exactly when the tenant is cluster-isolated, in the
+// jurisdiction its residency requires, run by a third party only when the tenant allows it,
+// and matching the selector. Clusters already running the agent keep it while they stay
+// eligible; cordoned or inconsistent clusters take no new agents.
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterSelector) || (!has(self.clusterSet) && !has(self.requiredClaims))",message="clusterSelector replaces clusterSet and requiredClaims; use one form"
 type PlacementSpec struct {
-	// clusterSet is the OCM ManagedClusterSet eligible clusters belong to.
+	// clusterSelector selects FleetClusters by their spec.labels and the derived labels
+	// fleet.agentidp.io/jurisdiction, /region, /operator, /backend and /cluster-set. Unset
+	// selects every eligible cluster.
+	// +optional
+	ClusterSelector *metav1.LabelSelector `json:"clusterSelector,omitempty"`
+
+	// clusterSet limits the agent to members of an OCM ManagedClusterSet. This field is
+	// deprecated: use clusterSelector with fleet.agentidp.io/cluster-set.
 	// +kubebuilder:validation:MinLength=1
-	// +required
-	ClusterSet string `json:"clusterSet"`
+	// +optional
+	ClusterSet string `json:"clusterSet,omitempty"`
 
 	// numberOfClusters is how many clusters run the agent.
 	// +kubebuilder:validation:Minimum=1
@@ -538,20 +563,22 @@ type PlacementSpec struct {
 	// +optional
 	NumberOfClusters int32 `json:"numberOfClusters,omitempty"`
 
-	// requiredClaims further restrict eligible clusters. The owning Tenant's residency is
-	// enforced on top of these through the jurisdiction.agentidp.io claim; a jurisdiction
-	// claim here that contradicts it is denied at admission.
+	// requiredClaims further restrict eligible clusters. This field is deprecated: use
+	// clusterSelector. See PlacementClaim for the mapping.
 	// +listType=map
 	// +listMapKey=name
 	// +optional
 	RequiredClaims []PlacementClaim `json:"requiredClaims,omitempty"`
 }
 
-// ClusterPlacementStatus is one managed cluster's copy of a placed agent, as fed back through
-// its ManifestWork.
+// ClusterPlacementStatus is one member cluster's copy of a placed agent, as its backend reports
+// it.
 type ClusterPlacementStatus struct {
-	// cluster is the ManagedCluster name.
+	// cluster is the FleetCluster name.
 	Cluster string `json:"cluster"`
+	// backend is the system that delivers the agent there (ocm).
+	// +optional
+	Backend string `json:"backend,omitempty"`
 	// applied reports whether the cluster's work agent applied the agent's manifests.
 	Applied bool `json:"applied"`
 	// phase is the spoke agent's status.phase.

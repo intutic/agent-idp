@@ -534,8 +534,8 @@ var _ = Describe("ManagedAgent Webhook", func() {
 
 		It("rejects the isolation modes the platform does not enforce, and a cluster mode with nowhere to go", func() {
 			// vcluster was accepted for nine months and delivered a namespace; it is gone from the
-			// enum. cluster is back (M23b) but only with spec.placement naming the reserved
-			// ClusterSet — the CRD's CEL rule refuses the declaration without the backing.
+			// enum. cluster (M23b) reserves FleetClusters by their spec.tenant, so it needs nothing
+			// in the Tenant; a deprecated clusterSet still requires it.
 			tenant := &platformv1beta1.Tenant{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("unenforced-vcluster")},
 				Spec:       platformv1beta1.TenantSpec{IsolationMode: "vcluster"},
@@ -548,9 +548,8 @@ var _ = Describe("ManagedAgent Webhook", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("cluster-no-placement")},
 				Spec:       platformv1beta1.TenantSpec{IsolationMode: platformv1beta1.IsolationModeCluster},
 			}
-			err = k8sClient.Create(ctx, tenant)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("isolationMode=cluster requires spec.placement.clusterSet"))
+			Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
 
 			tenant = &platformv1beta1.Tenant{
 				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("placement-no-cluster")},
@@ -704,12 +703,12 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			return ma
 		}
 
-		It("denies an agent of a cluster-isolated tenant that is not placed, naming the ClusterSet to use", func() {
+		It("denies an agent of a cluster-isolated tenant that is not placed", func() {
 			tenant := isolatedTenant()
 			err := k8sClient.Create(ctx, agentOf(tenant, nil))
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("isolationMode=cluster"))
-			Expect(err.Error()).To(ContainSubstring(`spec.placement.clusterSet: "tenant-` + tenant.Name + `"`))
+			Expect(err.Error()).To(ContainSubstring("set spec.placement"))
 		})
 
 		It("denies placing it anywhere but the reserved ClusterSet, and allows the reserved one", func() {
@@ -801,6 +800,38 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			err := k8sClient.Create(ctx, placedAgent("eu", "EU", "US"))
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("placement requires jurisdiction.agentidp.io=US, but residency confines this agent to jurisdiction EU"))
+		})
+
+		It("denies a clusterSelector jurisdiction that contradicts the tenant's residency, and the old fields beside it", func() {
+			ma := placedAgent("eu")
+			ma.Spec.Placement = &platformv1beta1.PlacementSpec{ClusterSelector: &metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{Key: platformv1beta1.FleetLabelJurisdiction, Operator: metav1.LabelSelectorOpIn, Values: []string{"EU", "US"}}},
+			}}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("placement requires fleet.agentidp.io/jurisdiction=US, but residency confines this agent to jurisdiction EU"))
+
+			ma = placedAgent("eu")
+			ma.Spec.Placement.ClusterSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"tier": "gold"}}
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("clusterSelector replaces clusterSet and requiredClaims"))
+		})
+
+		It("admits a clusterSelector placement without warnings, and warns on the deprecated fields", func() {
+			ma := placedAgent("eu", "EU")
+			warnings, err := (&ManagedAgentCustomValidator{Client: k8sClient}).ValidateCreate(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(ContainElement(ContainSubstring("placement.clusterSet is deprecated")))
+			Expect(warnings).To(ContainElement(ContainSubstring("placement.requiredClaims is deprecated")))
+
+			ma = placedAgent("eu")
+			ma.Spec.Placement = &platformv1beta1.PlacementSpec{ClusterSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{platformv1beta1.FleetLabelJurisdiction: "eu"},
+			}}
+			warnings, err = (&ManagedAgentCustomValidator{Client: k8sClient}).ValidateCreate(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).NotTo(ContainElement(ContainSubstring("deprecated")))
 		})
 
 		It("allows a matching jurisdiction claim, in any case", func() {

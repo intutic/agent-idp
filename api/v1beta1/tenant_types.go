@@ -45,38 +45,41 @@ const (
 	// IsolationModeNamespace isolates a tenant's workloads by Kubernetes namespace (plus the
 	// NetworkPolicy, RBAC and sandbox rules the operator lays down per agent).
 	IsolationModeNamespace = "namespace"
-	// IsolationModeCluster reserves whole OCM managed clusters for the tenant: every agent
-	// of the tenant runs only on a cluster claiming tenant.agentidp.io=<tenant name> inside
-	// spec.placement.clusterSet, and no other tenant's agent is ever placed there.
+	// IsolationModeCluster reserves whole member clusters for the tenant: every agent of the
+	// tenant runs only on a FleetCluster whose spec.tenant names it, and no other tenant's
+	// agent is ever placed there.
 	IsolationModeCluster = "cluster"
 )
 
-// TenantPlacementSpec names the fleet resources reserved for a cluster-isolated tenant.
+// TenantPlacementSpec is how the tenant's agents may be placed across the fleet.
 type TenantPlacementSpec struct {
-	// clusterSet is the OCM ManagedClusterSet holding this tenant's reserved clusters. Every
-	// ManagedAgent of the tenant must name it in spec.placement.clusterSet (admission denies
-	// any other), and an agent of any other tenant naming it is denied. Membership in the set
-	// is the hub administrator's declaration; each member must also carry the ClusterClaim
-	// tenant.agentidp.io=<tenant name>, the spoke's own declaration — the hub places only
-	// where both agree, and status.reservedClusters lists where that is.
+	// clusterSet names the OCM ManagedClusterSet holding this tenant's reserved clusters. This
+	// field is deprecated: a cluster is reserved by its FleetCluster's spec.tenant. When set, the
+	// tenant's agents that use the deprecated placement.clusterSet must name it, and other
+	// tenants' agents may not.
 	// +kubebuilder:validation:MinLength=1
-	// +required
-	ClusterSet string `json:"clusterSet"`
+	// +optional
+	ClusterSet string `json:"clusterSet,omitempty"`
+
+	// allowThirdPartyClusters lets the tenant's agents run on FleetClusters a third party
+	// operates (spec.operator ThirdParty). Such a cluster sees every manifest placed on it:
+	// system prompts, tool bindings and model routing. Off by default.
+	// +optional
+	AllowThirdPartyClusters bool `json:"allowThirdPartyClusters,omitempty"`
 }
 
 // TenantSpec defines the desired state of Tenant — cluster-scoped, representing one
 // customer/organization on the platform.
-// +kubebuilder:validation:XValidation:rule="!has(self.isolationMode) || self.isolationMode != 'cluster' || has(self.placement)",message="isolationMode=cluster requires spec.placement.clusterSet naming the tenant's reserved ClusterSet"
-// +kubebuilder:validation:XValidation:rule="!has(self.placement) || (has(self.isolationMode) && self.isolationMode == 'cluster')",message="spec.placement is only meaningful with isolationMode=cluster"
+// +kubebuilder:validation:XValidation:rule="!has(self.placement) || !has(self.placement.clusterSet) || (has(self.isolationMode) && self.isolationMode == 'cluster')",message="spec.placement.clusterSet is only meaningful with isolationMode=cluster"
 type TenantSpec struct {
 	// isolationMode selects the multi-tenancy isolation strength for this tenant's
 	// workloads.
 	//
 	// "namespace" (default): a namespace per Workspace, with the operator's NetworkPolicy,
-	// RBAC and sandbox rules around every agent. "cluster": whole clusters reserved for the
-	// tenant through OCM — see spec.placement; the ManagedAgent webhook denies an agent of
-	// the tenant that is not placed into the reserved ClusterSet, the hub places it only onto
-	// members claiming tenant.agentidp.io=<name>, and denies runc sandboxes.
+	// RBAC and sandbox rules around every agent. "cluster": whole member clusters reserved for
+	// the tenant — the FleetClusters whose spec.tenant names it. The ManagedAgent webhook denies
+	// an agent of the tenant without spec.placement, the hub places it only onto those
+	// clusters, and runc sandboxes are denied.
 	//
 	// "vcluster" was in this enum from M0 to 2026-09-22, alongside a then-unenforced
 	// "cluster", and is gone for good: a reserved spoke is stronger isolation than a virtual
@@ -87,8 +90,7 @@ type TenantSpec struct {
 	// +optional
 	IsolationMode string `json:"isolationMode,omitempty"`
 
-	// placement names the fleet resources reserved for this tenant. Required with
-	// isolationMode=cluster, refused otherwise.
+	// placement is how this tenant's agents may be placed across the fleet.
 	// +optional
 	Placement *TenantPlacementSpec `json:"placement,omitempty"`
 
@@ -108,10 +110,9 @@ type TenantSpec struct {
 
 // TenantStatus defines the observed state of Tenant.
 type TenantStatus struct {
-	// reservedClusters lists the managed clusters currently reserved for this tenant: the
-	// members of spec.placement.clusterSet claiming tenant.agentidp.io=<name>, as decided by
-	// the hub's OCM Placement for the tenant. Empty unless isolationMode=cluster; the
-	// ClusterIsolationReady condition says why when it is empty in that mode.
+	// reservedClusters lists the Ready FleetClusters reserved for this tenant (spec.tenant).
+	// Empty unless isolationMode=cluster; the ClusterIsolationReady condition says why when it
+	// is empty in that mode.
 	// +optional
 	ReservedClusters []string `json:"reservedClusters,omitempty"`
 
@@ -127,7 +128,6 @@ type TenantStatus struct {
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Isolation",type=string,JSONPath=`.spec.isolationMode`
 // +kubebuilder:printcolumn:name="Residency",type=string,JSONPath=`.spec.residency`
-// +kubebuilder:printcolumn:name="ClusterSet",type=string,JSONPath=`.spec.placement.clusterSet`
 // +kubebuilder:printcolumn:name="Reserved",type=string,JSONPath=`.status.reservedClusters`
 
 // Tenant is the Schema for the tenants API — cluster-scoped: one Tenant represents one

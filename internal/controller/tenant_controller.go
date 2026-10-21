@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -101,6 +102,7 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants/finalizers,verbs=update
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=clusterqueues;localqueues,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile converges tenant.Spec.Quotas.MaxUSDPerDay into a matching LiteLLM team and
@@ -184,31 +186,25 @@ func (r *TenantReconciler) systemNamespace() string {
 	return defaultSystemNamespace
 }
 
-// syncClusterIsolation keeps a cluster-isolated tenant's reservation Placement — in the
-// operator's namespace, selecting every member of spec.placement.clusterSet that claims
-// tenant.agentidp.io=<name> — and folds its decisions into status.reservedClusters and the
-// ClusterIsolationReady condition. Nothing is placed by it: agents get their own Placements
-// (reconcilePlaced), constrained the same way. This one exists so the tenant, not an agent, is
-// where "which clusters are mine" can be read and audited, and so an empty reservation is
-// visible before the first agent is denied for it.
+// syncClusterIsolation reports which member clusters a cluster-isolated tenant has reserved: the
+// Ready FleetClusters whose spec.tenant names it, in status.reservedClusters and the
+// ClusterIsolationReady condition. Nothing is placed by it; the scheduler reads the same records
+// (scheduleFleet). It exists so the tenant is where "which clusters are mine" can be read and
+// audited, and so an empty reservation is visible before the first agent waits on it.
 //
-// Decisions are polled at placedRequeueInterval rather than watched, for the same reason
-// reconcilePlaced polls: a watch on an OCM kind would keep the manager from starting on
-// clusters without OCM, and this controller must run everywhere.
-//
-// A namespace-isolated tenant gets the reverse: any Placement left from an earlier cluster
-// mode is deleted and the condition removed, so status never claims a reservation the spec no
-// longer asks for.
+// A namespace-isolated tenant gets the reverse: the condition and list are removed, so status
+// never claims a reservation the spec no longer asks for. Either way the Placement releases
+// before Fleet v2 created for the tenant is removed.
 func (r *TenantReconciler) syncClusterIsolation(ctx context.Context, tenant *platformv1beta1.Tenant) (ctrl.Result, error) {
-	placementObj := &unstructured.Unstructured{}
-	placementObj.SetGroupVersionKind(fleet.PlacementGVK)
-	placementObj.SetNamespace(r.systemNamespace())
-	placementObj.SetName(fleet.TenantPlacementName(tenant.Name))
+	legacy := &unstructured.Unstructured{}
+	legacy.SetGroupVersionKind(fleet.PlacementGVK)
+	legacy.SetNamespace(r.systemNamespace())
+	legacy.SetName(fleet.TenantPlacementName(tenant.Name))
+	if err := r.Delete(ctx, legacy); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return ctrl.Result{}, fmt.Errorf("removing the pre-Fleet-v2 reservation Placement: %w", err)
+	}
 
-	if tenant.Spec.IsolationMode != platformv1beta1.IsolationModeCluster || tenant.Spec.Placement == nil {
-		if err := r.Delete(ctx, placementObj); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
-			return ctrl.Result{}, fmt.Errorf("removing stale reservation Placement: %w", err)
-		}
+	if tenant.Spec.IsolationMode != platformv1beta1.IsolationModeCluster {
 		if tenant.Status.ReservedClusters == nil && meta.FindStatusCondition(tenant.Status.Conditions, conditionClusterIsolationReady) == nil {
 			return ctrl.Result{}, nil
 		}
@@ -217,48 +213,38 @@ func (r *TenantReconciler) syncClusterIsolation(ctx context.Context, tenant *pla
 		return ctrl.Result{}, r.Status().Update(ctx, tenant)
 	}
 
-	finish := func(status metav1.ConditionStatus, reason, message string, clusters []string) (ctrl.Result, error) {
-		tenant.Status.ReservedClusters = clusters
-		setCondition(&tenant.Status.Conditions, tenant.Generation, conditionClusterIsolationReady, status, reason, message)
-		if err := r.Status().Update(ctx, tenant); err != nil {
-			return ctrl.Result{}, err
+	var members platformv1beta1.FleetClusterList
+	if err := r.List(ctx, &members); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing FleetClusters: %w", err)
+	}
+	var clusters, notReady []string
+	for i := range members.Items {
+		fc := &members.Items[i]
+		if fc.Spec.Tenant != tenant.Name {
+			continue
 		}
-		return ctrl.Result{RequeueAfter: placedRequeueInterval}, nil
-	}
-
-	clusterSet := tenant.Spec.Placement.ClusterSet
-	if r.Applier == nil {
-		return finish(metav1.ConditionUnknown, "ApplierUnavailable", "this operator instance cannot apply fleet objects", nil)
-	}
-	// The binding is shared with anything else in the system namespace that binds this set,
-	// so it carries no owner — the same posture as reconcilePlaced's per-namespace binding.
-	if err := r.Applier.Apply(ctx, fleet.BuildClusterSetBinding(r.systemNamespace(), clusterSet), nil); err != nil {
-		if meta.IsNoMatchError(err) {
-			// No OCM here. On a spoke the reservation is the hub's to verify; on a lone cluster
-			// there is nothing to reserve. Either way, say so rather than fail.
-			return finish(metav1.ConditionUnknown, "FleetUnavailable",
-				"the OCM Placement API is not served on this cluster; reservation is verified on the fleet hub", nil)
+		if meta.IsStatusConditionTrue(fc.Status.Conditions, platformv1beta1.ConditionReady) {
+			clusters = append(clusters, fc.Name)
+		} else {
+			notReady = append(notReady, fc.Name)
 		}
-		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("binding ClusterSet %q: %v", clusterSet, err), nil)
 	}
-	desired := fleet.BuildPlacement(r.systemNamespace(), placementObj.GetName(), clusterSet, 0,
-		[]fleet.ClaimRequirement{fleet.TenantClaimRequirement(tenant.Name)})
-	if err := r.Applier.Apply(ctx, desired, tenant); err != nil {
-		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("applying reservation Placement: %v", err), nil)
-	}
-
-	decisions := &unstructured.UnstructuredList{}
-	decisions.SetGroupVersionKind(fleet.PlacementDecisionGVK.GroupVersion().WithKind("PlacementDecisionList"))
-	if err := r.List(ctx, decisions, client.InNamespace(r.systemNamespace()),
-		client.MatchingLabels{fleet.PlacementLabel: placementObj.GetName()}); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing PlacementDecisions: %w", err)
-	}
-	clusters := fleet.DecidedClusters(decisions.Items)
+	slices.Sort(clusters)
+	status, reason, message := metav1.ConditionTrue, "ClustersReserved", "reserved: "+strings.Join(clusters, ", ")
 	if len(clusters) == 0 {
-		return finish(metav1.ConditionFalse, "NoReservedClusters",
-			fmt.Sprintf("no cluster in ClusterSet %q claims %s=%s", clusterSet, fleet.TenantClaim, tenant.Name), nil)
+		status, reason, message = metav1.ConditionFalse, "NoReservedClusters",
+			fmt.Sprintf("no Ready FleetCluster is reserved for tenant %s (spec.tenant)", tenant.Name)
+		if len(notReady) > 0 {
+			slices.Sort(notReady)
+			message += "; reserved but not Ready: " + strings.Join(notReady, ", ")
+		}
 	}
-	return finish(metav1.ConditionTrue, "ClustersReserved", "reserved: "+strings.Join(clusters, ", "), clusters)
+	tenant.Status.ReservedClusters = clusters
+	setCondition(&tenant.Status.Conditions, tenant.Generation, conditionClusterIsolationReady, status, reason, message)
+	if err := r.Status().Update(ctx, tenant); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: placedRequeueInterval}, nil
 }
 
 // syncKueueQueues applies tenant's ClusterQueue and LocalQueue, owned by tenant so

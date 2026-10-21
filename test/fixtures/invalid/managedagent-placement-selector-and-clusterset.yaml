@@ -1,0 +1,17 @@
+# placement.clusterSelector replaces the deprecated clusterSet and requiredClaims; one form only.
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata:
+  name: fixture-invalid-managedagent-placement-selector-and-clusterset
+  namespace: default
+spec:
+  harness:
+    type: Declarative
+  model:
+    backend: ExternalAPI
+    provider: mistral
+    model: mistral-large
+  placement:
+    clusterSet: agentidp-fleet
+    clusterSelector:
+      matchLabels: {fleet.agentidp.io/jurisdiction: EU}

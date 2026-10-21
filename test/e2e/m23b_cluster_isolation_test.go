@@ -33,31 +33,34 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M23b: Tenant.spec.isolationMode=cluster on the fleet lane. hack/fleet/bootstrap-fleet.sh
-// adds a third spoke to the M23 fleet, in its own ClusterSet (tenant-<name>) and claiming
-// tenant.agentidp.io=<name>. This gate is the isolation claim a regulated customer audits:
+// M23b: Tenant.spec.isolationMode=cluster on the fleet lane, in Fleet v2's form.
+// hack/fleet/bootstrap-fleet.sh adds a third spoke whose FleetCluster is reserved for one tenant
+// (spec.tenant); the tenant itself declares only isolationMode=cluster. This gate is the
+// isolation claim a regulated customer audits:
 //
 //   - the Tenant reports which clusters are reserved for it, before any agent exists;
-//   - an agent of the tenant that is not placed, or placed anywhere else, is denied;
-//   - another tenant's agent naming the reserved ClusterSet is denied;
+//   - an agent of the tenant that is not placed is denied;
+//   - another tenant's agent selecting the reserved spoke is never placed there;
 //   - the tenant's agent lands only on the reserved spoke — never on the shared EU spoke,
-//     although both claim jurisdiction EU and the tenant is EU-resident;
+//     although both are in jurisdiction EU and the tenant is EU-resident;
 //   - deleting it withdraws it.
 //
-// Skipped unless the fleet lane exists with the reserved ClusterSet.
-var _ = Describe("M23b: cluster isolation (a cluster-isolated tenant's agents run only on its reserved spoke; unplaced or misplaced agents denied; other tenants kept off)", Ordered, func() {
+// The deprecated clusterSet form of the same rules is covered by the webhook envtests; M23 runs
+// the deprecated placement fields live.
+//
+// Skipped unless the fleet lane exists with the reserved spoke's FleetCluster.
+var _ = Describe("M23b: cluster isolation (a cluster-isolated tenant's agents run only on its reserved spoke; unplaced agents denied; other tenants kept off)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m23b"
 		sharedTenant  = "e2e-m23b-shared"
 		agentName     = "isolated-agent"
-		sharedSet     = "agentidp-fleet"
 		spokeEU       = "agentidp-spoke-eu"
 	)
 	reservedTenant := os.Getenv("FLEET_RESERVED_TENANT")
 	if reservedTenant == "" {
 		reservedTenant = "acme"
 	}
-	reservedSet := "tenant-" + reservedTenant
+	reservedSet := "tenant-" + reservedTenant // the reserved spoke's OCM ClusterSet
 	reservedSpoke := "agentidp-spoke-" + reservedTenant
 
 	fleetKubeconfig := os.Getenv("FLEET_KUBECONFIG")
@@ -98,8 +101,9 @@ spec:
     model: mistral-small
 %s`, name, testNamespace, tenant, placement)
 	}
-	placed := func(clusterSet string) string {
-		return "  placement:\n    clusterSet: " + clusterSet + "\n"
+	placedAnywhere := "  placement: {}\n"
+	selectingSet := func(clusterSet string) string {
+		return "  placement:\n    clusterSelector:\n      matchLabels: {fleet.agentidp.io/cluster-set: " + clusterSet + "}\n"
 	}
 	spokeHasAgent := func(cluster string) bool {
 		_, err := spoke(cluster, "-n", testNamespace, "get", "managedagent", agentName)
@@ -110,8 +114,8 @@ spec:
 		if _, err := os.Stat(fleetKubeconfig); err != nil {
 			Skip("fleet lane not bootstrapped (run hack/fleet/bootstrap-fleet.sh): " + err.Error())
 		}
-		if _, err := utils.Run(exec.Command("kubectl", "get", "managedclusterset", reservedSet)); err != nil {
-			Skip("fleet lane has no reserved ClusterSet " + reservedSet + " (re-run hack/fleet/bootstrap-fleet.sh)")
+		if out, err := utils.Run(exec.Command("kubectl", "get", "fleetcluster", reservedSpoke, "-o", "jsonpath={.spec.tenant}")); err != nil || strings.TrimSpace(out) != reservedTenant {
+			Skip("fleet lane has no FleetCluster reserved for " + reservedTenant + " (re-run hack/fleet/bootstrap-fleet.sh)")
 		}
 		requireSpokesAvailable(reservedSpoke, "agentidp-spoke-eu")
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
@@ -124,8 +128,6 @@ metadata:
 spec:
   isolationMode: cluster
   residency: eu
-  placement:
-    clusterSet: %s
 ---
 apiVersion: platform.agentidp.io/v1beta1
 kind: Tenant
@@ -133,7 +135,7 @@ metadata:
   name: %s
 spec:
   residency: eu
-`, reservedTenant, reservedSet, sharedTenant))).To(Succeed())
+`, reservedTenant, sharedTenant))).To(Succeed())
 	})
 
 	AfterAll(func() {
@@ -149,10 +151,9 @@ spec:
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			out, _ := utils.Run(exec.Command("kubectl", "get", "tenant", reservedTenant, "-o", "yaml"))
-			hub, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent,placements,placementdecisions", "-o", "yaml"))
-			sys, _ := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "get", "placements,placementdecisions", "-o", "yaml"))
-			mcs, _ := utils.Run(exec.Command("kubectl", "get", "managedclusters", "-o", "yaml"))
-			_, _ = fmt.Fprintf(GinkgoWriter, "tenant:\n%s\nhub objects:\n%s\nsystem placements:\n%s\nmanaged clusters:\n%s\n", out, hub, sys, mcs)
+			hub, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", "-o", "yaml"))
+			fcs, _ := utils.Run(exec.Command("kubectl", "get", "fleetclusters", "-o", "yaml"))
+			_, _ = fmt.Fprintf(GinkgoWriter, "tenant:\n%s\nhub agents:\n%s\nfleet clusters:\n%s\n", out, hub, fcs)
 		}
 	})
 
@@ -165,25 +166,30 @@ spec:
 		}, 180*time.Second, 5*time.Second).Should(Succeed())
 	})
 
-	It("denies the tenant's agent when it is not placed, or placed into the shared fleet", func() {
+	It("denies the tenant's agent when it is not placed", func() {
 		err := apply(agentManifest(agentName, reservedTenant, ""))
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("isolationMode=cluster"))
-		Expect(err.Error()).To(ContainSubstring(reservedSet))
-
-		err = apply(agentManifest(agentName, reservedTenant, placed(sharedSet)))
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring(`is isolated to ClusterSet "` + reservedSet + `"`))
+		Expect(err.Error()).To(ContainSubstring("set spec.placement"))
 	})
 
-	It("denies another tenant's agent naming the reserved ClusterSet", func() {
-		err := apply(agentManifest("intruder", sharedTenant, placed(reservedSet)))
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring(`is reserved for tenant "` + reservedTenant + `"`))
+	It("never places another tenant's agent on the reserved spoke, even when it selects that spoke's ClusterSet", func() {
+		Expect(apply(agentManifest("intruder", sharedTenant, selectingSet(reservedSet)))).To(Succeed())
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", "intruder", "--wait=true", "--timeout=120s"))
+		})
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", "intruder", "-o",
+				`jsonpath={.status.conditions[?(@.type=="Placed")].reason}|{.status.conditions[?(@.type=="Placed")].message}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(HavePrefix("NoMatchingClusters|"))
+			g.Expect(out).To(ContainSubstring("reserved for another tenant"))
+		}, 120*time.Second, 5*time.Second).Should(Succeed())
+		Expect(spokeHasAgent(reservedSpoke)).To(BeFalse())
 	})
 
 	It("places the tenant's agent only on the reserved spoke, not on the shared EU spoke it also matches by jurisdiction", func() {
-		Expect(apply(agentManifest(agentName, reservedTenant, placed(reservedSet)))).To(Succeed())
+		Expect(apply(agentManifest(agentName, reservedTenant, placedAnywhere))).To(Succeed())
 
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o",
@@ -191,12 +197,6 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("EU|" + reservedSpoke + "|true"))
 		}, 180*time.Second, 5*time.Second).Should(Succeed())
-
-		exprs, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "placement", "ma-"+agentName, "-o",
-			`jsonpath={.spec.predicates[0].requiredClusterSelector.claimSelector.matchExpressions}`))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(exprs).To(ContainSubstring(`"key":"tenant.agentidp.io"`))
-		Expect(exprs).To(ContainSubstring(`"values":["` + reservedTenant + `"]`))
 
 		Eventually(func(g Gomega) {
 			g.Expect(spokeHasAgent(reservedSpoke)).To(BeTrue())

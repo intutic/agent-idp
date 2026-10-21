@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -305,6 +306,7 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 		if err := v.validatePlacement(ctx, ma); err != nil {
 			return nil, err
 		}
+		warnings = append(warnings, placementWarnings(ma.Spec.Placement)...)
 	}
 	if err := v.validateClusterIsolation(ctx, ma, tenant); err != nil {
 		return nil, err
@@ -388,23 +390,22 @@ func requiresIsolation(tenant *platformv1beta1.Tenant) bool {
 	return tenant.Spec.IsolationMode != "" && tenant.Spec.IsolationMode != platformv1beta1.IsolationModeNamespace
 }
 
-// validateClusterIsolation is the admission half of Tenant.spec.isolationMode=cluster. Two
-// rules, one per direction of exclusivity:
+// validateClusterIsolation is the admission half of Tenant.spec.isolationMode=cluster:
 //
-//  1. An agent of a cluster-isolated tenant must be placed into the tenant's reserved
-//     ClusterSet — unless this very cluster claims to be one of the tenant's reserved spokes,
-//     in which case the agent runs here without placement (that is exactly what the hub's
-//     propagated copy looks like on a spoke running the full chart).
-//  2. No agent of any OTHER tenant may name a reserved ClusterSet, and nobody may write the
-//     platform-owned tenant.agentidp.io claim by hand.
+//  1. An agent of a cluster-isolated tenant must be placed — unless this very cluster claims to
+//     be one of the tenant's reserved spokes, in which case the agent runs here without placement
+//     (that is what the hub's propagated copy looks like on a spoke running the full chart).
+//  2. Nobody may select by the platform-owned tenant.agentidp.io claim.
+//  3. For the deprecated clusterSet form: a tenant that still names its reserved ClusterSet keeps
+//     its agents in it, and other tenants' agents out of it.
 //
-// The hub reconcile enforces the same through the Placement's claim selector; this catches
-// the contradiction where the author can see it.
+// The hub's scheduler enforces exclusivity regardless, from the FleetClusters' spec.tenant; this
+// catches the contradiction where the author can see it.
 func (v *ManagedAgentCustomValidator) validateClusterIsolation(ctx context.Context, ma *platformv1beta1.ManagedAgent, tenant *platformv1beta1.Tenant) error {
 	isolated := tenant != nil && tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster
-	if isolated && tenant.Spec.Placement == nil {
-		// The CRD's CEL rule refuses this shape; fail closed if it ever gets past it.
-		return denyf("tenant %q declares isolationMode=cluster without spec.placement.clusterSet; fix the Tenant first", tenant.Name)
+	reservedSet := ""
+	if isolated && tenant.Spec.Placement != nil {
+		reservedSet = tenant.Spec.Placement.ClusterSet
 	}
 
 	if ma.Spec.Placement == nil {
@@ -418,8 +419,7 @@ func (v *ManagedAgentCustomValidator) validateClusterIsolation(ctx context.Conte
 		if local == tenant.Name {
 			return nil
 		}
-		return denyf("tenant %q has isolationMode=cluster: its agents run only on clusters reserved for it — set spec.placement.clusterSet: %q",
-			tenant.Name, tenant.Spec.Placement.ClusterSet)
+		return denyf("tenant %q has isolationMode=cluster: its agents run only on the FleetClusters reserved for it — set spec.placement", tenant.Name)
 	}
 
 	for _, claim := range ma.Spec.Placement.RequiredClaims {
@@ -427,10 +427,13 @@ func (v *ManagedAgentCustomValidator) validateClusterIsolation(ctx context.Conte
 			return denyf("placement claim %s is platform-owned: it is set from the tenant's isolationMode, not by hand", fleet.TenantClaim)
 		}
 	}
+	set := ma.Spec.Placement.ClusterSet
+	if set == "" {
+		return nil
+	}
 	if isolated {
-		if ma.Spec.Placement.ClusterSet != tenant.Spec.Placement.ClusterSet {
-			return denyf("tenant %q is isolated to ClusterSet %q; placement.clusterSet %q is not it",
-				tenant.Name, tenant.Spec.Placement.ClusterSet, ma.Spec.Placement.ClusterSet)
+		if reservedSet != "" && set != reservedSet {
+			return denyf("tenant %q is isolated to ClusterSet %q; placement.clusterSet %q is not it", tenant.Name, reservedSet, set)
 		}
 		return nil
 	}
@@ -440,20 +443,24 @@ func (v *ManagedAgentCustomValidator) validateClusterIsolation(ctx context.Conte
 	}
 	for i := range tenants.Items {
 		t := &tenants.Items[i]
-		if t.Spec.IsolationMode == platformv1beta1.IsolationModeCluster && t.Spec.Placement != nil &&
-			t.Spec.Placement.ClusterSet == ma.Spec.Placement.ClusterSet {
-			return denyf("ClusterSet %q is reserved for tenant %q; only that tenant's agents may be placed there",
-				ma.Spec.Placement.ClusterSet, t.Name)
+		if t.Spec.IsolationMode == platformv1beta1.IsolationModeCluster && t.Spec.Placement != nil && t.Spec.Placement.ClusterSet == set {
+			return denyf("ClusterSet %q is reserved for tenant %q; only that tenant's agents may be placed there", set, t.Name)
 		}
 	}
 	return nil
 }
 
-// validatePlacement denies a fleet placement (M23) that residency makes unsatisfiable: a
-// tenant/provider residency conflict, or a jurisdiction claim the user wrote that allows a
-// jurisdiction the residency forbids. The hub reconcile enforces the residency jurisdiction
-// regardless; this catches the contradiction where the user can see it.
+// validatePlacement denies a fleet placement that residency makes unsatisfiable: a
+// tenant/provider residency conflict, or a selector (or deprecated jurisdiction claim) the user
+// wrote that allows a jurisdiction the residency forbids. The hub's scheduler enforces the
+// residency jurisdiction regardless; this catches the contradiction where the user can see it.
 func (v *ManagedAgentCustomValidator) validatePlacement(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	p := ma.Spec.Placement
+	if p.ClusterSelector != nil {
+		if _, err := metav1.LabelSelectorAsSelector(p.ClusterSelector); err != nil {
+			return denyf("placement.clusterSelector: %v", err)
+		}
+	}
 	jurisdiction, err := providerrouter.AgentPlacementJurisdiction(ctx, v.Client, ma)
 	if err != nil {
 		return denyf("resolving placement jurisdiction: %v", err)
@@ -461,18 +468,50 @@ func (v *ManagedAgentCustomValidator) validatePlacement(ctx context.Context, ma 
 	if jurisdiction == "" {
 		return nil
 	}
-	for _, claim := range ma.Spec.Placement.RequiredClaims {
-		if claim.Name != fleet.JurisdictionClaim {
-			continue
-		}
-		for _, value := range claim.Values {
+	contradicts := func(source string, values []string) error {
+		for _, value := range values {
 			if !strings.EqualFold(value, jurisdiction) {
-				return denyf("placement requires %s=%s, but residency confines this agent to jurisdiction %s",
-					fleet.JurisdictionClaim, value, jurisdiction)
+				return denyf("placement requires %s=%s, but residency confines this agent to jurisdiction %s", source, value, jurisdiction)
+			}
+		}
+		return nil
+	}
+	for _, claim := range p.RequiredClaims {
+		if claim.Name == fleet.JurisdictionClaim {
+			if err := contradicts(fleet.JurisdictionClaim, claim.Values); err != nil {
+				return err
+			}
+		}
+	}
+	if sel := p.ClusterSelector; sel != nil {
+		if value, ok := sel.MatchLabels[platformv1beta1.FleetLabelJurisdiction]; ok {
+			if err := contradicts(platformv1beta1.FleetLabelJurisdiction, []string{value}); err != nil {
+				return err
+			}
+		}
+		for _, expr := range sel.MatchExpressions {
+			if expr.Key == platformv1beta1.FleetLabelJurisdiction && expr.Operator == metav1.LabelSelectorOpIn {
+				if err := contradicts(platformv1beta1.FleetLabelJurisdiction, expr.Values); err != nil {
+					return err
+				}
 			}
 		}
 	}
 	return nil
+}
+
+// placementWarnings names the deprecated placement fields in use and their replacement.
+func placementWarnings(p *platformv1beta1.PlacementSpec) admission.Warnings {
+	var w admission.Warnings
+	if p.ClusterSet != "" {
+		w = append(w, fmt.Sprintf("placement.clusterSet is deprecated: use placement.clusterSelector.matchLabels %s: %s",
+			platformv1beta1.FleetLabelClusterSet, p.ClusterSet))
+	}
+	if len(p.RequiredClaims) > 0 {
+		w = append(w, "placement.requiredClaims is deprecated and no longer reads the cluster's own ClusterClaims: "+
+			"use placement.clusterSelector over FleetCluster labels ("+platformv1beta1.FleetLabelJurisdiction+", "+platformv1beta1.FleetLabelRegion+", or spec.labels)")
+	}
+	return w
 }
 
 // checkGuardrailAvailability warns (never denies) when the resolved GuardrailPolicy names

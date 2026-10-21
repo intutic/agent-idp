@@ -133,6 +133,12 @@ type FleetClusterStatus struct {
 	// +optional
 	Reported *FleetClusterReported `json:"reported,omitempty"`
 
+	// clusterSet is the OCM ManagedClusterSet the cluster belongs to: the hub-assigned
+	// cluster.open-cluster-management.io/clusterset label, which OCM's admission lets only the hub
+	// set. A placement selects it as fleet.agentidp.io/cluster-set.
+	// +optional
+	ClusterSet string `json:"clusterSet,omitempty"`
+
 	// conditions: Available (the backend reaches the cluster), Consistent (the cluster's own
 	// claims agree with this record) and Ready (eligible for placement: available, the only
 	// record of its backend identity, and its reserved tenant exists).

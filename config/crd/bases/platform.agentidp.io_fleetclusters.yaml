@@ -135,6 +135,12 @@ spec:
           status:
             description: status is the observed state of the cluster.
             properties:
+              clusterSet:
+                description: |-
+                  clusterSet is the OCM ManagedClusterSet the cluster belongs to: the hub-assigned
+                  cluster.open-cluster-management.io/clusterset label, which OCM's admission lets only the hub
+                  set. A placement selects it as fleet.agentidp.io/cluster-set.
+                type: string
               conditions:
                 description: |-
                   conditions: Available (the backend reaches the cluster), Consistent (the cluster's own

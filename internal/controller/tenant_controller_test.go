@@ -225,21 +225,25 @@ var _ = Describe("TenantReconciler Kueue queue sync (M12e)", func() {
 	})
 })
 
-var _ = Describe("TenantReconciler cluster isolation (M23b)", func() {
-	It("reserves the clusters claiming the tenant, reports them, and lets go when the mode changes", func() {
+var _ = Describe("TenantReconciler cluster isolation (M23b, Fleet v2)", func() {
+	It("reports the Ready FleetClusters reserved for the tenant, removes a pre-Fleet-v2 Placement, and lets go when the mode changes", func() {
 		systemNS := "agentidp-system-" + randSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: systemNS}})).To(Succeed())
 
 		name := "isolated-" + randSuffix()
 		tenant := &platformv1beta1.Tenant{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: platformv1beta1.TenantSpec{
-				IsolationMode: platformv1beta1.IsolationModeCluster,
-				Placement:     &platformv1beta1.TenantPlacementSpec{ClusterSet: "tenant-" + name},
-			},
+			Spec:       platformv1beta1.TenantSpec{IsolationMode: platformv1beta1.IsolationModeCluster},
 		}
 		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
+
+		legacy := &unstructured.Unstructured{}
+		legacy.SetGroupVersionKind(fleet.PlacementGVK)
+		legacy.SetNamespace(systemNS)
+		legacy.SetName(fleet.TenantPlacementName(name))
+		Expect(unstructured.SetNestedField(legacy.Object, map[string]any{}, "spec")).To(Succeed())
+		Expect(k8sClient.Create(ctx, legacy)).To(Succeed())
 
 		r := &TenantReconciler{
 			Client: k8sClient, Scheme: k8sClient.Scheme(),
@@ -256,71 +260,40 @@ var _ = Describe("TenantReconciler cluster isolation (M23b)", func() {
 		}
 		reconcile() // finalizer
 
-		By("no cluster claims the tenant yet: the reservation Placement exists, the condition says so")
+		By("no FleetCluster is reserved yet: the condition says so, and the old Placement is gone")
 		got, res := reconcile()
-		Expect(res.RequeueAfter).To(Equal(placedRequeueInterval), "decisions are polled, not watched")
+		Expect(res.RequeueAfter).To(Equal(placedRequeueInterval), "reservations are polled")
 		cond := findCondition(got.Status.Conditions, conditionClusterIsolationReady)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("NoReservedClusters"))
-		Expect(cond.Message).To(ContainSubstring("tenant.agentidp.io=" + name))
 		Expect(got.Status.ReservedClusters).To(BeEmpty())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: systemNS, Name: legacy.GetName()}, legacy)).NotTo(Succeed())
 
-		binding := &unstructured.Unstructured{}
-		binding.SetGroupVersionKind(fleet.ManagedClusterSetBindingGVK)
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: systemNS, Name: "tenant-" + name}, binding)).To(Succeed())
-		placement := &unstructured.Unstructured{}
-		placement.SetGroupVersionKind(fleet.PlacementGVK)
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: systemNS, Name: fleet.TenantPlacementName(name)}, placement)).To(Succeed())
-		Expect(placement.GetOwnerReferences()).To(HaveLen(1), "owned by the Tenant, gone with it")
-		if _, found, _ := unstructured.NestedInt64(placement.Object, "spec", "numberOfClusters"); found {
-			Fail("a reservation selects every cluster claiming the tenant, not a fixed count")
+		By("two reserved members, one not Ready: only the Ready one is reported, the other named in the message")
+		for _, member := range []string{name + "-2", name + "-1"} {
+			fc := &platformv1beta1.FleetCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: member},
+				Spec: platformv1beta1.FleetClusterSpec{Tenant: name,
+					Backend: platformv1beta1.FleetClusterBackend{OCM: &platformv1beta1.FleetClusterOCM{ManagedCluster: member}}},
+			}
+			Expect(k8sClient.Create(ctx, fc)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, fc) })
+			setFleetMemberReady(fc, member == name+"-1")
 		}
-		preds, _, _ := unstructured.NestedSlice(placement.Object, "spec", "predicates")
-		exprs, _, _ := unstructured.NestedSlice(preds[0].(map[string]any), "requiredClusterSelector", "claimSelector", "matchExpressions")
-		Expect(exprs).To(ConsistOf(map[string]any{"key": fleet.TenantClaim, "operator": "In", "values": []any{name}}))
-
-		By("OCM decides two reserved spokes: they are reported on the Tenant")
-		decidePlacement(systemNS, fleet.TenantPlacementName(name), "spoke-acme-2", "spoke-acme-1")
 		got, _ = reconcile()
-		Expect(got.Status.ReservedClusters).To(Equal([]string{"spoke-acme-1", "spoke-acme-2"}))
+		Expect(got.Status.ReservedClusters).To(Equal([]string{name + "-1"}))
 		cond = findCondition(got.Status.Conditions, conditionClusterIsolationReady)
 		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		Expect(cond.Reason).To(Equal("ClustersReserved"))
 
-		By("back to namespace isolation: the Placement goes, and status stops claiming a reservation")
+		By("back to namespace isolation: status stops claiming a reservation")
 		got.Spec.IsolationMode = platformv1beta1.IsolationModeNamespace
-		got.Spec.Placement = nil
 		Expect(k8sClient.Update(ctx, got)).To(Succeed())
 		got, res = reconcile()
 		Expect(res.RequeueAfter).To(BeZero())
 		Expect(got.Status.ReservedClusters).To(BeNil())
 		Expect(findCondition(got.Status.Conditions, conditionClusterIsolationReady)).To(BeNil())
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: systemNS, Name: fleet.TenantPlacementName(name)}, placement)).NotTo(Succeed())
-	})
-
-	It("reports Unknown rather than failing when no applier is wired", func() {
-		name := "isolated-noapplier-" + randSuffix()
-		tenant := &platformv1beta1.Tenant{
-			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: platformv1beta1.TenantSpec{
-				IsolationMode: platformv1beta1.IsolationModeCluster,
-				Placement:     &platformv1beta1.TenantPlacementSpec{ClusterSet: "tenant-" + name},
-			},
-		}
-		Expect(k8sClient.Create(ctx, tenant)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tenant) })
-		r := &TenantReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-		key := types.NamespacedName{Name: name}
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		Expect(err).NotTo(HaveOccurred())
-		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		Expect(err).NotTo(HaveOccurred())
-		got := &platformv1beta1.Tenant{}
-		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-		cond := findCondition(got.Status.Conditions, conditionClusterIsolationReady)
-		Expect(cond).NotTo(BeNil())
-		Expect(cond.Status).To(Equal(metav1.ConditionUnknown))
 	})
 })
 

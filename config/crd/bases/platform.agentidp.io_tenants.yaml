@@ -21,9 +21,6 @@ spec:
     - jsonPath: .spec.residency
       name: Residency
       type: string
-    - jsonPath: .spec.placement.clusterSet
-      name: ClusterSet
-      type: string
     - jsonPath: .status.reservedClusters
       name: Reserved
       type: string
@@ -65,10 +62,10 @@ spec:
                   workloads.
 
                   "namespace" (default): a namespace per Workspace, with the operator's NetworkPolicy,
-                  RBAC and sandbox rules around every agent. "cluster": whole clusters reserved for the
-                  tenant through OCM — see spec.placement; the ManagedAgent webhook denies an agent of
-                  the tenant that is not placed into the reserved ClusterSet, the hub places it only onto
-                  members claiming tenant.agentidp.io=<name>, and denies runc sandboxes.
+                  RBAC and sandbox rules around every agent. "cluster": whole member clusters reserved for
+                  the tenant — the FleetClusters whose spec.tenant names it. The ManagedAgent webhook denies
+                  an agent of the tenant without spec.placement, the hub places it only onto those
+                  clusters, and runc sandboxes are denied.
 
                   "vcluster" was in this enum from M0 to 2026-09-22, alongside a then-unenforced
                   "cluster", and is gone for good: a reserved spoke is stronger isolation than a virtual
@@ -79,22 +76,23 @@ spec:
                 - cluster
                 type: string
               placement:
-                description: |-
-                  placement names the fleet resources reserved for this tenant. Required with
-                  isolationMode=cluster, refused otherwise.
+                description: placement is how this tenant's agents may be placed across
+                  the fleet.
                 properties:
+                  allowThirdPartyClusters:
+                    description: |-
+                      allowThirdPartyClusters lets the tenant's agents run on FleetClusters a third party
+                      operates (spec.operator ThirdParty). Such a cluster sees every manifest placed on it:
+                      system prompts, tool bindings and model routing. Off by default.
+                    type: boolean
                   clusterSet:
                     description: |-
-                      clusterSet is the OCM ManagedClusterSet holding this tenant's reserved clusters. Every
-                      ManagedAgent of the tenant must name it in spec.placement.clusterSet (admission denies
-                      any other), and an agent of any other tenant naming it is denied. Membership in the set
-                      is the hub administrator's declaration; each member must also carry the ClusterClaim
-                      tenant.agentidp.io=<tenant name>, the spoke's own declaration — the hub places only
-                      where both agree, and status.reservedClusters lists where that is.
+                      clusterSet names the OCM ManagedClusterSet holding this tenant's reserved clusters. This
+                      field is deprecated: a cluster is reserved by its FleetCluster's spec.tenant. When set, the
+                      tenant's agents that use the deprecated placement.clusterSet must name it, and other
+                      tenants' agents may not.
                     minLength: 1
                     type: string
-                required:
-                - clusterSet
                 type: object
               quotas:
                 description: quotas bounds this tenant's resource consumption.
@@ -127,13 +125,9 @@ spec:
                 type: string
             type: object
             x-kubernetes-validations:
-            - message: isolationMode=cluster requires spec.placement.clusterSet naming
-                the tenant's reserved ClusterSet
-              rule: '!has(self.isolationMode) || self.isolationMode != ''cluster''
-                || has(self.placement)'
-            - message: spec.placement is only meaningful with isolationMode=cluster
-              rule: '!has(self.placement) || (has(self.isolationMode) && self.isolationMode
-                == ''cluster'')'
+            - message: spec.placement.clusterSet is only meaningful with isolationMode=cluster
+              rule: '!has(self.placement) || !has(self.placement.clusterSet) || (has(self.isolationMode)
+                && self.isolationMode == ''cluster'')'
           status:
             description: status defines the observed state of Tenant
             properties:
@@ -200,10 +194,9 @@ spec:
                 x-kubernetes-list-type: map
               reservedClusters:
                 description: |-
-                  reservedClusters lists the managed clusters currently reserved for this tenant: the
-                  members of spec.placement.clusterSet claiming tenant.agentidp.io=<name>, as decided by
-                  the hub's OCM Placement for the tenant. Empty unless isolationMode=cluster; the
-                  ClusterIsolationReady condition says why when it is empty in that mode.
+                  reservedClusters lists the Ready FleetClusters reserved for this tenant (spec.tenant).
+                  Empty unless isolationMode=cluster; the ClusterIsolationReady condition says why when it
+                  is empty in that mode.
                 items:
                   type: string
                 type: array

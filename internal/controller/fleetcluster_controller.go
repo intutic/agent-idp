@@ -60,6 +60,7 @@ type fleetClusterObservation struct {
 	available        bool
 	availableMessage string
 	claims           map[string]string
+	clusterSet       string
 	// duplicateOf names the older FleetCluster recording the same backend identity, if any.
 	duplicateOf string
 	tenantFound bool
@@ -80,6 +81,7 @@ func (r *FleetClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	wasConsistent := meta.IsStatusConditionTrue(fc.Status.Conditions, platformv1beta1.ConditionConsistent)
 	reported, conditions := fleetClusterConditions(fc, obs)
 	fc.Status.Reported = reported
+	fc.Status.ClusterSet = obs.clusterSet
 	fc.Status.ObservedGeneration = fc.Generation
 	for _, c := range conditions {
 		meta.SetStatusCondition(&fc.Status.Conditions, c)
@@ -112,6 +114,7 @@ func (r *FleetClusterReconciler) observe(ctx context.Context, fc *platformv1beta
 		obs.backendInstalled, obs.found = true, true
 		obs.available, obs.availableMessage = fleet.ManagedClusterAvailable(mc)
 		obs.claims = fleet.ManagedClusterClaims(mc)
+		obs.clusterSet = mc.GetLabels()[fleet.ClusterSetLabel]
 	}
 
 	var all platformv1beta1.FleetClusterList

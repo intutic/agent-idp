@@ -1,0 +1,18 @@
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata:
+  name: fixture-valid-managedagent-placement-selector
+  namespace: default
+spec:
+  harness:
+    type: Declarative
+  model:
+    backend: ExternalAPI
+    provider: mistral
+    model: mistral-large
+  placement:
+    numberOfClusters: 2
+    clusterSelector:
+      matchLabels: {fleet.agentidp.io/jurisdiction: EU}
+      matchExpressions:
+      - {key: tier, operator: In, values: [gold]}

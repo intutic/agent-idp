@@ -36,83 +36,36 @@ func TestWorkName(t *testing.T) {
 	}
 }
 
-func TestBuildPlacement(t *testing.T) {
-	p := BuildPlacement("team-a", "ma-planner", "agentidp-fleet", 1, []ClaimRequirement{
-		{Name: "region.agentidp.io", Values: []string{"eu-west"}},
-		{Name: JurisdictionClaim, Values: []string{"EU"}},
-	})
-	sets, _, _ := unstructured.NestedStringSlice(p.Object, "spec", "clusterSets")
-	n, _, _ := unstructured.NestedInt64(p.Object, "spec", "numberOfClusters")
-	if len(sets) != 1 || sets[0] != "agentidp-fleet" || n != 1 {
-		t.Errorf("clusterSets=%v numberOfClusters=%d", sets, n)
+func TestManagedClusterAvailableAndClaims(t *testing.T) {
+	mc := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"hubAcceptsClient": true},
+		"status": map[string]any{
+			"conditions": []any{
+				map[string]any{"type": "HubAcceptedManagedCluster", "status": "True"},
+				map[string]any{"type": "ManagedClusterJoined", "status": "True"},
+				map[string]any{"type": "ManagedClusterConditionAvailable", "status": "Unknown"},
+			},
+			"clusterClaims": []any{
+				map[string]any{"name": JurisdictionClaim, "value": "EU"},
+				map[string]any{"name": "", "value": "dropped"},
+			},
+		},
+	}}
+	if ok, msg := ManagedClusterAvailable(mc); ok || !strings.Contains(msg, "ManagedClusterConditionAvailable") {
+		t.Errorf("unavailable cluster: got %v %q", ok, msg)
 	}
-	preds, _, _ := unstructured.NestedSlice(p.Object, "spec", "predicates")
-	exprs, _, _ := unstructured.NestedSlice(preds[0].(map[string]any), "requiredClusterSelector", "claimSelector", "matchExpressions")
-	first := exprs[0].(map[string]any)
-	if len(exprs) != 2 || first["key"] != JurisdictionClaim || first["operator"] != "In" {
-		t.Errorf("matchExpressions = %v (want sorted, jurisdiction first)", exprs)
+	conds, _, _ := unstructured.NestedSlice(mc.Object, "status", "conditions")
+	conds[2].(map[string]any)["status"] = "True"
+	_ = unstructured.SetNestedSlice(mc.Object, conds, "status", "conditions")
+	if ok, _ := ManagedClusterAvailable(mc); !ok {
+		t.Error("an accepted, joined, available cluster is available")
 	}
-
-	bare := BuildPlacement("ns", "p", "set", 2, nil)
-	if _, found, _ := unstructured.NestedSlice(bare.Object, "spec", "predicates"); found {
-		t.Error("no requirements must render no predicates")
+	_ = unstructured.SetNestedField(mc.Object, false, "spec", "hubAcceptsClient")
+	if ok, msg := ManagedClusterAvailable(mc); ok || !strings.Contains(msg, "hubAcceptsClient") {
+		t.Errorf("a cluster the hub has not accepted: got %v %q", ok, msg)
 	}
-
-	// A tenant reservation (M23b): "every matching cluster" is numberOfClusters omitted, and a
-	// DoesNotExist requirement renders with no values key — OCM rejects DoesNotExist with values.
-	reserved := BuildPlacement("agentidp-system", TenantPlacementName("acme"), "tenant-acme", 0, []ClaimRequirement{
-		UnreservedClusterRequirement(), TenantClaimRequirement("acme"),
-	})
-	if _, found, _ := unstructured.NestedInt64(reserved.Object, "spec", "numberOfClusters"); found {
-		t.Error("numberOfClusters=0 must render no numberOfClusters (select every match)")
-	}
-	preds, _, _ = unstructured.NestedSlice(reserved.Object, "spec", "predicates")
-	exprs, _, _ = unstructured.NestedSlice(preds[0].(map[string]any), "requiredClusterSelector", "claimSelector", "matchExpressions")
-	if len(exprs) != 2 {
-		t.Fatalf("matchExpressions = %v", exprs)
-	}
-	for _, raw := range exprs {
-		e := raw.(map[string]any)
-		if e["key"] != TenantClaim {
-			t.Errorf("key = %v", e["key"])
-		}
-		switch e["operator"] {
-		case OperatorIn:
-			if values, _ := e["values"].([]any); len(values) != 1 || values[0] != "acme" {
-				t.Errorf("In values = %v", e["values"])
-			}
-		case OperatorDoesNotExist:
-			if _, has := e["values"]; has {
-				t.Error("DoesNotExist must not carry values")
-			}
-		default:
-			t.Errorf("operator = %v", e["operator"])
-		}
-	}
-	if reserved.GetName() != "tenant-acme" {
-		t.Errorf("TenantPlacementName = %q", reserved.GetName())
-	}
-}
-
-func TestBuildClusterSetBinding(t *testing.T) {
-	b := BuildClusterSetBinding("team-a", "agentidp-fleet")
-	set, _, _ := unstructured.NestedString(b.Object, "spec", "clusterSet")
-	if b.GetName() != "agentidp-fleet" || set != "agentidp-fleet" || b.GetNamespace() != "team-a" {
-		t.Errorf("binding = %s/%s clusterSet=%s", b.GetNamespace(), b.GetName(), set)
-	}
-}
-
-func TestDecidedClusters(t *testing.T) {
-	decision := func(clusters ...string) unstructured.Unstructured {
-		entries := make([]any, 0, len(clusters))
-		for _, c := range clusters {
-			entries = append(entries, map[string]any{"clusterName": c, "reason": ""})
-		}
-		return unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"decisions": entries}}}
-	}
-	got := DecidedClusters([]unstructured.Unstructured{decision("spoke-us", "spoke-eu"), decision("spoke-eu"), {Object: map[string]any{}}})
-	if strings.Join(got, ",") != "spoke-eu,spoke-us" {
-		t.Errorf("DecidedClusters = %v", got)
+	if got := ManagedClusterClaims(mc); len(got) != 1 || got[JurisdictionClaim] != "EU" {
+		t.Errorf("claims = %v", got)
 	}
 }
 

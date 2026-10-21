@@ -24,6 +24,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -36,21 +37,19 @@ import (
 	"github.com/intutic/agent-idp/pkg/providerrouter"
 )
 
-// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=placements,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=placementdecisions,verbs=get;list;watch
-// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclustersetbindings,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclustersets/bind,verbs=create
+// placements: delete only, to remove the Placements releases before Fleet v2 created.
+// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=placements,verbs=delete
 // +kubebuilder:rbac:groups=work.open-cluster-management.io,resources=manifestworks,verbs=get;list;watch;create;update;patch;delete
 
 // placedRequeueInterval is how often a placed agent re-reads decisions and fed-back status.
 // OCM's own feedback scrape interval is 30s, so polling faster buys nothing.
 const placedRequeueInterval = 30 * time.Second
 
-// reconcilePlaced runs a ManagedAgent with spec.placement (M23/D13) as a fleet template: the
-// hub never runs the agent itself. It resolves the jurisdiction the tenant's residency demands,
-// binds the ClusterSet and applies an OCM Placement requiring that jurisdiction's ClusterClaim,
-// then keeps exactly one ManifestWork per decided cluster — carrying the agent and the objects
-// it references — and folds each work's fed-back status into status.placement.
+// reconcilePlaced runs a ManagedAgent with spec.placement as a fleet template: the hub never
+// runs the agent itself. The hub's scheduler (scheduleFleet) chooses FleetClusters from the
+// tenant's reservation, the jurisdiction its residency requires, its third-party setting and
+// the placement's selector; the agent's graph then travels to each chosen cluster as one
+// ManifestWork, and each work's fed-back status is folded into status.placement.
 //
 // Pull-based by design: the hub writes ManifestWorks into each cluster's namespace and the
 // spoke's own work agent pulls and applies them, so the hub never holds spoke credentials.
@@ -80,104 +79,138 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
 	}
 	ma.Status.Placement.Jurisdiction = jurisdiction
-
-	// Tenant.spec.isolationMode=cluster: the agent may only go to the tenant's reserved
-	// ClusterSet. Admission already denied anything else, so a mismatch here means the Tenant
-	// changed after the agent was admitted — surface it, never place around it.
 	tenant, err := r.placementTenant(ctx, ma)
 	if err != nil {
 		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
 	}
-	if tenant != nil && tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster {
-		reserved := ""
-		if tenant.Spec.Placement != nil {
-			reserved = tenant.Spec.Placement.ClusterSet
-		}
-		if reserved != placement.ClusterSet {
-			return finish(metav1.ConditionFalse, "ReservedClusterSetMismatch",
-				fmt.Sprintf("tenant %q is isolated to ClusterSet %q; this agent is placed into %q", tenant.Name, reserved, placement.ClusterSet),
-				platformv1beta1.PhaseFailed)
-		}
-	}
-
-	applier := NewApplier(r.Client, r.Scheme)
-	if err := applier.Apply(ctx, fleet.BuildClusterSetBinding(ma.Namespace, placement.ClusterSet), nil); err != nil {
-		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("binding ClusterSet %q: %v", placement.ClusterSet, err), platformv1beta1.PhasePending)
-	}
-	numberOfClusters := placement.NumberOfClusters
-	if numberOfClusters == 0 {
-		numberOfClusters = 1
-	}
-	placementObj := fleet.BuildPlacement(ma.Namespace, fleet.PlacementName(ma.Name), placement.ClusterSet, numberOfClusters,
-		claimRequirements(placement, jurisdiction, tenant))
-	if err := applier.Apply(ctx, placementObj, ma); err != nil {
-		return finish(metav1.ConditionFalse, "FleetUnavailable", fmt.Sprintf("applying Placement: %v", err), platformv1beta1.PhasePending)
-	}
-
-	decisions := &unstructured.UnstructuredList{}
-	decisions.SetGroupVersionKind(fleet.PlacementDecisionGVK.GroupVersion().WithKind("PlacementDecisionList"))
-	if err := r.List(ctx, decisions, client.InNamespace(ma.Namespace),
-		client.MatchingLabels{fleet.PlacementLabel: placementObj.GetName()}); err != nil {
-		return ctrl.Result{}, fmt.Errorf("listing PlacementDecisions: %w", err)
-	}
-	clusters := fleet.DecidedClusters(decisions.Items)
-
-	manifests, err := r.placementManifests(ctx, ma)
+	selector, err := placementSelector(placement)
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-	agentRef := fleet.AgentRef{Namespace: ma.Namespace, Name: ma.Name}
-	workName := fleet.WorkName(ma.Namespace, ma.Name)
-	for _, cluster := range clusters {
-		work := fleet.BuildManifestWork(cluster, workName, placementWorkLabels(ma), agentRef, manifests)
-		if err := applier.Apply(ctx, work, nil); err != nil {
-			return ctrl.Result{}, fmt.Errorf("applying ManifestWork for cluster %q: %w", cluster, err)
-		}
+		return finish(metav1.ConditionFalse, "InvalidPlacement", err.Error(), platformv1beta1.PhaseFailed)
 	}
 
-	// Withdraw from clusters the Placement no longer selects (a residency or claim change
-	// re-places the agent).
+	// Placements made before Fleet v2 were OCM Placements owned by the agent; the hub decides now.
+	legacy := &unstructured.Unstructured{}
+	legacy.SetGroupVersionKind(fleet.PlacementGVK)
+	legacy.SetNamespace(ma.Namespace)
+	legacy.SetName(fleet.PlacementName(ma.Name))
+	if err := r.Delete(ctx, legacy); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return ctrl.Result{}, fmt.Errorf("removing the pre-Fleet-v2 Placement: %w", err)
+	}
+
+	var members platformv1beta1.FleetClusterList
+	if err := r.List(ctx, &members); err != nil {
+		return ctrl.Result{}, fmt.Errorf("listing FleetClusters: %w", err)
+	}
+	byManagedCluster := map[string]*platformv1beta1.FleetCluster{}
+	for i := range members.Items {
+		if ocm := members.Items[i].Spec.Backend.OCM; ocm != nil {
+			byManagedCluster[ocm.ManagedCluster] = &members.Items[i]
+		}
+	}
 	works, err := r.placedWorks(ctx, ma)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	var current []string
+	for i := range works {
+		if fc := byManagedCluster[works[i].GetNamespace()]; fc != nil {
+			current = append(current, fc.Name)
+		}
+	}
+
+	schedule := fleetSchedule{
+		agentUID:        string(ma.UID),
+		count:           max(int(placement.NumberOfClusters), 1),
+		selector:        selector,
+		jurisdiction:    jurisdiction,
+		currentlyPlaced: current,
+	}
+	if tenant != nil {
+		if tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster {
+			schedule.reservedFor = tenant.Name
+		}
+		schedule.allowThirdParty = tenant.Spec.Placement != nil && tenant.Spec.Placement.AllowThirdPartyClusters
+	}
+	decision := scheduleFleet(schedule, members.Items)
+
+	statuses, err := r.deliverPlaced(ctx, ma, members.Items, decision.chosen)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	ma.Status.Placement.Clusters = statuses
+
+	if len(decision.chosen) == 0 {
+		msg := fmt.Sprintf("no FleetCluster is eligible of %d", len(members.Items))
+		if why := decision.message(); why != "" {
+			msg += ": " + why
+		}
+		return finish(metav1.ConditionFalse, "NoMatchingClusters", msg, platformv1beta1.PhasePending)
+	}
+	allApplied, allReady := len(statuses) == len(decision.chosen), len(statuses) == len(decision.chosen)
+	for _, s := range statuses {
+		allApplied = allApplied && s.Applied
+		allReady = allReady && s.Ready == string(metav1.ConditionTrue)
+	}
+	short := ""
+	if len(decision.chosen) < schedule.count {
+		short = fmt.Sprintf("; only %d of %d clusters are eligible (%s)", len(decision.chosen), schedule.count, decision.message())
+	}
+	switch {
+	case !allApplied:
+		return finish(metav1.ConditionUnknown, "Applying", "waiting for work agents to apply the agent"+short, platformv1beta1.PhaseProvisioning)
+	case !allReady:
+		return finish(metav1.ConditionTrue, "Placed", "placed; waiting for every cluster to report Ready"+short, platformv1beta1.PhaseProvisioning)
+	default:
+		return finish(metav1.ConditionTrue, "Placed", strings.TrimPrefix(short, "; "), platformv1beta1.PhaseReady)
+	}
+}
+
+// deliverPlaced keeps one ManifestWork carrying ma's graph on each chosen FleetCluster's
+// ManagedCluster, withdraws it from every other cluster, and returns what each remaining work
+// reports, sorted by cluster.
+func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent,
+	members []platformv1beta1.FleetCluster, chosen []string) ([]platformv1beta1.ClusterPlacementStatus, error) {
+	manifests, err := r.placementManifests(ctx, ma)
+	if err != nil {
+		return nil, err
+	}
+	agentRef := fleet.AgentRef{Namespace: ma.Namespace, Name: ma.Name}
+	workName := fleet.WorkName(ma.Namespace, ma.Name)
+	applier := NewApplier(r.Client, r.Scheme)
+	chosenBy := map[string]string{} // ManagedCluster name -> FleetCluster name
+	for i := range members {
+		if slices.Contains(chosen, members[i].Name) {
+			chosenBy[members[i].Spec.Backend.OCM.ManagedCluster] = members[i].Name
+		}
+	}
+	for managedCluster := range chosenBy {
+		work := fleet.BuildManifestWork(managedCluster, workName, placementWorkLabels(ma), agentRef, manifests)
+		if err := applier.Apply(ctx, work, nil); err != nil {
+			return nil, fmt.Errorf("applying ManifestWork for cluster %q: %w", managedCluster, err)
+		}
+	}
+
+	works, err := r.placedWorks(ctx, ma)
+	if err != nil {
+		return nil, err
+	}
 	var statuses []platformv1beta1.ClusterPlacementStatus
 	for i := range works {
 		work := &works[i]
-		if !slices.Contains(clusters, work.GetNamespace()) {
+		name, ok := chosenBy[work.GetNamespace()]
+		if !ok {
 			if err := r.Delete(ctx, work); err != nil && !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, fmt.Errorf("withdrawing ManifestWork from cluster %q: %w", work.GetNamespace(), err)
+				return nil, fmt.Errorf("withdrawing ManifestWork from cluster %q: %w", work.GetNamespace(), err)
 			}
 			continue
 		}
 		ws := fleet.ReadWorkStatus(work, agentRef)
 		statuses = append(statuses, platformv1beta1.ClusterPlacementStatus{
-			Cluster: work.GetNamespace(), Applied: ws.Applied, Phase: ws.Phase, Ready: ws.Ready, Endpoint: ws.Endpoint,
+			Cluster: name, Backend: "ocm", Applied: ws.Applied, Phase: ws.Phase, Ready: ws.Ready, Endpoint: ws.Endpoint,
 		})
 	}
 	slices.SortFunc(statuses, func(a, b platformv1beta1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
-	ma.Status.Placement.Clusters = statuses
-
-	if len(clusters) == 0 {
-		msg := "no cluster in ClusterSet " + placement.ClusterSet + " satisfies the placement"
-		if jurisdiction != "" {
-			msg += fmt.Sprintf(" (jurisdiction %s required by residency)", jurisdiction)
-		}
-		return finish(metav1.ConditionFalse, "NoMatchingClusters", msg, platformv1beta1.PhasePending)
-	}
-	allApplied, allReady := len(statuses) == len(clusters), len(statuses) == len(clusters)
-	for _, s := range statuses {
-		allApplied = allApplied && s.Applied
-		allReady = allReady && s.Ready == string(metav1.ConditionTrue)
-	}
-	switch {
-	case !allApplied:
-		return finish(metav1.ConditionUnknown, "Applying", "waiting for work agents to apply the agent", platformv1beta1.PhaseProvisioning)
-	case !allReady:
-		return finish(metav1.ConditionTrue, "Placed", "placed; waiting for every cluster to report Ready", platformv1beta1.PhaseProvisioning)
-	default:
-		return finish(metav1.ConditionTrue, "Placed", "", platformv1beta1.PhaseReady)
-	}
+	return statuses, nil
 }
 
 // teardownPlaced deletes every ManifestWork of a placed agent and reports whether they are
@@ -224,33 +257,6 @@ func (r *ManagedAgentReconciler) placementTenant(ctx context.Context, ma *platfo
 		return nil, fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
 	}
 	return tenant, nil
-}
-
-// claimRequirements merges the user's required claims with the two platform-owned ones,
-// which always win (the webhook denies a contradicting user claim, so this only matters for
-// a Tenant that changed after admission):
-//   - the residency-derived jurisdiction, when there is one;
-//   - the tenant reservation: a cluster-isolated tenant's agent goes only to clusters
-//     claiming that tenant, and every other agent only to clusters claiming no tenant — so a
-//     reserved spoke is exclusive in both directions, enforced by the placement engine itself
-//     rather than by anything this operator checks after the fact.
-func claimRequirements(p *platformv1beta1.PlacementSpec, jurisdiction string, tenant *platformv1beta1.Tenant) []fleet.ClaimRequirement {
-	var out []fleet.ClaimRequirement
-	for _, c := range p.RequiredClaims {
-		if (jurisdiction != "" && c.Name == fleet.JurisdictionClaim) || c.Name == fleet.TenantClaim {
-			continue
-		}
-		out = append(out, fleet.ClaimRequirement{Name: c.Name, Values: c.Values})
-	}
-	if jurisdiction != "" {
-		out = append(out, fleet.ClaimRequirement{Name: fleet.JurisdictionClaim, Values: []string{jurisdiction}})
-	}
-	if tenant != nil && tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster {
-		out = append(out, fleet.TenantClaimRequirement(tenant.Name))
-	} else {
-		out = append(out, fleet.UnreservedClusterRequirement())
-	}
-	return out
 }
 
 // placementManifests is the object graph a placed agent needs on a cluster: its namespace, its

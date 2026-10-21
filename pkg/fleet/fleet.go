@@ -14,18 +14,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package fleet builds Open Cluster Management objects (M23/D13) as minimal unstructured
-// values, the same SSA discipline as pkg/kagent and pkg/gateway: a hub-side Placement selects
-// managed clusters by ClusterClaim, and one ManifestWork per selected cluster carries a
-// placed agent's object graph to that cluster's work agent, which applies it and feeds the
-// spoke agent's status back through JSONPaths feedback rules.
+// Package fleet builds and reads Open Cluster Management objects as minimal unstructured values,
+// the same SSA discipline as pkg/kagent and pkg/gateway. Since Fleet v2 the hub decides placement
+// itself from its FleetCluster records; OCM only delivers: one ManifestWork per chosen cluster
+// carries a placed agent's object graph to that cluster's work agent, which applies it and feeds
+// the spoke agent's status back through JSONPaths feedback rules. The ManagedCluster is read for
+// its availability and the ClusterClaims a spoke declares, which are compared, never obeyed.
 //
-// Verified against OCM v1.3.1 / open-cluster-management.io/api v1.3.0 sources:
+// Verified against OCM v1.4.0 / open-cluster-management.io/api v1.4.0 sources:
 //   - feedback JSONPaths are evaluated from the object root and must yield a scalar (string,
 //     int64, bool) unless the spoke's RawFeedbackJsonString gate is on — so only phase, the
 //     Ready condition's status, and the endpoint are fed back, never whole condition lists;
-//   - a ManagedClusterSetBinding must be named after its clusterSet (enforced by the hub
-//     webhook), and a Placement selects nothing without one in its own namespace;
+//   - an accepted spoke may update its own ManagedCluster, labels included, except the
+//     clusterset label and hubAcceptsClient, which OCM's admission reserves to the hub;
 //   - the spoke work agent can only apply platform.agentidp.io kinds once a ClusterRole
 //     labelled open-cluster-management.io/aggregate-to-work=true grants them
 //     (charts/agent-idp/templates/fleet/work-agent-rbac.yaml).
@@ -36,8 +37,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"slices"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -53,10 +52,10 @@ const (
 )
 
 var (
-	PlacementGVK                = schema.GroupVersionKind{Group: clusterGroup, Version: "v1beta1", Kind: "Placement"}
-	PlacementDecisionGVK        = schema.GroupVersionKind{Group: clusterGroup, Version: "v1beta1", Kind: "PlacementDecision"}
-	ManagedClusterSetBindingGVK = schema.GroupVersionKind{Group: clusterGroup, Version: "v1beta2", Kind: "ManagedClusterSetBinding"}
-	ManifestWorkGVK             = schema.GroupVersionKind{Group: workGroup, Version: "v1", Kind: "ManifestWork"}
+	// PlacementGVK is OCM's Placement, which releases before Fleet v2 created per placed agent
+	// and per cluster-isolated tenant; the operator only deletes it now.
+	PlacementGVK    = schema.GroupVersionKind{Group: clusterGroup, Version: "v1beta1", Kind: "Placement"}
+	ManifestWorkGVK = schema.GroupVersionKind{Group: workGroup, Version: "v1", Kind: "ManifestWork"}
 	// ClusterClaimGVK is the spoke-side object a managed cluster declares its claims with; the
 	// klusterlet syncs them into the hub's ManagedCluster status, where Placements select on
 	// them. Served only where a klusterlet runs, never on a plain hub.
@@ -67,8 +66,8 @@ var (
 )
 
 const (
-	// PlacementLabel is the label OCM stamps on a Placement's PlacementDecisions.
-	PlacementLabel = "cluster.open-cluster-management.io/placement"
+	// ClusterSetLabel is the hub-assigned label naming a ManagedCluster's ManagedClusterSet.
+	ClusterSetLabel = "cluster.open-cluster-management.io/clusterset"
 	// JurisdictionClaim is the ClusterClaim a spoke declares its jurisdiction with (US, EU, ...),
 	// matched against the owning tenant's residency.
 	JurisdictionClaim = "jurisdiction.agentidp.io"
@@ -80,36 +79,12 @@ const (
 	TenantClaim = "tenant.agentidp.io"
 	// RegionClaim is the ClusterClaim a spoke declares its region with.
 	RegionClaim = "region.agentidp.io"
-
-	// OperatorIn and OperatorDoesNotExist are the claimSelector operators this package renders.
-	OperatorIn           = "In"
-	OperatorDoesNotExist = "DoesNotExist"
 )
 
-// ClaimRequirement requires ClusterClaim Name to have one of Values (Operator In, the
-// default), or to be absent (Operator DoesNotExist, Values ignored).
-type ClaimRequirement struct {
-	Name     string
-	Values   []string
-	Operator string
-}
-
-// TenantClaimRequirement is the requirement that places a cluster-isolated tenant's agents
-// only onto clusters reserved for it.
-func TenantClaimRequirement(tenant string) ClaimRequirement {
-	return ClaimRequirement{Name: TenantClaim, Values: []string{tenant}}
-}
-
-// UnreservedClusterRequirement is the requirement that keeps every other agent off reserved
-// clusters.
-func UnreservedClusterRequirement() ClaimRequirement {
-	return ClaimRequirement{Name: TenantClaim, Operator: OperatorDoesNotExist}
-}
-
-// PlacementName is the Placement name for an agent — in the agent's namespace.
+// PlacementName is the name of an agent's pre-Fleet-v2 Placement, in the agent's namespace.
 func PlacementName(agentName string) string { return "ma-" + agentName }
 
-// TenantPlacementName is the Placement name for a cluster-isolated tenant's reservation — in
+// TenantPlacementName is the name of a tenant's pre-Fleet-v2 reservation Placement — in
 // the operator's namespace, since a Tenant is cluster-scoped and a Placement is not.
 func TenantPlacementName(tenantName string) string { return "tenant-" + tenantName }
 
@@ -180,82 +155,6 @@ func WorkName(agentNamespace, agentName string) string {
 	}
 	sum := sha256.Sum256([]byte(agentNamespace + "/" + agentName))
 	return name[:46] + "-" + hex.EncodeToString(sum[:])[:16]
-}
-
-// BuildClusterSetBinding binds clusterSet into namespace so Placements there can select from it.
-func BuildClusterSetBinding(namespace, clusterSet string) *unstructured.Unstructured {
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(ManagedClusterSetBindingGVK)
-	u.SetName(clusterSet) // must equal spec.clusterSet
-	u.SetNamespace(namespace)
-	_ = unstructured.SetNestedField(u.Object, clusterSet, "spec", "clusterSet")
-	return u
-}
-
-// BuildPlacement selects numberOfClusters clusters from clusterSet whose claims satisfy every
-// requirement — every matching cluster when numberOfClusters is 0. Requirements are sorted by
-// name so the rendered object is deterministic.
-func BuildPlacement(
-	namespace, name, clusterSet string, numberOfClusters int32, requirements []ClaimRequirement,
-) *unstructured.Unstructured {
-	sorted := slices.SortedFunc(slices.Values(requirements), func(a, b ClaimRequirement) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	expressions := make([]any, 0, len(sorted))
-	for _, r := range sorted {
-		expr := map[string]any{"key": r.Name, "operator": OperatorIn}
-		if r.Operator != "" {
-			expr["operator"] = r.Operator
-		}
-		if expr["operator"] != OperatorDoesNotExist {
-			values := make([]any, len(r.Values))
-			for i, v := range r.Values {
-				values[i] = v
-			}
-			expr["values"] = values
-		}
-		expressions = append(expressions, expr)
-	}
-
-	spec := map[string]any{"clusterSets": []any{clusterSet}}
-	if numberOfClusters > 0 {
-		spec["numberOfClusters"] = int64(numberOfClusters)
-	}
-	if len(expressions) > 0 {
-		spec["predicates"] = []any{map[string]any{
-			"requiredClusterSelector": map[string]any{
-				"claimSelector": map[string]any{"matchExpressions": expressions},
-			},
-		}}
-	}
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(PlacementGVK)
-	u.SetName(name)
-	u.SetNamespace(namespace)
-	_ = unstructured.SetNestedMap(u.Object, spec, "spec")
-	return u
-}
-
-// DecidedClusters returns the sorted, de-duplicated cluster names across a Placement's
-// PlacementDecisions (a Placement can have several decision objects).
-func DecidedClusters(decisions []unstructured.Unstructured) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, d := range decisions {
-		entries, _, _ := unstructured.NestedSlice(d.Object, "status", "decisions")
-		for _, e := range entries {
-			m, ok := e.(map[string]any)
-			if !ok {
-				continue
-			}
-			if name, _ := m["clusterName"].(string); name != "" && !seen[name] {
-				seen[name] = true
-				out = append(out, name)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // Feedback names for the placed agent's fed-back fields.
