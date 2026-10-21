@@ -52,7 +52,8 @@ data, and where do they run?" — a question this field is supposed to answer.
 ### The re-evaluation the register asked for
 
 M23 changed the calculus, as predicted. Each tenant's agents can already be **placed onto a
-dedicated OCM spoke cluster** by jurisdiction. A spoke is a whole cluster — stronger isolation
+dedicated OCM spoke cluster** by jurisdiction. (Why the fleet runs on OCM rather than Karmada is
+recorded in [fleet-substrate-decision.md](fleet-substrate-decision.md).) A spoke is a whole cluster — stronger isolation
 than vcluster offers, using machinery that exists and is gated. So:
 
 - `cluster` mode is **mostly built**. What is missing is the binding: a tenant in `cluster`
