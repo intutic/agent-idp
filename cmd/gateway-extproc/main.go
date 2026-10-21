@@ -149,7 +149,7 @@ func main() {
 			// the AgentSession reconciler anchors the claim's shutdownTime on).
 			Activity: &controller.GatewayExtProcSessionActivityRecorder{Client: k8sClient},
 		}
-		// Item 3: kagent 1.0 sessions are AgentInstances reached over A2A gRPC on the kagent
+		// Item 3: kagent 1.0 conversations are kagent Sessions reached over A2A gRPC on the kagent
 		// controller; the bridge dials lazily and only matters on that path.
 		if ep := os.Getenv("KAGENT_GRPC_ENDPOINT"); ep != "" {
 			router.Bridge = &sessionrouter.A2ABridge{Endpoint: ep, Principal: os.Getenv("KAGENT_PRINCIPAL")}

@@ -174,7 +174,7 @@ func (r *GatewayExtProcSessionEndpointResolver) Resolve(ctx context.Context, nam
 	}
 	target := sessionrouter.Target{
 		Endpoint: session.Status.Endpoint, Ended: session.Status.EndedAt != nil,
-		Agent: session.Spec.AgentRef, ContextID: session.Spec.ContextID,
+		Agent: session.Spec.AgentRef, Namespace: namespace, ContextID: session.Spec.ContextID,
 	}
 	if session.Status.KagentInstanceID == "" && session.Status.Endpoint != "" {
 		// A per-session sandbox speaks what its agent's class declares.

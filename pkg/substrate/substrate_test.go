@@ -28,8 +28,9 @@ func sourcePool(t *testing.T) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
 		"metadata": map[string]any{"name": "kagent-default", "namespace": "kagent"},
-		"spec": map[string]any{"replicas": int64(2), "sandboxClass": "gvisor",
-			"workerImage": "ghcr.io/kagent-dev/substrate/ateom-gvisor:v0.2.0-beta5"},
+		"spec": map[string]any{"replicas": int64(2),
+			"sandboxClasses": []any{map[string]any{"name": "gvisor", "configRef": map[string]any{"name": "gvisor-default"}}},
+			"workerImage":    "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v0.6.0-alpha3"},
 		"status": map[string]any{"readyReplicas": int64(2), "replicas": int64(2), "selector": "ate.dev/worker-pool=kagent-default"},
 	}}
 }
@@ -44,9 +45,15 @@ func TestBuildWorkerPool_CopiesTheKagentPoolShape(t *testing.T) {
 	}
 	replicas, _, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
 	image, _, _ := unstructured.NestedString(u.Object, "spec", "workerImage")
-	class, _, _ := unstructured.NestedString(u.Object, "spec", "sandboxClass")
-	if replicas != 1 || class != "gvisor" || !strings.HasPrefix(image, "ghcr.io/kagent-dev/substrate/ateom-gvisor") {
+	classes, _, _ := unstructured.NestedSlice(u.Object, "spec", "sandboxClasses")
+	class, _ := classes[0].(map[string]any)
+	ref, _ := class["configRef"].(map[string]any)
+	if replicas != 1 || len(classes) != 1 || class["name"] != "gvisor" || ref["name"] != "gvisor-default" ||
+		!strings.HasPrefix(image, "ghcr.io/kagent-dev/substrate/ateworker-gvisor") {
 		t.Errorf("spec = %v", u.Object["spec"])
+	}
+	if l := u.GetLabels(); l[KagentWorkerPoolNameLabel] != "kagent-default" || l[KagentWorkerPoolNamespaceLabel] != "team-a" {
+		t.Errorf("labels = %v, want kagent's worker-pool name and namespace (its ActorTemplates select workers on them)", l)
 	}
 	if _, has := u.Object["status"]; has {
 		t.Error("the rendered pool must not carry the source's status")

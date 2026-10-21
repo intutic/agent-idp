@@ -28,18 +28,19 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/intutic/agent-idp/pkg/kagent/instancepb"
+	"github.com/intutic/agent-idp/pkg/kagent/sessionpb"
 )
 
-// fakeService is the slice of kagent's AgentInstanceService the broker touches: idempotent on
-// request_id, FailedPrecondition until the template is "ready", NotFound after delete, and it
-// records the principal it saw.
+// fakeService is the slice of kagent's SessionService the broker touches: idempotent on
+// request_id, FailedPrecondition until the Agent is "ready", NotFound after delete, and it
+// records the principal and the Agent reference it saw.
 type fakeService struct {
-	instancepb.UnimplementedAgentInstanceServiceServer
+	sessionpb.UnimplementedSessionServiceServer
 	mu         sync.Mutex
 	ready      bool
-	byRequest  map[string]*instancepb.AgentInstance
+	byRequest  map[string]*sessionpb.Session
 	principals []string
+	agents     []string
 }
 
 func (f *fakeService) principal(ctx context.Context) {
@@ -47,46 +48,47 @@ func (f *fakeService) principal(ctx context.Context) {
 	f.principals = append(f.principals, md.Get(PrincipalHeader)...)
 }
 
-func (f *fakeService) CreateAgentInstance(ctx context.Context, req *instancepb.CreateAgentInstanceRequest) (*instancepb.CreateAgentInstanceResponse, error) {
+func (f *fakeService) CreateSession(ctx context.Context, req *sessionpb.CreateSessionRequest) (*sessionpb.CreateSessionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.principal(ctx)
+	f.agents = append(f.agents, req.GetAgent().GetNamespace()+"/"+req.GetAgent().GetName())
 	if !f.ready {
-		return nil, status.Error(codes.FailedPrecondition, "no successful revision for the template")
+		return nil, status.Error(codes.FailedPrecondition, "the agent has no successful revision")
 	}
 	if in, ok := f.byRequest[req.GetRequestId()]; ok {
-		return &instancepb.CreateAgentInstanceResponse{AgentInstance: in}, nil
+		return &sessionpb.CreateSessionResponse{Session: in}, nil
 	}
-	in := &instancepb.AgentInstance{Id: "inst-" + req.GetRequestId(), ContextId: "ctx-" + req.GetRequestId(),
-		State: instancepb.AgentInstanceState_AGENT_INSTANCE_STATE_CREATING, Harness: req.GetHarness(), AgentTemplate: req.GetAgentTemplate()}
+	in := &sessionpb.Session{Id: "sess-" + req.GetRequestId(), ContextId: "sess-" + req.GetRequestId(),
+		State: sessionpb.RuntimeState_RUNTIME_STATE_CREATING, Agent: req.GetAgent()}
 	f.byRequest[req.GetRequestId()] = in
-	return &instancepb.CreateAgentInstanceResponse{AgentInstance: in}, nil
+	return &sessionpb.CreateSessionResponse{Session: in}, nil
 }
 
-func (f *fakeService) GetAgentInstance(ctx context.Context, req *instancepb.GetAgentInstanceRequest) (*instancepb.GetAgentInstanceResponse, error) {
+func (f *fakeService) GetSession(ctx context.Context, req *sessionpb.GetSessionRequest) (*sessionpb.GetSessionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.principal(ctx)
 	for _, in := range f.byRequest {
-		if in.GetId() == req.GetAgentInstanceId() {
-			in.State = instancepb.AgentInstanceState_AGENT_INSTANCE_STATE_READY
-			return &instancepb.GetAgentInstanceResponse{AgentInstance: in}, nil
+		if in.GetId() == req.GetSessionId() {
+			in.State = sessionpb.RuntimeState_RUNTIME_STATE_READY
+			return &sessionpb.GetSessionResponse{Session: in}, nil
 		}
 	}
-	return nil, status.Error(codes.NotFound, "no such instance")
+	return nil, status.Error(codes.NotFound, "no such session")
 }
 
-func (f *fakeService) DeleteAgentInstance(ctx context.Context, req *instancepb.DeleteAgentInstanceRequest) (*instancepb.DeleteAgentInstanceResponse, error) {
+func (f *fakeService) DeleteSession(ctx context.Context, req *sessionpb.DeleteSessionRequest) (*sessionpb.DeleteSessionResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.principal(ctx)
 	for k, in := range f.byRequest {
-		if in.GetId() == req.GetAgentInstanceId() {
+		if in.GetId() == req.GetSessionId() {
 			delete(f.byRequest, k)
-			return &instancepb.DeleteAgentInstanceResponse{}, nil
+			return &sessionpb.DeleteSessionResponse{}, nil
 		}
 	}
-	return nil, status.Error(codes.NotFound, "no such instance")
+	return nil, status.Error(codes.NotFound, "no such session")
 }
 
 func startFake(t *testing.T) (*fakeService, string) {
@@ -95,9 +97,9 @@ func startFake(t *testing.T) (*fakeService, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := &fakeService{byRequest: map[string]*instancepb.AgentInstance{}}
+	svc := &fakeService{byRequest: map[string]*sessionpb.Session{}}
 	srv := grpc.NewServer()
-	instancepb.RegisterAgentInstanceServiceServer(srv, svc)
+	sessionpb.RegisterSessionServiceServer(srv, svc)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 	return svc, lis.Addr().String()
@@ -109,17 +111,20 @@ func TestGRPCBroker_Lifecycle(t *testing.T) {
 	t.Cleanup(func() { _ = b.Close() })
 	ctx := context.Background()
 
-	_, err := b.Create(ctx, "team-a", "planner-harness", "planner", "req-1")
+	_, err := b.Create(ctx, "team-a", "planner", "req-1")
 	if !errors.Is(err, ErrNotReady) {
-		t.Fatalf("Create before the template is ready = %v, want ErrNotReady", err)
+		t.Fatalf("Create before the agent is ready = %v, want ErrNotReady", err)
 	}
 
 	svc.ready = true
-	in, err := b.Create(ctx, "team-a", "planner-harness", "planner", "req-1")
-	if err != nil || in.ID != "inst-req-1" || in.State != StateCreating || in.ContextID != "ctx-req-1" {
+	in, err := b.Create(ctx, "team-a", "planner", "req-1")
+	if err != nil || in.ID != "sess-req-1" || in.State != StateCreating || in.ContextID != "sess-req-1" {
 		t.Fatalf("Create = %+v, %v", in, err)
 	}
-	again, err := b.Create(ctx, "team-a", "planner-harness", "planner", "req-1")
+	if svc.agents[len(svc.agents)-1] != "team-a/planner" {
+		t.Fatalf("CreateSession named agent %q, want team-a/planner", svc.agents[len(svc.agents)-1])
+	}
+	again, err := b.Create(ctx, "team-a", "planner", "req-1")
 	if err != nil || again.ID != in.ID {
 		t.Fatalf("Create is idempotent on request_id: got %+v, %v", again, err)
 	}
@@ -132,7 +137,7 @@ func TestGRPCBroker_Lifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := b.Delete(ctx, in.ID); err != nil {
-		t.Fatalf("Delete of a gone instance must be a no-op, got %v", err)
+		t.Fatalf("Delete of a gone session must be a no-op, got %v", err)
 	}
 	gone, err := b.Get(ctx, in.ID)
 	if err != nil || gone.State != StateGone {

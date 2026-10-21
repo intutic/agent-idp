@@ -132,7 +132,7 @@ spec:
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
 		By("confirming the ModelConfig points at LiteLLM, not mockllm directly")
-		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelconfigs.kagent.dev",
+		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kagentKind("modelconfigs"),
 			agentName+"-model", "-o", "jsonpath={.spec.openAI.baseUrl}"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(ContainSubstring("litellm."))

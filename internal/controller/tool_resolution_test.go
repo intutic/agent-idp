@@ -87,3 +87,19 @@ var _ = Describe("resolveAgentTools", func() {
 		Expect(ref["key"]).To(Equal(kagent.RemoteMCPServerCredentialKey), "the bare token, never the Bearer header")
 	})
 })
+
+var _ = Describe("shortToolHosts", func() {
+	It("names the RemoteMCPServer tools Substrate's egress cannot resolve, and only those", func() {
+		tool := func(name, kind, url string) resolvedAgentTool {
+			return resolvedAgentTool{ResolvedTool: harness.ResolvedTool{Name: name, URL: url}, Kind: kind}
+		}
+		Expect(shortToolHosts([]resolvedAgentTool{
+			tool("bare", toolRefKindRemoteMCPServer, "http://tools-mcp:8080/mcp"),
+			tool("svc", toolRefKindRemoteMCPServer, "http://tools-mcp.team.svc:8080/mcp"),
+			tool("full", toolRefKindRemoteMCPServer, "http://tools-mcp.team.svc.cluster.local:8080/mcp"),
+			tool("public", toolRefKindRemoteMCPServer, "https://mcp.example.com/mcp"),
+			tool("ip", toolRefKindRemoteMCPServer, "http://10.0.0.5:8080/mcp"),
+			tool("not-kagent", "Service", "http://tools-mcp:8080/mcp"),
+		})).To(Equal([]string{"bare", "svc"}))
+	})
+})

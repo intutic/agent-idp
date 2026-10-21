@@ -211,7 +211,7 @@ spec:
 	// Harness in a WorkerPool the spoke's own Workspace reconciler provisions from the Workspace
 	// that travelled with the agent — the namespace is onboarded on the spoke exactly as on the hub.
 	It("runs a Declarative agent placed on the Substrate spoke: the Workspace travels, the spoke provisions its pool, the AgentTemplate becomes ready", func() {
-		if out, err := spoke(spokeEU, "get", "crd", "agenttemplates.kagent.dev", "-o", "name"); err != nil || strings.TrimSpace(out) == "" {
+		if out, err := spoke(spokeEU, "get", "crd", "agenttemplates.api.kagent.dev", "-o", "name"); err != nil || strings.TrimSpace(out) == "" {
 			Skip("the EU spoke runs no kagent 1.0 (bootstrap the fleet with SUBSTRATE_SPOKES=" + spokeEU + ")")
 		}
 		const substrateAgent = "substrate-agent"
@@ -290,11 +290,11 @@ spec:
 			out, err := spoke(spokeEU, "-n", testNamespace, "get", "managedagent", substrateAgent, "-o",
 				`jsonpath={.status.conditions[?(@.type=="HarnessReady")].reason}`)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("AgentTemplateReady"))
+			g.Expect(out).To(Equal("AgentReady"))
 		}, 300*time.Second, 5*time.Second).Should(Succeed())
 		out, err := spoke(spokeEU, "-n", testNamespace, "get", "agenttemplates,harnesses", "-o", "name")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(out).To(ContainSubstring("agenttemplate.kagent.dev/" + substrateAgent))
+		Expect(out).To(ContainSubstring("agenttemplate.api.kagent.dev/" + substrateAgent))
 	})
 })
 

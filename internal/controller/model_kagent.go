@@ -36,7 +36,7 @@ import (
 // session keys the kagent 1.0 path calls the model with, as this facet revokes the agent's.
 const reasonProviderPolicyDenied = "ProviderPolicyDenied"
 
-// +kubebuilder:rbac:groups=kagent.dev,resources=modelconfigs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=kagent.dev;api.kagent.dev,resources=modelconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create
 
 // KagentModelReconciler implements the model sub-reconciler: it renders the kagent

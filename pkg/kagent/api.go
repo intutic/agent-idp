@@ -27,11 +27,11 @@ import (
 //   - v1alpha2 (kagent 0.10.x, the default): one Agent per ManagedAgent, a Deployment and a
 //     per-agent Service behind it, HTTP JSON-RPC A2A on that Service. Everything this operator
 //     shipped through M25 runs on it.
-//   - v1alpha3 (kagent 1.0.0-alpha4, KAGENT_API_VERSION=v1alpha3): Agent is gone;
-//     an AgentTemplate (behaviour) is admitted by a Harness (runtime) and runs as a Substrate
-//     actor in a gVisor worker pool. No per-agent Deployment or Service exists; invocation is
-//     gRPC A2A on the kagent controller against an AgentInstance. See
-//     docs/roadmap/kagent-v1-mapping.md for what that changes and why the default stays here.
+//   - v1alpha3 (kagent 1.0, group api.kagent.dev, the default): an Agent names its
+//     AgentTemplate (behaviour) and Harness (runtime) and runs as Substrate actors in a gVisor
+//     worker pool, one per conversation (a Session, which kagent's A2A gateway creates on a send
+//     with no contextId). No per-agent Deployment or Service exists. See
+//     docs/roadmap/kagent-v1-mapping.md.
 //
 // The zero value is the default, so an unset field behaves exactly as the code did before
 // the switch existed.
@@ -72,17 +72,25 @@ func (a API) version() string {
 // IsV1alpha3 reports whether the AgentTemplate + Harness API is selected.
 func (a API) IsV1alpha3() bool { return a.version() == V1alpha3.Version }
 
-// GVK returns kind at this API's version.
+// group is this API's CRD group: kagent.dev for 0.10.x, api.kagent.dev for 1.0.
+func (a API) group() string {
+	if a.IsV1alpha3() {
+		return GroupV1
+	}
+	return Group
+}
+
+// GVK returns kind at this API's group and version.
 func (a API) GVK(kind string) schema.GroupVersionKind {
-	return schema.GroupVersionKind{Group: Group, Version: a.version(), Kind: kind}
+	return schema.GroupVersionKind{Group: a.group(), Version: a.version(), Kind: kind}
 }
 
 // The kinds both APIs serve.
 func (a API) ModelConfigGVK() schema.GroupVersionKind     { return a.GVK("ModelConfig") }
 func (a API) RemoteMCPServerGVK() schema.GroupVersionKind { return a.GVK("RemoteMCPServer") }
 
-// AgentGVK is v1alpha2's Agent. Calling it on v1alpha3 still yields a well-formed GVK for a
-// kind that API does not serve — callers gate on IsV1alpha3 first.
+// AgentGVK is the Agent kind both APIs serve, with different shapes: v1alpha2's runs the agent
+// as a Deployment, v1alpha3's names an AgentTemplate and a Harness.
 func (a API) AgentGVK() schema.GroupVersionKind { return a.GVK("Agent") }
 
 // The kinds only v1alpha3 serves.
@@ -90,7 +98,7 @@ func (a API) AgentTemplateGVK() schema.GroupVersionKind { return a.GVK("AgentTem
 func (a API) HarnessGVK() schema.GroupVersionKind       { return a.GVK("Harness") }
 
 // ControllerGRPCEndpoint is where kagent v1 is spoken to: the controller's single gRPC port
-// (AgentInstanceService and A2A v1.0 both live there). The scheme is grpc:// so nothing
+// (SessionService and A2A v1.0 both live there). The scheme is grpc:// so nothing
 // mistakes it for the v1alpha2 HTTP URL AgentEndpoint returns.
 func ControllerGRPCEndpoint(kagentNamespace string) string {
 	if kagentNamespace == "" {

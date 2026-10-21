@@ -104,7 +104,7 @@ spec:
 
 		By("creating the RemoteMCPServer object credentialSource=external will patch")
 		rmcp := fmt.Sprintf(`
-apiVersion: kagent.dev/%s
+apiVersion: %s
 kind: RemoteMCPServer
 metadata:
   name: %s
@@ -112,7 +112,7 @@ metadata:
 spec:
   description: "M17 e2e mock MCP tool"
   url: %s
-`, kagentAPIVersion(), toolServerName, testNamespace, mockMCPURL)
+`, kagentGroupVersion(), toolServerName, testNamespace, mockMCPURL)
 		applyManifestM17(rmcp)
 	})
 
@@ -123,7 +123,7 @@ spec:
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get",
-				"managedagents,toolbindings,externalsecrets.external-secrets.io,secretstores.external-secrets.io,remotemcpservers.kagent.dev",
+				"managedagents,toolbindings,externalsecrets.external-secrets.io,secretstores.external-secrets.io,"+kagentKind("remotemcpservers"),
 				"-o", "yaml"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "M17 objects:\n%s\n", out)
 		}
@@ -228,7 +228,7 @@ spec:
 		credName := "tb-" + bindingName + "-cred"
 		By("confirming the RemoteMCPServer's headersFrom reads the Bearer header Secret derived from the ExternalSecret's materialized one")
 		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kagentKind("remotemcpservers"),
 				toolServerName, "-o", "jsonpath={.spec.headersFrom[0].valueFrom.name}"))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal(credName + "-header"))
@@ -284,7 +284,7 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal(wantHeader))
 		}, 90*time.Second, 3*time.Second).Should(Succeed())
-		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
+		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kagentKind("remotemcpservers"),
 			toolServerName, "-o", "jsonpath={.spec.headersFrom[0].valueFrom.name}"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(Equal(credName + "-header"))

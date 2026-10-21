@@ -7,7 +7,23 @@ the dev cluster's own shape (`hack/kind/bootstrap.sh` defaults to it). The origi
 CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.sh
 ```
 
-runs Agent Substrate 0.2.0-beta5, kagent 1.0.0-alpha4 and this operator on its `v1alpha3` path.
+ran Agent Substrate 0.2.0-beta5, kagent 1.0.0-alpha4 and this operator on its `v1alpha3` path.
+Since 2026-10-20 the lane runs kagent 1.0.0-alpha16 with Substrate 0.6.0-alpha3, installed by
+kagent's own CLI (`hack/kind/install-kagent-v1.sh` fetches it checksum-verified and passes this
+platform's values). The 1.0 kinds are now `api.kagent.dev/v1alpha3`, readiness is the `Agent`'s,
+and a conversation is a kagent Session; see the top of
+[kagent-v1-mapping.md](../roadmap/kagent-v1-mapping.md). Findings 3 and the AgentInstance wording
+below are from alpha4. Found live on the move (2026-10-21):
+
+- **A tenant WorkerPool needs kagent's two pool labels.** An alpha16 ActorTemplate selects workers
+  on `kagent.dev/worker-pool-name` and `kagent.dev/worker-pool-namespace`, and Substrate registers
+  workers with their pool's labels. Without them every golden snapshot fails with "no worker has
+  room for the actor" and the Agent stays `ActorTemplatePending`. `substrate.BuildWorkerPool` sets
+  both.
+- **A byo runtime must be given the control plane's address.** kagent's runtime app keeps the task
+  store over gRPC and refuses to start without `ControlPlaneURL`, which kagent compiles into
+  `KAGENT_CONFIG_JSON`'s `runtime.control_plane_url`. arc-kagent-bridge passes it on; before that,
+  every byo golden actor crashed (`GoldenActorCrashed`).
 The gate is `make e2e-fast` (M4b) (`test/e2e/m4b_kagent_v1_test.go`). The kagent 0.10.x lane is
 now the opt-in one (`KAGENT_API_VERSION=v1alpha2`); it used to be the other way round: the dev cluster stayed on
 kagent 0.10.x; the two kagent versions cannot share a cluster (single served CRD version, no
@@ -114,6 +130,11 @@ translating v1.0 to the v0.3 kagent's own server speaks.)
   spokes stay operator-only. See [kagent-v1-mapping.md](../roadmap/kagent-v1-mapping.md).
 
 ## Upgrading between kagent 1.0 pre-releases
+
+**From alpha4 or earlier to alpha5 and later, rebuild the cluster.** alpha5 renamed the API group,
+and `bootstrap.sh` refuses a cluster that still serves `agenttemplates.kagent.dev` on the
+v1alpha3 lane. Delete the kind cluster and bootstrap again. The schema reset below covers moves
+between later pre-releases.
 
 kagent's pre-releases edit their initial database migration in place rather than adding a new
 one (alpha4, [kagent#2939](https://github.com/kagent-dev/kagent/pull/2939): "Update the initial

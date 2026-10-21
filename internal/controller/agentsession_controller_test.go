@@ -362,7 +362,7 @@ var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func
 	})
 })
 
-// fakeInstanceBroker stands in for kagent's AgentInstanceService at the reconciler-wiring level.
+// fakeInstanceBroker stands in for kagent's SessionService at the reconciler-wiring level.
 type fakeInstanceBroker struct {
 	ready     bool
 	instances map[string]instance.Instance
@@ -371,7 +371,7 @@ type fakeInstanceBroker struct {
 	deleteErr error
 }
 
-func (f *fakeInstanceBroker) Create(_ context.Context, _, _, _, requestID string) (instance.Instance, error) {
+func (f *fakeInstanceBroker) Create(_ context.Context, _, _, requestID string) (instance.Instance, error) {
 	if !f.ready {
 		return instance.Instance{}, instance.ErrNotReady
 	}
@@ -407,7 +407,7 @@ func (f *fakeInstanceBroker) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", func() {
+var _ = Describe("AgentSessionReconciler kagent 1.0 Sessions (item 3)", func() {
 	It("lets go of an instance kagent refuses to delete once the namespace is being deleted and the grace is spent", func() {
 		ns := "abandon-" + randSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
@@ -419,7 +419,7 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", fu
 		s.Status.KagentInstanceID = "inst-stuck"
 		Expect(k8sClient.Status().Update(ctx, s)).To(Succeed())
 		refused := status.Error(codes.Aborted, "lifecycle operation 84d2 is pending; runtime effects may be unresolved: resource conflict")
-		broker := &fakeInstanceBroker{instances: map[string]instance.Instance{}, deleteErr: fmt.Errorf("DeleteAgentInstance(inst-stuck): %w", refused)}
+		broker := &fakeInstanceBroker{instances: map[string]instance.Instance{}, deleteErr: fmt.Errorf("DeleteSession(inst-stuck): %w", refused)}
 		now := time.Now()
 		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker,
 			Kagent: KagentOptions{API: kagent.V1alpha3, Namespace: "kagent"}, Now: func() time.Time { return now }}
@@ -447,7 +447,7 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", fu
 		Expect(ok).To(BeFalse())
 	})
 
-	It("creates one instance per session once the template is ready, reports it, and deletes it with the session", func() {
+	It("creates one kagent Session per session once the agent is ready, reports it, and deletes it with the session", func() {
 		ma := newTestManagedAgent("v1-session-agent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		s := &platformv1beta1.AgentSession{
@@ -471,7 +471,7 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 AgentInstances (item 3)", fu
 		Expect(got.Finalizers).To(ContainElement(kagentInstanceFinalizer))
 		got, res := run()
 		Expect(res.RequeueAfter).To(Equal(sessionClaimRequeueInterval))
-		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal("KagentTemplateNotReady"))
+		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal("KagentAgentNotReady"))
 		Expect(got.Status.KagentInstanceID).To(BeEmpty())
 
 		broker.ready = true

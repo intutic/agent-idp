@@ -46,6 +46,37 @@ The paragraph above was written from the CRDs. The controller tells a stronger s
   policy (`credentialProvider.namespacePolicies`). Both are tenant-onboarding steps this platform does
   not automate; the M4b gate creates the pool by hand.
 
+## Since 1.0.0-alpha16 (adopted 2026-10-20): Agent, Session, `api.kagent.dev`
+
+The sections below describe alpha1–alpha4 and are kept as the record of what was learnt. From
+alpha5 to alpha16 the 1.0 API changed shape again, and the adapter follows it:
+
+- **Group rename.** Every 1.0 kind moved from `kagent.dev/v1alpha3` to `api.kagent.dev/v1alpha3`
+  (`pkg/kagent.GroupV1`); kagent 0.10.x keeps `kagent.dev/v1alpha2`.
+- **An `Agent` kind binds the pair.** `Agent.spec{harnessRef, template.{ref|inline},
+  egressPolicyRefs}`. The operator renders Harness, AgentTemplate, then Agent per ManagedAgent;
+  `allowedAgentTemplates` is gone from the Harness. Readiness is `Agent.status.conditions[Ready]`
+  plus `latestSuccessfulRevision` (`pkg/kagent.AgentReadyV1`, reason `AgentReady`); the
+  AgentTemplate has no status.
+- **Sessions replace AgentInstances.** gRPC `kagent.api.v1.SessionService`
+  (`CreateSession{agent, request_id}`, `GetSession`, `DeleteSession`; vendored in
+  `third_party/proto/kagent/api/v1`, generated into `pkg/kagent/sessionpb`). A Session is pinned to
+  the Agent's prepared revision, and its id *is* the A2A `contextId`. The session router sends
+  A2A gRPC with `tenant="<ns>/<agent>"` and `contextId=<session id>`; the old
+  `x-kagent-agent-instance-id` header is gone. `AgentSession.status.kagentInstanceID` now holds the
+  Session id.
+- **`tokenPassthrough`** replaces `apiKeyPassthrough` on the ModelConfig; per-session metering is
+  unchanged.
+- **Egress.** kagent infers the EgressPolicy origins for the model and each RemoteMCPServer, so
+  the operator renders none. Substrate's egress gateway needs full DNS names: a RemoteMCPServer
+  host with no dot or ending in `.svc` is reported on the harness condition (`shortToolHosts`).
+- **byo runtime config.** `KAGENT_CONFIG_JSON` is protojson of `kagent.config.v1.ADKConfig`
+  (snake_case names); arc-kagent-bridge parses it with kagent's generated Go package. Credentials
+  arrive as the placeholder `kagent-credential-injected`, which the egress gateway replaces.
+- **Install** is kagent's own CLI (`kagent install`), with Substrate 0.6.0-alpha3: WorkerPool
+  `spec.sandboxClasses[{name, configRef}]` replaces `sandboxClass`, and the worker image is
+  `ateworker-gvisor`. See the lane doc.
+
 ## What we built on it (item 3, 2026-09-23)
 
 The adapter is **version-aware; since 2026-09-24 the default is v1alpha3** (kagent 1.0 on Agent
@@ -58,7 +89,7 @@ rendering for installs that need it, until kagent 1.0.0 GA and no later than 202
 | Custom harness | always sandboxed on kagent 1.0: the webhook defaults `sandbox.enabled: true` (kagent's byo Harness — gRPC A2A on :80, `/readyz` on :8081, no env credentials — cannot run an Agent Runtime Contract image). An object admitted without the webhook reports `HarnessReady=False/SandboxRequiredOnKagentV1`. |
 | Custom harness, sandboxed | unchanged — agent-sandbox owns it, kagent has no role. |
 | Catalog harness (`type: LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`) | resolved to its `HarnessClass`'s image (`HarnessClassNotFound` when the class does not exist) and always sandboxed on kagent 1.0, exactly like Custom; kagent never sees a catalog agent. |
-| Every session | the operator creates **one `AgentInstance` per `AgentSession`** (`pkg/kagent/instance`; request_id = session UID), records `status.kagentInstanceID`, deletes it when the session ends or is deleted (a finalizer — the instance is not a Kubernetes object). |
+| Every session (alpha4; since alpha16 a kagent **Session**, see above) | the operator creates **one `AgentInstance` per `AgentSession`** (`pkg/kagent/instance`; request_id = session UID), records `status.kagentInstanceID`, deletes it when the session ends or is deleted (a finalizer — the instance is not a Kubernetes object). |
 | Every request | the gateway's **session router** (built for `sandbox.scope: session`) is the agent's backend; it bridges the v0.3 `message/send` JSON-RPC to A2A v1.0 `SendMessage` over gRPC against the session's instance and translates the reply, keeping the client's `contextId`. `message/send` is aggregated into one response; `message/stream` is relayed as server-sent events (ARC-9). |
 | Model, tools | `ModelConfig` and `RemoteMCPServer` render at v1alpha3 with identical spec fields. |
 
@@ -201,3 +232,7 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
   router's ready timeout, which is safe because the input never reached the agent. Found in
   a full e2e-fast run, where 24 of a 30-conversation burst came back 503. Every *nowhere*
   row above still stands.
+- **v1.0.0-alpha16 with Substrate 0.6.0-alpha3 (adopted 2026-10-20):** the group rename, the
+  `Agent` kind, Sessions in place of AgentInstances, `tokenPassthrough`, and the CLI install, as
+  summarised at the top. The schema needs a clean database, so the dev cluster is rebuilt rather
+  than upgraded. The per-agent BYO configuration and replica count are still *nowhere*.

@@ -168,7 +168,7 @@ spec:
 		_, _ = utils.Run(exec.Command("kubectl", "wait", "--for=delete", "ns/"+testNamespace, "--timeout=240s"))
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
-		_, err = utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.kagent.dev"))
+		_, err = utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev"))
 		kagentV1 = err == nil
 		onboardNamespaceForKagent(testNamespace, "")
 		echo := e2eImage("harness-echo")

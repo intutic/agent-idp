@@ -173,7 +173,7 @@ spec:
 		// gate ends on is the per-agent one: the AgentCard's cost to date (M22).
 		// kagent 1.0 calls the model with each session's own key (AgentSessionReconciler), so its
 		// rows name their session; kagent 0.10 has no such key.
-		_, crdErr := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.kagent.dev"))
+		_, crdErr := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev"))
 		kagentV1 := crdErr == nil
 		By("S4: a second turn under a different contextId is attributed to its own session")
 		script2 := fmt.Sprintf(`curl -sS -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" `+

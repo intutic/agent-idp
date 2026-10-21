@@ -34,7 +34,7 @@ import (
 // The operator labels the namespace, renders the Tenant's quotas as a ResourceQuota and, on the
 // kagent 1.0 path, provisions the namespace's Substrate WorkerPool and credential-policy entry
 // (the two things the M4b gate used to do by hand). A Declarative agent then reaches
-// AgentTemplateReady with no other preparation, and the tenant's maxAgents holds at admission.
+// AgentReady with no other preparation, and the tenant's maxAgents holds at admission.
 var _ = Describe("M26: workspace onboarding (Tenant + Workspace → labelled namespace, ResourceQuota, Substrate WorkerPool + credential policy; maxAgents enforced at admission)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m26"
@@ -108,7 +108,7 @@ spec:
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "workerpool.ate.dev", "kagent-default", "-o",
 				`jsonpath={.spec.replicas}|{.status.readyReplicas}|{.spec.workerImage}`))
 			Expect(err).NotTo(HaveOccurred())
-			Expect(out).To(HavePrefix("1|1|ghcr.io/kagent-dev/substrate/ateom-gvisor"), "pool: %s", out)
+			Expect(out).To(HavePrefix("1|1|ghcr.io/kagent-dev/substrate/ateworker-gvisor"), "pool: %s", out)
 			policy, err := utils.Run(exec.Command("kubectl", "-n", "ate-system", "get", "configmap", "k8s-credential-provider-namespace-policy", "-o",
 				`jsonpath={.data.namespace-policy\.yaml}`))
 			Expect(err).NotTo(HaveOccurred())

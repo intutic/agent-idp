@@ -73,13 +73,16 @@ type Target struct {
 	// Endpoint is the session's sandbox base URL (http://<fqdn>:8080), or for TargetA2AGRPC
 	// the kagent controller's gRPC address. Empty while not Ready.
 	Endpoint string
-	// InstanceID is the kagent AgentInstance for TargetA2AGRPC.
+	// InstanceID is the kagent Session id for TargetA2AGRPC (its A2A contextId).
 	InstanceID string
+	// Namespace is the session's (and its agent's) namespace; with Agent it names the kagent
+	// Agent a TargetA2AGRPC call is addressed to.
+	Namespace string
 	// Agent is the name of the ManagedAgent the session belongs to; a request routed to it on
 	// behalf of another agent is refused.
 	Agent string
 	// ContextID is the conversation's contextId, which the kagent bridge restores on replies
-	// (a kagent instance keeps a context id of its own).
+	// (a kagent Session keeps a context id of its own).
 	ContextID string
 	// Ended reports a terminal session (status.endedAt set): nothing will ever serve it again.
 	Ended bool

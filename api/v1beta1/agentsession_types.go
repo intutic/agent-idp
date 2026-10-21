@@ -133,9 +133,10 @@ type AgentSessionStatus struct {
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
 
-	// kagentInstanceID is the kagent 1.0 AgentInstance this session is a conversation of
-	// (agents rendered at kagent.dev/v1alpha3 only): an instance carries one A2A contextId,
-	// so the operator creates one per AgentSession and deletes it when the session ends.
+	// kagentInstanceID is the id of the kagent 1.0 Session this session is a conversation of
+	// (agents rendered at api.kagent.dev/v1alpha3 only; kagent called it an AgentInstance before
+	// 1.0.0-alpha5). A kagent Session's id is its A2A contextId, so the operator creates one per
+	// AgentSession and deletes it when the session ends.
 	// +optional
 	KagentInstanceID string `json:"kagentInstanceID,omitempty"`
 

@@ -242,14 +242,13 @@ spiffe:
 # chart (D7) — so a CRD upgrade there can't silently break under `helm upgrade` here. This
 # stanza only gates the objects THIS chart/operator creates against an already-installed
 # kagent: which kagent API the operator renders kagent-routed agents against, and where kagent
-# runs. kagent itself is a prerequisite this chart does not install (hack/kind/bootstrap.sh
-# installs 0.10.1; hack/kind/bootstrap-kagent-v1.sh installs 1.0.0-alpha4 with Substrate).
-#   apiVersion: v1alpha2 — kagent 0.10.x, one Agent per ManagedAgent (the default, and what
-#                          every gate through M25 runs on);
-#               v1alpha3 — kagent 1.0.0-alpha4: AgentTemplate + Harness running as Substrate
-#                          actors. Opt-in; the three v1alpha3-only values below are then
-#                          required, and docs/roadmap/kagent-v1-mapping.md explains what is
-#                          and is not wired on that path.
+# runs. kagent itself is a prerequisite this chart does not install: hack/kind/bootstrap.sh
+# installs kagent 1.0 with Substrate (KAGENT_V1_VERSION, via hack/kind/install-kagent-v1.sh), or
+# kagent 0.10.x (KAGENT_VERSION) when run with KAGENT_API_VERSION=v1alpha2.
+#   apiVersion: v1alpha3 — kagent 1.0: AgentTemplate + Harness running as Substrate actors (the
+#                          default). The three v1alpha3-only values below are required, and
+#                          docs/roadmap/kagent-v1-mapping.md explains what is and is not wired;
+#               v1alpha2 — kagent 0.10.x, one Agent per ManagedAgent.
 kagent:
   # v1alpha3 (kagent 1.0 on Agent Substrate) is the default since 2026-09-24; v1alpha2 (kagent
   # 0.10.x) stays selectable until kagent 1.0.0 GA and is removed no later than 2027-01-31.

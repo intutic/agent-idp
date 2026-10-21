@@ -24,6 +24,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/intutic/agent-idp/pkg/harness"
 )
@@ -50,7 +51,7 @@ func TestParseAPIVersion(t *testing.T) {
 	if V1alpha2.IsV1alpha3() || V1alpha2.ModelConfigGVK() != ModelConfigGVK {
 		t.Error("v1alpha2 must still resolve to the package-level v1alpha2 GVK aliases")
 	}
-	if got := V1alpha3.AgentTemplateGVK().String(); got != "kagent.dev/v1alpha3, Kind=AgentTemplate" {
+	if got := V1alpha3.AgentTemplateGVK().String(); got != "api.kagent.dev/v1alpha3, Kind=AgentTemplate" {
 		t.Errorf("AgentTemplateGVK = %s", got)
 	}
 	if got := ControllerGRPCEndpoint(""); got != "grpc://kagent-controller.kagent.svc.cluster.local:8083" {
@@ -128,9 +129,8 @@ func TestBuildKagentHarness(t *testing.T) {
 	if image != testADKImage || pool != "kagent-default" || loc != "s3://ate-snapshots/kagent" {
 		t.Errorf("workload/substrate = %s %s %s", image, pool, loc)
 	}
-	sel, _, _ := unstructured.NestedStringMap(u.Object, "spec", "allowedAgentTemplates", "selector", "matchLabels")
-	if sel[AgentLabelKey] != "coding-helper" {
-		t.Errorf("selector = %v, want the template's own label", sel)
+	if _, found, _ := unstructured.NestedMap(u.Object, "spec", "allowedAgentTemplates"); found {
+		t.Error("kagent 1.0.0-alpha5 removed allowedAgentTemplates: the Agent names its Harness instead")
 	}
 	if _, found, _ := unstructured.NestedSlice(u.Object, "spec", "env"); found {
 		t.Error("no Harness.env: it is per-runtime, and our contract's env is per-agent")
@@ -147,47 +147,51 @@ func TestBuildKagentHarness(t *testing.T) {
 	}
 }
 
-func TestAgentTemplateReadyFor(t *testing.T) {
-	entry := func(harnessName string, conds ...map[string]any) map[string]any {
+func TestBuildAgent(t *testing.T) {
+	ma := testAgent("coding-helper")
+	u, err := BuildAgent(V1alpha3, ma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.GroupVersionKind() != (schema.GroupVersionKind{Group: GroupV1, Version: "v1alpha3", Kind: "Agent"}) || u.GetName() != "coding-helper" {
+		t.Errorf("identity = %s %s", u.GroupVersionKind(), u.GetName())
+	}
+	harnessRef, _, _ := unstructured.NestedString(u.Object, "spec", "harnessRef", "name")
+	templateRef, _, _ := unstructured.NestedString(u.Object, "spec", "template", "ref", "name")
+	if harnessRef != HarnessName(ma) || templateRef != AgentTemplateName(ma) {
+		t.Errorf("spec = %v", u.Object["spec"])
+	}
+}
+
+func TestAgentReadyV1(t *testing.T) {
+	cond := func(typ, status, reason, msg string) map[string]any {
+		return map[string]any{"type": typ, "status": status, "reason": reason, "message": msg}
+	}
+	agent := func(revision string, conds ...map[string]any) *unstructured.Unstructured {
 		cs := make([]any, len(conds))
 		for i, c := range conds {
 			cs[i] = c
 		}
-		return map[string]any{"harness": harnessName, "desiredRevision": "abc", "latestSuccessfulRevision": "abc", "conditions": cs}
-	}
-	cond := func(typ, status, reason, msg string) map[string]any {
-		return map[string]any{"type": typ, "status": status, "reason": reason, "message": msg}
-	}
-	tmpl := func(entries ...map[string]any) *unstructured.Unstructured {
-		es := make([]any, len(entries))
-		for i, e := range entries {
-			es[i] = e
-		}
 		u := &unstructured.Unstructured{Object: map[string]any{}}
-		_ = unstructured.SetNestedSlice(u.Object, es, "status", "harnesses")
+		u.SetName("a")
+		_ = unstructured.SetNestedSlice(u.Object, cs, "status", "conditions")
+		if revision != "" {
+			_ = unstructured.SetNestedField(u.Object, revision, "status", "latestSuccessfulRevision")
+		}
 		return u
 	}
-
-	ready, rev, msg := AgentTemplateReadyFor(tmpl(), "h")
-	if ready || !strings.Contains(msg, "not admitted") {
-		t.Errorf("no entry: %v %q %q", ready, rev, msg)
+	if ready, _, msg := AgentReadyV1(agent("")); ready || !strings.Contains(msg, "no Ready condition") {
+		t.Errorf("no status: %v %q", ready, msg)
 	}
-	ready, rev, msg = AgentTemplateReadyFor(tmpl(entry("other", cond("Ready", "True", "Ready", ""))), "h")
-	if ready || !strings.Contains(msg, "not admitted") {
-		t.Errorf("wrong harness: %v %q %q", ready, rev, msg)
-	}
-	ready, _, msg = AgentTemplateReadyFor(tmpl(entry("h",
-		cond("Accepted", "True", "Accepted", ""), cond("Ready", "False", "ActorTemplatePending", "waiting for the ActorTemplate golden snapshot"))), "h")
-	if ready || !strings.HasPrefix(msg, "ActorTemplatePending: ") {
+	if ready, _, msg := AgentReadyV1(agent("", cond("Ready", "False", "ActorTemplatePending", "waiting for the golden snapshot"))); ready ||
+		!strings.HasPrefix(msg, "ActorTemplatePending: ") {
 		t.Errorf("pending: %v %q", ready, msg)
 	}
-	ready, _, msg = AgentTemplateReadyFor(tmpl(entry("h",
-		cond("Accepted", "True", "Accepted", ""), cond("ResolvedRefs", "False", "WorkerPoolNotFound", "pool x"))), "h")
-	if ready || !strings.Contains(msg, "WorkerPoolNotFound") {
+	if ready, _, msg := AgentReadyV1(agent("", cond("ResolvedRefs", "False", "WorkerPoolNotFound", "pool x"))); ready ||
+		!strings.Contains(msg, "WorkerPoolNotFound") {
 		t.Errorf("resolvedrefs failure: %v %q", ready, msg)
 	}
-	ready, rev, _ = AgentTemplateReadyFor(tmpl(entry("h", cond("Accepted", "True", "Accepted", ""), cond("Ready", "True", "Ready", "ok"))), "h")
-	if !ready || rev != "abc" {
+	if ready, rev, _ := AgentReadyV1(agent("abc", cond("Ready", "True", "Ready", "ok"))); !ready || rev != "abc" {
 		t.Errorf("ready: %v %q", ready, rev)
 	}
 }
@@ -222,9 +226,8 @@ func TestBuildBYOHarness(t *testing.T) {
 		t.Errorf("env = %v", env)
 	}
 	pool, _, _ := unstructured.NestedString(u.Object, "spec", "substrate", "workerPoolRef", "name")
-	sel, _, _ := unstructured.NestedStringMap(u.Object, "spec", "allowedAgentTemplates", "selector", "matchLabels")
-	if pool != "kagent-default" || sel[AgentLabelKey] != "coding-helper" {
-		t.Errorf("workerPoolRef %q selector %v", pool, sel)
+	if pool != "kagent-default" {
+		t.Errorf("workerPoolRef %q", pool)
 	}
 
 	for name, bad := range map[string]harness.Container{

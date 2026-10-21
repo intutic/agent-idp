@@ -235,13 +235,13 @@ func (r *GatewayReconciler) reconcileAuthPolicy(ctx context.Context, ma *platfor
 // for why this is the target, not kagent-controller's shared multi-tenant A2A gateway).
 // viaSessionRouter reports whether ma's requests need the second hop the session router
 // provides: a per-session sandbox pod (sandbox.scope=session), or — on kagent 1.0 — an
-// AgentInstance reached over gRPC, which the router bridges to (item 3, S7/S8). kagent v1 runs
+// Session reached over gRPC, which the router bridges to (item 3, S7/S8). kagent v1 runs
 // agents as Substrate actors, so there is no per-agent Service for this facet to front.
 func (r *GatewayReconciler) viaSessionRouter(ma *platformv1beta1.ManagedAgent) bool {
 	return ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(r.Kagent.API, ma)
 }
 
-// servedByKagentInstance reports whether ma's sessions are kagent 1.0 AgentInstances: every
+// servedByKagentInstance reports whether ma's sessions are kagent 1.0 Sessions: every
 // agent kagent runs itself on that API. The gateway routes those through the session router's
 // gRPC bridge, and the session broker creates one instance per session.
 func servedByKagentInstance(api kagent.API, ma *platformv1beta1.ManagedAgent) bool {

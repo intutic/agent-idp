@@ -65,7 +65,7 @@ func m33Pinned(name string) string {
 // arc-kagent-bridge (capabilities.kagentBYO) — renders a byo Harness running the bridge, which
 // serves kagent's side (A2A gRPC, readiness, kagent's task store) and runs the harness behind it
 // with the Agent Runtime Contract's environment built from kagent's config. Each conversation is
-// a kagent AgentInstance, reached through the gateway like a Declarative agent's; the model call
+// a kagent Session, reached through the gateway like a Declarative agent's; the model call
 // carries the session's own LiteLLM key (apiKeyPassthrough, added by the bridge's model proxy),
 // and a RemoteMCPServer tool reaches the harness as TOOL_* and is called when the model asks.
 var _ = Describe("M33: kagent 1.0 byo Harnesses (a Custom image and a HarnessClass harness run through arc-kagent-bridge, call their tool, and bill each session's own key)", Ordered, func() {
@@ -83,7 +83,7 @@ var _ = Describe("M33: kagent 1.0 byo Harnesses (a Custom image and a HarnessCla
 	// mock-mcp) through its own ToolBinding (named as m31Ask expects).
 	agent := func(name, harnessBlock string) string {
 		return fmt.Sprintf(`---
-apiVersion: kagent.dev/v1alpha3
+apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata: {name: %[3]s, namespace: %[2]s}
 spec: {description: "M33 mock MCP tool", url: %[5]s}
@@ -115,7 +115,7 @@ spec:
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", name,
 				"-o", `jsonpath={.status.conditions[?(@.type=="HarnessReady")].status}/{.status.conditions[?(@.type=="HarnessReady")].reason}`))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("True/AgentTemplateReady"))
+			g.Expect(out).To(Equal("True/AgentReady"))
 		}, 10*time.Minute, 5*time.Second).Should(Succeed())
 	}
 	send := func(name, contextID, text string) string {
@@ -135,7 +135,7 @@ spec:
 	}
 
 	BeforeAll(func() {
-		_, err := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.kagent.dev"))
+		_, err := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev"))
 		kagentV1 = err == nil
 		if !kagentV1 {
 			Skip("kagent byo Harnesses are kagent 1.0's; on kagent 0.10 a Custom harness with sandbox.enabled: false is a BYO Agent (M29)")
@@ -198,7 +198,7 @@ spec:
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get",
-				"managedagents,toolbindings,agentsessions,harnesses.kagent.dev,agenttemplates.kagent.dev,remotemcpservers.kagent.dev", "-o", "yaml"))
+				"managedagents,toolbindings,agentsessions,harnesses.api.kagent.dev,agenttemplates.api.kagent.dev,remotemcpservers.api.kagent.dev", "-o", "yaml"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "M33 objects:\n%s\n", out)
 		}
 	})
@@ -221,7 +221,7 @@ spec:
 
 	It("a Custom image runs as a byo Harness through arc-kagent-bridge, answers in kagent's task, and calls its tool", func() {
 		harnessReady("byo-echo")
-		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "harnesses.kagent.dev", "byo-echo-harness", "-o", "json"))
+		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "harnesses.api.kagent.dev", "byo-echo-harness", "-o", "json"))
 		Expect(err).NotTo(HaveOccurred())
 		var h struct {
 			Spec struct {

@@ -120,7 +120,7 @@ type ToolBindingReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=toolbindings/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=kagent.dev,resources=remotemcpservers,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=kagent.dev;api.kagent.dev,resources=remotemcpservers,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=external-secrets.io,resources=externalsecrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=agentgateway.dev,resources=agentgatewaybackends;agentgatewaypolicies,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch

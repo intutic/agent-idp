@@ -175,8 +175,8 @@ func TestBridge_V1SendStreamAndTaskCalls(t *testing.T) {
 			t.Errorf("SendMessage reply lacks %s: %s", want, body)
 		}
 	}
-	if svc.lastMsg.GetContextId() != "" || svc.lastMsg.GetMessageId() != "m1" {
-		t.Errorf("forwarded %+v: the instance owns the context", svc.lastMsg)
+	if svc.lastMsg.GetContextId() != "inst-1" || svc.lastMsg.GetMessageId() != "m1" {
+		t.Errorf("forwarded %+v: the message must carry the kagent Session's id as its contextId", svc.lastMsg)
 	}
 
 	svc.answerWithTask = true

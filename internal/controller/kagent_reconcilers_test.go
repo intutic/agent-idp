@@ -531,7 +531,7 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
 			"metadata": map[string]any{"name": "kagent-default", "namespace": testDefaultNamespace},
-			"spec":     map[string]any{"replicas": int64(1), "sandboxClass": "gvisor", "workerImage": "ghcr.io/kagent-dev/substrate/ateom-gvisor:test"},
+			"spec":     map[string]any{"replicas": int64(1), "sandboxClasses": []any{map[string]any{"name": "gvisor"}}, "workerImage": "ghcr.io/kagent-dev/substrate/ateworker-gvisor:test"},
 		}}
 	}
 	BeforeEach(func() {
@@ -551,7 +551,7 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		Expect(outcome.Message).To(ContainSubstring("create a Workspace"))
 	})
 
-	It("renders one Harness admitting one AgentTemplate, reports readiness from the template's status, and tears both down", func() {
+	It("renders a Harness, an AgentTemplate and the Agent naming both, reports readiness from the Agent's status, and tears all three down", func() {
 		ma := newTestManagedAgent("v1-declarative-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		r := newReconciler(v1Options())
@@ -559,16 +559,14 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal("AgentTemplateNotReady"))
-		Expect(outcome.Message).To(ContainSubstring("not admitted"))
+		Expect(outcome.Reason).To(Equal("AgentNotReady"))
+		Expect(outcome.Message).To(ContainSubstring("no Ready condition"))
 		Expect(ma.Status.Endpoint).To(Equal("grpc://kagent-controller.kagent.svc.cluster.local:8083"))
 
 		harnessObj, err := get(kagent.V1alpha3.HarnessGVK(), ma.Namespace, kagent.HarnessName(ma))
 		Expect(err).NotTo(HaveOccurred())
 		image, _, _ := unstructured.NestedString(harnessObj.Object, "spec", "workload", "image")
 		Expect(image).To(Equal(adkImage))
-		sel, _, _ := unstructured.NestedStringMap(harnessObj.Object, "spec", "allowedAgentTemplates", "selector", "matchLabels")
-		Expect(sel).To(HaveKeyWithValue(kagent.AgentLabelKey, ma.Name))
 		Expect(harnessObj.GetOwnerReferences()).To(HaveLen(1))
 
 		template, err := get(kagent.V1alpha3.AgentTemplateGVK(), ma.Namespace, kagent.AgentTemplateName(ma))
@@ -578,21 +576,28 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		Expect(model).To(Equal(kagent.ModelConfigName(ma)))
 		_, agentErr := get(kagent.V1alpha2.AgentGVK(), ma.Namespace, kagent.AgentName(ma))
 		Expect(apierrors.IsNotFound(agentErr)).To(BeTrue(), "no v1alpha2 Agent on the v1alpha3 path")
+		agent, err := get(kagent.V1alpha3.AgentGVK(), ma.Namespace, kagent.AgentName(ma))
+		Expect(err).NotTo(HaveOccurred())
+		harnessRef, _, _ := unstructured.NestedString(agent.Object, "spec", "harnessRef", "name")
+		templateRef, _, _ := unstructured.NestedString(agent.Object, "spec", "template", "ref", "name")
+		Expect(harnessRef).To(Equal(kagent.HarnessName(ma)))
+		Expect(templateRef).To(Equal(kagent.AgentTemplateName(ma)))
 
-		By("kagent admits and compiles the template: Ready")
-		Expect(unstructured.SetNestedSlice(template.Object, []any{map[string]any{
-			"harness": kagent.HarnessName(ma), "desiredRevision": "abc", "latestSuccessfulRevision": "abc",
-			"conditions": []any{map[string]any{"type": "Ready", "status": "True", "reason": "Ready", "message": "ActorTemplate golden snapshot is ready",
-				"lastTransitionTime": "2026-09-23T00:00:00Z", "observedGeneration": int64(1)}},
-		}}, "status", "harnesses")).To(Succeed())
-		Expect(k8sClient.Status().Update(ctx, template)).To(Succeed())
+		By("kagent compiles the Agent: Ready")
+		Expect(unstructured.SetNestedField(agent.Object, "abc", "status", "latestSuccessfulRevision")).To(Succeed())
+		Expect(unstructured.SetNestedSlice(agent.Object, []any{map[string]any{"type": "Ready", "status": "True", "reason": "Ready",
+			"message": "runtime revision abc is ready", "lastTransitionTime": "2026-10-20T00:00:00Z", "observedGeneration": int64(1)}},
+			"status", "conditions")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, agent)).To(Succeed())
 		outcome, err = r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
-		Expect(outcome.Reason).To(Equal("AgentTemplateReady"))
+		Expect(outcome.Reason).To(Equal("AgentReady"))
 		Expect(outcome.Message).To(ContainSubstring("abc"))
 
 		Expect(r.Teardown(ctx, ma)).To(Succeed())
+		_, err = get(kagent.V1alpha3.AgentGVK(), ma.Namespace, kagent.AgentName(ma))
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		_, err = get(kagent.V1alpha3.HarnessGVK(), ma.Namespace, kagent.HarnessName(ma))
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		_, err = get(kagent.V1alpha3.AgentTemplateGVK(), ma.Namespace, kagent.AgentTemplateName(ma))
@@ -609,7 +614,7 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		r := newReconciler(v1Options())
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Reason).To(Equal("AgentTemplateNotReady"))
+		Expect(outcome.Reason).To(Equal("AgentNotReady"))
 
 		harnessObj, err := get(kagent.V1alpha3.HarnessGVK(), ma.Namespace, kagent.HarnessName(ma))
 		Expect(err).NotTo(HaveOccurred())
@@ -659,7 +664,7 @@ var _ = Describe("KagentModelReconciler (kagent v1alpha3)", func() {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(kagent.V1alpha3.ModelConfigGVK())
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
-		Expect(live.GetAPIVersion()).To(Equal("kagent.dev/v1alpha3"))
+		Expect(live.GetAPIVersion()).To(Equal("api.kagent.dev/v1alpha3"))
 		provider, _, _ := unstructured.NestedString(live.Object, "spec", "provider")
 		Expect(provider).To(Equal("Anthropic"))
 		Expect(r.Teardown(ctx, ma)).To(Succeed())

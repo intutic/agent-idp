@@ -414,7 +414,8 @@ spec:
 
 		By("the harness pod is told to use the gateway")
 		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "sandboxtemplate", agentName+"-sandbox-template", "-o",
+			// Fully qualified: kagent 1.0 (alpha16) serves a SandboxTemplate kind of its own.
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "sandboxtemplates.extensions.agents.x-k8s.io", agentName+"-sandbox-template", "-o",
 				`jsonpath={.spec.podTemplate.spec.containers[0].env[?(@.name=="HTTPS_PROXY")].value}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("http://" + agentName + "-guardian." + testNamespace + ".svc.cluster.local:4001"))

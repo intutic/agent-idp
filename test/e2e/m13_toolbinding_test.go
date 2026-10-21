@@ -79,7 +79,7 @@ var _ = Describe("M13: tool wiring (ToolBinding -> kagent RemoteMCPServer -> Age
 		// carries no url/description to build one from) — same posture as an admin or a
 		// future MCP-catalog controller provisioning it out of band.
 		rmcp := fmt.Sprintf(`
-apiVersion: kagent.dev/%s
+apiVersion: %s
 kind: RemoteMCPServer
 metadata:
   name: %s
@@ -87,7 +87,7 @@ metadata:
 spec:
   description: "M13 e2e mock MCP tool"
   url: %s
-`, kagentAPIVersion(), toolServerName, testNamespace, mockMCPURL)
+`, kagentGroupVersion(), toolServerName, testNamespace, mockMCPURL)
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(rmcp)
 		_, err = utils.Run(cmd)
@@ -101,7 +101,7 @@ spec:
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get",
-				"managedagents,toolbindings,remotemcpservers.kagent.dev,agents.kagent.dev", "-o", "yaml"))
+				"managedagents,toolbindings,"+kagentKind("remotemcpservers")+","+kagentKind("agents"), "-o", "yaml"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "M13 objects:\n%s\n", out)
 		}
 	})
@@ -171,7 +171,7 @@ spec:
 
 		By("confirming the RemoteMCPServer's headersFrom reads the derived Bearer header Secret")
 		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kagentKind("remotemcpservers"),
 				toolServerName, "-o", "jsonpath={.spec.headersFrom[0].valueFrom.name}/{.spec.headersFrom[0].valueFrom.key}"))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("tb-" + bindingName + "-cred-header/authorization"))
@@ -181,7 +181,7 @@ spec:
 		// mock-mcp requires the chart's token (testDoubles.mockMCP.token) as a bearer, so the
 		// tools kagent discovers prove the credential reached the tool in the contract's form.
 		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "remotemcpservers.kagent.dev",
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kagentKind("remotemcpservers"),
 				toolServerName, "-o", "jsonpath={.status.discoveredTools[*].name}"))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(ContainSubstring("echo"), "kagent should have discovered mock-mcp's one real tool")
@@ -198,7 +198,7 @@ spec:
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
 		By("confirming the kagent object actually carries our RemoteMCPServer in its tools")
-		kind, jsonPath := "agenttemplates.kagent.dev", "jsonpath={.spec.tools[0].mcp.server.name}"
+		kind, jsonPath := "agenttemplates.api.kagent.dev", "jsonpath={.spec.tools[0].mcp.server.name}"
 		if kagentIsV1alpha2() {
 			kind, jsonPath = "agents.kagent.dev", "jsonpath={.spec.declarative.tools[0].mcpServer.name}"
 		}

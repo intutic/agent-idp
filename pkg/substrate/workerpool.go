@@ -40,17 +40,30 @@ var WorkerPoolGVK = schema.GroupVersionKind{Group: "ate.dev", Version: "v1alpha1
 // the operator sets no label of its own on the pool template.
 const WorkerPoolLabel = "ate.dev/worker-pool"
 
+// kagent 1.0 (from alpha5) pins each ActorTemplate to its pool by a worker selector on these two
+// labels, and Substrate registers a pool's workers with the pool's own labels. A pool without them
+// gets workers that never take an actor: ate-api reports "no worker has room for the actor" and
+// the Agent stays ActorTemplatePending (found live 2026-10-21; kagent's own pool carries them from
+// its chart; keys from kagent's go/core/internal/substrate/actor_template.go).
+const (
+	KagentWorkerPoolNameLabel      = "kagent.dev/worker-pool-name"
+	KagentWorkerPoolNamespaceLabel = "kagent.dev/worker-pool-namespace"
+)
+
 // BuildWorkerPool renders the WorkerPool named name in namespace with replicas gVisor workers,
-// taking sandboxClass and workerImage from source — kagent's own pool in the kagent namespace,
-// so every tenant pool runs exactly the worker build kagent was installed with.
+// taking spec.sandboxClasses and spec.workerImage from source (kagent's own pool in the kagent
+// namespace), so every tenant pool runs exactly the worker build and sandbox config kagent was
+// installed with. A class's configRef names a cluster-scoped SandboxConfig, so it is valid in any
+// namespace. The pool carries kagent's two worker-pool labels. The worker ServiceAccount is left
+// to Substrate, which creates "ateworker" in the pool's namespace.
 func BuildWorkerPool(namespace, name string, source *unstructured.Unstructured, replicas int64) (*unstructured.Unstructured, error) {
-	sandboxClass, _, _ := unstructured.NestedString(source.Object, "spec", "sandboxClass")
+	classes, _, _ := unstructured.NestedSlice(source.Object, "spec", "sandboxClasses")
 	workerImage, _, _ := unstructured.NestedString(source.Object, "spec", "workerImage")
 	if workerImage == "" {
 		return nil, fmt.Errorf("source WorkerPool %s/%s has no spec.workerImage", source.GetNamespace(), source.GetName())
 	}
-	if sandboxClass == "" {
-		sandboxClass = "gvisor"
+	if len(classes) == 0 {
+		classes = []any{map[string]any{"name": "gvisor"}}
 	}
 	if replicas < 1 {
 		replicas = 1
@@ -58,11 +71,14 @@ func BuildWorkerPool(namespace, name string, source *unstructured.Unstructured, 
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": WorkerPoolGVK.GroupVersion().String(),
 		"kind":       WorkerPoolGVK.Kind,
-		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"metadata": map[string]any{"name": name, "namespace": namespace, "labels": map[string]any{
+			KagentWorkerPoolNameLabel:      name,
+			KagentWorkerPoolNamespaceLabel: namespace,
+		}},
 		"spec": map[string]any{
-			"replicas":     replicas,
-			"sandboxClass": sandboxClass,
-			"workerImage":  workerImage,
+			"replicas":       replicas,
+			"sandboxClasses": classes,
+			"workerImage":    workerImage,
 		},
 	}}, nil
 }

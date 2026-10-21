@@ -28,8 +28,12 @@ limitations under the License.
 // a JSON-RPC 2.0 "message/send" body — not the per-agent Service directly.
 package kagent
 
-// Group is the kagent CRD API group.
+// Group is the kagent 0.10.x (v1alpha2) CRD API group.
 const Group = "kagent.dev"
+
+// GroupV1 is kagent 1.0's CRD API group: kagent renamed kagent.dev to api.kagent.dev in
+// 1.0.0-alpha5, keeping the version v1alpha3.
+const GroupV1 = "api.kagent.dev"
 
 // Version is the default API version (kagent 0.10.x). The adapter is version-aware since
 // item 3 of docs/roadmap/trigger-gated-evaluation.md — see API and its GVK methods; these

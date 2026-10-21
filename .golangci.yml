@@ -69,6 +69,9 @@ linters:
       - third_party$
       - builtin$
       - examples$
+      # protoc output for kagent's SessionService (hack/gen-kagent-proto.sh): its provenance
+      # comment comes first, so the generated-file marker is not where the lax check looks.
+      - pkg/kagent/sessionpb$
 formatters:
   enable:
     - gofmt
@@ -79,3 +82,6 @@ formatters:
       - third_party$
       - builtin$
       - examples$
+      # protoc output for kagent's SessionService (hack/gen-kagent-proto.sh): its provenance
+      # comment comes first, so the generated-file marker is not where the lax check looks.
+      - pkg/kagent/sessionpb$

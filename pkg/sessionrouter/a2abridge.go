@@ -41,9 +41,10 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// The kagent 1.0 A2A bridge (item 3, S7). A kagent v1alpha3 agent has no HTTP endpoint: its
-// AgentInstance is reached over A2A v1.0 **gRPC** on the kagent controller, addressed by the
-// x-kagent-agent-instance-id metadata and scoped to the principal that created it. Clients reach
+// The kagent 1.0 A2A bridge. A kagent 1.0 agent has no HTTP endpoint: its Session is reached over
+// A2A v1.0 **gRPC** on the kagent controller's gateway, addressed by the request's tenant (the
+// Agent, "namespace/name") and the message's contextId (the Session's id), and scoped to the
+// principal that created it. Clients reach
 // it through the gateway with A2A JSON-RPC over HTTP, in v1.0 or v0.3. The bridge carries both:
 // a send (message/send, SendMessage) is aggregated into one response, a streaming send
 // (message/stream, SendStreamingMessage) is relayed as server-sent events, and the task calls
@@ -51,11 +52,8 @@ import (
 // instance as they are. v1.0 JSON-RPC is the protobuf JSON form of the gRPC messages, so it
 // crosses as protojson; v0.3 is translated. Anything else is JSON-RPC "method not found".
 
-// Metadata keys kagent's gateway reads.
-const (
-	InstanceIDHeader = "x-kagent-agent-instance-id"
-	PrincipalHeader  = "x-user-id"
-)
+// PrincipalHeader is the metadata key kagent's gateway reads the caller from (insecure auth mode).
+const PrincipalHeader = "x-user-id"
 
 // A2ABridge holds the kagent controller connection the router uses for gRPC targets.
 type A2ABridge struct {
@@ -111,10 +109,10 @@ var protoIn = protojson.UnmarshalOptions{DiscardUnknown: true}
 // isV1 reports whether a method is A2A v1.0's (v0.3 method names all have a "/").
 func isV1(method string) bool { return !strings.Contains(method, "/") }
 
-// sendMessage decodes a send's message for the instance, and returns the contextId the client
-// sent. No ContextId goes on the wire: a kagent AgentInstance IS one conversation and carries
-// its own context_id, and kagent rejects any other value ("message context does not match
-// AgentInstance" — found live, 2026-09-23). The client's id is restored on the reply.
+// sendMessage decodes a send's message for the Session, and returns the contextId the client
+// sent. The client's contextId never goes on the wire: the caller puts the kagent Session's id
+// there (a send with no contextId would make kagent's gateway create a new Session), and the
+// client's id is restored on the reply.
 func sendMessage(rpc jsonrpcRequest) (*a2apb.Message, string, error) {
 	var msg *a2apb.Message
 	if isV1(rpc.Method) {
@@ -158,7 +156,7 @@ func sendMessage(rpc jsonrpcRequest) (*a2apb.Message, string, error) {
 	return msg, clientContext, nil
 }
 
-// serveGRPC handles one HTTP JSON-RPC request against the session's AgentInstance.
+// serveGRPC handles one HTTP JSON-RPC request against the session's kagent Session.
 func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Target) {
 	if r.Bridge == nil {
 		WriteJSONRPCError(w, http.StatusBadGateway, -32000, "session router: kagent v1 target but no A2A bridge configured (KAGENT_GRPC_ENDPOINT)")
@@ -190,9 +188,9 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), r.readyTimeout()*3)
 	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, InstanceIDHeader, target.InstanceID, PrincipalHeader, principal)
+	ctx = metadata.AppendToOutgoingContext(ctx, PrincipalHeader, principal)
 	// The session's own model credential travels with the call as the bearer: kagent's ADK
-	// forwards it as the model API key (ModelConfig.apiKeyPassthrough), so LiteLLM attributes
+	// forwards it as the model API key (ModelConfig.tokenPassthrough), so LiteLLM attributes
 	// the call to the session (Part 1 S4). A caller's own credential is the gateway's and never
 	// travels on (the gateway and its ext-proc hook remove it before this router).
 	if target.BearerToken != "" {
@@ -206,7 +204,7 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	r.bridgeSend(ctx, client, call)
 }
 
-// bridgeCall is one JSON-RPC call on its way to an instance.
+// bridgeCall is one JSON-RPC call on its way to a kagent Session.
 type bridgeCall struct {
 	w         http.ResponseWriter
 	rpc       jsonrpcRequest
@@ -214,6 +212,9 @@ type bridgeCall struct {
 	principal string
 	contextID string // the conversation's contextId, restored on every reply
 }
+
+// tenant is the kagent Agent the call is addressed to, in A2A's "namespace/name" tenant form.
+func (c bridgeCall) tenant() string { return c.target.Namespace + "/" + c.target.Agent }
 
 func (c bridgeCall) conversation(clientContext string) string {
 	if c.target.ContextID != "" {
@@ -229,6 +230,7 @@ func (r *Router) bridgeSend(ctx context.Context, client a2apb.A2AServiceClient, 
 		return
 	}
 	call.contextID = call.conversation(clientContext)
+	msg.ContextId = call.target.InstanceID
 	// SendStreamingMessage, not SendMessage: kagent's ADK runtime emits the agent's reply as
 	// TaskArtifactUpdate events, and the unary call returns the bare Task before the store has
 	// the artifacts (found live, 2026-09-23: "completed", history = the user's message only).
@@ -237,10 +239,10 @@ func (r *Router) bridgeSend(ctx context.Context, client a2apb.A2AServiceClient, 
 	// The first event is read before any header goes out, so "instance not ready" and the other
 	// gRPC failures below stay ordinary JSON-RPC errors with real status codes; once the stream
 	// is open the client only ever sees events.
-	stream, first, err := sendAccepted(ctx, client, &a2apb.SendMessageRequest{Message: msg}, time.Now().Add(r.readyTimeout()))
+	stream, first, err := sendAccepted(ctx, client, &a2apb.SendMessageRequest{Tenant: call.tenant(), Message: msg}, time.Now().Add(r.readyTimeout()))
 	if err == nil && first != nil && (call.rpc.Method == "message/stream" || call.rpc.Method == "SendStreamingMessage") {
 		if streamErr := call.relay(stream, first); streamErr != nil {
-			log.Printf("sessionrouter: %s for instance %s ended with %v", call.rpc.Method, call.target.InstanceID, streamErr)
+			log.Printf("sessionrouter: %s for session %s ended with %v", call.rpc.Method, call.target.InstanceID, streamErr)
 		}
 		return
 	}
@@ -266,10 +268,10 @@ func (c bridgeCall) sendFailed(err error) {
 	case codes.NotFound, codes.FailedPrecondition, codes.Unavailable:
 		c.w.Header().Set("Retry-After", "5")
 		WriteJSONRPCError(c.w, http.StatusServiceUnavailable, -32000,
-			"session router: kagent instance "+c.target.InstanceID+" not ready: "+status.Convert(err).Message())
+			"session router: kagent session "+c.target.InstanceID+" not ready: "+status.Convert(err).Message())
 	case codes.PermissionDenied, codes.Unauthenticated:
 		WriteJSONRPCError(c.w, http.StatusBadGateway, -32000,
-			fmt.Sprintf("session router: kagent refused principal %q for instance %s: %s", c.principal, c.target.InstanceID, status.Convert(err).Message()))
+			fmt.Sprintf("session router: kagent refused principal %q for session %s: %s", c.principal, c.target.InstanceID, status.Convert(err).Message()))
 	default:
 		WriteJSONRPCError(c.w, http.StatusBadGateway, -32000, "session router: kagent "+c.rpc.Method+": "+err.Error())
 	}
@@ -296,18 +298,18 @@ func (r *Router) bridgeTask(ctx context.Context, client a2apb.A2AServiceClient, 
 	var err error
 	switch call.rpc.Method {
 	case "tasks/get", "GetTask":
-		task, err = client.GetTask(ctx, &a2apb.GetTaskRequest{Id: params.ID, HistoryLength: params.HistoryLength})
+		task, err = client.GetTask(ctx, &a2apb.GetTaskRequest{Tenant: call.tenant(), Id: params.ID, HistoryLength: params.HistoryLength})
 	case "tasks/cancel", "CancelTask":
-		task, err = client.CancelTask(ctx, &a2apb.CancelTaskRequest{Id: params.ID})
+		task, err = client.CancelTask(ctx, &a2apb.CancelTaskRequest{Tenant: call.tenant(), Id: params.ID})
 	default: // tasks/resubscribe, SubscribeToTask
 		var stream grpc.ServerStreamingClient[a2apb.StreamResponse]
 		var first *a2apb.StreamResponse
-		if stream, err = client.SubscribeToTask(ctx, &a2apb.SubscribeToTaskRequest{Id: params.ID}); err == nil {
+		if stream, err = client.SubscribeToTask(ctx, &a2apb.SubscribeToTaskRequest{Tenant: call.tenant(), Id: params.ID}); err == nil {
 			first, err = stream.Recv()
 		}
 		if err == nil {
 			if streamErr := call.relay(stream, first); streamErr != nil {
-				log.Printf("sessionrouter: %s for instance %s ended with %v", call.rpc.Method, call.target.InstanceID, streamErr)
+				log.Printf("sessionrouter: %s for session %s ended with %v", call.rpc.Method, call.target.InstanceID, streamErr)
 			}
 			return
 		}

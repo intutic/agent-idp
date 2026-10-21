@@ -103,7 +103,13 @@ func BuildModelConfigWithOptions(api API, ma *platformv1beta1.ManagedAgent, opts
 	}
 	switch {
 	case opts.APIKeyPassthrough:
-		spec["apiKeyPassthrough"] = true // mutually exclusive with apiKeySecret in kagent's CRD
+		// The caller's A2A bearer is the model key. kagent 1.0 renamed the field in alpha5
+		// (tokenPassthrough); both are mutually exclusive with apiKeySecret.
+		field := "apiKeyPassthrough"
+		if api.IsV1alpha3() {
+			field = "tokenPassthrough"
+		}
+		spec[field] = true
 	case apiKeySecret != "":
 		spec["apiKeySecret"] = apiKeySecret
 		spec["apiKeySecretKey"] = APIKeySecretKey

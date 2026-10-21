@@ -159,7 +159,7 @@ metadata:
 stringData:
   api-key: mock-mcp-dev-token
 ---
-apiVersion: kagent.dev/%[4]s
+apiVersion: %[4]s
 kind: RemoteMCPServer
 metadata:
   name: tracker
@@ -210,7 +210,7 @@ spec:
     toolBindingRef: tracker-binding
   guardrails:
     policyRef: release-guardrails
-`, testNamespace, agentName, mockMCPURL, kagentAPIVersion()))
+`, testNamespace, agentName, mockMCPURL, kagentGroupVersion()))
 
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentcard", agentName, "-o",

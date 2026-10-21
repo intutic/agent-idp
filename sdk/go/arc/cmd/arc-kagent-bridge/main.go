@@ -96,7 +96,14 @@ func run(port string, readyTimeout time.Duration, command []string) error {
 	}
 	turns := newExecutor(harnessURL, keys)
 	turns.sup = sup
-	application, err := app.New(app.AppConfig{AgentCard: card, Port: port, AppName: card.Name}, turns)
+	// From alpha5 the runtime app keeps kagent's task store over the control plane's gRPC API, at
+	// the address kagent compiles into the config's runtime block (its byo example reads the same).
+	runtime := cfg.GetRuntime()
+	if runtime == nil {
+		return fmt.Errorf("KAGENT_CONFIG_JSON has no runtime block (kagent 1.0.0-alpha5 or later compiles one)")
+	}
+	application, err := app.New(app.AppConfig{AgentCard: card, Port: port, AppName: card.Name,
+		ControlPlaneURL: runtime.GetControlPlaneUrl(), MaxContentLength: runtime.MaxContentLength}, turns)
 	if err != nil {
 		return fmt.Errorf("kagent runtime app: %w", err)
 	}

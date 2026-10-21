@@ -114,7 +114,7 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("SandboxOwnsHarness"))
 		}, 30*time.Second, time.Second).Should(Succeed())
-		kagentKind := "agenttemplates.kagent.dev"
+		kagentKind := "agenttemplates.api.kagent.dev"
 		if kagentIsV1alpha2() {
 			kagentKind = "agents.kagent.dev"
 		}

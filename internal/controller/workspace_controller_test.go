@@ -67,7 +67,7 @@ var _ = Describe("WorkspaceReconciler", func() {
 		source := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
 			"metadata": map[string]any{"name": "kagent-default", "namespace": kagentNS},
-			"spec":     map[string]any{"replicas": int64(2), "sandboxClass": "gvisor", "workerImage": "ghcr.io/kagent-dev/substrate/ateom-gvisor:v0.2.0-beta5"},
+			"spec":     map[string]any{"replicas": int64(2), "sandboxClasses": []any{map[string]any{"name": "gvisor"}}, "workerImage": "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v0.2.0-beta5"},
 		}}
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 		// Substrate's credential policy as its chart renders it.
@@ -116,7 +116,7 @@ var _ = Describe("WorkspaceReconciler", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "kagent-default", Namespace: agentNS}, pool)).To(Succeed())
 		image, _, _ := unstructured.NestedString(pool.Object, "spec", "workerImage")
 		replicas, _, _ := unstructured.NestedInt64(pool.Object, "spec", "replicas")
-		Expect(image).To(HavePrefix("ghcr.io/kagent-dev/substrate/ateom-gvisor"))
+		Expect(image).To(HavePrefix("ghcr.io/kagent-dev/substrate/ateworker-gvisor"))
 		Expect(replicas).To(Equal(int64(1)))
 		Expect(pool.GetOwnerReferences()).To(HaveLen(1))
 		np := &networkingv1.NetworkPolicy{}

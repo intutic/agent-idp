@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -64,7 +66,7 @@ func resolveHarnessContainer(ctx context.Context, c client.Reader, ma *platformv
 }
 
 // +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=kagent.dev,resources=agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=api.kagent.dev,resources=agents;agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
 // KagentHarnessReconciler implements the harness sub-reconciler for every harness the
 // platform routes through kagent: a Declarative Agent (kagent's own runtime), or a harness of
@@ -220,7 +222,7 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 // ADK runtime in a Substrate worker pool) admitting one AgentTemplate, both rendered from the
 // ManagedAgent (docs/roadmap/kagent-v1-mapping.md, decision (a)). Readiness is the template's
 // status entry for that harness. The endpoint is the kagent controller's gRPC port — under
-// v1alpha3 no per-agent Service exists; invocation goes through an AgentInstance, which the
+// v1alpha3 no per-agent Service exists; invocation goes through a Session, which the
 // gateway facet handles.
 func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	ctx context.Context, ma *platformv1beta1.ManagedAgent, resolvedTools []resolvedAgentTool,
@@ -266,18 +268,21 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	if err != nil {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
 	}
-	// Harness first: a template is only admitted by a harness that already selects it.
-	if err := r.Applier.Apply(ctx, harnessObj, ma); err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("applying Harness: %w", err)
+	agent, err := kagent.BuildAgent(r.Kagent.API, ma)
+	if err != nil {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
 	}
-	if err := r.Applier.Apply(ctx, template, ma); err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("applying AgentTemplate: %w", err)
+	// The Agent last: kagent compiles it against the Harness and AgentTemplate it names.
+	for _, obj := range []*unstructured.Unstructured{harnessObj, template, agent} {
+		if err := r.Applier.Apply(ctx, obj, ma); err != nil {
+			return subreconcilers.Outcome{}, fmt.Errorf("applying %s: %w", obj.GetKind(), err)
+		}
 	}
 
 	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(r.Kagent.API.AgentTemplateGVK())
-	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(template), live); err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("reading back AgentTemplate: %w", err)
+	live.SetGroupVersionKind(r.Kagent.API.AgentGVK())
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(agent), live); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("reading back Agent: %w", err)
 	}
 	ma.Status.Endpoint = kagent.ControllerGRPCEndpoint(r.Kagent.namespace())
 
@@ -285,15 +290,40 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	if len(dropped) > 0 {
 		notes += fmt.Sprintf("; tools %v dropped (kagent v1alpha3 admits only RemoteMCPServer tools)", dropped)
 	}
+	if short := shortToolHosts(resolvedTools); len(short) > 0 {
+		notes += fmt.Sprintf("; tools %v use a short host name, which Substrate's egress cannot resolve (use <service>.<namespace>.svc.cluster.local)", short)
+	}
 	if ma.Spec.Replicas != nil {
 		notes += "; spec.replicas ignored (capacity is the Substrate WorkerPool's)"
 	}
-	ready, revision, msg := kagent.AgentTemplateReadyFor(live, kagent.HarnessName(ma))
+	ready, revision, msg := kagent.AgentReadyV1(live)
 	if ready {
-		return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "AgentTemplateReady",
+		return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "AgentReady",
 			Message: strings.TrimPrefix("revision "+revision+notes, "revision ")}, nil
 	}
-	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "AgentTemplateNotReady", Message: msg + notes}, nil
+	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "AgentNotReady", Message: msg + notes}, nil
+}
+
+// shortToolHosts names the RemoteMCPServer tools whose URL host is a bare or partial Service name.
+// kagent 1.0's runtime reaches tools through Substrate's egress gateway, which allows and resolves
+// only the full DNS names an egress policy lists, so such a tool cannot be reached from the agent.
+func shortToolHosts(resolved []resolvedAgentTool) []string {
+	var short []string
+	for _, rt := range resolved {
+		if rt.Kind != toolRefKindRemoteMCPServer {
+			continue
+		}
+		u, err := url.Parse(rt.URL)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		// A bare name, or one ending in .svc, is certainly a cluster-internal short name;
+		// <service>.<namespace> cannot be told apart from a public domain, so it is left alone.
+		if host := u.Hostname(); host != "localhost" && net.ParseIP(host) == nil && (!strings.Contains(host, ".") || strings.HasSuffix(host, ".svc")) {
+			short = append(short, rt.Name)
+		}
+	}
+	return short
 }
 
 // Teardown removes what this facet rendered for ma, whatever its harness type: a class-type agent
@@ -304,7 +334,7 @@ func (r *KagentHarnessReconciler) Teardown(ctx context.Context, ma *platformv1be
 		for _, obj := range []struct {
 			gvk  schema.GroupVersionKind
 			name string
-		}{{r.Kagent.API.AgentTemplateGVK(), kagent.AgentTemplateName(ma)}, {r.Kagent.API.HarnessGVK(), kagent.HarnessName(ma)}} {
+		}{{r.Kagent.API.AgentGVK(), kagent.AgentName(ma)}, {r.Kagent.API.AgentTemplateGVK(), kagent.AgentTemplateName(ma)}, {r.Kagent.API.HarnessGVK(), kagent.HarnessName(ma)}} {
 			u := &unstructured.Unstructured{}
 			u.SetGroupVersionKind(obj.gvk)
 			u.SetName(obj.name)

@@ -354,7 +354,7 @@ type KagentOptions struct {
 	// ADKImage is kagent's digest-pinned golang-adk image every v1alpha3 Harness runs
 	// (Harness.spec.workload.image; v1alpha3, required for Declarative agents).
 	ADKImage string
-	// GRPCEndpoint is the kagent controller's gRPC address the AgentInstance broker and the
+	// GRPCEndpoint is the kagent controller's gRPC address the Session broker and the
 	// session router's A2A bridge dial (v1alpha3). Empty derives it from Namespace.
 	GRPCEndpoint string
 	// Principal is the x-user-id the platform presents to kagent when creating and invoking

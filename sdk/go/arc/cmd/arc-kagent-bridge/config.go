@@ -8,12 +8,14 @@ import (
 	"sort"
 	"strings"
 
-	adkapi "github.com/kagent-dev/kagent/go/api/adk"
+	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // modelTarget is where the harness's model calls go, read from kagent's model config: the
-// provider's base URL (the platform's LiteLLM, reached through kagent's egress gateway), its
-// extra headers, and whether the caller's bearer is the model key (apiKeyPassthrough).
+// provider's base URL (the platform's LiteLLM, reached through Substrate's egress gateway), its
+// extra headers, and whether the caller's bearer is the model key (kagent's api_key_passthrough,
+// which ModelConfig.tokenPassthrough sets).
 type modelTarget struct {
 	Name        string
 	Root        string // the base URL without a trailing /v1: the proxy forwards paths as they come
@@ -24,36 +26,37 @@ type modelTarget struct {
 // readModel reads the model from kagent's AgentConfig, refusing a config whose tools no harness
 // can call. Only the providers this platform renders for kagent are supported: OpenAI-compatible
 // and Anthropic, each with a base URL.
-func readModel(cfg *adkapi.AgentConfig) (modelTarget, error) {
-	if len(cfg.SseTools) > 0 {
+func readModel(cfg *configv1.ADKConfig) (modelTarget, error) {
+	agent := cfg.GetAgent()
+	if len(agent.GetSseTools()) > 0 {
 		// The contract's MCP is streamable HTTP; a RemoteMCPServer with protocol SSE is one no
 		// harness can call, so the bridge refuses it rather than dropping the agent's tools.
 		return modelTarget{}, fmt.Errorf("MCP server %s speaks SSE; the Agent Runtime Contract's harnesses call streamable HTTP servers only (RemoteMCPServer protocol STREAMABLE_HTTP)",
-			cfg.SseTools[0].Params.Url)
+			agent.GetSseTools()[0].GetParams().GetUrl())
 	}
-	var base adkapi.BaseModel
+	m := agent.GetModel()
 	var baseURL string
-	switch m := cfg.Model.(type) {
-	case *adkapi.OpenAI:
-		base, baseURL = m.BaseModel, m.BaseUrl
-	case *adkapi.Anthropic:
-		base, baseURL = m.BaseModel, m.BaseUrl
+	switch p := m.GetProvider().(type) {
+	case *configv1.ADKModelConfig_Openai:
+		baseURL = p.Openai.GetBaseUrl()
+	case *configv1.ADKModelConfig_Anthropic:
+		baseURL = p.Anthropic.GetBaseUrl()
 	case nil:
 		return modelTarget{}, fmt.Errorf("the agent config has no model")
 	default:
-		return modelTarget{}, fmt.Errorf("model type %q is not supported by the bridge (openai, anthropic)", cfg.Model.GetType())
+		return modelTarget{}, fmt.Errorf("model provider %T is not supported by the bridge (openai, anthropic)", p)
 	}
 	if baseURL == "" {
-		return modelTarget{}, fmt.Errorf("model %q has no base_url", base.Model)
+		return modelTarget{}, fmt.Errorf("model %q has no base_url", m.GetModel())
 	}
 	if _, err := url.Parse(baseURL); err != nil {
 		return modelTarget{}, fmt.Errorf("model base_url %q: %w", baseURL, err)
 	}
 	return modelTarget{
-		Name:        base.Model,
+		Name:        m.GetModel(),
 		Root:        strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1"),
-		Headers:     base.Headers,
-		Passthrough: base.APIKeyPassthrough,
+		Headers:     m.GetHeaders(),
+		Passthrough: m.GetApiKeyPassthrough(),
 	}, nil
 }
 
@@ -89,7 +92,7 @@ func toolName(rawURL string) string {
 // bridge's own (the trust bundle, what the Harness set) less kagent's config variables, plus the
 // model behind the bridge's proxy, the instruction, the workspace, and a TOOL_* set per MCP
 // server kagent resolved for the agent.
-func harnessEnv(cfg *adkapi.AgentConfig, model modelTarget, proxyURL string, harnessPort int, environ []string,
+func harnessEnv(cfg *configv1.ADKConfig, model modelTarget, proxyURL string, harnessPort int, environ []string,
 	getenv func(string) string) []string {
 	env := make([]string, 0, len(environ)+16)
 	for _, kv := range environ {
@@ -103,25 +106,29 @@ func harnessEnv(cfg *adkapi.AgentConfig, model modelTarget, proxyURL string, har
 	set("PORT", fmt.Sprint(harnessPort))
 	set("AGENTIDP_MODEL_BASE_URL", proxyURL+"/v1")
 	set("AGENTIDP_MODEL_NAME", model.Name)
-	if cfg.Instruction != "" {
-		set("AGENTIDP_SYSTEM_MESSAGE", cfg.Instruction)
+	if instruction := cfg.GetAgent().GetInstruction(); instruction != "" {
+		set("AGENTIDP_SYSTEM_MESSAGE", instruction)
 	}
 	if getenv("AGENTIDP_WORKSPACE") == "" {
 		set("AGENTIDP_WORKSPACE", "/data") // kagent's durable dir, kept across snapshots
 	}
 	seen := map[string]int{}
-	for _, t := range cfg.HttpTools {
-		name := toolName(t.Params.Url)
+	for _, t := range cfg.GetAgent().GetHttpTools() {
+		toolURL := t.GetParams().GetUrl()
+		name := toolName(toolURL)
 		if seen[name]++; seen[name] > 1 {
 			name = fmt.Sprintf("%s_%d", name, seen[name])
 		}
-		set("TOOL_"+name+"_URL", t.Params.Url)
+		set("TOOL_"+name+"_URL", toolURL)
 		set("TOOL_"+name+"_PROTOCOL", "mcp")
-		if auth := headerValue(t.Params.Headers, "Authorization"); auth != "" {
+		// A Secret-backed header is __KAGENT_ENV[KAGENT_CREDENTIAL_…]__, whose variable holds
+		// kagent's inert placeholder; Substrate's egress gateway writes the real value into the
+		// header on the way out, so the harness only ever holds the placeholder.
+		if auth := headerValue(t.GetParams().GetHeaders(), "Authorization"); auth != "" {
 			set("TOOL_"+name+"_TOKEN", strings.TrimPrefix(expand(auth, getenv), "Bearer "))
 		}
-		if len(t.Tools) > 0 {
-			tools := append([]string(nil), t.Tools...)
+		if len(t.GetTools()) > 0 {
+			tools := append([]string(nil), t.GetTools()...)
 			sort.Strings(tools)
 			set("TOOL_"+name+"_TOOLS", strings.Join(tools, ","))
 		}
@@ -138,14 +145,21 @@ func headerValue(h map[string]string, name string) string {
 	return ""
 }
 
-// loadConfig parses kagent's KAGENT_CONFIG_JSON.
-func loadConfig() (*adkapi.AgentConfig, error) {
+// loadConfig parses kagent's KAGENT_CONFIG_JSON: the protobuf JSON form of
+// kagent.config.v1.ADKConfig (kagent 1.0.0-alpha5 on), which kagent's ADK runtime reads the same way.
+func loadConfig() (*configv1.ADKConfig, error) {
 	raw := os.Getenv("KAGENT_CONFIG_JSON")
 	if raw == "" {
 		return nil, fmt.Errorf("KAGENT_CONFIG_JSON is not set: the bridge runs inside a kagent byo Harness")
 	}
-	cfg := &adkapi.AgentConfig{}
-	if err := cfg.UnmarshalJSON([]byte(raw)); err != nil {
+	return parseConfig([]byte(raw))
+}
+
+// parseConfig decodes an ADKConfig, ignoring fields this bridge does not know: kagent's alphas add
+// fields, and the bridge reads only the model and tools.
+func parseConfig(raw []byte) (*configv1.ADKConfig, error) {
+	cfg := &configv1.ADKConfig{}
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, cfg); err != nil {
 		return nil, fmt.Errorf("parsing KAGENT_CONFIG_JSON: %w", err)
 	}
 	return cfg, nil

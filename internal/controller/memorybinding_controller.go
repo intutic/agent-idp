@@ -92,7 +92,7 @@ type MemoryBindingReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=memorybindings/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=memorybindings/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=memoryclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=kagent.dev,resources=remotemcpservers,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=kagent.dev;api.kagent.dev,resources=remotemcpservers,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=kaito.sh,resources=ragengines,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants,verbs=get;list;watch

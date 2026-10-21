@@ -36,7 +36,7 @@ import (
 )
 
 // fakeA2A is the kagent-controller side of the bridge: it echoes the text it received, tagged
-// with the instance and principal metadata it saw, or refuses unknown instances.
+// with the principal metadata it saw, or refuses a contextId that names no Session it knows.
 type fakeA2A struct {
 	a2apb.UnimplementedA2AServiceServer
 	knownInstance  string
@@ -52,6 +52,7 @@ type fakeA2A struct {
 	sends        int
 	lastMD       metadata.MD
 	lastMsg      *a2apb.Message
+	lastTenant   string
 }
 
 // terminal is the stream's last event: a completed status update, or with endWithTask the
@@ -72,9 +73,9 @@ func (f *fakeA2A) SendStreamingMessage(
 	req *a2apb.SendMessageRequest, stream grpc.ServerStreamingServer[a2apb.StreamResponse],
 ) error {
 	f.lastMD, _ = metadata.FromIncomingContext(stream.Context())
-	f.lastMsg = req.GetMessage()
-	if got := f.lastMD.Get(InstanceIDHeader); len(got) != 1 || got[0] != f.knownInstance {
-		return status.Error(codes.NotFound, "no such agent instance")
+	f.lastMsg, f.lastTenant = req.GetMessage(), req.GetTenant()
+	if req.GetMessage().GetContextId() != f.knownInstance {
+		return status.Error(codes.NotFound, "no such session")
 	}
 	if f.sends++; f.sends <= f.notAccepted {
 		st, _ := status.New(codes.FailedPrecondition, "input was not accepted; retry after the instance becomes available").
@@ -115,9 +116,9 @@ func (f *fakeA2A) SendStreamingMessage(
 
 func (f *fakeA2A) SendMessage(ctx context.Context, req *a2apb.SendMessageRequest) (*a2apb.SendMessageResponse, error) {
 	f.lastMD, _ = metadata.FromIncomingContext(ctx)
-	f.lastMsg = req.GetMessage()
-	if got := f.lastMD.Get(InstanceIDHeader); len(got) != 1 || got[0] != f.knownInstance {
-		return nil, status.Error(codes.NotFound, "no such agent instance")
+	f.lastMsg, f.lastTenant = req.GetMessage(), req.GetTenant()
+	if req.GetMessage().GetContextId() != f.knownInstance {
+		return nil, status.Error(codes.NotFound, "no such session")
 	}
 	if f.answerWithTask {
 		return &a2apb.SendMessageResponse{Payload: &a2apb.SendMessageResponse_Task{Task: &a2apb.Task{Id: "task-1",
@@ -172,7 +173,7 @@ func grpcRequest(body string) *http.Request {
 func TestBridge_TranslatesMessageSendBothWays(t *testing.T) {
 	svc, addr := startFakeA2A(t)
 	r := &Router{
-		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1", Namespace: "team", Agent: "my-agent"}}},
 		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr, Principal: "agentidp-operator"},
 	}
 	rec := httptest.NewRecorder()
@@ -213,7 +214,8 @@ func TestBridge_TranslatesMessageSendBothWays(t *testing.T) {
 	if got := svc.lastMD.Get(PrincipalHeader); len(got) != 1 || got[0] != "agentidp-operator" {
 		t.Errorf("x-user-id = %v", got)
 	}
-	if svc.lastMsg.GetRole() != a2apb.Role_ROLE_USER || svc.lastMsg.GetMessageId() != "m1" || svc.lastMsg.GetContextId() != "" {
+	if svc.lastMsg.GetRole() != a2apb.Role_ROLE_USER || svc.lastMsg.GetMessageId() != "m1" ||
+		svc.lastMsg.GetContextId() != "inst-1" || svc.lastTenant != "team/my-agent" {
 		t.Errorf("forwarded message = %+v (the instance owns the context; the client's id must not be forwarded)", svc.lastMsg)
 	}
 }
@@ -252,7 +254,7 @@ func TestBridge_SendsAgainWhileKagentHasNotAcceptedTheInput(t *testing.T) {
 	svc, addr := startFakeA2A(t)
 	svc.answerWithTask, svc.notAccepted = true, 3
 	r := &Router{
-		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1", Namespace: "team", Agent: "my-agent"}}},
 		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
 	}
 	rec := httptest.NewRecorder()
@@ -285,7 +287,7 @@ func TestBridge_MessageStreamRelaysEventsAsSSE(t *testing.T) {
 	svc, addr := startFakeA2A(t)
 	svc.answerWithTask = true
 	r := &Router{
-		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1", Namespace: "team", Agent: "my-agent"}}},
 		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
 	}
 	rec := httptest.NewRecorder()
@@ -336,7 +338,7 @@ func TestBridge_MessageStreamEndingWithATaskGetsAFinalStatusUpdate(t *testing.T)
 	svc, addr := startFakeA2A(t)
 	svc.answerWithTask, svc.endWithTask = true, true
 	r := &Router{
-		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1", Namespace: "team", Agent: "my-agent"}}},
 		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
 	}
 	rec := httptest.NewRecorder()
@@ -376,7 +378,7 @@ func TestBridge_ArtifactStreamBecomesACompletedTask(t *testing.T) {
 	svc, addr := startFakeA2A(t)
 	svc.answerWithTask = true
 	r := &Router{
-		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1"}}},
+		Resolver: &fakeResolver{targets: []Target{{Kind: TargetA2AGRPC, Endpoint: "grpc://" + addr, InstanceID: "inst-1", Namespace: "team", Agent: "my-agent"}}},
 		Bridge:   &A2ABridge{Endpoint: "grpc://" + addr},
 	}
 	rec := httptest.NewRecorder()

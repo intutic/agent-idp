@@ -33,8 +33,9 @@ import (
 
 // kagentAPIVersion reports which kagent API the cluster serves — "v1alpha3" (kagent 1.0 on
 // Agent Substrate, the default since 2026-09-24) or "v1alpha2" (kagent 0.10.x, the gated
-// fallback). Read once from the RemoteMCPServer CRD's storage version, which both kagent
-// releases ship, so specs can render the right apiVersion and read the right objects.
+// fallback). Read once: kagent 0.10.x serves remotemcpservers.kagent.dev at v1alpha2, kagent 1.0
+// serves api.kagent.dev (the group since 1.0.0-alpha5), so specs can render the right apiVersion
+// and read the right objects.
 var kagentAPIVersion = sync.OnceValue(func() string {
 	out, err := utils.Run(exec.Command("kubectl", "get", "crd", "remotemcpservers.kagent.dev", "-o",
 		`jsonpath={.spec.versions[?(@.storage==true)].name}`))
@@ -46,6 +47,23 @@ var kagentAPIVersion = sync.OnceValue(func() string {
 
 // kagentIsV1alpha2 is true on the kagent 0.10.x lane.
 func kagentIsV1alpha2() bool { return kagentAPIVersion() == "v1alpha2" }
+
+// kagentGroup is the CRD group of the kagent release on the cluster: kagent.dev for 0.10.x,
+// api.kagent.dev for 1.0.
+func kagentGroup() string {
+	if kagentIsV1alpha2() {
+		return "kagent.dev"
+	}
+	return "api.kagent.dev"
+}
+
+// kagentGroupVersion is the apiVersion of the kagent release on the cluster, e.g.
+// api.kagent.dev/v1alpha3 on kagent 1.0.
+func kagentGroupVersion() string { return kagentGroup() + "/" + kagentAPIVersion() }
+
+// kagentKind is a kagent resource's kubectl name on this cluster's release, e.g.
+// kagentKind("remotemcpservers") = "remotemcpservers.api.kagent.dev" on kagent 1.0.
+func kagentKind(plural string) string { return plural + "." + kagentGroup() }
 
 // kagentCallerNamespace is the namespace an agent's model/tool traffic really leaves from: kagent
 // 0.10.x calls out of its per-agent pod in "kagent"; kagent 1.0 actors call through Substrate's
@@ -63,7 +81,7 @@ const sharedKagentTenant = "e2e-kagent"
 
 // onboardNamespaceForKagent binds namespace to tenant through a Workspace and waits for the
 // operator to onboard it — on kagent 1.0 that is the namespace's Substrate WorkerPool and its
-// credential-policy entry, without which a Declarative agent never reaches AgentTemplateReady.
+// credential-policy entry, without which a Declarative agent never reaches AgentReady.
 // tenant "" uses sharedKagentTenant. The Tenant is created with an empty spec when absent, for
 // any name: a Workspace stays TenantNotFound until its Tenant exists, and suites that shape
 // their own Tenant do so with `kubectl apply` in a later spec, which overwrites this stub. No-op

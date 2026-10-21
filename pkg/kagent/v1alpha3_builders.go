@@ -26,22 +26,21 @@ import (
 	"github.com/intutic/agent-idp/pkg/harness"
 )
 
-// kagent v1alpha3 (kagent 1.0.0-alpha4) renders a ManagedAgent as TWO objects, per decision
-// (a) in docs/roadmap/kagent-v1-mapping.md: an AgentTemplate (the behaviour — prompt, model,
-// tools) and one Harness per ManagedAgent (the runtime — kagent's own ADK image, the
-// Substrate worker pool it runs in, the snapshot location), bound to each other through a
-// label only this agent's template carries. Forfeiting kagent's template sharing is the
-// point: one runtime per agent is where this platform's isolation and metering attach.
+// kagent v1alpha3 (kagent 1.0, api.kagent.dev) renders a ManagedAgent as an AgentTemplate (the
+// behaviour: prompt, model, tools), one Harness per ManagedAgent (the runtime: kagent's own ADK
+// image or a byo image, the Substrate worker pool, the snapshot location), and an Agent naming
+// both, the object kagent compiles into a runtime revision and runs Sessions of. Per decision
+// (a) in docs/roadmap/kagent-v1-mapping.md, each agent gets its own runtime, which is where this
+// platform's isolation and metering attach.
 //
-// Verified against the alpha2 CRDs (scratch copies vendored under test/crds/external):
+// Verified against the 1.0.0-alpha16 CRDs (vendored under test/crds/external):
 //   - Harness.spec requires workload (image, DIGEST-PINNED by regex) and substrate
 //     (workerPoolRef.name, snapshotPolicy.location), and exactly one of kagent/claude/codex/byo;
-//   - allowedAgentTemplates.selector is a LabelSelector (omitted admits nothing);
-//   - AgentTemplate.spec.tools[].mcp.server must be kind RemoteMCPServer with no apiGroup —
-//     kmcp's MCPServer kind is not admissible here;
-//   - AgentTemplate.status.harnesses[] carries one entry per admitting Harness with
-//     conditions Accepted/ResolvedRefs/Compatible/Ready and latestSuccessfulRevision;
-//     Harness.status is never written by the alpha2 controller.
+//     env takes literal values only;
+//   - Agent.spec requires harnessRef and template (ref or inline), and takes egressPolicyRefs;
+//   - AgentTemplate.spec.tools[].mcp.server must be kind RemoteMCPServer with no apiGroup;
+//   - Agent.status carries the Ready condition and latestSuccessfulRevision; AgentTemplate has
+//     no status.
 
 // AgentLabelKey is the label an AgentTemplate carries so its Harness admits it and nothing
 // else. Its value is the ManagedAgent's name, which must therefore be a valid label value.
@@ -53,7 +52,8 @@ var digestPinned = regexp.MustCompile(`^[^[:space:]@]+@sha256:[a-f0-9]{64}$`)
 // maxLabelValue is Kubernetes' label value length limit.
 const maxLabelValue = 63
 
-// AgentTemplateName and HarnessName are deterministic, derived from the ManagedAgent.
+// AgentTemplateName and HarnessName are deterministic, derived from the ManagedAgent. The
+// v1alpha3 Agent is named AgentName(ma), like v1alpha2's.
 func AgentTemplateName(ma *platformv1beta1.ManagedAgent) string { return ma.Name }
 func HarnessName(ma *platformv1beta1.ManagedAgent) string       { return ma.Name + "-harness" }
 
@@ -196,7 +196,7 @@ func anySlice(ss []string) []any {
 }
 
 // buildHarness completes a Harness spec with what every runtime shares: the Substrate worker pool
-// and snapshot location, and the selector admitting exactly ma's AgentTemplate.
+// and snapshot location.
 func buildHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs, spec map[string]any) (*unstructured.Unstructured, error) {
 	if len(ma.Name) > maxLabelValue {
 		return nil, fmt.Errorf("ManagedAgent name %q exceeds the %d-character label value the Harness selects on", ma.Name, maxLabelValue)
@@ -204,9 +204,6 @@ func buildHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs, s
 	spec["substrate"] = map[string]any{
 		"workerPoolRef":  map[string]any{"name": in.WorkerPool},
 		"snapshotPolicy": map[string]any{"location": in.SnapshotLocation},
-	}
-	spec["allowedAgentTemplates"] = map[string]any{
-		"selector": map[string]any{"matchLabels": map[string]any{AgentLabelKey: ma.Name}},
 	}
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(api.HarnessGVK())
@@ -219,47 +216,55 @@ func buildHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs, s
 	return u, nil
 }
 
-// AgentTemplateReadyFor reads a live v1alpha3 AgentTemplate's status for the entry of
-// harnessName: ready when that entry's Ready condition is True, with the revision kagent
-// compiled. The message explains the wait otherwise — no entry at all means the Harness has
-// not admitted the template (a selector mismatch, or the controller has not run), and a False
-// Ready quotes kagent's own reason (ActorTemplatePending while the golden snapshot builds,
-// ResolvedRefs/Compatible failures before it).
-func AgentTemplateReadyFor(u *unstructured.Unstructured, harnessName string) (ready bool, revision string, message string) {
-	entries, _, _ := unstructured.NestedSlice(u.Object, "status", "harnesses")
-	for _, raw := range entries {
-		entry, ok := raw.(map[string]any)
-		if !ok || entry["harness"] != harnessName {
+// BuildAgent renders ma's v1alpha3 Agent, naming its own Harness and AgentTemplate. It selects
+// no EgressPolicy: kagent infers egress for the model's and each RemoteMCPServer's origin, which
+// is everything an agent of this platform reaches on this path.
+func BuildAgent(api API, ma *platformv1beta1.ManagedAgent) (*unstructured.Unstructured, error) {
+	spec := map[string]any{
+		"harnessRef": map[string]any{"name": HarnessName(ma)},
+		"template":   map[string]any{"ref": map[string]any{"name": AgentTemplateName(ma)}},
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(api.AgentGVK())
+	u.SetName(AgentName(ma))
+	u.SetNamespace(ma.Namespace)
+	u.SetLabels(map[string]string{AgentLabelKey: ma.Name})
+	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {
+		return nil, fmt.Errorf("building Agent spec: %w", err)
+	}
+	return u, nil
+}
+
+// AgentReadyV1 reads a live v1alpha3 Agent's status: ready when its Ready condition is True, with
+// the runtime revision kagent compiled. Otherwise the message explains the wait, quoting kagent's
+// first False condition (ActorTemplatePending while the golden snapshot builds, ResolvedRefs or
+// Compatible failures before it).
+func AgentReadyV1(u *unstructured.Unstructured) (ready bool, revision string, message string) {
+	revision, _, _ = unstructured.NestedString(u.Object, "status", "latestSuccessfulRevision")
+	conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	var firstFalse string
+	for _, c := range conditions {
+		cm, ok := c.(map[string]any)
+		if !ok {
 			continue
 		}
-		revision, _ = entry["latestSuccessfulRevision"].(string)
-		conditions, _ := entry["conditions"].([]any)
-		var firstFalse string
-		for _, c := range conditions {
-			cm, ok := c.(map[string]any)
-			if !ok {
-				continue
+		status, _ := cm[jsonKeyStatus].(string)
+		reason, _ := cm["reason"].(string)
+		msg, _ := cm["message"].(string)
+		if cm[jsonKeyType] == conditionReady {
+			if status == "True" {
+				return true, revision, ""
 			}
-			status, _ := cm[jsonKeyStatus].(string)
-			reason, _ := cm["reason"].(string)
-			msg, _ := cm["message"].(string)
-			if cm[jsonKeyType] == conditionReady {
-				if status == "True" {
-					return true, revision, ""
-				}
-				if reason != "" {
-					return false, revision, reason + ": " + msg
-				}
-			}
-			if status == "False" && firstFalse == "" {
-				firstFalse = fmt.Sprintf("%v %s: %s", cm[jsonKeyType], reason, msg)
+			if reason != "" {
+				return false, revision, reason + ": " + msg
 			}
 		}
-		if firstFalse != "" {
-			return false, revision, firstFalse
+		if status == "False" && firstFalse == "" {
+			firstFalse = fmt.Sprintf("%v %s: %s", cm[jsonKeyType], reason, msg)
 		}
-		return false, revision, "Harness " + harnessName + " admitted the template; waiting for its Ready condition"
 	}
-	return false, "", "Harness " + harnessName +
-		" has not admitted this AgentTemplate yet (allowedAgentTemplates selector, or the kagent controller has not reconciled it)"
+	if firstFalse != "" {
+		return false, revision, firstFalse
+	}
+	return false, revision, "Agent " + u.GetName() + " has no Ready condition yet (the kagent controller has not compiled it)"
 }

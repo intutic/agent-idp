@@ -195,9 +195,16 @@ if kubectl get crd agents.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API_VERSION
   echo "  kind delete cluster --name ${CLUSTER_NAME} && hack/kind/bootstrap.sh   # or KAGENT_API_VERSION=v1alpha2 to keep the 0.10.x lane" >&2
   exit 1
 fi
-if kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API_VERSION}" == "v1alpha2" ]]; then
-  echo "cluster ${CLUSTER_NAME} already runs kagent 1.0 (agenttemplates.kagent.dev is served); kagent 0.10.x cannot be installed next to it." >&2
+if [[ "${KAGENT_API_VERSION}" == "v1alpha2" ]] && { kubectl get crd agenttemplates.api.kagent.dev >/dev/null 2>&1 || kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1; }; then
+  echo "cluster ${CLUSTER_NAME} already runs kagent 1.0 (AgentTemplate is served); kagent 0.10.x cannot be installed next to it." >&2
   echo "  kind delete cluster --name ${CLUSTER_NAME} && KAGENT_API_VERSION=v1alpha2 hack/kind/bootstrap.sh" >&2
+  exit 1
+fi
+# kagent 1.0 before 1.0.0-alpha5 served kagent.dev/v1alpha3. alpha5 renamed the group to
+# api.kagent.dev and needs a clean database, so such a cluster is rebuilt rather than upgraded.
+if kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
+  echo "cluster ${CLUSTER_NAME} runs kagent 1.0 from before 1.0.0-alpha5 (agenttemplates.kagent.dev); ${KAGENT_V1_VERSION} uses api.kagent.dev and a clean database." >&2
+  echo "  kind delete cluster --name ${CLUSTER_NAME} && hack/kind/bootstrap.sh" >&2
   exit 1
 fi
 if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then

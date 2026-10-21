@@ -172,7 +172,7 @@ spec:
 
 	It("routes a spiffe ToolBinding through the gateway with an SVID-authenticated backend leg and no Secret", func() {
 		applyManifestM21(fmt.Sprintf(`
-apiVersion: kagent.dev/%[5]s
+apiVersion: %[5]s
 kind: RemoteMCPServer
 metadata:
   name: %[1]s
@@ -193,7 +193,7 @@ spec:
   spiffe:
     url: %[3]s
     serverID: %[4]s
-`, spiffeBinding, testNamespace, mtlsURL, memoryMCPID, kagentAPIVersion()))
+`, spiffeBinding, testNamespace, mtlsURL, memoryMCPID, kagentGroupVersion()))
 
 		By("waiting for CredentialReady=True/SpiffeRouted (route accepted AND SPIFFE TLS policy attached)")
 		Eventually(func(g Gomega) {

@@ -353,7 +353,7 @@ func main() {
 		GRPCEndpoint:     os.Getenv("KAGENT_GRPC_ENDPOINT"),
 		Principal:        os.Getenv("KAGENT_PRINCIPAL"),
 	}
-	// The AgentInstance broker exists only on the v1alpha3 path; it dials lazily, so an
+	// The Session broker exists only on the v1alpha3 path; it dials lazily, so an
 	// operator configured for kagent v1 without a reachable controller still starts.
 	var instanceBroker instance.Broker
 	if kagentAPI.IsV1alpha3() {
@@ -511,7 +511,7 @@ func main() {
 		UsageStore: usageStoreIface,
 		// M5b: per-session SandboxClaims for sandbox.scope=session agents.
 		Applier: controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
-		// Item 3: one kagent 1.0 AgentInstance per session, on the v1alpha3 path only.
+		// Item 3: one kagent 1.0 Session per AgentSession, on the v1alpha3 path only.
 		Instances: instanceBroker,
 		Kagent:    kagentOptions,
 		// S4: one LiteLLM virtual key per session on that path, the A2A bearer the router sends.

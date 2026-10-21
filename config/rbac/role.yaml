@@ -94,6 +94,45 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - api.kagent.dev
+  resources:
+  - agents
+  - agenttemplates
+  - harnesses
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - api.kagent.dev
+  - kagent.dev
+  resources:
+  - modelconfigs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - api.kagent.dev
+  - kagent.dev
+  resources:
+  - remotemcpservers
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - apps
   resources:
   - deployments
@@ -268,23 +307,9 @@ rules:
   - kagent.dev
   resources:
   - agents
-  - agenttemplates
-  - harnesses
-  - modelconfigs
   verbs:
   - create
   - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - kagent.dev
-  resources:
-  - remotemcpservers
-  verbs:
-  - create
   - get
   - list
   - patch

@@ -1,134 +1,100 @@
 #!/usr/bin/env bash
 # Installs kagent 1.0 (KAGENT_V1_VERSION) and the Agent Substrate it requires on the kind cluster
-# the ambient kubeconfig points at, in place of hack/kind/bootstrap.sh's kagent 0.10.x step —
-# bootstrap.sh calls this when KAGENT_API_VERSION=v1alpha3. The steps are kagent's own
-# scripts/setup-cluster/setup-cluster.sh and .github/workflows/ci.yaml at the alpha2 tag,
-# minus their local image builds: everything here runs published images.
+# the ambient kubeconfig points at, in place of hack/kind/bootstrap.sh's kagent 0.10.x step:
+# bootstrap.sh calls this when KAGENT_API_VERSION=v1alpha3.
 #
-# What Substrate needs before kagent's controller can start (the order matters — every
-# substrate workload mounts secrets the kubectl-ate steps mint):
-#   1. substrate-crds + substrate charts in ate-system, with a credential policy per atespace
-#      (= Kubernetes namespace) that may host agents — the test namespaces are listed here;
-#   2. four CA pools and one JWT pool (kubectl-ate admin make-*-pool);
-#   3. the actor-identity CA cert Secret and the ate-api authentication ConfigMap;
-#   4. kagent with controller.substrate.* pointed at ate-system and a gVisor WorkerPool.
+# From kagent 1.0.0-alpha16 (Substrate 0.6), installing is kagent's own CLI: `kagent install`
+# creates every CA and JWT pool, the actor-identity CA certs and the ate-api authentication config,
+# installs Substrate's certificate controller (substrate-podcert), its CRDs and application chart,
+# prepares the bundled PostgreSQL both use (with client certificates), then kagent's CRDs and
+# chart. Doing those steps by hand, as this script did for 0.2.0-beta5, would track a moving
+# installer. This script fetches the pinned CLI (checksum-verified) and gives it this platform's
+# values:
+#   - Substrate: a credential-provider policy entry per atespace that may host agents, the kind
+#     registry rewrite for byo images, and a fast ActorTemplate resync;
+#   - kagent: the UI and bundled tool servers off, the WorkerPool's replicas, and gRPC
+#     reflection on.
 #
 # Prints the digest-pinned golang-adk image (KAGENT_ADK_IMAGE) as its last line; bootstrap.sh
-# feeds it to the chart. Idempotent: reruns upgrade in place.
+# feeds it to the chart. Idempotent: `kagent install` upgrades the releases in place.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/hack/versions.env"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
 # Target cluster: KUBE_CONTEXT in the kubeconfig KUBECONFIG names (the fleet lanes install
-# Substrate on spokes this way); both default to the ambient ones. Every kubectl, helm and
-# kubectl-ate call below passes the context explicitly, so the ambient context is read once, here.
+# Substrate on spokes this way); both default to the ambient ones. The CLI reads a kubeconfig's
+# current context, so it gets a one-context copy of this one.
 CONTEXT="${KUBE_CONTEXT:-$(kubectl config current-context)}"
-kc() { kubectl --context "${CONTEXT}" "$@"; }
-hc() { helm --kube-context "${CONTEXT}" "$@"; }
-# chart <oci repository> <chart> <version> prints the chart reference and its version flag: the
-# OCI chart, or — when CHARTS_DIR is set — <CHARTS_DIR>/<chart>-<version>.tgz, for installs where
-# the host's registry client cannot run (air-gapped, or Docker Desktop's credential helper stalled,
-# which also blocks helm's OCI pulls).
-chart() {
-  if [ -n "${CHARTS_DIR:-}" ]; then
-    echo "${CHARTS_DIR}/$2-$3.tgz"
-  else
-    echo "oci://$1/$2 --version $3"
-  fi
-}
-# Namespaces whose agents kagent may run: Substrate resolves an AgentTemplate's Secrets and
-# WorkerPool in the template's own namespace and refuses namespaces outside its policy.
-# Only kagent's own namespace is admitted at install time: every agent namespace is onboarded
-# by the operator's Workspace reconciler (WorkerPool + credential-policy entry), not by hand.
+# Namespaces whose agents kagent may run: Substrate resolves an Agent's Secrets and WorkerPool in
+# its own namespace and refuses namespaces outside its credential policy. Only kagent's own is
+# admitted at install time; the operator's Workspace reconciler onboards every agent namespace.
 AGENT_NAMESPACES="${AGENT_NAMESPACES:-kagent}"
 READY_TIMEOUT="${READY_TIMEOUT:-300s}"
 
 log() { echo "==> kagent-v1: $*"; }
 
-log "kubectl-ate v${SUBSTRATE_VERSION}"
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 HOSTARCH="$(uname -m)"; [ "${HOSTARCH}" = "x86_64" ] && HOSTARCH=amd64; [ "${HOSTARCH}" = "aarch64" ] && HOSTARCH=arm64
-ATE="${ROOT_DIR}/bin/kubectl-ate-v${SUBSTRATE_VERSION}"
-if [ ! -x "${ATE}" ]; then
+CLI="${ROOT_DIR}/bin/kagent-v${KAGENT_V1_VERSION}"
+if [ ! -x "${CLI}" ]; then
+  log "kagent CLI v${KAGENT_V1_VERSION}"
   mkdir -p "${ROOT_DIR}/bin"
-  curl -fsSL -o "${ATE}" "https://github.com/kagent-dev/substrate/releases/download/v${SUBSTRATE_VERSION}/kubectl-ate-${OS}-${HOSTARCH}"
-  chmod +x "${ATE}"
+  base="https://github.com/kagent-dev/kagent/releases/download/v${KAGENT_V1_VERSION}/kagent-${OS}-${HOSTARCH}"
+  curl -fsSL -o "${CLI}.download" "${base}"
+  want="$(curl -fsSL "${base}.sha256" | awk '{print $1}')"
+  got="$(shasum -a 256 "${CLI}.download" | awk '{print $1}')"
+  if [ -z "${want}" ] || [ "${got}" != "${want}" ]; then
+    rm -f "${CLI}.download"
+    echo "kagent CLI v${KAGENT_V1_VERSION}: sha256 ${got}, want ${want}" >&2
+    exit 1
+  fi
+  chmod +x "${CLI}.download"
+  mv "${CLI}.download" "${CLI}"
 fi
 
-log "Substrate ${SUBSTRATE_VERSION} (ate-system)"
-hc upgrade --install substrate-crds $(chart ghcr.io/kagent-dev/substrate/helm substrate-crds "${SUBSTRATE_VERSION}") \
-  --namespace ate-system --create-namespace
-policy_args=()
-i=0
-for ns in ${AGENT_NAMESPACES}; do
-  policy_args+=(--set "credentialProvider.namespacePolicies[${i}].atespace=${ns}"
-    --set "credentialProvider.namespacePolicies[${i}].allowedNamespaces[0]=${ns}")
-  i=$((i + 1))
-done
-# ATELET_LOCAL_REGISTRY (kind lanes: kind-registry:5000) is the in-cluster address of the
-# registry the host pushes to as localhost:5001; atelet pulls byo Harness images itself and
-# rewrites localhost:5001 references to it, as kagent's own kind setup does.
-if [ -n "${ATELET_LOCAL_REGISTRY:-}" ]; then
-  policy_args+=(--set-string "atelet.extraArgs[0]=--localhost-registry-replacement=${ATELET_LOCAL_REGISTRY}")
-fi
-hc upgrade --install substrate $(chart ghcr.io/kagent-dev/substrate/helm substrate "${SUBSTRATE_VERSION}") \
-  --namespace ate-system \
-  --set-string 'ateApi.extraArgs[0]=--template-resync-interval=250ms' \
-  "${policy_args[@]}"
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK}"' EXIT
+kubectl config view --minify --flatten --context "${CONTEXT}" >"${WORK}/kubeconfig"
 
-log "CA and JWT pools"
-kc create namespace podcertificate-controller-system --dry-run=client -o yaml | kc apply -f -
-"${ATE}" --context "${CONTEXT}" admin make-ca-pool  --ca-id=1 --name=service-dns-ca-pool  --secret-namespace=podcertificate-controller-system || true
-"${ATE}" --context "${CONTEXT}" admin make-ca-pool  --ca-id=1 --name=pod-identity-ca-pool --secret-namespace=podcertificate-controller-system || true
-"${ATE}" --context "${CONTEXT}" admin make-jwt-pool --key-id=1 --name=actor-id-jwt-pool   --secret-namespace=ate-system || true
-"${ATE}" --context "${CONTEXT}" admin make-ca-pool  --ca-id=1 --name=actor-id-ca-pool     --secret-namespace=ate-system || true
-"${ATE}" --context "${CONTEXT}" admin make-ca-pool  --ca-id=1 --name=egress-mitm-ca-pool  --secret-namespace=ate-system --key-type=ECDSAP256 || true
-# kubectl-ate returns before the Secret is readable (their own script notes this).
-for _ in $(seq 1 60); do
-  kc get secret actor-id-ca-pool -n ate-system >/dev/null 2>&1 && break
-  sleep 2
-done
-
-log "actor identity CA cert + ate-api authentication"
-actor_id_ca_root="$(kc get secret actor-id-ca-pool -n ate-system -o jsonpath='{.data.pool}' \
-  | base64 --decode | jq -r '.CAs[0].RootCertificateDER' | base64 --decode | openssl x509 -inform der -outform pem)"
-kc create secret generic actor-id-ca-certs -n ate-system \
-  --from-literal=ca.crt="${actor_id_ca_root}" --dry-run=client -o yaml | kc apply -f -
-k8s_issuer="$(kc get --raw /.well-known/openid-configuration | jq -r '.issuer')"
-kc create configmap ate-api-authentication -n ate-system \
-  --from-literal=authentication.yaml="$(cat <<EOF
-actorIdentityJWTProvider: kubernetes
-jwtProviders:
-- name: kubernetes
-  issuer: ${k8s_issuer}
-  audiences: [api.ate-system.svc]
-  certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-  discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+{
+  echo 'credentialProvider:'
+  echo '  namespacePolicies:'
+  for ns in ${AGENT_NAMESPACES}; do
+    echo "  - {atespace: ${ns}, allowedNamespaces: [${ns}]}"
+  done
+  # ATELET_LOCAL_REGISTRY (kind lanes: kind-registry:5000) is the in-cluster address of the
+  # registry the host pushes to as localhost:5001. atelet pulls byo Harness images itself and
+  # rewrites localhost:5001 references to it, as kagent's own kind setup does.
+  if [ -n "${ATELET_LOCAL_REGISTRY:-}" ]; then
+    echo 'atelet:'
+    echo "  extraArgs: [--localhost-registry-replacement=${ATELET_LOCAL_REGISTRY}]"
+  fi
+  echo 'ateApi:'
+  echo '  extraArgs: [--template-resync-interval=250ms]'
+} >"${WORK}/substrate-values.yaml"
+cat >"${WORK}/kagent-values.yaml" <<EOF
+ui: {replicas: 0}
+kagent-tools: {enabled: false}
+grafana-mcp: {enabled: false}
+substrateWorkerPool: {replicas: ${KAGENT_WORKER_REPLICAS:-1}}
+config:
+  server: {grpcReflection: true}
 EOF
-)" --dry-run=client -o yaml | kc apply -f -
-hc upgrade substrate $(chart ghcr.io/kagent-dev/substrate/helm substrate "${SUBSTRATE_VERSION}") \
-  --namespace ate-system --reuse-values --wait --timeout "${READY_TIMEOUT}"
+cat >"${WORK}/config.yaml" <<EOF
+connection:
+  namespace: ${KAGENT_NAMESPACE}
+install:
+  defaultModelProvider: OpenAI
+  kagent: {valuesFiles: [kagent-values.yaml]}
+  substrate: {valuesFiles: [substrate-values.yaml]}
+EOF
 
-log "kagent ${KAGENT_V1_VERSION} (CRDs + controller, UI scaled to 0, tools disabled, gVisor WorkerPool)"
-hc upgrade --install kagent-crds $(chart ghcr.io/kagent-dev/kagent/helm kagent-crds "${KAGENT_V1_VERSION}") \
-  -n "${KAGENT_NAMESPACE}" --create-namespace
-hc upgrade --install kagent $(chart ghcr.io/kagent-dev/kagent/helm kagent "${KAGENT_V1_VERSION}") \
-  -n "${KAGENT_NAMESPACE}" \
-  --set providers.openAI.apiKey=dummy-not-used-mockllm-only \
-  --set ui.replicas=0 \
-  --set kagent-tools.enabled=false \
-  --set grafana-mcp.enabled=false \
-  --set kmcp.enabled=false \
-  --set controller.substrate.enabled=true \
-  --set controller.substrate.ateApiEndpoint=dns:///api.ate-system.svc:443 \
-  --set controller.substrate.atenetRouterURL=http://atenet-router.ate-system.svc:80 \
-  --set controller.substrate.defaultWorkerPool.name=kagent-default \
-  --set substrateWorkerPool.create=true \
-  --set substrateWorkerPool.replicas="${KAGENT_WORKER_REPLICAS:-1}" \
-  --set-string substrateWorkerPool.workerImage="ghcr.io/kagent-dev/substrate/ateom-gvisor:v${SUBSTRATE_VERSION}" \
-  --set controller.grpc.reflection=true \
-  --wait --timeout "${READY_TIMEOUT}"
+log "kagent ${KAGENT_V1_VERSION} with Substrate (kagent install)"
+# The default provider's key is required by the CLI, and unused: this platform renders its own
+# ModelConfigs, every one pointed at its LiteLLM.
+KUBECONFIG="${WORK}/kubeconfig" OPENAI_API_KEY=dummy-not-used-mockllm-only "${CLI}" --config "${WORK}/config.yaml" install
+kubectl --context "${CONTEXT}" -n "${KAGENT_NAMESPACE}" wait --for=condition=Available deployment --all --timeout="${READY_TIMEOUT}"
 
 # A caller that already knows the digest-pinned image (another cluster installed at the same
 # KAGENT_V1_VERSION) passes it as KAGENT_ADK_IMAGE; resolving it goes through the Docker CLI's

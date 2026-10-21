@@ -14,17 +14,16 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package instance brokers kagent 1.0 AgentInstances (item 3 of
-// docs/roadmap/trigger-gated-evaluation.md, S6). Under kagent.dev/v1alpha3 an agent is not
-// invokable until a client has called AgentInstanceService.CreateAgentInstance for an
-// (AgentTemplate, Harness) pair; the instance then carries the A2A context_id, so an instance
-// IS a conversation. That maps one-to-one onto this platform's AgentSession — the operator's
-// AgentSessionReconciler creates one instance per session through this package and the
-// session router (pkg/sessionrouter) speaks A2A to it.
+// Package instance brokers kagent 1.0 Sessions, one per conversation. A kagent Session runs one
+// Agent's prepared runtime revision as a Substrate actor, and its id IS the A2A contextId. That
+// maps one-to-one onto this platform's AgentSession: the operator's AgentSessionReconciler creates
+// one Session per AgentSession through SessionService (kagent.api.v1, from 1.0.0-alpha16; it
+// replaced AgentInstanceService, which kagent removed in alpha5), and the session router
+// (pkg/sessionrouter) speaks A2A to it, naming the Agent as the request's tenant.
 //
 // Everything goes over the kagent controller's single gRPC port with the caller's identity in
-// the x-user-id metadata (kagent's unsecure auth mode): instances are scoped to their
-// creator, so the broker and the router must present the same principal.
+// the x-user-id metadata (kagent's insecure auth mode): sessions are scoped to their creator, so
+// the broker and the router must present the same principal.
 package instance
 
 import (
@@ -40,7 +39,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/intutic/agent-idp/pkg/kagent/instancepb"
+	"github.com/intutic/agent-idp/pkg/kagent/sessionpb"
 )
 
 // PrincipalHeader is the gRPC metadata key kagent's unsecure auth mode reads the caller from.
@@ -49,7 +48,7 @@ const PrincipalHeader = "x-user-id"
 // DefaultPrincipal is the identity the platform creates instances under when none is set.
 const DefaultPrincipal = "agentidp-operator"
 
-// State is the subset of kagent's instance state the reconciler acts on.
+// State is the subset of kagent's session state the reconciler acts on.
 type State string
 
 const (
@@ -60,7 +59,7 @@ const (
 	StateOther    State = "Other"
 )
 
-// Instance is what the broker reports about one AgentInstance.
+// Instance is what the broker reports about one kagent Session.
 type Instance struct {
 	ID        string
 	ContextID string
@@ -71,19 +70,19 @@ type Instance struct {
 
 // Broker is the AgentSession reconciler's view of kagent's instance lifecycle.
 type Broker interface {
-	// Create makes (or, for an idempotent requestID, re-reads) the instance running template
-	// under harness in namespace. NotReady is returned while kagent has no successful revision
-	// for the pair yet — the caller retries.
-	Create(ctx context.Context, namespace, harness, template, requestID string) (Instance, error)
+	// Create makes (or, for an idempotent requestID, re-reads) a Session of the Agent named agent
+	// in namespace. ErrNotReady is returned while the Agent has no successful revision yet; the
+	// caller retries.
+	Create(ctx context.Context, namespace, agent, requestID string) (Instance, error)
 	Get(ctx context.Context, id string) (Instance, error)
 	Delete(ctx context.Context, id string) error
 }
 
-// ErrNotReady is Create's answer while the template has no successful revision (kagent
-// returns FailedPrecondition).
-var ErrNotReady = errors.New("agent template has no ready revision yet")
+// ErrNotReady is Create's answer while the Agent has no successful revision (kagent returns
+// FailedPrecondition).
+var ErrNotReady = errors.New("agent has no ready revision yet")
 
-// GRPCBroker talks to kagent-controller's AgentInstanceService. The connection is dialed
+// GRPCBroker talks to kagent-controller's SessionService. The connection is dialed
 // lazily on first use so an operator without kagent v1 never touches the network.
 type GRPCBroker struct {
 	// Endpoint is host:port, or a grpc:// URL as kagent.ControllerGRPCEndpoint renders it.
@@ -93,7 +92,7 @@ type GRPCBroker struct {
 
 	mu     sync.Mutex
 	conn   *grpc.ClientConn
-	client instancepb.AgentInstanceServiceClient
+	client sessionpb.SessionServiceClient
 }
 
 // Target strips a grpc:// scheme and returns a dialable host:port.
@@ -112,7 +111,7 @@ func (b *GRPCBroker) ctx(ctx context.Context) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, PrincipalHeader, b.principal())
 }
 
-func (b *GRPCBroker) dial() (instancepb.AgentInstanceServiceClient, error) {
+func (b *GRPCBroker) dial() (sessionpb.SessionServiceClient, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.client != nil {
@@ -123,7 +122,7 @@ func (b *GRPCBroker) dial() (instancepb.AgentInstanceServiceClient, error) {
 		return nil, fmt.Errorf("dialing kagent controller %q: %w", b.Endpoint, err)
 	}
 	b.conn = conn
-	b.client = instancepb.NewAgentInstanceServiceClient(conn)
+	b.client = sessionpb.NewSessionServiceClient(conn)
 	return b.client, nil
 }
 
@@ -139,23 +138,22 @@ func (b *GRPCBroker) Close() error {
 	return err
 }
 
-func (b *GRPCBroker) Create(ctx context.Context, namespace, harness, template, requestID string) (Instance, error) {
+func (b *GRPCBroker) Create(ctx context.Context, namespace, agent, requestID string) (Instance, error) {
 	c, err := b.dial()
 	if err != nil {
 		return Instance{}, err
 	}
-	resp, err := c.CreateAgentInstance(b.ctx(ctx), &instancepb.CreateAgentInstanceRequest{
-		Harness:       &instancepb.ResourceReference{Namespace: namespace, Name: harness},
-		AgentTemplate: &instancepb.ResourceReference{Namespace: namespace, Name: template},
-		RequestId:     requestID,
+	resp, err := c.CreateSession(b.ctx(ctx), &sessionpb.CreateSessionRequest{
+		Agent:     &sessionpb.ResourceReference{Namespace: namespace, Name: agent},
+		RequestId: requestID,
 	})
 	if err != nil {
 		if status.Code(err) == codes.FailedPrecondition {
 			return Instance{}, fmt.Errorf("%w: %s", ErrNotReady, status.Convert(err).Message())
 		}
-		return Instance{}, fmt.Errorf("CreateAgentInstance(%s/%s, %s): %w", namespace, template, harness, err)
+		return Instance{}, fmt.Errorf("CreateSession(%s/%s): %w", namespace, agent, err)
 	}
-	return fromProto(resp.GetAgentInstance()), nil
+	return fromProto(resp.GetSession()), nil
 }
 
 func (b *GRPCBroker) Get(ctx context.Context, id string) (Instance, error) {
@@ -163,14 +161,14 @@ func (b *GRPCBroker) Get(ctx context.Context, id string) (Instance, error) {
 	if err != nil {
 		return Instance{}, err
 	}
-	resp, err := c.GetAgentInstance(b.ctx(ctx), &instancepb.GetAgentInstanceRequest{AgentInstanceId: id})
+	resp, err := c.GetSession(b.ctx(ctx), &sessionpb.GetSessionRequest{SessionId: id})
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
 			return Instance{ID: id, State: StateGone}, nil
 		}
-		return Instance{}, fmt.Errorf("GetAgentInstance(%s): %w", id, err)
+		return Instance{}, fmt.Errorf("GetSession(%s): %w", id, err)
 	}
-	return fromProto(resp.GetAgentInstance()), nil
+	return fromProto(resp.GetSession()), nil
 }
 
 func (b *GRPCBroker) Delete(ctx context.Context, id string) error {
@@ -178,29 +176,35 @@ func (b *GRPCBroker) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.DeleteAgentInstance(b.ctx(ctx), &instancepb.DeleteAgentInstanceRequest{AgentInstanceId: id})
+	_, err = c.DeleteSession(b.ctx(ctx), &sessionpb.DeleteSessionRequest{SessionId: id})
 	if err != nil && status.Code(err) != codes.NotFound {
-		return fmt.Errorf("DeleteAgentInstance(%s): %w", id, err)
+		return fmt.Errorf("DeleteSession(%s): %w", id, err)
 	}
 	return nil
 }
 
-func fromProto(in *instancepb.AgentInstance) Instance {
+// fromProto maps a kagent Session. An idle Session stays READY (kagent's automatic quiescence
+// suspends only the actor, which Substrate's ingress resumes on the next A2A call); SUSPENDED is
+// an explicit suspend, which needs an explicit resume this platform never issues.
+func fromProto(in *sessionpb.Session) Instance {
 	if in == nil {
 		return Instance{State: StateGone}
 	}
 	out := Instance{ID: in.GetId(), ContextID: in.GetContextId()}
+	if out.ContextID == "" {
+		out.ContextID = in.GetId() // the Session's id is its A2A contextId
+	}
 	switch in.GetState() {
-	case instancepb.AgentInstanceState_AGENT_INSTANCE_STATE_CREATING:
+	case sessionpb.RuntimeState_RUNTIME_STATE_CREATING:
 		out.State = StateCreating
-	case instancepb.AgentInstanceState_AGENT_INSTANCE_STATE_READY:
+	case sessionpb.RuntimeState_RUNTIME_STATE_READY:
 		out.State = StateReady
-	case instancepb.AgentInstanceState_AGENT_INSTANCE_STATE_FAILED:
+	case sessionpb.RuntimeState_RUNTIME_STATE_FAILED:
 		out.State = StateFailed
 		if f := in.GetFailure(); f != nil {
 			out.Failure = f.GetMessage()
 		}
-	case instancepb.AgentInstanceState_AGENT_INSTANCE_STATE_DELETING, instancepb.AgentInstanceState_AGENT_INSTANCE_STATE_DELETED:
+	case sessionpb.RuntimeState_RUNTIME_STATE_DELETING, sessionpb.RuntimeState_RUNTIME_STATE_DELETED:
 		out.State = StateGone
 	default:
 		out.State = StateOther

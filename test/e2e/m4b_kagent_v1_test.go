@@ -35,7 +35,7 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M4b: the kagent 1.0 (kagent.dev/v1alpha3) lane — hack/kind/bootstrap.sh with
+// M4b: the kagent 1.0 (api.kagent.dev/v1alpha3) lane — hack/kind/bootstrap.sh with
 // KAGENT_API_VERSION=v1alpha3 on its own kind cluster: Substrate + kagent 1.0.0-alpha4, the
 // operator on its v1alpha3 path. What M4 proves for kagent 0.10.x this proves for kagent 1.0:
 //
@@ -43,14 +43,14 @@ import (
 //     ModelConfig at v1alpha3, and HarnessReady follows the template's status entry for it;
 //   - a Custom harness is defaulted into agent-sandbox (kagent 1.0 serves Declarative only) and becomes Ready;
 //   - through OUR gateway, a message/send is answered by the mockllm echo: the ext-proc mints
-//     the session, the operator creates one kagent AgentInstance per session, and the session
+//     the session, the operator creates one kagent Session per session, and the session
 //     router bridges JSON-RPC to A2A gRPC against it;
 //   - a second contextId gets a second instance; deleting a session deletes its instance;
 //   - message/stream is bridged from the instance's A2A gRPC stream to A2A v0.3 server-sent events;
 //   - the Agent Runtime Contract (ARC-1..8) holds through the gateway for a kagent-1.0 agent,
 //     checked by the same pkg/harness/conformance code M25 runs for the other three shapes.
 //
-// Skipped unless the cluster serves agenttemplates.kagent.dev.
+// Skipped unless the cluster serves agenttemplates.api.kagent.dev.
 var _ = Describe("M4b: kagent v1alpha3 (AgentTemplate + Harness rendered; instance per session; message/send bridged to A2A gRPC through the gateway)", Ordered, func() {
 	const (
 		testNamespace   = "e2e-m4b"
@@ -85,7 +85,7 @@ var _ = Describe("M4b: kagent v1alpha3 (AgentTemplate + Harness rendered; instan
 	}
 
 	BeforeAll(func() {
-		if _, err := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.kagent.dev")); err != nil {
+		if _, err := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev")); err != nil {
 			Skip("kagent v1alpha3 lane not present (bootstrap with KAGENT_API_VERSION=v1alpha3): " + err.Error())
 		}
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
@@ -135,7 +135,7 @@ spec:
     model: mockllm
 `, agentName, testNamespace))
 
-		for _, kind := range []string{"agenttemplates.kagent.dev/" + agentName, "harnesses.kagent.dev/" + agentName + "-harness", "modelconfigs.kagent.dev/" + agentName + "-model"} {
+		for _, kind := range []string{"agents.api.kagent.dev/" + agentName, "agenttemplates.api.kagent.dev/" + agentName, "harnesses.api.kagent.dev/" + agentName + "-harness", "modelconfigs.api.kagent.dev/" + agentName + "-model"} {
 			Eventually(func(g Gomega) {
 				_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kind))
 				g.Expect(err).NotTo(HaveOccurred())
@@ -146,19 +146,19 @@ spec:
 		if out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agents.kagent.dev", "--ignore-not-found")); err == nil {
 			Expect(strings.TrimSpace(out)).To(BeEmpty(), "no v1alpha2 Agent on the v1alpha3 path")
 		}
-		version, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelconfigs.kagent.dev/"+agentName+"-model", "-o", "jsonpath={.apiVersion}"))
+		version, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelconfigs.api.kagent.dev/"+agentName+"-model", "-o", "jsonpath={.apiVersion}"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(version).To(Equal("kagent.dev/v1alpha3"))
+		Expect(version).To(Equal("api.kagent.dev/v1alpha3"))
 
 		By("kagent compiles the pair into a revision and snapshots it — this takes a minute or two")
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o",
 				`jsonpath={.status.conditions[?(@.type=="HarnessReady")].status}|{.status.conditions[?(@.type=="HarnessReady")].reason}|{.status.conditions[?(@.type=="GatewayReady")].status}`))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("True|AgentTemplateReady|True"))
+			g.Expect(out).To(Equal("True|AgentReady|True"))
 		}, 8*time.Minute, 10*time.Second).Should(Succeed())
-		revision, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agenttemplates.kagent.dev/"+agentName, "-o",
-			"jsonpath={.status.harnesses[0].latestSuccessfulRevision}"))
+		revision, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agents.api.kagent.dev/"+agentName, "-o",
+			"jsonpath={.status.latestSuccessfulRevision}"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(revision).NotTo(BeEmpty())
 		endpoint, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o", "jsonpath={.status.endpoint}"))
@@ -193,7 +193,7 @@ spec:
 		_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", "byo-on-v1", "--wait=false"))
 	})
 
-	It("answers message/send through the gateway via an AgentInstance per session, bridged to A2A gRPC", func() {
+	It("answers message/send through the gateway via a kagent Session per session, bridged to A2A gRPC", func() {
 		var body string
 		Eventually(func(g Gomega) {
 			status, out := send("ctx-a", "e2e-m4b-probe")
@@ -217,7 +217,7 @@ spec:
 		instB, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsession", sessionB, "-o", "jsonpath={.status.kagentInstanceID}"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(instB).NotTo(BeEmpty())
-		Expect(instB).NotTo(Equal(instA), "one AgentInstance per conversation")
+		Expect(instB).NotTo(Equal(instA), "one kagent Session per conversation")
 
 		By("deleting session A deletes its instance and the router answers 410 afterwards")
 		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "patch", "agentsession", sessionA, "--subresource=status",
@@ -229,7 +229,7 @@ spec:
 		}, 90*time.Second, 3*time.Second).Should(Succeed())
 	})
 
-	It("streams message/stream through the gateway as server-sent events, bridged from the AgentInstance's A2A gRPC stream", func() {
+	It("streams message/stream through the gateway as server-sent events, bridged from the kagent Session's A2A gRPC stream", func() {
 		body := `{"jsonrpc":"2.0","id":"s1","method":"message/stream","params":{"message":{"role":"user","messageId":"m-s1","contextId":"ctx-stream",` +
 			`"parts":[{"kind":"text","text":"e2e-m4b-stream"}]}}}`
 		script := fmt.Sprintf(`curl -sS -N -m 120 -o /tmp/sse -w '%%{content_type}' -X POST %s `+gatewayAuthShell()+` -H "Content-Type: application/json" -H "Accept: text/event-stream" -d '%s'; echo; cat /tmp/sse`, agentURL, body)

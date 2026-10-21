@@ -278,11 +278,17 @@ func TestBuildModelConfigWithOptions_Passthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
-	if spec["apiKeyPassthrough"] != true {
-		t.Errorf("apiKeyPassthrough must be set: %v", spec)
+	if spec["tokenPassthrough"] != true {
+		t.Errorf("kagent 1.0's tokenPassthrough must be set: %v", spec)
+	}
+	if _, has := spec["apiKeyPassthrough"]; has {
+		t.Errorf("apiKeyPassthrough was renamed tokenPassthrough in kagent 1.0.0-alpha5: %v", spec)
 	}
 	if _, has := spec["apiKeySecret"]; has {
-		t.Errorf("apiKeyPassthrough and apiKeySecret are mutually exclusive in kagent's CRD: %v", spec)
+		t.Errorf("tokenPassthrough and apiKeySecret are mutually exclusive in kagent's CRD: %v", spec)
+	}
+	if u.GroupVersionKind().Group != GroupV1 {
+		t.Errorf("group = %s, want %s", u.GroupVersionKind().Group, GroupV1)
 	}
 }
 

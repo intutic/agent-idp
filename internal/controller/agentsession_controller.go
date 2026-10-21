@@ -47,7 +47,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
-// kagentInstanceFinalizer holds an AgentSession until its kagent 1.0 AgentInstance is deleted:
+// kagentInstanceFinalizer holds an AgentSession until its kagent 1.0 Session is deleted:
 // unlike a SandboxClaim, an instance is state in kagent's database, not a Kubernetes object an
 // ownerRef could collect.
 const kagentInstanceFinalizer = "platform.agentidp.io/kagent-instance"
@@ -111,10 +111,10 @@ type AgentSessionReconciler struct {
 	// the reconciler is then the metering heartbeat it always was.
 	Applier *Applier
 
-	// Instances brokers kagent 1.0 AgentInstances for sessions of agents rendered at
-	// kagent.dev/v1alpha3 (item 3, S6): one instance per session, created once the agent's
-	// AgentTemplate is Ready, deleted when the session ends or is deleted. Nil (the default,
-	// and always on the v1alpha2 path) disables it.
+	// Instances brokers kagent 1.0 Sessions for sessions of agents rendered at
+	// api.kagent.dev/v1alpha3: one kagent Session per AgentSession, created once the agent's
+	// kagent Agent is Ready, deleted when the session ends or is deleted. Nil (the default, and
+	// always on the v1alpha2 path) disables it.
 	Instances instance.Broker
 	// Kagent carries the API selection and kagent's namespace; only read when Instances is set.
 	Kagent KagentOptions
@@ -146,7 +146,7 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	if !session.DeletionTimestamp.IsZero() {
 		// The session's SandboxClaim carries a controller ownerRef and is garbage-collected;
-		// a kagent AgentInstance is not a Kubernetes object, so it is released here under
+		// a kagent Session is not a Kubernetes object, so it is released here under
 		// kagentInstanceFinalizer. The status rollup itself is derived from Postgres.
 		return r.reconcileDelete(ctx, &session)
 	}
@@ -204,7 +204,7 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 }
 
 // reconcileRuntime dispatches the per-session runtime a session may own: a SandboxClaim
-// (sandbox.scope=session, M5b) or a kagent 1.0 AgentInstance (item 3). done is true when the
+// (sandbox.scope=session, M5b) or a kagent 1.0 Session (item 3). done is true when the
 // caller must return result immediately (a finalizer write happened).
 func (r *AgentSessionReconciler) reconcileRuntime(
 	ctx context.Context, session *platformv1beta1.AgentSession,
@@ -243,7 +243,7 @@ func (r *AgentSessionReconciler) reconcileRuntime(
 	return 0, ctrl.Result{}, false, nil
 }
 
-// reconcileDelete releases a session's kagent AgentInstance, if any, then clears the finalizer.
+// reconcileDelete releases a session's kagent Session, if any, then clears the finalizer.
 func (r *AgentSessionReconciler) reconcileDelete(ctx context.Context, s *platformv1beta1.AgentSession) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(s, kagentInstanceFinalizer) {
 		return ctrl.Result{}, nil
@@ -255,9 +255,9 @@ func (r *AgentSessionReconciler) reconcileDelete(ctx context.Context, s *platfor
 				return ctrl.Result{}, checkErr
 			}
 			if !abandon {
-				return ctrl.Result{}, fmt.Errorf("deleting kagent AgentInstance %s: %w", s.Status.KagentInstanceID, err)
+				return ctrl.Result{}, fmt.Errorf("deleting kagent Session %s: %w", s.Status.KagentInstanceID, err)
 			}
-			logf.FromContext(ctx).Info("Abandoned kagent AgentInstance: kagent refused to delete it and the namespace is being deleted",
+			logf.FromContext(ctx).Info("Abandoned kagent Session: kagent refused to delete it and the namespace is being deleted",
 				"instance", s.Status.KagentInstanceID, "reason", err.Error())
 		}
 	}
@@ -295,7 +295,7 @@ func (r *AgentSessionReconciler) abandonInstance(ctx context.Context, s *platfor
 	return ns.DeletionTimestamp != nil, nil
 }
 
-// reconcileKagentInstance owns this session's kagent 1.0 AgentInstance (item 3, S6): created
+// reconcileKagentInstance owns this session's kagent 1.0 Session (item 3, S6): created
 // against the agent's Harness + AgentTemplate with the session's UID as the idempotent
 // request id, polled to Ready, recorded on status (kagentInstanceID, endpoint = the kagent
 // controller's gRPC address the session router bridges to), deleted when the session ends.
@@ -337,9 +337,9 @@ func (r *AgentSessionReconciler) reconcileKagentInstance(
 	var inst instance.Instance
 	var err error
 	if s.Status.KagentInstanceID == "" {
-		inst, err = r.Instances.Create(ctx, s.Namespace, kagent.HarnessName(ma), kagent.AgentTemplateName(ma), string(s.UID))
+		inst, err = r.Instances.Create(ctx, s.Namespace, kagent.AgentName(ma), string(s.UID))
 		if errors.Is(err, instance.ErrNotReady) {
-			set(metav1.ConditionFalse, "KagentTemplateNotReady", err.Error())
+			set(metav1.ConditionFalse, "KagentAgentNotReady", err.Error())
 			return sessionClaimRequeueInterval, nil
 		}
 		if err != nil {
@@ -467,7 +467,7 @@ func (r *AgentSessionReconciler) releaseSessionKey(ctx context.Context, s *platf
 func (r *AgentSessionReconciler) releaseKagentInstance(ctx context.Context, s *platformv1beta1.AgentSession, why string) error {
 	if s.Status.KagentInstanceID != "" && s.Status.Endpoint != "" {
 		if err := r.Instances.Delete(ctx, s.Status.KagentInstanceID); err != nil {
-			return fmt.Errorf("releasing kagent AgentInstance: %w", err)
+			return fmt.Errorf("releasing kagent Session: %w", err)
 		}
 	}
 	if err := r.releaseSessionKey(ctx, s); err != nil {

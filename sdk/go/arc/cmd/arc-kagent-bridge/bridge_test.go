@@ -12,39 +12,43 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
-	adkapi "github.com/kagent-dev/kagent/go/api/adk"
+	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 )
 
-// kagentConfig is a byo agent config as kagent 1.0.0-alpha4's byo compiler writes it for an agent
-// of this platform: an OpenAI-compatible model on LiteLLM with apiKeyPassthrough, the template's
-// system prompt, and one MCP server whose bearer kagent holds in an env var. Parsed with kagent's
-// own types, so a schema change in a kagent bump fails here first.
+// kagentConfig is a byo agent config as kagent 1.0.0-alpha16 compiles it for an agent of this
+// platform: the protobuf JSON form of kagent.config.v1.ADKConfig, with an OpenAI-compatible
+// model on LiteLLM whose key is the caller's token (api_key_passthrough), the template's system
+// prompt, and one MCP server whose Secret-backed bearer kagent holds in an env var. Parsed with
+// kagent's own generated types, so a schema change in a kagent bump fails here first.
 const kagentConfig = `{
-  "name": "coding_helper",
-  "model": {"type": "openai", "model": "mockllm", "base_url": "http://litellm.agentidp-system.svc.cluster.local:4000/v1",
-            "headers": {"X-Tenant": "acme"}, "api_key_passthrough": true},
-  "description": "d",
-  "instruction": "Answer briefly.",
-  "http_tools": [
-    {"params": {"url": "http://mock-mcp.agentidp-system.svc.cluster.local:8080/mcp",
-                "headers": {"Authorization": "Bearer __KAGENT_ENV[KAGENT_CREDENTIAL_AB12]__"}},
-     "tools": ["reverse", "echo"]},
-    {"params": {"url": "http://mock-mcp.other.svc.cluster.local:8080/mcp", "headers": {}}}
-  ],
-  "stream": true
+  "runtime": {},
+  "agent": {
+    "name": "coding_helper",
+    "model": {"model": "mockllm", "headers": {"X-Tenant": "acme"}, "api_key_passthrough": true,
+              "openai": {"base_url": "http://litellm.agentidp-system.svc.cluster.local:4000/v1"}},
+    "description": "d",
+    "instruction": "Answer briefly.",
+    "http_tools": [
+      {"params": {"url": "http://mock-mcp.agentidp-system.svc.cluster.local:8080/mcp",
+                  "headers": {"Authorization": "Bearer __KAGENT_ENV[KAGENT_CREDENTIAL_AB12]__"}},
+       "tools": ["reverse", "echo"]},
+      {"params": {"url": "http://mock-mcp.other.svc.cluster.local:8080/mcp"}}
+    ],
+    "stream": true
+  }
 }`
 
-func parseConfig(t *testing.T, raw string) *adkapi.AgentConfig {
+func mustParse(t *testing.T, raw string) *configv1.ADKConfig {
 	t.Helper()
-	cfg := &adkapi.AgentConfig{}
-	if err := cfg.UnmarshalJSON([]byte(raw)); err != nil {
+	cfg, err := parseConfig([]byte(raw))
+	if err != nil {
 		t.Fatal(err)
 	}
 	return cfg
 }
 
 func TestHarnessEnvFromKagentConfig(t *testing.T) {
-	cfg := parseConfig(t, kagentConfig)
+	cfg := mustParse(t, kagentConfig)
 	model, err := readModel(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +56,11 @@ func TestHarnessEnvFromKagentConfig(t *testing.T) {
 	if model.Name != "mockllm" || model.Root != "http://litellm.agentidp-system.svc.cluster.local:4000" || !model.Passthrough || model.Headers["X-Tenant"] != "acme" {
 		t.Errorf("model = %+v", model)
 	}
-	getenv := func(k string) string { return map[string]string{"KAGENT_CREDENTIAL_AB12": "tool-token"}[k] }
+	// kagent puts its inert placeholder in the variable; Substrate's egress gateway writes the real
+	// Secret into the header on the way out.
+	getenv := func(k string) string {
+		return map[string]string{"KAGENT_CREDENTIAL_AB12": "kagent-credential-injected"}[k]
+	}
 	env := harnessEnv(cfg, model, "http://127.0.0.1:4555", 8080,
 		[]string{"KAGENT_CONFIG_JSON=x", "KAGENT_AGENT_CARD_JSON=y", "PORT=80", "SSL_CERT_FILE=/run/kagent/egress/trust-bundle.pem", "AGENTIDP_A2A_URL=http://gw/a2a/ns/a/"},
 		getenv)
@@ -66,7 +74,7 @@ func TestHarnessEnvFromKagentConfig(t *testing.T) {
 		"AGENTIDP_WORKSPACE=/data",
 		"TOOL_MOCK_MCP_URL=http://mock-mcp.agentidp-system.svc.cluster.local:8080/mcp",
 		"TOOL_MOCK_MCP_PROTOCOL=mcp",
-		"TOOL_MOCK_MCP_TOKEN=tool-token",
+		"TOOL_MOCK_MCP_TOKEN=kagent-credential-injected",
 		"TOOL_MOCK_MCP_TOOLS=echo,reverse",
 		"TOOL_MOCK_MCP_2_URL=http://mock-mcp.other.svc.cluster.local:8080/mcp",
 		"TOOL_MOCK_MCP_2_PROTOCOL=mcp",
@@ -78,14 +86,14 @@ func TestHarnessEnvFromKagentConfig(t *testing.T) {
 
 func TestReadModelRefusesWhatItCannotProxy(t *testing.T) {
 	for raw, want := range map[string]string{
-		`{"name":"a","model":null,"description":"","instruction":""}`:                                                      "no model",
-		`{"name":"a","model":{"type":"openai","model":"m"},"description":"","instruction":""}`:                             "no base_url",
-		`{"name":"a","model":{"type":"gemini","model":"m"},"description":"","instruction":""}`:                             "not supported",
-		`{"name":"a","model":{"type":"anthropic","model":"m","base_url":"http://x/v1"},"description":"","instruction":""}`: "",
-		`{"name":"a","model":{"type":"openai","model":"m","base_url":"http://x/v1"},"description":"","instruction":"",
-		  "sse_tools":[{"params":{"url":"http://legacy/sse","headers":{}}}]}`: "speaks SSE",
+		`{"agent":{"name":"a"}}`:                                                              "no model",
+		`{"agent":{"name":"a","model":{"model":"m","openai":{}}}}`:                            "no base_url",
+		`{"agent":{"name":"a","model":{"model":"m","gemini":{}}}}`:                            "not supported",
+		`{"agent":{"name":"a","model":{"model":"m","anthropic":{"base_url":"http://x/v1"}}}}`: "",
+		`{"agent":{"name":"a","model":{"model":"m","openai":{"base_url":"http://x/v1"}},
+		  "sse_tools":[{"params":{"url":"http://legacy/sse"}}]}}`: "speaks SSE",
 	} {
-		_, err := readModel(parseConfig(t, raw))
+		_, err := readModel(mustParse(t, raw))
 		if (want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: err = %v, want %q", raw, err, want)
 		}

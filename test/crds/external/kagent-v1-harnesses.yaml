@@ -1,14 +1,14 @@
-# Vendored from oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds templates/kagent.dev_harnesses.yaml
-# Pin: v1.0.0-alpha4 (KAGENT_V1_VERSION) (hack/versions.env)
+# Vendored from oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds templates/api.kagent.dev_harnesses.yaml
+# Pin: v1.0.0-alpha16 (KAGENT_V1_VERSION) (hack/versions.env)
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.19.0
-  name: harnesses.kagent.dev
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: harnesses.api.kagent.dev
 spec:
-  group: kagent.dev
+  group: api.kagent.dev
   names:
     categories:
     - kagent
@@ -51,61 +51,6 @@ spec:
             description: HarnessSpec defines a reusable runtime and its infrastructure
               policy.
             properties:
-              allowedAgentTemplates:
-                description: |-
-                  AllowedAgentTemplates selects AgentTemplates this Harness admits.
-                  When omitted, the Harness admits none.
-                properties:
-                  selector:
-                    description: Selector selects admitted AgentTemplates in the Harness
-                      namespace.
-                    properties:
-                      matchExpressions:
-                        description: matchExpressions is a list of label selector
-                          requirements. The requirements are ANDed.
-                        items:
-                          description: |-
-                            A label selector requirement is a selector that contains values, a key, and an operator that
-                            relates the key and values.
-                          properties:
-                            key:
-                              description: key is the label key that the selector
-                                applies to.
-                              type: string
-                            operator:
-                              description: |-
-                                operator represents a key's relationship to a set of values.
-                                Valid operators are In, NotIn, Exists and DoesNotExist.
-                              type: string
-                            values:
-                              description: |-
-                                values is an array of string values. If the operator is In or NotIn,
-                                the values array must be non-empty. If the operator is Exists or DoesNotExist,
-                                the values array must be empty. This array is replaced during a strategic
-                                merge patch.
-                              items:
-                                type: string
-                              type: array
-                              x-kubernetes-list-type: atomic
-                          required:
-                          - key
-                          - operator
-                          type: object
-                        type: array
-                        x-kubernetes-list-type: atomic
-                      matchLabels:
-                        additionalProperties:
-                          type: string
-                        description: |-
-                          matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
-                          map is equivalent to an element of matchExpressions, whose key field is "key", the
-                          operator is "In", and the values array contains only "value". The requirements are ANDed.
-                        type: object
-                    type: object
-                    x-kubernetes-map-type: atomic
-                required:
-                - selector
-                type: object
               byo:
                 description: BYOHarness selects an image that implements kagent's
                   private A2A contract.
@@ -118,33 +63,9 @@ spec:
                 type: object
               env:
                 items:
-                  description: HarnessEnvVar configures one runtime environment variable.
+                  description: RuntimeEnvVar configures one literal runtime environment
+                    variable.
                   properties:
-                    credentialRef:
-                      description: CredentialRef references a key in a same-namespace
-                        Secret.
-                      properties:
-                        key:
-                          description: The key of the secret to select from.  Must
-                            be a valid secret key.
-                          type: string
-                        name:
-                          default: ""
-                          description: |-
-                            Name of the referent.
-                            This field is effectively required, but due to backwards compatibility is
-                            allowed to be empty. Instances of this type with an empty value here are
-                            almost certainly wrong.
-                            More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                          type: string
-                        optional:
-                          description: Specify whether the Secret or its key must
-                            be defined
-                          type: boolean
-                      required:
-                      - key
-                      type: object
-                      x-kubernetes-map-type: atomic
                     name:
                       minLength: 1
                       type: string
@@ -153,13 +74,8 @@ spec:
                       type: string
                   required:
                   - name
+                  - value
                   type: object
-                  x-kubernetes-validations:
-                  - message: exactly one of value or credentialRef must be specified
-                    rule: has(self.value) != has(self.credentialRef)
-                  - message: credentialRef name must not be empty
-                    rule: '!has(self.credentialRef) || self.credentialRef.name.size()
-                      > 0'
                 maxItems: 100
                 type: array
                 x-kubernetes-list-map-keys:
@@ -236,13 +152,14 @@ spec:
                         type: integer
                     type: object
                     x-kubernetes-validations:
-                    - message: compactionInterval or tokenThreshold must be specified
-                      rule: has(self.compactionInterval) || has(self.tokenThreshold)
                     - message: tokenThreshold and eventRetentionSize must be specified
                         together
                       rule: has(self.tokenThreshold) == has(self.eventRetentionSize)
                     - message: overlapSize requires compactionInterval
                       rule: '!has(self.overlapSize) || has(self.compactionInterval)'
+                    - message: at least one of the fields in [compactionInterval tokenThreshold]
+                        must be set
+                      rule: has(self.compactionInterval)||has(self.tokenThreshold)
                   memory:
                     description: Memory enables long-term memory for agents using
                       this Harness.
@@ -275,7 +192,7 @@ spec:
                       rule: self.modelConfigRef.name.size() > 0
                 type: object
               substrate:
-                description: HarnessSubstratePolicy contains the Substrate policy
+                description: RuntimeSubstratePolicy contains the Substrate policy
                   shared by all runtime variants.
                 properties:
                   snapshotPolicy:
@@ -290,7 +207,7 @@ spec:
                     - location
                     type: object
                   workerPoolRef:
-                    description: WorkerPoolRef references a WorkerPool in the Harness
+                    description: WorkerPoolRef references a WorkerPool in the resource's
                       namespace.
                     properties:
                       name:
@@ -312,8 +229,8 @@ spec:
                 - message: workerPoolRef name must not be empty
                   rule: self.workerPoolRef.name.size() > 0
               workload:
-                description: HarnessWorkload identifies the immutable runtime image
-                  used by a Harness.
+                description: Workload overrides the built-in runtime image and its
+                  command. BYO requires it.
                 properties:
                   args:
                     description: Args overrides the image command arguments when set.
@@ -328,23 +245,25 @@ spec:
                     maxItems: 32
                     type: array
                   image:
-                    description: Image is an OCI image reference pinned by sha256
-                      digest.
+                    description: |-
+                      Image overrides the release's built-in runtime image. BYO requires an image.
+                      When set, it must be an OCI image reference pinned by sha256 digest.
                     pattern: ^[^[:space:]@]+@sha256:[a-f0-9]{64}$
                     type: string
-                required:
-                - image
                 type: object
             required:
             - substrate
-            - workload
             type: object
             x-kubernetes-validations:
-            - message: exactly one of kagent, codex, claude, or byo must be specified
-              rule: '(has(self.kagent) ? 1 : 0) + (has(self.codex) ? 1 : 0) + (has(self.claude)
-                ? 1 : 0) + (has(self.byo) ? 1 : 0) == 1'
             - message: BYO harnesses must specify workload.command
-              rule: '!has(self.byo) || size(self.workload.command) > 0'
+              rule: '!has(self.byo) || (has(self.workload) && has(self.workload.command)
+                && size(self.workload.command) > 0)'
+            - message: BYO harnesses must specify workload.image
+              rule: '!has(self.byo) || (has(self.workload) && has(self.workload.image))'
+            - message: exactly one of the fields in [kagent codex claude byo] must
+                be set
+              rule: (has(self.kagent)?1:0)+(has(self.codex)?1:0)+(has(self.claude)?1:0)+(has(self.byo)?1:0)
+                == 1
           status:
             description: HarnessStatus reports controller-derived capabilities and
               current health.
