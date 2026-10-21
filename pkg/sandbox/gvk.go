@@ -60,7 +60,8 @@ const Group = "extensions.agents.x-k8s.io"
 // adapter's perspective (to fetch status.serviceFQDN once a claim adopts one).
 const SandboxGroup = "agents.x-k8s.io"
 
-// Version is the storage/served version this adapter targets (v0.5.5 pin).
+// Version is the storage/served version this adapter targets: v1beta1, the only one agent-sandbox
+// serves since v1.0 (pin AGENT_SANDBOX_VERSION).
 const Version = "v1beta1"
 
 // GVKs for the kinds this adapter builds or reads.

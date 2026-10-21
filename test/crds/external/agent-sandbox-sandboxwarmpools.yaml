@@ -1,5 +1,6 @@
-# Vendored from https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v0.5.5/sandbox-with-extensions.yaml
-# Pin: v0.5.5 (hack/versions.env AGENT_SANDBOX_VERSION) — CRD only, RBAC/Deployment/webhook stripped.
+# Vendored from https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.5/sandbox-with-extensions.yaml
+# Pin: v1.0.5 (AGENT_SANDBOX_VERSION, hack/versions.env); CRD only.
+---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -7,17 +8,6 @@ metadata:
     controller-gen.kubebuilder.io/version: v0.21.0
   name: sandboxwarmpools.extensions.agents.x-k8s.io
 spec:
-  conversion:
-    strategy: Webhook
-    webhook:
-      clientConfig:
-        service:
-          name: agent-sandbox-webhook-service
-          namespace: agent-sandbox-system
-          path: /convert
-      conversionReviewVersions:
-      - v1
-      - v1beta1
   group: extensions.agents.x-k8s.io
   names:
     kind: SandboxWarmPool
@@ -35,6 +25,10 @@ spec:
     - jsonPath: .spec.replicas
       name: Desired
       type: integer
+    - jsonPath: .spec.sandboxTemplateRef.name
+      name: Template
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -76,6 +70,10 @@ spec:
             type: object
           status:
             properties:
+              observedGeneration:
+                format: int64
+                minimum: 0
+                type: integer
               readyReplicas:
                 format: int32
                 type: integer
@@ -90,77 +88,6 @@ spec:
         type: object
     served: true
     storage: true
-    subresources:
-      scale:
-        labelSelectorPath: .status.selector
-        specReplicasPath: .spec.replicas
-        statusReplicasPath: .status.replicas
-      status: {}
-  - additionalPrinterColumns:
-    - jsonPath: .status.readyReplicas
-      name: Ready
-      type: integer
-    - jsonPath: .spec.replicas
-      name: Desired
-      type: integer
-    - jsonPath: .metadata.creationTimestamp
-      name: Age
-      type: date
-    deprecated: true
-    deprecationWarning: extensions.agents.x-k8s.io/v1alpha1 SandboxWarmPool is deprecated;
-      use extensions.agents.x-k8s.io/v1beta1 SandboxWarmPool instead
-    name: v1alpha1
-    schema:
-      openAPIV3Schema:
-        properties:
-          apiVersion:
-            type: string
-          kind:
-            type: string
-          metadata:
-            type: object
-          spec:
-            properties:
-              replicas:
-                format: int32
-                minimum: 0
-                type: integer
-              sandboxTemplateRef:
-                properties:
-                  name:
-                    type: string
-                required:
-                - name
-                type: object
-              updateStrategy:
-                properties:
-                  type:
-                    default: OnReplenish
-                    enum:
-                    - Recreate
-                    - OnReplenish
-                    type: string
-                type: object
-            required:
-            - replicas
-            - sandboxTemplateRef
-            type: object
-          status:
-            properties:
-              readyReplicas:
-                format: int32
-                type: integer
-              replicas:
-                format: int32
-                type: integer
-              selector:
-                type: string
-            type: object
-        required:
-        - spec
-        type: object
-    served: true
-    storage: false
     subresources:
       scale:
         labelSelectorPath: .status.selector

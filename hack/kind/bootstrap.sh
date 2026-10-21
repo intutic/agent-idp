@@ -227,8 +227,24 @@ helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
   --wait --timeout 5m
 fi
 
-log "5/15: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller, self-managed webhook certs — no cert-manager wiring needed)"
+log "5/15: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller; v1.0 serves only v1beta1, with no conversion webhook)"
+# agent-sandbox v1.0 removed v1alpha1. The API server refuses the new CRDs while a CRD still lists
+# v1alpha1 in status.storedVersions, so an older install must be migrated first: v0.5.2+ rewrites
+# objects to v1beta1 (see agent-sandbox's v0.5.x API migration guide). Any cluster this script made
+# with v0.5.5 already stores only v1beta1.
+for crd in sandboxes.agents.x-k8s.io sandboxclaims.extensions.agents.x-k8s.io \
+  sandboxtemplates.extensions.agents.x-k8s.io sandboxwarmpools.extensions.agents.x-k8s.io; do
+  stored="$(kubectl get crd "${crd}" -o jsonpath='{.status.storedVersions}' 2>/dev/null || true)"
+  if [[ "${stored}" == *v1alpha1* ]]; then
+    echo "${crd} still stores v1alpha1 (${stored}): migrate to v1beta1 before agent-sandbox ${AGENT_SANDBOX_VERSION}" >&2
+    exit 1
+  fi
+done
 kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
+# What a pre-1.0 install left behind for its conversion webhook (agent-sandbox v1.0.0's upgrade
+# notes); nothing on a fresh cluster.
+kubectl -n agent-sandbox-system delete svc/agent-sandbox-webhook-service secret/agent-sandbox-webhook-certs \
+  role/agent-sandbox-controller rolebinding/agent-sandbox-controller --ignore-not-found
 kubectl -n agent-sandbox-system wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 log "6/15: SPIRE ${SPIRE_CHART_VERSION} (M21 — server+agent DaemonSet+CSI driver+controller-manager, via spiffe/helm-charts-hardened's own spire-crds+spire chart pair; installed BEFORE agentgateway so agentgateway's own SPIFFE identity source (step 7) has a real csi.spiffe.io driver + Workload API socket to mount)"

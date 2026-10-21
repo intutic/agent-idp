@@ -14,7 +14,7 @@ with no adapter code exercising it can't be verified as complete or correct.
 |---|---|---|
 | M4 | kagent (`kagent.dev/v1alpha2`: Agent, ModelConfig) — the kagent 0.10.x path, gated behind `KAGENT_API_VERSION=v1alpha2` since 2026-09-24 | v0.10.1 |
 | M13 | kagent (`kagent.dev/v1alpha2`: RemoteMCPServer) — vendored as `kagent-remotemcpservers.yaml`; `MCPServer` (kmcp, `kagent.dev/v1alpha1`) deliberately NOT vendored yet — its CRD schema is enormous (~5,400 lines) and ToolBindingReconciler only does an existence check against it in M13, with no fixture requiring the full schema installed | v0.10.1 |
-| M5 | agent-sandbox (`agents.x-k8s.io/v1beta1`: Sandbox; `extensions.agents.x-k8s.io/v1beta1`: SandboxTemplate, SandboxWarmPool, SandboxClaim) | v0.5.5 |
+| M5 | agent-sandbox (`agents.x-k8s.io/v1beta1`: Sandbox; `extensions.agents.x-k8s.io/v1beta1`: SandboxTemplate, SandboxWarmPool, SandboxClaim) | v1.0.5 (`hack/vendor-agent-sandbox-crds.sh`) |
 | M8 | KubeRay (`ray.io/v1`: RayService) — vendored as `kuberay-rayservices.yaml` | v1.6.2 |
 | M10a | Argo Workflows (`argoproj.io/v1alpha1`: Workflow, WorkflowTemplate, ClusterWorkflowTemplate) | v4.1.1 |
 | M12e | Kueue (`kueue.x-k8s.io/v1beta2`: ClusterQueue, LocalQueue, ResourceFlavor) — TenantReconciler builds/applies ClusterQueue and LocalQueue; no Volcano CRDs vendored here since the operator never creates Volcano objects itself (a Helm-created Queue only, see charts/agent-idp/templates/volcano/) | v0.19.1 |
@@ -31,4 +31,5 @@ with no adapter code exercising it can't be verified as complete or correct.
 
 Bump-by-PR: when a pin in `hack/versions.env` changes, re-fetch and replace the
 corresponding file(s) here in the same PR — for kagent, run `hack/vendor-kagent-crds.sh`; for
-agentgateway and the Inference Extension, `hack/vendor-agentgateway-crds.sh`.
+agentgateway and the Inference Extension, `hack/vendor-agentgateway-crds.sh`; for agent-sandbox,
+`hack/vendor-agent-sandbox-crds.sh`.
