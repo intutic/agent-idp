@@ -85,7 +85,7 @@ row by row against the 1.37 checklist, each row backed by an e2e spec (`make ai-
 | Issue | Status | Prepared |
 |---|---|---|
 | kagent-dev/kagent#2884 | open, no maintainer reply since our 2026-09-24 follow-up | nothing new to send until they reply |
-| kubernetes-sigs/agent-sandbox#1728 | triaged `priority/awaiting-more-evidence` | [followups/agent-sandbox-1728-evidence.md](../rfcs/followups/agent-sandbox-1728-evidence.md): the evidence the label asks for, written to stand alone; how to post it is at the top of that file |
+| kubernetes-sigs/agent-sandbox#1728 | triaged `priority/awaiting-more-evidence`; **follow-up posted 2026-10-20** ([comment](https://github.com/kubernetes-sigs/agent-sandbox/issues/1728#issuecomment-6306718912)), at the user's request | done; see [docs/rfcs/README.md](../rfcs/README.md) |
 | agentgateway/agentgateway#3587 | open, no comments; agentgateway 1.6.0's release notes list no agent-card source | nothing new to send |
 
 **What it costs:** little, but a comment speaks for the project, so each one is posted only on
@@ -95,10 +95,24 @@ the maintainers' go-ahead, per issue.
 
 **What it takes:** the architecture note's move 4 says to propose the Agent Runtime Contract
 "through agent-sandbox and the AAIF". It has gone to agent-sandbox (#1728), and to agentgateway
-(#3587), which is one AAIF project, but not to AAIF as a body. Next steps:
-1. Find out how AAIF takes proposals: its technical committee, any working group, or a project
-   proposal process.
-2. Draft a standalone proposal in `docs/rfcs/`, under the same no-links-back rule as the others.
-3. Post it on the maintainers' go-ahead.
+(#3587), which is one AAIF project, but not to AAIF as a body.
 
-Not drafted yet. Tracked in [docs/rfcs/README.md](../rfcs/README.md) under "Not yet proposed".
+AAIF takes proposals as projects: an issue on
+[aaif/project-proposals](https://github.com/aaif/project-proposals) from its form, reviewed by the
+Technical Committee and confirmed by the Governing Board at a lifecycle stage. The Sandbox stage
+needs:
+- a permissive license and a working implementation (met);
+- one active maintainer with written intent to grow (met, once written down);
+- a 1–2 page thesis (drafted).
+
+The application is drafted in full in
+[docs/rfcs/aaif-agent-runtime-contract-proposal.md](../rfcs/aaif-agent-runtime-contract-proposal.md).
+
+**What filing costs:**
+- a **public repository** holding the contract alone (spec, checker, Go SDK, Python adapter), split
+  out of this one with its history;
+- a **trademark and account transfer** to the Linux Foundation, plus adopting an LF technical charter;
+- **contacts and a signatory** for the contribution agreement.
+
+These follow from item 1: nothing can be filed while the repository is private. The proposal itself
+should say plainly that no runtime project has replied yet, rather than overstate interest.

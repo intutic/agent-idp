@@ -1,4 +1,6 @@
-# Follow-up for kubernetes-sigs/agent-sandbox#1728 — draft, not posted
+# Follow-up for kubernetes-sigs/agent-sandbox#1728 — posted 2026-10-20
+
+Posted as https://github.com/kubernetes-sigs/agent-sandbox/issues/1728#issuecomment-6306718912, after re-running the evidence on agent-sandbox v1.0.5. The text between the `---` lines is what was posted.
 
 **Why now:** the issue was triaged `priority/awaiting-more-evidence`. Below is the evidence, written
 to stand alone like the issue itself: no links back to our repository. It is posted only on the
@@ -23,7 +25,7 @@ Or say so in a Claude Code session, and it posts the comment with `gh issue comm
 
 ---
 
-Thanks for triaging this. Here is the evidence we have, all of it re-run this week against agent-sandbox v0.5.5:
+Thanks for triaging this. Here is the evidence we have, all of it re-run this week against agent-sandbox v1.0.5:
 
 **The contract has been exercised beyond the two reference harnesses.** We now run 12 harness images through it:
 - two reference harnesses (Go and Python);
@@ -35,7 +37,7 @@ Every one passes the same executable checker in CI, with no per-image exemptions
 - Bound tools as env (`TOOL_<NAME>_URL`, `_PROTOCOL` mcp|utcp, `_TOKEN`, `_TOOLS` allowlist). The checker verifies a model-driven tool round trip against a real MCP server, including one that speaks only MCP 2026-07-28.
 - A session header the harness must forward on its model calls, so per-session cost is attributable without the harness knowing about billing.
 
-**It holds under real gVisor.** Our kind lane now installs runsc (gVisor release 20260831.0) on every node, and every sandboxed agent runs in RuntimeClass `gvisor` → handler `runsc`. The e2e suite checks the handler containerd actually used for the sandbox pod, not just the RuntimeClass name. All twelve harness images run as sandboxed agents in our e2e suite under runsc, and each completes a model-driven tool round trip through the gateway there, exactly as it did under runc. The contract still names no RuntimeClass.
+**It holds under real gVisor.** Our kind lane now installs runsc (gVisor release 20260831.0) on every node, and sandboxed agents run in RuntimeClass `gvisor` → handler `runsc`. The e2e suite checks the handler containerd actually used for the sandbox pod, not just the RuntimeClass name. All twelve harness images run as sandboxed agents in our e2e suite under runsc, and each completes a model-driven tool round trip through the gateway there, exactly as it did under runc. The contract still names no RuntimeClass. One thing we learned that may be useful to others: `kubectl port-forward` cannot reach a gVisor sandbox's pod. containerd's CRI port-forward dials localhost in the pod's network namespace, while runsc's netstack owns the pod's network, so it fails with "connection refused". Our three specs that port-forward into a pod's loopback-only sidecar run on runc for that reason.
 
 **The Sandbox lifecycle parts it relies on** all run under that suite:
 - `SandboxTemplate` plus a `SandboxWarmPool` per agent;
