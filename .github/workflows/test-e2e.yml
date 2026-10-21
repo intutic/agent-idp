@@ -71,6 +71,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Fetch Go modules and tools (retried on network errors)
+        run: hack/ci-warm-go-cache.sh
       - name: Load version pins
         # Only KEY=value lines: $GITHUB_ENV rejects anything else, and versions.env is a
         # commented, sectioned file, so a plain `cat` fails the job with "Invalid format"

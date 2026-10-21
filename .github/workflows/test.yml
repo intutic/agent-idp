@@ -23,6 +23,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Fetch Go modules and tools (retried on network errors)
+        run: hack/ci-warm-go-cache.sh controller-gen envtest
       - name: Running Tests
         run: |
           go mod tidy
