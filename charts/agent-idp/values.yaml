@@ -189,15 +189,17 @@ guardrails:
   # these images at request time (see pkg/guardrails/presidio's package doc).
   presidio:
     enabled: false
+    # Pinned: 2.2.362 is the newest Presidio on MCR (its GitHub releases 2.2.363 and 2.2.364 were
+    # never published there) and the digest `latest` pointed at when this was pinned (2026-10-20).
     analyzer:
-      image: {repository: mcr.microsoft.com/presidio-analyzer, tag: latest}
+      image: {repository: mcr.microsoft.com/presidio-analyzer, tag: "2.2.362"}
       # cpu request/limit found live (kind, Aug 2026) to matter a lot more than typical: at
       # 100m, spaCy NLP inference on even a short request routinely exceeded the analyzer's
       # own gunicorn worker timeout (~30s under heavy CPU throttling), returning 500s —
       # not a memory or connectivity problem. 1 full core avoids the throttling.
       resources: {requests: {cpu: "1", memory: 512Mi}, limits: {cpu: "2", memory: 1Gi}}
     anonymizer:
-      image: {repository: mcr.microsoft.com/presidio-anonymizer, tag: latest}
+      image: {repository: mcr.microsoft.com/presidio-anonymizer, tag: "2.2.362"}
       resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 256Mi}}
 
   # nemo: nemo-shim (images/nemo-shim — a first-party heuristic prompt-injection detector,
