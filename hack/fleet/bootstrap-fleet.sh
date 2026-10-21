@@ -49,7 +49,9 @@ clusterset_for() { if [[ -n "$1" ]]; then echo "tenant-$1"; else echo "${CLUSTER
 log() { printf '\n==> %s\n' "$*"; }
 hubctl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}" "$@"; }
 
-if [[ ! -x "${CLUSTERADM}" ]]; then
+# Reinstalled when the pin moves: a bin/clusteradm of another release would install that
+# release's bundle defaults alongside the pinned --bundle-version.
+if [[ ! -x "${CLUSTERADM}" ]] || ! "${CLUSTERADM}" version 2>/dev/null | grep -Eq "clusteradm[[:space:]]+version[[:space:]]+:${CLUSTERADM_VERSION}\$"; then
   log "installing clusteradm ${CLUSTERADM_VERSION} into bin/"
   GOBIN="${ROOT_DIR}/bin" go install "open-cluster-management.io/clusteradm/cmd/clusteradm@${CLUSTERADM_VERSION}"
 fi
