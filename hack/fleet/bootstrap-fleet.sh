@@ -171,6 +171,24 @@ for spoke in "${SPOKES[@]}"; do
     --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
 done
 
+log "3b/4: FleetClusters (the hub's own record of each spoke: placement trusts these, not its claims)"
+for spoke in "${SPOKES[@]}"; do
+  IFS=: read -r name jurisdiction region tenant <<<"${spoke}"
+  # apply owns every field it wrote: a rerun without a tenant drops a stale reservation.
+  cat <<EOF | hubctl apply -f -
+apiVersion: platform.agentidp.io/v1beta1
+kind: FleetCluster
+metadata:
+  name: ${name}
+spec:
+  backend: {ocm: {managedCluster: ${name}}}
+  jurisdiction: ${jurisdiction}
+  region: ${region}
+  operator: Platform
+${tenant:+  tenant: ${tenant}}
+EOF
+done
+
 log "4/4: waiting for every spoke's claims to reach the hub"
 claim_synced() { # cluster claim expected
   local got=""

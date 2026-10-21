@@ -597,6 +597,15 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)
 	}
+	// Fleet v2 F1: the hub's record of each member cluster.
+	if err := (&controller.FleetClusterReconciler{
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Recorder: mgr.GetEventRecorderFor("fleetcluster-controller"), //nolint:staticcheck // see the analytics recorder above
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "fleetcluster")
+		os.Exit(1)
+	}
 	if err := (&controller.ToolBindingReconciler{
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),

@@ -61,6 +61,9 @@ var (
 	// klusterlet syncs them into the hub's ManagedCluster status, where Placements select on
 	// them. Served only where a klusterlet runs, never on a plain hub.
 	ClusterClaimGVK = schema.GroupVersionKind{Group: clusterGroup, Version: "v1alpha1", Kind: "ClusterClaim"}
+	// ManagedClusterGVK is the hub's record of a joined cluster; the FleetCluster reconciler
+	// reads its availability and the ClusterClaims the klusterlet syncs into its status.
+	ManagedClusterGVK = schema.GroupVersionKind{Group: clusterGroup, Version: "v1", Kind: "ManagedCluster"}
 )
 
 const (
@@ -75,6 +78,8 @@ const (
 	// tenant claim at all. Both are platform-owned requirements — a user-written one is
 	// denied at admission and replaced on the hub.
 	TenantClaim = "tenant.agentidp.io"
+	// RegionClaim is the ClusterClaim a spoke declares its region with.
+	RegionClaim = "region.agentidp.io"
 
 	// OperatorIn and OperatorDoesNotExist are the claimSelector operators this package renders.
 	OperatorIn           = "In"
@@ -123,6 +128,46 @@ func LocalTenantClaim(ctx context.Context, c client.Reader) (string, error) {
 	}
 	value, _, _ := unstructured.NestedString(claim.Object, "spec", "value")
 	return value, nil
+}
+
+// ManagedClusterAvailable reports whether the hub accepted the cluster and its agent reports it
+// available, with a short message naming what is missing when it is not.
+func ManagedClusterAvailable(mc *unstructured.Unstructured) (bool, string) {
+	if accepts, _, _ := unstructured.NestedBool(mc.Object, "spec", "hubAcceptsClient"); !accepts {
+		return false, "the hub has not accepted the cluster (spec.hubAcceptsClient is false)"
+	}
+	conditions, _, _ := unstructured.NestedSlice(mc.Object, "status", "conditions")
+	status := map[string]string{}
+	for _, c := range conditions {
+		if m, ok := c.(map[string]any); ok {
+			t, _ := m["type"].(string)
+			s, _ := m["status"].(string)
+			status[t] = s
+		}
+	}
+	for _, t := range []string{"HubAcceptedManagedCluster", "ManagedClusterJoined", "ManagedClusterConditionAvailable"} {
+		if status[t] != "True" {
+			return false, fmt.Sprintf("%s is %q", t, status[t])
+		}
+	}
+	return true, "accepted, joined and available"
+}
+
+// ManagedClusterClaims returns the ClusterClaims the klusterlet synced into the ManagedCluster's
+// status, by name. They are what the cluster says about itself.
+func ManagedClusterClaims(mc *unstructured.Unstructured) map[string]string {
+	claims, _, _ := unstructured.NestedSlice(mc.Object, "status", "clusterClaims")
+	out := make(map[string]string, len(claims))
+	for _, c := range claims {
+		if m, ok := c.(map[string]any); ok {
+			name, _ := m["name"].(string)
+			value, _ := m["value"].(string)
+			if name != "" {
+				out[name] = value
+			}
+		}
+	}
+	return out
 }
 
 // WorkName is the ManifestWork name for a placed agent inside a cluster's namespace; the

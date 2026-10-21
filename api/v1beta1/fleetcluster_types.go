@@ -1,0 +1,189 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1beta1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+// Who runs a member cluster (FleetClusterSpec.Operator).
+const (
+	FleetClusterOperatorPlatform   = "Platform"
+	FleetClusterOperatorThirdParty = "ThirdParty"
+)
+
+// FleetCluster condition types and reasons.
+const (
+	// ConditionAvailable is the backend's view of the cluster: joined, accepted and reachable.
+	ConditionAvailable = "Available"
+	// ConditionConsistent compares what the cluster reports about itself (its ClusterClaims)
+	// with this record. False never moves an agent; it is a signal for the fleet admin.
+	ConditionConsistent = "Consistent"
+
+	ReasonBackendNotInstalled    = "BackendNotInstalled"
+	ReasonManagedClusterNotFound = "ManagedClusterNotFound"
+	ReasonManagedClusterNotReady = "ManagedClusterNotAvailable"
+	ReasonManagedClusterReady    = "ManagedClusterAvailable"
+	ReasonDuplicateBackend       = "DuplicateBackend"
+	ReasonTenantNotFound         = "TenantNotFound"
+	ReasonSpokeAgrees            = "SpokeAgrees"
+	ReasonSpokeDisagrees         = "SpokeDisagrees"
+)
+
+// FleetClusterOCM names the Open Cluster Management ManagedCluster a FleetCluster is.
+type FleetClusterOCM struct {
+	// managedCluster is the hub's ManagedCluster name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	ManagedCluster string `json:"managedCluster"`
+}
+
+// FleetClusterBackend is the multi-cluster system that delivers agents to the cluster.
+// +kubebuilder:validation:XValidation:rule="has(self.ocm)",message="set backend.ocm"
+type FleetClusterBackend struct {
+	// ocm is an Open Cluster Management ManagedCluster.
+	// +optional
+	OCM *FleetClusterOCM `json:"ocm,omitempty"`
+}
+
+// FleetClusterSpec is the hub's own record of a member cluster. A fleet admin writes it; the
+// cluster cannot. Placement reads jurisdiction, region and tenant from here, never from what the
+// cluster says about itself.
+// +kubebuilder:validation:XValidation:rule="!has(self.labels) || self.labels.all(k, !k.startsWith('fleet.agentidp.io/'))",message="label keys under fleet.agentidp.io/ are reserved: they are derived from jurisdiction, region, operator and backend"
+type FleetClusterSpec struct {
+	// backend is the multi-cluster system and identity of the cluster. Immutable: pointing a
+	// record at another cluster would carry its jurisdiction with it.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="backend is immutable; delete and recreate the FleetCluster"
+	// +required
+	Backend FleetClusterBackend `json:"backend"`
+
+	// jurisdiction is where the cluster runs, as the fleet admin asserts it (US, EU, ...).
+	// Residency (Tenant.spec.residency and a ModelRoute's ProviderPolicy dataResidency) is checked
+	// against it.
+	// Unset means no jurisdiction is asserted: only agents with no residency constraint may run
+	// there.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`
+	// +optional
+	Jurisdiction string `json:"jurisdiction,omitempty"`
+
+	// region is the cluster's region, as the fleet admin asserts it (e.g. eu-west).
+	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9-]{0,62}$`
+	// +optional
+	Region string `json:"region,omitempty"`
+
+	// tenant reserves the cluster for one Tenant with isolationMode cluster: only that tenant's
+	// agents are placed here, and that tenant's agents are placed nowhere else.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Tenant string `json:"tenant,omitempty"`
+
+	// operator is who runs the cluster. A ThirdParty cluster sees every manifest placed on it
+	// (system prompts, tool bindings, model routing) and reports its own status; a Tenant must
+	// opt in before its agents run there.
+	// +kubebuilder:validation:Enum=Platform;ThirdParty
+	// +kubebuilder:default=Platform
+	// +optional
+	Operator string `json:"operator,omitempty"`
+
+	// labels are free-form properties a placement may select on. Keys under fleet.agentidp.io/
+	// are reserved.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+
+	// cordoned stops new placements onto the cluster. Agents already there stay.
+	// +optional
+	Cordoned bool `json:"cordoned,omitempty"`
+}
+
+// FleetClusterReported is what the cluster says about itself, read from its ClusterClaims
+// (jurisdiction.agentidp.io, region.agentidp.io, tenant.agentidp.io). Advisory only: compared
+// with the spec, never used to place.
+type FleetClusterReported struct {
+	// +optional
+	Jurisdiction string `json:"jurisdiction,omitempty"`
+	// +optional
+	Region string `json:"region,omitempty"`
+	// +optional
+	Tenant string `json:"tenant,omitempty"`
+}
+
+// FleetClusterStatus is the observed state of a member cluster.
+type FleetClusterStatus struct {
+	// observedGeneration is the spec generation the conditions describe.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// reported is what the cluster reports about itself.
+	// +optional
+	Reported *FleetClusterReported `json:"reported,omitempty"`
+
+	// conditions: Available (the backend reaches the cluster), Consistent (the cluster's own
+	// claims agree with this record) and Ready (eligible for placement: available, the only
+	// record of its backend identity, and its reserved tenant exists).
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="Jurisdiction",type=string,JSONPath=`.spec.jurisdiction`
+// +kubebuilder:printcolumn:name="Region",type=string,JSONPath=`.spec.region`
+// +kubebuilder:printcolumn:name="Tenant",type=string,JSONPath=`.spec.tenant`
+// +kubebuilder:printcolumn:name="Operator",type=string,JSONPath=`.spec.operator`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Consistent",type=string,JSONPath=`.status.conditions[?(@.type=="Consistent")].status`
+
+// FleetCluster is the hub's record of one member cluster of the fleet: which backend delivers to
+// it, and the properties placement trusts (jurisdiction, region, tenant reservation, operator).
+// Cluster-scoped and written by fleet admins only, so a member cluster cannot change where it is
+// said to be.
+type FleetCluster struct {
+	metav1.TypeMeta `json:",inline"`
+
+	// metadata is a standard object metadata
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitzero"`
+
+	// spec is the fleet admin's record of the cluster.
+	// +required
+	Spec FleetClusterSpec `json:"spec"`
+
+	// status is the observed state of the cluster.
+	// +optional
+	Status FleetClusterStatus `json:"status,omitzero"`
+}
+
+// +kubebuilder:object:root=true
+
+// FleetClusterList contains a list of FleetCluster
+type FleetClusterList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitzero"`
+	Items           []FleetCluster `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(SchemeGroupVersion, &FleetCluster{}, &FleetClusterList{})
+		return nil
+	})
+}

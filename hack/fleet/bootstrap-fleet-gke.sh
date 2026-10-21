@@ -158,6 +158,22 @@ for s in "${SPOKES[@]}"; do
     "${CLUSTERADM}" create clusterset "${set_name}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
   "${CLUSTERADM}" clusterset set "${set_name}" --clusters "${mc}" --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
 done
+# FleetClusters: the hub's own record of each spoke; placement trusts these, not its claims.
+for s in "${SPOKES[@]}"; do
+  IFS=: read -r _ _ mc jurisdiction region tenant <<<"${s}"
+  cat <<EOF | hubctl apply -f -
+apiVersion: platform.agentidp.io/v1beta1
+kind: FleetCluster
+metadata:
+  name: ${mc}
+spec:
+  backend: {ocm: {managedCluster: ${mc}}}
+  jurisdiction: ${jurisdiction}
+  region: ${region}
+  operator: Platform
+${tenant:+  tenant: ${tenant}}
+EOF
+done
 claim_synced() { # cluster claim expected
   local got=""
   for _ in $(seq 1 60); do

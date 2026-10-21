@@ -227,6 +227,12 @@ rules:
 - apiGroups:
   - cluster.open-cluster-management.io
   resources:
+  - managedclusters
+  verbs:
+  - get
+- apiGroups:
+  - cluster.open-cluster-management.io
+  resources:
   - managedclustersetbindings
   verbs:
   - create
@@ -391,6 +397,7 @@ rules:
   - agentsessions/status
   - agentworkflows/status
   - approvalrequests/status
+  - fleetclusters/status
   - managedagents/status
   - memorybindings/status
   - modelartifacts/status
@@ -427,6 +434,7 @@ rules:
   - platform.agentidp.io
   resources:
   - approvalpolicies
+  - fleetclusters
   - guardrailpolicies
   - harnessclasses
   - memoryclasses

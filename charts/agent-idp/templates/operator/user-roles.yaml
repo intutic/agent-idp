@@ -11,6 +11,7 @@
   (dict "singular" "agentworkflow" "plural" "agentworkflows" "status" true)
   (dict "singular" "approvalpolicy" "plural" "approvalpolicies" "status" true)
   (dict "singular" "approvalrequest" "plural" "approvalrequests" "status" true)
+  (dict "singular" "fleetcluster" "plural" "fleetclusters" "status" true)
   (dict "singular" "guardrailpolicy" "plural" "guardrailpolicies" "status" true)
   (dict "singular" "harnessclass" "plural" "harnessclasses" "status" false)
   (dict "singular" "managedagent" "plural" "managedagents" "status" true)

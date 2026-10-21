@@ -1,3 +1,5 @@
+# Vendored from open-cluster-management.io/api cluster/v1alpha1/0000_02_clusters.open-cluster-management.io_clusterclaims.crd.yaml
+# Pin: v1.4.0 (OCM_VERSION, hack/versions.env)
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
