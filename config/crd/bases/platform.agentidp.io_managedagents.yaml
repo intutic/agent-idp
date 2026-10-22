@@ -947,7 +947,7 @@ spec:
                           type: boolean
                         backend:
                           description: backend is the system that delivers the agent
-                            there (ocm).
+                            there (ocm, karmada).
                           type: string
                         cluster:
                           description: cluster is the FleetCluster name.
@@ -1029,6 +1029,11 @@ spec:
                             the conditions describe.
                           format: int64
                           type: integer
+                        operator:
+                          description: |-
+                            operator is who runs the cluster (Platform, ThirdParty), from its FleetCluster. A
+                            ThirdParty cluster sees every manifest placed on it and reports its own status.
+                          type: string
                         operatorVersion:
                           description: operatorVersion is the version of the spoke's
                             operator, as it reports it.

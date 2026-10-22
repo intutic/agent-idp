@@ -173,7 +173,8 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		Expect(got.Status.Placement.Clusters).To(HaveLen(1))
 		placedOn := got.Status.Placement.Clusters[0]
 		Expect(placedOn).To(MatchFields(IgnoreExtras, Fields{
-			"Cluster": Equal(spokeEU), "Backend": Equal("ocm"), "Applied": BeTrue(), "Phase": Equal("Ready"), "Ready": Equal("True"),
+			"Cluster": Equal(spokeEU), "Backend": Equal("ocm"), "Operator": Equal(platformv1beta1.FleetClusterOperatorPlatform),
+			"Applied": BeTrue(), "Phase": Equal("Ready"), "Ready": Equal("True"),
 			"ObservedGeneration": Equal(int64(1)), "OperatorVersion": Equal("spoke-1"),
 		}))
 		Expect(placedOn.Conditions).To(ConsistOf(HaveField("Reason", "AllFacetsReady")))

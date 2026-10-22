@@ -576,9 +576,13 @@ type PlacementSpec struct {
 type ClusterPlacementStatus struct {
 	// cluster is the FleetCluster name.
 	Cluster string `json:"cluster"`
-	// backend is the system that delivers the agent there (ocm).
+	// backend is the system that delivers the agent there (ocm, karmada).
 	// +optional
 	Backend string `json:"backend,omitempty"`
+	// operator is who runs the cluster (Platform, ThirdParty), from its FleetCluster. A
+	// ThirdParty cluster sees every manifest placed on it and reports its own status.
+	// +optional
+	Operator string `json:"operator,omitempty"`
 	// applied reports whether the cluster's work agent applied the agent's manifests.
 	Applied bool `json:"applied"`
 	// phase is the spoke agent's status.phase.

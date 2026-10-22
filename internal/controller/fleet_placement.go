@@ -180,10 +180,12 @@ func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platform
 		return nil, err
 	}
 	recordOf := map[backendCluster]string{}
+	operatorOf := map[string]string{}
 	byBackend := map[string][]string{}
 	for i := range members {
 		b, c := members[i].Spec.Backend.Name()
 		recordOf[backendCluster{b, c}] = members[i].Name
+		operatorOf[members[i].Name] = members[i].Spec.Operator
 		if slices.Contains(chosen, members[i].Name) {
 			byBackend[b] = append(byBackend[b], c)
 		}
@@ -196,6 +198,7 @@ func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platform
 		}
 		for cluster, status := range got {
 			status.Cluster, status.Backend = recordOf[backendCluster{backend.name(), cluster}], backend.name()
+			status.Operator = operatorOf[status.Cluster]
 			statuses = append(statuses, status)
 		}
 	}
