@@ -113,11 +113,53 @@ kctl get --raw /readyz >/dev/null
 # install their own through the spoke chart.
 kctl apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
 
-log "2/4: the hub operator's Karmada connection (Secret ${KARMADA_SECRET})"
+log "2/4: the hub operator's Karmada identity and connection (Secret ${KARMADA_SECRET})"
+# Not the admin kubeconfig: a ServiceAccount on karmada-apiserver with only what delivery needs
+# (config/karmada/operator-rbac.yaml).
+kctl apply -f "${ROOT_DIR}/config/karmada/operator-rbac.yaml" >/dev/null
+token=""
+for _ in $(seq 1 30); do
+  token="$(kctl -n karmada-system get secret agentidp-operator-token -o jsonpath='{.data.token}' 2>/dev/null | base64 -d)"
+  [[ -n "${token}" ]] && break
+  sleep 2
+done
+[[ -n "${token}" ]] || { echo "karmada-apiserver issued no token for agentidp-operator" >&2; exit 1; }
+ca="$(kctl config view --raw --minify --flatten -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')"
+operator_kubeconfig() { # SERVER
+  cat <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+- name: karmada
+  cluster: {server: "$1", certificate-authority-data: ${ca}}
+users:
+- name: agentidp-operator
+  user: {token: ${token}}
+contexts:
+- name: karmada
+  context: {cluster: karmada, user: agentidp-operator}
+current-context: karmada
+EOF
+}
+# Check the identity is as narrow as intended, from the host through the port-forward.
+probe="$(mktemp)"
+operator_kubeconfig "https://127.0.0.1:${KARMADA_LOCAL_PORT}" >"${probe}"
+for allowed in "create propagationpolicies.policy.karmada.io -n agentidp-probe" "get clusters.cluster.karmada.io" \
+  "patch managedagents.platform.agentidp.io -n agentidp-probe" "get resourcebindings.work.karmada.io -n agentidp-probe"; do
+  # shellcheck disable=SC2086 # the verb and resource are separate words
+  [[ "$(kubectl --kubeconfig "${probe}" auth can-i ${allowed})" == "yes" ]] || { echo "agentidp-operator cannot ${allowed}" >&2; rm -f "${probe}"; exit 1; }
+done
+for denied in "delete clusters.cluster.karmada.io" "get secrets -n karmada-cluster" "create works.work.karmada.io -n karmada-es-x" \
+  "create clusterroles.rbac.authorization.k8s.io"; do
+  # shellcheck disable=SC2086
+  if [[ "$(kubectl --kubeconfig "${probe}" auth can-i ${denied} 2>/dev/null)" == "yes" ]]; then
+    echo "agentidp-operator can ${denied}: its role is wider than config/karmada/operator-rbac.yaml means" >&2; rm -f "${probe}"; exit 1
+  fi
+done
+rm -f "${probe}"
 # In-cluster, the operator reaches karmada-apiserver by its Service, which the certificate names.
 in_cluster="$(mktemp)"
-kubectl --kubeconfig "${KARMADA_DATA}/karmada-apiserver.config" config view --raw --minify --flatten \
-  | sed -E 's#server: https://[^ ]+#server: https://karmada-apiserver.karmada-system.svc.cluster.local:5443#' >"${in_cluster}"
+operator_kubeconfig "https://karmada-apiserver.karmada-system.svc.cluster.local:5443" >"${in_cluster}"
 hubctl -n "${AGENTIDP_NAMESPACE}" create secret generic "${KARMADA_SECRET}" --from-file=kubeconfig="${in_cluster}" \
   --dry-run=client -o yaml | hubctl apply -f - >/dev/null
 rm -f "${in_cluster}"
@@ -141,11 +183,20 @@ for spoke in "${SPOKES[@]}"; do
   ctx="kind-${name}"
   spokectl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}" "$@"; }
   prepare_spoke "${name}"
+  # Register by the spoke, not Karmada's records: a recreated spoke (fleet-down) has no agent, and
+  # a Cluster Karmada kept under its name is a stale identity, removed first.
+  if ! spokectl -n karmada-system get deployment karmada-agent >/dev/null 2>&1 && kctl get cluster "${name}" >/dev/null 2>&1; then
+    log "${name}: removing the stale Karmada Cluster of a recreated spoke"
+    kctl delete cluster "${name}" --wait=true --timeout=180s >/dev/null
+  fi
   if ! kctl get cluster "${name}" >/dev/null 2>&1; then
     log "${name}: karmadactl register (Pull)"
     # Registering again (the Cluster was deleted): register refuses the previous agent's objects.
-    spokectl -n karmada-system delete deployment/karmada-agent serviceaccount/karmada-agent-sa secret/karmada-kubeconfig \
-      --ignore-not-found --wait=true >/dev/null
+    # (--ignore-not-found does not cover a missing namespace: a new spoke has none yet.)
+    if spokectl get ns karmada-system >/dev/null 2>&1; then
+      spokectl -n karmada-system delete deployment/karmada-agent serviceaccount/karmada-agent-sa secret/karmada-kubeconfig \
+        --ignore-not-found --wait=true >/dev/null
+    fi
     member="${KARMADA_WORK}/${name}-internal.config"
     kind get kubeconfig --internal --name "${name}" >"${member}"
     karmadactl_ register "${endpoint}" --token "${token}" --discovery-token-ca-cert-hash "${ca_hash}" \

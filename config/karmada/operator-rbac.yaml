@@ -1,0 +1,74 @@
+# Fleet v2: the hub operator's identity on a Karmada control plane (karmada-apiserver), in place of
+# an admin kubeconfig. Apply it to karmada-apiserver, not to the hub:
+#
+#   kubectl --kubeconfig <karmada-apiserver admin kubeconfig> apply -f config/karmada/operator-rbac.yaml
+#
+# then build a kubeconfig from the token Secret below and store it on the hub in the Secret
+# fleet.karmada.kubeconfigSecret names (hack/fleet/bootstrap-fleet-karmada.sh does both). The
+# ServiceAccount lives in karmada-system because Karmada syncs every other namespace to its members.
+#
+# What the operator does there, and nothing else:
+#   - writes resource templates of the kinds a placed agent carries (and their namespaces);
+#   - writes each agent's PropagationPolicy and each tenant's ClusterPropagationPolicy;
+#   - applies the ResourceInterpreterCustomization for ManagedAgent;
+#   - reads member Clusters (identity, sync mode, readiness) and ResourceBindings (status).
+# It cannot register, join or delete clusters, touch Works or execution namespaces, read Secrets,
+# or change RBAC.
+#
+# Rotate by deleting the token Secret: the token stops working at once, and recreating the Secret
+# issues a new one.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentidp-operator
+  namespace: karmada-system
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: agentidp-operator-token
+  namespace: karmada-system
+  annotations:
+    kubernetes.io/service-account.name: agentidp-operator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-operator
+rules:
+- apiGroups: [""]
+  resources: [namespaces]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [platform.agentidp.io]
+  resources: [managedagents, tenants, workspaces, guardrailpolicies, modelroutes, providerpolicies, toolbindings, memorybindings]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [policy.karmada.io]
+  resources: [propagationpolicies, clusterpropagationpolicies]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [config.karmada.io]
+  resources: [resourceinterpretercustomizations]
+  resourceNames: [agentidp-managedagent]
+  verbs: [get, update, patch]
+- apiGroups: [config.karmada.io]
+  resources: [resourceinterpretercustomizations]
+  verbs: [create]
+- apiGroups: [work.karmada.io]
+  resources: [resourcebindings]
+  verbs: [get, list]
+- apiGroups: [cluster.karmada.io]
+  resources: [clusters]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentidp-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentidp-operator
+subjects:
+- kind: ServiceAccount
+  name: agentidp-operator
+  namespace: karmada-system

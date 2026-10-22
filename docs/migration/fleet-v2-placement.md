@@ -159,6 +159,14 @@ Setup:
 - `make fleet-up-karmada` (`hack/fleet/bootstrap-fleet-karmada.sh`) builds the lane on kind, with
   Karmada v1.19.0 on the hub cluster. It uses the OCM lane's spoke names, so the fleet specs run
   unchanged against either lane, one lane at a time.
-- **Limitation:** on that lane the operator uses `karmadactl init`'s admin kubeconfig. A
-  production hub should give it a Karmada identity limited to its templates, policies and
-  ResourceBindings.
+- **The operator's Karmada identity.** It is not an admin. `config/karmada/operator-rbac.yaml`,
+  applied to karmada-apiserver, creates the `agentidp-operator` ServiceAccount in `karmada-system`
+  (Karmada does not sync that namespace to members), a token Secret, and a ClusterRole that allows:
+  - writing templates of the kinds a placed agent carries, and their namespaces;
+  - writing PropagationPolicies and ClusterPropagationPolicies;
+  - applying the one interpreter (`agentidp-managedagent`);
+  - reading member Clusters and ResourceBindings.
+
+  It cannot register, join or delete clusters, write Works, read Secrets, or change RBAC. Build the
+  hub Secret's kubeconfig from that token. The Karmada lane does this, and fails if `kubectl auth
+  can-i` shows the identity is any wider. Rotate by deleting the token Secret.
