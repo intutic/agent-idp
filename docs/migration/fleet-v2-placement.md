@@ -59,7 +59,7 @@ plus derived labels:
 | `requiredClaims: [{name: jurisdiction.agentidp.io, values: [EU]}]` | `matchLabels: {fleet.agentidp.io/jurisdiction: EU}`, though residency already requires it |
 | `requiredClaims: [{name: tier, values: [gold]}]` | `matchLabels: {tier: gold}` (a FleetCluster label now, not a ClusterClaim) |
 
-`fleet.agentidp.io/operator` (Platform, ThirdParty) and `fleet.agentidp.io/backend` (ocm) are
+`fleet.agentidp.io/operator` (Platform, ThirdParty) and `fleet.agentidp.io/backend` (ocm, karmada) are
 selectable too. A placement with no selector takes any eligible cluster. A placement may not mix
 `clusterSelector` with the old fields.
 

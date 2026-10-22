@@ -39,6 +39,11 @@ will hit the same walls:
 
 ## M23 — the fleet across three real regions
 
+> **Not re-run since Fleet v2 (2026-10-22).** `bootstrap-fleet-gke.sh` now records a FleetCluster
+> per spoke, which hub-decided placement requires, but the lane has not been run on that code: it
+> costs cloud spend, and the kind lanes (OCM, Karmada, mixed) gate the same specs. The results
+> below are from M23 and M23b on OCM Placements. GKE has no Karmada lane.
+
 The kind lane runs the hub and both spokes as three kind clusters on one Docker network, so the
 klusterlet reaches the hub at an internal address. That leaves two things unproven: whether a
 spoke can register with a hub over the public internet, and whether placement works when the

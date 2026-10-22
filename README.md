@@ -195,6 +195,10 @@ and prefix-cache hits, and a second pool can take a weighted share as a canary. 
 `autoscaling.maxReplicas` lies above its floor scales on CPU with a HorizontalPodAutoscaler
 ([docs/guides/modelpool-autoscaling.md](docs/guides/modelpool-autoscaling.md)).
 
+A `ManagedAgent` with `spec.placement` runs on member clusters instead of the hub. The hub chooses them from its own
+`FleetCluster` records (jurisdiction, region, tenant reservation, who runs the cluster), and Open Cluster Management or
+Karmada delivers it; one agent may span both. See [docs/guides/fleet.md](docs/guides/fleet.md).
+
 Any harness other than `Declarative` is a container that speaks the
 [Agent Runtime Contract](docs/spec/agent-runtime-contract.md): A2A JSON-RPC (v1.0 and v0.3) on port 8080 with an agent
 card, and its model, tools and public address handed to it as `AGENTIDP_*` and `TOOL_<NAME>_*` environment variables,

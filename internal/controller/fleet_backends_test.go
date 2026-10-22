@@ -151,3 +151,71 @@ func TestKarmadaDelivery(t *testing.T) {
 		t.Error("the last agent of the namespace takes the namespace template, and its shared templates, with it")
 	}
 }
+
+// recordingBackend is a backend that remembers what it was asked to deliver.
+type recordingBackend struct {
+	backend string
+	got     *[]string
+}
+
+func (b recordingBackend) name() string { return b.backend }
+func (recordingBackend) current(context.Context, *platformv1beta1.ManagedAgent) ([]string, error) {
+	return nil, nil
+}
+func (b recordingBackend) deliver(_ context.Context, _ *platformv1beta1.ManagedAgent, _ []*unstructured.Unstructured,
+	clusters []string) (map[string]platformv1beta1.ClusterPlacementStatus, error) {
+	*b.got = clusters
+	out := map[string]platformv1beta1.ClusterPlacementStatus{}
+	for _, c := range clusters {
+		out[c] = platformv1beta1.ClusterPlacementStatus{Applied: true}
+	}
+	return out, nil
+}
+func (recordingBackend) teardown(context.Context, *platformv1beta1.ManagedAgent) (bool, error) {
+	return true, nil
+}
+
+// TestDeliverPlacedSplitsAcrossBackends: one decision spanning an OCM and a Karmada cluster reaches
+// each backend under that backend's own cluster name; a backend with nothing chosen is told to
+// withdraw; the statuses come back under the FleetCluster names, with backend and operator.
+func TestDeliverPlacedSplitsAcrossBackends(t *testing.T) {
+	ctx := context.Background()
+	hub := fakeKarmada(t) // any client serving our kinds will do for the manifests
+	r := &ManagedAgentReconciler{Client: hub, Scheme: hub.Scheme()}
+	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "planner"}}
+	record := func(name string, backend platformv1beta1.FleetClusterBackend, operator string) platformv1beta1.FleetCluster {
+		return platformv1beta1.FleetCluster{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: platformv1beta1.FleetClusterSpec{Backend: backend, Operator: operator}}
+	}
+	members := []platformv1beta1.FleetCluster{
+		record("eu", platformv1beta1.FleetClusterBackend{OCM: &platformv1beta1.FleetClusterOCM{ManagedCluster: "mc-eu"}}, "Platform"),
+		record("us", platformv1beta1.FleetClusterBackend{OCM: &platformv1beta1.FleetClusterOCM{ManagedCluster: "mc-us"}}, "Platform"),
+		record("ch", platformv1beta1.FleetClusterBackend{Karmada: &platformv1beta1.FleetClusterKarmada{Cluster: "k-ch", UID: "u"}}, "ThirdParty"),
+	}
+	var toOCM, toKarmada, toIdle []string
+	backends := []fleetBackend{
+		recordingBackend{"ocm", &toOCM}, recordingBackend{"karmada", &toKarmada}, recordingBackend{"idle", &toIdle},
+	}
+
+	statuses, err := r.deliverPlaced(ctx, ma, backends, members, []string{"ch", "eu"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(toOCM, []string{"mc-eu"}) || !slices.Equal(toKarmada, []string{"k-ch"}) || toIdle != nil {
+		t.Errorf("delivered ocm=%v karmada=%v idle=%v; want [mc-eu] [k-ch] []", toOCM, toKarmada, toIdle)
+	}
+	got := make([]string, 0, len(statuses))
+	for _, s := range statuses {
+		got = append(got, s.Cluster+"="+s.Backend+"/"+s.Operator)
+	}
+	if want := []string{"ch=karmada/ThirdParty", "eu=ocm/Platform"}; !slices.Equal(got, want) {
+		t.Errorf("statuses %v; want %v", got, want)
+	}
+
+	if _, err := r.deliverPlaced(ctx, ma, backends, members, []string{"eu"}); err != nil {
+		t.Fatal(err)
+	}
+	if toKarmada != nil {
+		t.Errorf("leaving its only Karmada cluster, the agent is withdrawn there: %v", toKarmada)
+	}
+}

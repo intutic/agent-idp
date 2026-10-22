@@ -337,11 +337,22 @@ fleet-up: ## M23/M23b: add the OCM fleet lane (hub = the dev kind cluster, plus 
 fleet-up-karmada: ## Fleet v2 F4: the Karmada fleet lane (Karmada on the dev kind cluster, plus the same three spokes in Pull mode). Run hack/kind/bootstrap.sh first, and fleet-down if the OCM lane is up.
 	hack/fleet/bootstrap-fleet-karmada.sh
 
+# The mixed lane's own spoke: Karmada-registered, in a jurisdiction (CH) no other fleet spec asks for.
+MIXED_KARMADA_SPOKE ?= agentidp-spoke-ch
+
+.PHONY: fleet-up-mixed
+fleet-up-mixed: ## Fleet v2 F6 (M23e): the OCM lane plus one Karmada-registered spoke (CH), so one agent can span both backends. Run hack/kind/bootstrap.sh first.
+	hack/fleet/bootstrap-fleet.sh
+	KARMADA_SPOKES="$(MIXED_KARMADA_SPOKE):CH:ch-north" SUBSTRATE_SPOKES= hack/fleet/bootstrap-fleet-karmada.sh
+
 .PHONY: fleet-down
-fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager is left in place).
+fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager and Karmada control plane are left in place).
 	-$(KIND) delete cluster --name agentidp-spoke-eu
 	-$(KIND) delete cluster --name agentidp-spoke-us
 	-$(KIND) delete cluster --name agentidp-spoke-$(or $(RESERVED_TENANT),acme)
+	-$(KIND) delete cluster --name $(MIXED_KARMADA_SPOKE)
+	@# Only the mixed lane records this spoke; the single-backend lanes would find its record stale.
+	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster $(MIXED_KARMADA_SPOKE) --ignore-not-found --wait=false
 	@# The Karmada lane's port-forward to karmada-apiserver (hack/fleet/bootstrap-fleet-karmada.sh).
 	-@pid_file="$(or $(KARMADA_DATA),$${TMPDIR:-/tmp}/agentidp-karmada)-work/port-forward.pid"; \
 	  if [ -f "$$pid_file" ]; then kill "$$(cat "$$pid_file")" 2>/dev/null; rm -f "$$pid_file"; fi

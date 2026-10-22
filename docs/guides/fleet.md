@@ -1,0 +1,115 @@
+# Running agents across a fleet of clusters
+
+A hub cluster can place a `ManagedAgent` on member clusters instead of running it itself. The hub
+decides where each agent runs, from its own records of the members. Open Cluster Management (OCM)
+or Karmada then delivers the agent there, and the member's operator runs it as it would on the
+hub. One fleet may mix both backends, and one agent may span them.
+
+Why it is built this way: [fleet-substrate-decision.md](../roadmap/fleet-substrate-decision.md).
+Moving off the old OCM Placement fields: [fleet-v2-placement.md](../migration/fleet-v2-placement.md).
+Clusters run by someone else: [third-party-clusters.md](third-party-clusters.md).
+
+## Recording a member cluster
+
+Each member needs a `FleetCluster` on the hub. Only fleet admins write these. Bind
+`fleetcluster-editor-role` cluster-wide to those admins and to nobody else.
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: FleetCluster
+metadata: {name: spoke-eu}
+spec:
+  backend: {ocm: {managedCluster: spoke-eu}}
+  # or: {karmada: {cluster: spoke-eu, uid: <the Karmada Cluster's metadata.uid>}}
+  jurisdiction: EU
+  region: eu-west
+  operator: Platform          # ThirdParty for a cluster you do not run
+  # tenant: acme              # reserve it for one tenant with isolationMode: cluster
+  labels: {tier: gold}        # anything a placement may select on
+  # cordoned: true            # keep what runs here; place nothing new
+```
+
+The backend is fixed once set. On Karmada, only `uid` may change: that is how an admin
+re-approves a member that registered again. A cluster with no record is never chosen.
+
+`kubectl get fleetclusters` shows three conditions:
+
+| Condition | Means | When False, the reason says why |
+|---|---|---|
+| `Available` | The backend can reach the cluster | `ManagedClusterNotFound`, `ManagedClusterNotAvailable`, `KarmadaClusterNotFound`, `KarmadaClusterNotReady`, `BackendNotConfigured` (Karmada with no connection), `BackendNotInstalled` |
+| `Consistent` | What the cluster says about itself matches the record | `SpokeDisagrees`: its ClusterClaims (OCM) or registered region (Karmada) differ. It takes no new agents, and an event is raised |
+| `Ready` | The scheduler may choose it | `IdentityChanged` (Karmada uid; frozen), `PushModeRefused`, `TenantNotFound` (reserved for a tenant that does not exist), `DuplicateBackend` |
+
+## Placing an agent
+
+```yaml
+spec:
+  placement:
+    numberOfClusters: 2
+    clusterSelector:
+      matchExpressions:
+      - {key: fleet.agentidp.io/region, operator: In, values: [eu-west, ch-north]}
+```
+
+The selector matches a record's `labels`, plus labels derived from it:
+`fleet.agentidp.io/jurisdiction`, `/region`, `/operator`, `/backend` (`ocm` or `karmada`) and
+`/cluster-set`.
+
+A cluster is eligible when its record is Ready and all of these hold:
+- it is reserved exactly as the tenant requires;
+- it is in the jurisdiction the tenant's residency requires;
+- it is run by a third party only if the tenant allows that;
+- it matches the selector.
+
+Clusters already running the agent keep it while they stay eligible. A cordoned cluster, an
+inconsistent one or a frozen one keeps its agents and takes no new ones. New clusters are taken in
+an order seeded by the agent's UID, so agents spread out. When fewer are eligible than asked for,
+the agent's `Placed` condition counts the rest by reason.
+
+## What the hub shows
+
+`status.placement.clusters[]` has one entry per cluster. Each entry holds:
+- `cluster` and `backend`;
+- `operator`, saying whose word the rest is;
+- `applied`;
+- the member copy's own `conditions` and `observedGeneration`.
+
+OCM members report through the `agentidp-fleet-reporter` add-on, which the hub enables per record.
+Karmada reflects status through the agent's ResourceBinding. Either way the hub bounds what it
+copies, and it never places from it.
+
+## Setting up the hub
+
+- **OCM:** `clusteradm init` on the hub, then join and accept each member. The chart's
+  `fleet.addonManagerServiceAccount` must name OCM's add-on manager (its default matches
+  `clusteradm init`), or the per-cluster conditions stay empty.
+- **Karmada:** a Karmada control plane with Pull-mode members only. Apply
+  `config/karmada/operator-rbac.yaml` to karmada-apiserver. Store a kubeconfig built from the
+  `agentidp-operator` token in a Secret named by `fleet.karmada.kubeconfigSecret`.
+- **Members:** the chart with `fleet.spoke: true` (see `hack/fleet/spoke-values.yaml`), and the same
+  CRDs as the hub. Helm never upgrades CRDs, so apply `charts/agent-idp/crds/` on every member
+  after an API change.
+
+Secrets never travel with a placement. A member supplies its own model and tool credentials.
+
+## Lanes
+
+All three lanes run on kind, on top of the dev cluster from `hack/kind/bootstrap.sh`:
+
+| Lane | Make target | Members | Specs |
+|---|---|---|---|
+| OCM | `make fleet-up` | `agentidp-spoke-eu`, `-us`, `-acme` (reserved) | M23–M23f |
+| Karmada | `make fleet-up-karmada` | the same three names, registered with Karmada | M23–M23f |
+| Mixed | `make fleet-up-mixed` | the OCM lane, plus `agentidp-spoke-ch` on Karmada (jurisdiction CH, so no other spec places there) | M23–M23f, plus M23e |
+
+The OCM and Karmada lanes share spoke names, so run them one at a time: `make fleet-down` in
+between. Then run the specs:
+
+```bash
+E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -ginkgo.focus="M23[a-f]?:"
+```
+
+The Karmada lanes run `karmadactl` in a container on the kind network, and reach karmada-apiserver
+from the host through a port-forward that `make fleet-down` stops. The GKE fleet lane
+(`hack/fleet/bootstrap-fleet-gke.sh`) records FleetClusters, but has not been run since Fleet v2:
+see [live-gke-lanes.md](../lanes/live-gke-lanes.md).

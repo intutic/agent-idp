@@ -10,9 +10,10 @@
 #            agent's --report-secrets=None, so the control plane holds no member credential.
 #            Each gets a FleetCluster recording its Karmada name and UID.
 #
-# The two lanes share spoke names, so the fleet specs (M23–M23d) run unchanged against either:
+# The two lanes share spoke names, so the fleet specs (M23–M23f) run unchanged against either:
 # run them one at a time. This script refuses spokes that are still OCM-managed (delete them with
-# `make fleet-down` first).
+# `make fleet-down` first). The mixed lane is the exception: with KARMADA_SPOKES it registers
+# spokes of other names next to a running OCM lane, and one agent can then span both (M23e).
 #
 # karmadactl dials the Karmada API server and the members at their node addresses on the kind
 # network, which the host cannot reach on Docker Desktop, so it runs in a throwaway container on
@@ -42,6 +43,9 @@ KARMADA_SECRET="agentidp-karmada-kubeconfig"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 RESERVED_TENANT="${RESERVED_TENANT:-acme}"
 SPOKES=("agentidp-spoke-eu:EU:eu-west" "agentidp-spoke-us:US:us-east" "agentidp-spoke-${RESERVED_TENANT}:EU:eu-west:${RESERVED_TENANT}")
+# KARMADA_SPOKES (space-separated, same name:jurisdiction:region[:tenant] form) replaces them: the
+# mixed lane (make fleet-up-mixed) registers one spoke of its own beside the OCM lane's three.
+if [[ -n "${KARMADA_SPOKES:-}" ]]; then read -r -a SPOKES <<<"${KARMADA_SPOKES}"; fi
 SUBSTRATE_SPOKES="${SUBSTRATE_SPOKES-agentidp-spoke-eu}"
 
 log() { printf '\n==> %s\n' "$*"; }
