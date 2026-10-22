@@ -135,5 +135,5 @@ The Karmada lanes run `karmadactl` in a container on the kind network, and reach
 from the host through a port-forward that `make fleet-down` stops. `hack/fleet/karmada-register.sh
 NAME REGION` registers one member again (M23d uses it after deleting the member's Cluster); it
 leaves the FleetCluster alone, so the record freezes until its new uid is recorded. The GKE fleet lane
-(`hack/fleet/bootstrap-fleet-gke.sh`) records FleetClusters, but has not been run since Fleet v2:
-see [live-gke-lanes.md](../lanes/live-gke-lanes.md).
+(`hack/fleet/bootstrap-fleet-gke.sh`, OCM across real regions) passed M23, M23b, M23c, M23d and
+M23f on Fleet v2: see [live-gke-lanes.md](../lanes/live-gke-lanes.md).

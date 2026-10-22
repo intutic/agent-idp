@@ -39,11 +39,6 @@ will hit the same walls:
 
 ## M23 — the fleet across three real regions
 
-> **Not re-run since Fleet v2 (2026-10-22).** `bootstrap-fleet-gke.sh` now records a FleetCluster
-> per spoke, which hub-decided placement requires, but the lane has not been run on that code: it
-> costs cloud spend, and the kind lanes (OCM, Karmada, mixed) gate the same specs. The results
-> below are from M23 and M23b on OCM Placements. GKE has no Karmada lane.
-
 The kind lane runs the hub and both spokes as three kind clusters on one Docker network, so the
 klusterlet reaches the hub at an internal address. That leaves two things unproven: whether a
 spoke can register with a hub over the public internet, and whether placement works when the
@@ -108,6 +103,34 @@ then:
 export KUBECONFIG=<the lane kubeconfig>
 FLEET_KUBECONFIG=$KUBECONFIG FLEET_CONTEXT_PREFIX=gke- E2E_SKIP_MANAGER_BUILD=true \
   go test -tags=e2e ./test/e2e/ -ginkgo.focus="M23: fleet"
+```
+
+### Fleet v2 on the same lane (2026-10-22)
+
+Re-run after Fleet v2 (hub-decided placement from FleetCluster records, full per-cluster status,
+the version guard): hub `aidp-m23-hub` (`us-west1-b`), spokes `aidp-m23-eu` and `aidp-m23-acme`
+(`europe-west1-b`) and `aidp-m23-us` (`us-east1-b`), one `e2-standard-2` node each (8 vCPUs; the
+project's CPUS_ALL_REGIONS was raised from 16 to 24 for it). Each control plane admitted only the
+runner's address, and the hub also admitted the three spokes' node addresses.
+
+**Result: 22 of 22 specs passed (M23, M23b, M23c, M23d, M23f) in 18 minutes.** All three spokes
+joined over the public internet. The reporter add-on registered on each and full conditions came
+back to the hub. Each spoke's operator version reached its FleetCluster through the
+`operator-version.agentidp.io` claim. The specs proved:
+- write access to FleetClusters is limited to `agentidp-fleet-admin`;
+- an outdated spoke stops taking new agents;
+- a stopped reporter turns the hub's view of that spoke's conditions to `ReportStale`;
+- a change to the spoke's own jurisdiction table reached the hub;
+- deleting a FleetCluster withdrew its agents.
+
+Not run here: M23a (it needs the full platform on the hub) and the Substrate spec. GKE has no
+Karmada lane; Karmada and the mixed lane run on kind. The clusters and the throwaway registry were
+deleted after the run.
+
+```sh
+PROJECT=<project> IMAGE_TAG=fleetv2 hack/fleet/bootstrap-fleet-gke.sh
+KUBECONFIG=$FLEET_KUBECONFIG FLEET_CONTEXT_PREFIX=gke- E2E_SKIP_MANAGER_BUILD=true CERT_MANAGER_INSTALL_SKIP=true \
+  go test -tags=e2e ./test/e2e/ -ginkgo.focus='M23:|M23b:|M23c:|M23d:|M23f:'
 ```
 
 ## M20 — KAITO: what the lane found, and the shape `kaito-rag` was then built in
