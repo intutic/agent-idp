@@ -101,6 +101,13 @@ func TestScheduleFleet(t *testing.T) {
 			fleetSchedule{count: 5, selector: gold},
 			[]platformv1beta1.FleetCluster{member("gold", "EU", labelled("tier", "gold")), member("plain", "EU")},
 			[]string{"gold"}, map[string]int{excludedSelector: 1}},
+		{"a record being deleted is never chosen",
+			fleetSchedule{count: 5, currentlyPlaced: []string{"leaving"}},
+			[]platformv1beta1.FleetCluster{member("leaving", "EU", func(fc *platformv1beta1.FleetCluster) {
+				now := metav1.Now()
+				fc.DeletionTimestamp = &now
+			}), member("staying", "EU")},
+			[]string{"staying"}, map[string]int{excludedNotReady: 1}},
 		{"not-Ready clusters are never chosen, current or not",
 			fleetSchedule{count: 5, currentlyPlaced: []string{"down"}},
 			[]platformv1beta1.FleetCluster{member("down", "EU", notReady), member("up", "EU")},

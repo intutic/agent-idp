@@ -1,0 +1,46 @@
+{{- if not .Values.fleet.spoke }}
+# Fleet v2 F3: what a member cluster's status reporter may do on the hub. OCM's add-on manager
+# binds this ClusterRole, by a RoleBinding, in each managed cluster's own namespace (the reporter
+# add-on's CurrentCluster hub permission), so a cluster can write reports about its own agents
+# and nothing else. The FleetCluster reconciler enables the add-on per recorded cluster.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-fleet-reporter
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [platform.agentidp.io]
+  resources: [placedagentreports]
+  verbs: [get, create, update, delete]
+---
+# OCM's add-on manager creates the RoleBindings above. Kubernetes refuses a binding that grants
+# what its creator does not hold, so the add-on manager may bind this one ClusterRole (the bind
+# verb on it, by name) without holding report permissions itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-fleet-reporter-binder
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [rbac.authorization.k8s.io]
+  resources: [clusterroles]
+  resourceNames: [agentidp-fleet-reporter]
+  verbs: [bind]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentidp-fleet-reporter-binder
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentidp-fleet-reporter-binder
+subjects:
+- kind: ServiceAccount
+  namespace: {{ .Values.fleet.addonManagerServiceAccount.namespace }}
+  name: {{ .Values.fleet.addonManagerServiceAccount.name }}
+{{- end }}

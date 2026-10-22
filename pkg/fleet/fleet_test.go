@@ -121,3 +121,33 @@ func TestBuildManifestWorkAndReadStatus(t *testing.T) {
 		t.Error("a different agent must not read as applied")
 	}
 }
+
+func TestBuildReporterAddon(t *testing.T) {
+	objs := BuildReporterAddon("agentidp-system")
+	kinds := map[string]*unstructured.Unstructured{}
+	for _, o := range objs {
+		kinds[o.GetKind()] = o
+	}
+	template := kinds["AddOnTemplate"]
+	perms, _, _ := unstructured.NestedSlice(template.Object, "spec", "registration")
+	hub, _, _ := unstructured.NestedSlice(perms[0].(map[string]any), "kubeClient", "hubPermissions")
+	binding := hub[0].(map[string]any)
+	if binding["type"] != "CurrentCluster" || binding["currentCluster"].(map[string]any)["clusterRoleName"] != ReporterClusterRole {
+		t.Errorf("the reporter must be granted %s in its own cluster namespace only, got %v", ReporterClusterRole, binding)
+	}
+	manifests, _, _ := unstructured.NestedSlice(template.Object, "spec", "agentSpec", "workload", "manifests")
+	cm := manifests[0].(map[string]any)
+	if cm["data"].(map[string]any)["clusterName"] != "{{CLUSTER_NAME}}" ||
+		cm["metadata"].(map[string]any)["namespace"] != "agentidp-system" {
+		t.Errorf("the template's ConfigMap must carry OCM's CLUSTER_NAME into the install namespace, got %v", cm)
+	}
+	if ns, _, _ := unstructured.NestedString(kinds["AddOnDeploymentConfig"].Object, "spec", "agentInstallNamespace"); ns != "agentidp-system" {
+		t.Errorf("agentInstallNamespace = %q", ns)
+	}
+	if strategy, _, _ := unstructured.NestedString(kinds["ClusterManagementAddOn"].Object, "spec", "installStrategy", "type"); strategy != "Manual" {
+		t.Errorf("installStrategy = %q, want Manual (the FleetCluster reconciler enables it per recorded cluster)", strategy)
+	}
+	if mca := BuildReporterClusterAddon("spoke-eu"); mca.GetNamespace() != "spoke-eu" || mca.GetName() != ReporterAddonName {
+		t.Errorf("ManagedClusterAddOn %s/%s", mca.GetNamespace(), mca.GetName())
+	}
+}

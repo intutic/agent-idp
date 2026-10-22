@@ -590,6 +590,22 @@ type ClusterPlacementStatus struct {
 	// endpoint is the spoke agent's status.endpoint.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// conditions are the spoke agent's own conditions, from the cluster's PlacedAgentReport.
+	// They are what the cluster says; messages are cut to 1024 characters.
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// observedGeneration is the spoke agent's generation the conditions describe.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// operatorVersion is the version of the spoke's operator, as it reports it.
+	// +optional
+	OperatorVersion string `json:"operatorVersion,omitempty"`
+	// lastReportTime is when the cluster last reported; unset when it never has.
+	// +optional
+	LastReportTime *metav1.Time `json:"lastReportTime,omitempty"`
 }
 
 // PlacementStatus is a placed agent's fleet state.

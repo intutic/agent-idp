@@ -1,0 +1,192 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/fleet"
+)
+
+// reportInterval is how often a spoke re-reports an unchanged agent, so the hub's lastReportTime
+// says the cluster is still there.
+const reportInterval = time.Minute
+
+// FleetReporterReconciler runs on a member cluster (Fleet v2 F3). For every agent the hub placed
+// here it keeps a PlacedAgentReport with the agent's full status in this cluster's namespace on
+// the hub, and deletes it when the agent goes. It reaches the hub with the kubeconfig OCM's add-on
+// registration issued for the reporter add-on, whose permissions stop at that one namespace;
+// until the add-on is registered there is nothing to report to, and it waits.
+type FleetReporterReconciler struct {
+	client.Client
+	Scheme *runtime.Scheme
+	// Namespace is the operator's namespace, where the add-on's ConfigMap and hub kubeconfig land.
+	Namespace string
+	// Version is this operator's version, reported to the hub.
+	Version string
+
+	mu        sync.Mutex
+	hub       client.Client
+	hubSecret string // resourceVersion of the Secret hub was built from
+}
+
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+
+// Reconcile reports one placed agent, or withdraws its report.
+func (r *FleetReporterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	hub, cluster, err := r.hubClient(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if hub == nil {
+		logf.FromContext(ctx).V(1).Info("reporter add-on not registered yet; waiting", "namespace", r.Namespace)
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
+	key := client.ObjectKey{Namespace: cluster, Name: fleet.WorkName(req.Namespace, req.Name)}
+
+	ma := &platformv1beta1.ManagedAgent{}
+	err = r.Get(ctx, req.NamespacedName, ma)
+	if apierrors.IsNotFound(err) || (err == nil && (!ma.DeletionTimestamp.IsZero() || ma.Labels[platformv1beta1.LabelPlacedByHub] != "true")) {
+		report := &platformv1beta1.PlacedAgentReport{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
+		if err := hub.Delete(ctx, report); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("withdrawing the report from the hub: %w", err)
+		}
+		return ctrl.Result{}, nil
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	spec := placedAgentReportSpec(ma, r.Version, time.Now())
+	report := &platformv1beta1.PlacedAgentReport{}
+	switch err := hub.Get(ctx, key, report); {
+	case apierrors.IsNotFound(err):
+		report = &platformv1beta1.PlacedAgentReport{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}, Spec: spec}
+		if err := hub.Create(ctx, report); err != nil {
+			return ctrl.Result{}, fmt.Errorf("reporting to the hub: %w", err)
+		}
+	case err != nil:
+		return ctrl.Result{}, fmt.Errorf("reading the report on the hub: %w", err)
+	default:
+		report.Spec = spec
+		if err := hub.Update(ctx, report); err != nil {
+			return ctrl.Result{}, fmt.Errorf("reporting to the hub: %w", err)
+		}
+	}
+	return ctrl.Result{RequeueAfter: reportInterval}, nil
+}
+
+// placedAgentReportSpec is the report for ma at now.
+func placedAgentReportSpec(ma *platformv1beta1.ManagedAgent, version string, now time.Time) platformv1beta1.PlacedAgentReportSpec {
+	conditions := ma.Status.Conditions
+	if len(conditions) > 32 {
+		conditions = conditions[:32]
+	}
+	return platformv1beta1.PlacedAgentReportSpec{
+		AgentNamespace:     ma.Namespace,
+		AgentName:          ma.Name,
+		ObservedGeneration: ma.Status.ObservedGeneration,
+		Phase:              string(ma.Status.Phase),
+		Endpoint:           ma.Status.Endpoint,
+		Conditions:         conditions,
+		OperatorVersion:    version,
+		ReportTime:         metav1.NewTime(now.UTC().Truncate(time.Second)),
+	}
+}
+
+// hubClient returns a client for the hub and this cluster's name there, or nil until OCM's
+// registration has written both. It is rebuilt whenever the Secret changes (certificate rotation).
+func (r *FleetReporterReconciler) hubClient(ctx context.Context) (client.Client, string, error) {
+	cm := &corev1.ConfigMap{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: fleet.ReporterConfigMap}, cm); err != nil {
+		return nil, "", client.IgnoreNotFound(err)
+	}
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: r.Namespace, Name: fleet.ReporterHubKubeconfigSecret}, secret); err != nil {
+		return nil, "", client.IgnoreNotFound(err)
+	}
+	cluster := cm.Data["clusterName"]
+	if cluster == "" {
+		return nil, "", nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.hub != nil && r.hubSecret == secret.ResourceVersion {
+		return r.hub, cluster, nil
+	}
+	cfg, err := hubRESTConfig(secret)
+	if err != nil {
+		return nil, "", err
+	}
+	hub, err := client.New(cfg, client.Options{Scheme: r.Scheme})
+	if err != nil {
+		return nil, "", fmt.Errorf("building the hub client: %w", err)
+	}
+	r.hub, r.hubSecret = hub, secret.ResourceVersion
+	return hub, cluster, nil
+}
+
+// hubRESTConfig builds a REST config from an OCM add-on hub kubeconfig Secret. Its kubeconfig
+// names the client certificate and key as files beside it (tls.crt, tls.key); the Secret holds
+// them, so they are inlined.
+func hubRESTConfig(secret *corev1.Secret) (*rest.Config, error) {
+	kubeconfig, err := clientcmd.Load(secret.Data["kubeconfig"])
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", fleet.ReporterHubKubeconfigSecret, err)
+	}
+	for _, auth := range kubeconfig.AuthInfos {
+		if crt, ok := secret.Data["tls.crt"]; ok {
+			auth.ClientCertificate, auth.ClientCertificateData = "", crt
+		}
+		if key, ok := secret.Data["tls.key"]; ok {
+			auth.ClientKey, auth.ClientKeyData = "", key
+		}
+	}
+	cfg, err := clientcmd.NewDefaultClientConfig(*kubeconfig, &clientcmd.ConfigOverrides{}).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("using %s: %w", fleet.ReporterHubKubeconfigSecret, err)
+	}
+	return cfg, nil
+}
+
+// SetupWithManager registers the reporter for agents the hub placed here.
+func (r *FleetReporterReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	placed := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		return o.GetLabels()[platformv1beta1.LabelPlacedByHub] == "true"
+	})
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&platformv1beta1.ManagedAgent{}, builder.WithPredicates(placed)).
+		Named("fleetreporter").
+		Complete(r)
+}

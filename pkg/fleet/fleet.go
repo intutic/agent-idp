@@ -270,3 +270,91 @@ func ReadWorkStatus(work *unstructured.Unstructured, agent AgentRef) WorkStatus 
 	}
 	return ws
 }
+
+// The status reporter add-on (Fleet v2 F3). Each spoke's operator reports its placed agents' full
+// status to the hub as PlacedAgentReports in its own cluster namespace, through a hub kubeconfig
+// OCM's add-on registration issues: a template add-on whose only manifest tells the spoke its
+// cluster name, and whose registration binds ReporterClusterRole in that cluster's namespace and
+// nowhere else. The hub holds no spoke credential; each spoke can write only its own reports.
+const (
+	ReporterAddonName = "agentidp-fleet-reporter"
+	// ReporterClusterRole is what a reporter may do in its cluster namespace on the hub; the chart
+	// renders it.
+	ReporterClusterRole = "agentidp-fleet-reporter"
+	// ReporterConfigMap is the spoke-side ConfigMap naming the cluster (clusterName).
+	ReporterConfigMap = ReporterAddonName
+	// ReporterHubKubeconfigSecret is the spoke-side Secret OCM's registration writes (kubeconfig,
+	// tls.crt, tls.key) into the add-on's install namespace.
+	ReporterHubKubeconfigSecret = ReporterAddonName + "-hub-kubeconfig"
+)
+
+const addonGroup = "addon.open-cluster-management.io"
+
+var (
+	ClusterManagementAddOnGVK = schema.GroupVersionKind{Group: addonGroup, Version: "v1alpha1", Kind: "ClusterManagementAddOn"}
+	AddOnTemplateGVK          = schema.GroupVersionKind{Group: addonGroup, Version: "v1alpha1", Kind: "AddOnTemplate"}
+	AddOnDeploymentConfigGVK  = schema.GroupVersionKind{Group: addonGroup, Version: "v1alpha1", Kind: "AddOnDeploymentConfig"}
+	ManagedClusterAddOnGVK    = schema.GroupVersionKind{Group: addonGroup, Version: "v1alpha1", Kind: "ManagedClusterAddOn"}
+)
+
+// BuildReporterAddon renders the hub-wide objects of the reporter add-on: its
+// ClusterManagementAddOn (installed per cluster by hand, i.e. by the FleetCluster reconciler),
+// its AddOnTemplate, and the AddOnDeploymentConfig that installs it into installNamespace, the
+// namespace the spoke's operator runs in.
+func BuildReporterAddon(installNamespace string) []*unstructured.Unstructured {
+	cma := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"addOnMeta": map[string]any{"displayName": "Agent-IDP fleet status reporter",
+				"description": "Lets a member cluster report its placed agents' status to the hub."},
+			"installStrategy": map[string]any{"type": "Manual"},
+			"supportedConfigs": []any{
+				map[string]any{"group": addonGroup, "resource": "addontemplates",
+					"defaultConfig": map[string]any{"name": ReporterAddonName}},
+				map[string]any{"group": addonGroup, "resource": "addondeploymentconfigs",
+					"defaultConfig": map[string]any{"name": ReporterAddonName, "namespace": installNamespace}},
+			},
+		},
+	}}
+	cma.SetGroupVersionKind(ClusterManagementAddOnGVK)
+	cma.SetName(ReporterAddonName)
+
+	template := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{
+			"addonName": ReporterAddonName,
+			"agentSpec": map[string]any{"workload": map[string]any{"manifests": []any{
+				map[string]any{
+					"apiVersion": "v1", "kind": "ConfigMap",
+					// A concrete namespace: the CRD validates it as a name, and OCM's namespace
+					// decorator rewrites it to the add-on's install namespace anyway.
+					"metadata": map[string]any{"name": ReporterConfigMap, "namespace": installNamespace},
+					"data":     map[string]any{"clusterName": "{{CLUSTER_NAME}}"},
+				},
+			}}},
+			"registration": []any{map[string]any{
+				"type": "KubeClient",
+				"kubeClient": map[string]any{"hubPermissions": []any{map[string]any{
+					"type": "CurrentCluster", "currentCluster": map[string]any{"clusterRoleName": ReporterClusterRole},
+				}}},
+			}},
+		},
+	}}
+	template.SetGroupVersionKind(AddOnTemplateGVK)
+	template.SetName(ReporterAddonName)
+
+	adc := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"agentInstallNamespace": installNamespace},
+	}}
+	adc.SetGroupVersionKind(AddOnDeploymentConfigGVK)
+	adc.SetNamespace(installNamespace)
+	adc.SetName(ReporterAddonName)
+	return []*unstructured.Unstructured{cma, template, adc}
+}
+
+// BuildReporterClusterAddon enables the reporter add-on on one managed cluster.
+func BuildReporterClusterAddon(managedCluster string) *unstructured.Unstructured {
+	mca := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+	mca.SetGroupVersionKind(ManagedClusterAddOnGVK)
+	mca.SetNamespace(managedCluster)
+	mca.SetName(ReporterAddonName)
+	return mca
+}

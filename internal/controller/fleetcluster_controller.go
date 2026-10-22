@@ -32,6 +32,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
@@ -43,15 +44,22 @@ import (
 //
 // The ManagedCluster is read on a timer, not watched: a watch on an OCM kind would keep the
 // manager from starting on a hub with no OCM installed (the same reason the placer polls).
+//
+// It also enables the status reporter add-on (Fleet v2 F3) on every recorded cluster, so a cluster
+// gets a hub identity only once a fleet admin has recorded it.
 type FleetClusterReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// SystemNamespace is the namespace the operator runs in, the same on hub and spokes; the
+	// reporter add-on installs there. Defaults to agentidp-system.
+	SystemNamespace string
 }
 
-// +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclusters,verbs=get
+// +kubebuilder:rbac:groups=addon.open-cluster-management.io,resources=clustermanagementaddons;addontemplates;addondeploymentconfigs;managedclusteraddons,verbs=get;list;watch;create;update;patch;delete
 
 // fleetClusterObservation is what the reconciler found about one FleetCluster.
 type fleetClusterObservation struct {
@@ -72,9 +80,31 @@ func (r *FleetClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Get(ctx, req.NamespacedName, fc); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	// The finalizer withdraws the reporter add-on, and with it the cluster's hub credential, when
+	// the record goes: only recorded clusters may report.
+	if !fc.DeletionTimestamp.IsZero() {
+		if err := r.disableReporter(ctx, fc); err != nil {
+			return ctrl.Result{}, err
+		}
+		if controllerutil.RemoveFinalizer(fc, platformv1beta1.Finalizer) {
+			return ctrl.Result{}, r.Update(ctx, fc)
+		}
+		return ctrl.Result{}, nil
+	}
+	if controllerutil.AddFinalizer(fc, platformv1beta1.Finalizer) {
+		if err := r.Update(ctx, fc); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	obs, err := r.observe(ctx, fc)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if obs.found && obs.duplicateOf == "" {
+		if err := r.enableReporter(ctx, fc); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	before := fc.Status.DeepCopy()
@@ -132,6 +162,51 @@ func (r *FleetClusterReconciler) observe(ctx context.Context, fc *platformv1beta
 		}
 	}
 	return obs, nil
+}
+
+// enableReporter applies the reporter add-on's hub-wide objects and enables it on fc's cluster,
+// owned by fc so deleting the record withdraws it. A hub without OCM's add-on API skips it.
+func (r *FleetClusterReconciler) enableReporter(ctx context.Context, fc *platformv1beta1.FleetCluster) error {
+	ns := r.SystemNamespace
+	if ns == "" {
+		ns = defaultSystemNamespace
+	}
+	applier := NewApplier(r.Client, r.Scheme)
+	for _, obj := range fleet.BuildReporterAddon(ns) {
+		if err := applier.Apply(ctx, obj, nil); err != nil {
+			if meta.IsNoMatchError(err) {
+				return nil
+			}
+			return fmt.Errorf("applying reporter add-on %s: %w", obj.GetKind(), err)
+		}
+	}
+	// No owner reference: OCM's add-on manager makes itself the ManagedClusterAddOn's controller.
+	// The FleetCluster's finalizer removes it instead (disableReporter).
+	if err := applier.Apply(ctx, fleet.BuildReporterClusterAddon(fc.Spec.Backend.OCM.ManagedCluster), nil); err != nil && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("enabling the reporter add-on on %s: %w", fc.Spec.Backend.OCM.ManagedCluster, err)
+	}
+	return nil
+}
+
+// disableReporter removes the reporter add-on from fc's cluster, unless an older record of the
+// same cluster still stands.
+func (r *FleetClusterReconciler) disableReporter(ctx context.Context, fc *platformv1beta1.FleetCluster) error {
+	var all platformv1beta1.FleetClusterList
+	if err := r.List(ctx, &all); err != nil {
+		return fmt.Errorf("listing FleetClusters: %w", err)
+	}
+	for i := range all.Items {
+		other := &all.Items[i]
+		if other.Name != fc.Name && other.DeletionTimestamp.IsZero() && other.Spec.Backend.OCM != nil &&
+			other.Spec.Backend.OCM.ManagedCluster == fc.Spec.Backend.OCM.ManagedCluster {
+			return nil
+		}
+	}
+	mca := fleet.BuildReporterClusterAddon(fc.Spec.Backend.OCM.ManagedCluster)
+	if err := r.Delete(ctx, mca); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("disabling the reporter add-on on %s: %w", fc.Spec.Backend.OCM.ManagedCluster, err)
+	}
+	return nil
 }
 
 // olderRecordOf returns the name of the FleetCluster that records the same backend identity as

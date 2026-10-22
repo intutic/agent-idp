@@ -16,6 +16,7 @@ resources:
 - bases/platform.agentidp.io_modelpools.yaml
 - bases/platform.agentidp.io_modelroutes.yaml
 - bases/platform.agentidp.io_pipelinebindings.yaml
+- bases/platform.agentidp.io_placedagentreports.yaml
 - bases/platform.agentidp.io_providerpolicies.yaml
 - bases/platform.agentidp.io_telemetrypolicies.yaml
 - bases/platform.agentidp.io_tenants.yaml

@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"flag"
@@ -597,14 +598,28 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)
 	}
-	// Fleet v2 F1: the hub's record of each member cluster.
+	// Fleet v2: the hub's record of each member cluster (F1), and on a member cluster the reporter
+	// that sends its placed agents' full status to the hub (F3).
+	operatorNamespace := cmp.Or(os.Getenv("OPERATOR_NAMESPACE"), "agentidp-system")
 	if err := (&controller.FleetClusterReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("fleetcluster-controller"), //nolint:staticcheck // see the analytics recorder above
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
+		Recorder:        mgr.GetEventRecorderFor("fleetcluster-controller"), //nolint:staticcheck // see the analytics recorder above
+		SystemNamespace: operatorNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "fleetcluster")
 		os.Exit(1)
+	}
+	if os.Getenv("FLEET_SPOKE") == "true" {
+		if err := (&controller.FleetReporterReconciler{
+			Client:    mgr.GetClient(),
+			Scheme:    mgr.GetScheme(),
+			Namespace: operatorNamespace,
+			Version:   cmp.Or(os.Getenv("OPERATOR_VERSION"), "dev"),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create controller", "controller", "fleetreporter")
+			os.Exit(1)
+		}
 	}
 	if err := (&controller.ToolBindingReconciler{
 		Client:           mgr.GetClient(),

@@ -80,3 +80,35 @@ Clusters already running the agent keep it while they stay eligible. A cordoned 
 whose own claims contradict its record, takes no new agents. The remaining clusters are filled in
 an order seeded by the agent's UID, so agents spread across the fleet. When fewer clusters are
 eligible than asked for, the `Placed` condition says how many, and why the others were excluded.
+
+## Full status from each cluster (F3)
+
+Each placed agent's `status.placement.clusters[]` now carries the spoke agent's own `conditions`,
+`observedGeneration`, the spoke's `operatorVersion` and `lastReportTime`, beside the scalar
+`phase`, `ready` and `endpoint` OCM feeds back.
+
+How it gets there:
+- The spoke's operator (the chart's `fleet.spoke` profile) writes a `PlacedAgentReport` per placed
+  agent into its own cluster namespace on the hub.
+- It authenticates as OCM's `agentidp-fleet-reporter` add-on. The FleetCluster reconciler enables
+  the add-on on every recorded cluster and removes it, through the FleetCluster's finalizer, when
+  the record is deleted.
+- The add-on's hub permission is `CurrentCluster`: a RoleBinding to `agentidp-fleet-reporter` in
+  that one namespace. So the hub still holds no spoke credential, and a cluster can write only its
+  own reports.
+
+The hub treats a report as the cluster's word:
+- It ignores a report that names another agent, cuts messages to 1024 characters, and keeps at
+  most 32 conditions.
+- It never decides anything from a report: placement uses FleetCluster records, and Ready comes
+  from OCM's feedback.
+
+Requirements on the hub:
+- OCM's add-on manager runs. It is on by default (`AddonManagement` in the ClusterManager).
+- The chart's `agentidp-fleet-reporter-binder` lets that manager's service account bind the
+  reporter's ClusterRole. `fleet.addonManagerServiceAccount` names the service account, and its
+  default matches `clusteradm init`.
+- Without either, everything else works and the per-cluster conditions stay empty.
+
+After an API change, re-run the fleet bootstrap so every spoke gets the new CRDs. Helm never
+upgrades CRDs, and a spoke on an older CRD rejects what the hub now sends.

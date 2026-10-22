@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +29,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "github.com/onsi/gomega/gstruct"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
@@ -155,13 +158,26 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		Expect(kinds["ManagedAgent"]).NotTo(HaveKey("status"))
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: spokeUS, Name: workName}, work)).NotTo(Succeed())
 
-		By("the spoke feeds back Ready: the hub agent is Ready")
+		By("the spoke feeds back Ready and reports its full status: the hub agent is Ready and shows the spoke's conditions")
 		feedBack(spokeEU, workName, agentNS, ma.Name, "Ready", "True")
+		reported := metav1.NewTime(time.Unix(1_800_000_000, 0))
+		Expect(k8sClient.Create(ctx, &platformv1beta1.PlacedAgentReport{
+			ObjectMeta: metav1.ObjectMeta{Namespace: spokeEU, Name: workName},
+			Spec: platformv1beta1.PlacedAgentReportSpec{AgentNamespace: agentNS, AgentName: ma.Name, ObservedGeneration: 1,
+				OperatorVersion: "spoke-1", ReportTime: reported, Conditions: []metav1.Condition{
+					{Type: "Ready", Status: metav1.ConditionTrue, Reason: "AllFacetsReady", LastTransitionTime: reported},
+				}},
+		})).To(Succeed())
 		got = reconcileAgent()
 		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
-		Expect(got.Status.Placement.Clusters).To(Equal([]platformv1beta1.ClusterPlacementStatus{
-			{Cluster: spokeEU, Backend: "ocm", Applied: true, Phase: "Ready", Ready: "True"},
+		Expect(got.Status.Placement.Clusters).To(HaveLen(1))
+		placedOn := got.Status.Placement.Clusters[0]
+		Expect(placedOn).To(MatchFields(IgnoreExtras, Fields{
+			"Cluster": Equal(spokeEU), "Backend": Equal("ocm"), "Applied": BeTrue(), "Phase": Equal("Ready"), "Ready": Equal("True"),
+			"ObservedGeneration": Equal(int64(1)), "OperatorVersion": Equal("spoke-1"),
 		}))
+		Expect(placedOn.Conditions).To(ConsistOf(HaveField("Reason", "AllFacetsReady")))
+		Expect(placedOn.LastReportTime.Equal(&reported)).To(BeTrue())
 		Expect(conditionTrue(got.Status.Conditions, platformv1beta1.ConditionReady)).To(BeTrue())
 
 		By("a second EU member, cordoned: the agent stays where it is")
@@ -182,6 +198,9 @@ var _ = Describe("ManagedAgent fleet placement", func() {
 		oldWork.SetGroupVersionKind(fleet.ManifestWorkGVK)
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: spokeEU, Name: workName}, oldWork)).NotTo(Succeed())
 		Expect(got.Status.Phase).To(Equal(platformv1beta1.PhaseProvisioning))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: spokeEU, Name: workName}, &platformv1beta1.PlacedAgentReport{})).NotTo(Succeed(),
+			"withdrawing from a cluster deletes that cluster's report too")
 
 		By("deleting the agent removes every ManifestWork before releasing the finalizer")
 		Expect(k8sClient.Delete(ctx, got)).To(Succeed())

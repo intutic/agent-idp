@@ -377,7 +377,16 @@ externalSecrets:
 # bootstrap-fleet.sh). spoke: true is for installs on a managed cluster: it grants the OCM work
 # agent rights to apply placed agents (templates/fleet/work-agent-rbac.yaml).
 fleet:
+  # spoke: this release is a member cluster's spoke profile. It also runs the status reporter
+  # (Fleet v2 F3), which reports placed agents to the hub once the FleetCluster reconciler has
+  # enabled the reporter add-on for this cluster. On a hub (false) the chart renders the
+  # ClusterRole that add-on grants in each cluster namespace.
   spoke: false
+  # The hub's OCM add-on manager, which binds the reporter's ClusterRole in each cluster
+  # namespace (clusteradm init's defaults).
+  addonManagerServiceAccount:
+    namespace: open-cluster-management-hub
+    name: addon-manager-controller-sa
 
 # providerJurisdictions (M23): overrides and extensions to the operator's compiled-in
 # provider -> jurisdiction table (pkg/providerrouter.DefaultJurisdictions), rendered into the

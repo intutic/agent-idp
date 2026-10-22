@@ -157,7 +157,7 @@ func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fle
 		fc := &clusters[i]
 		reason := ""
 		switch {
-		case !meta.IsStatusConditionTrue(fc.Status.Conditions, platformv1beta1.ConditionReady):
+		case !fc.DeletionTimestamp.IsZero() || !meta.IsStatusConditionTrue(fc.Status.Conditions, platformv1beta1.ConditionReady):
 			reason = excludedNotReady
 		case fc.Spec.Tenant != s.reservedFor:
 			reason = excludedReservation

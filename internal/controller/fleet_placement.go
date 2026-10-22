@@ -40,6 +40,7 @@ import (
 // placements: delete only, to remove the Placements releases before Fleet v2 created.
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=placements,verbs=delete
 // +kubebuilder:rbac:groups=work.open-cluster-management.io,resources=manifestworks,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=placedagentreports,verbs=get;list;watch;delete
 
 // placedRequeueInterval is how often a placed agent re-reads decisions and fed-back status.
 // OCM's own feedback scrape interval is 30s, so polling faster buys nothing.
@@ -199,15 +200,23 @@ func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platform
 		work := &works[i]
 		name, ok := chosenBy[work.GetNamespace()]
 		if !ok {
-			if err := r.Delete(ctx, work); err != nil && !apierrors.IsNotFound(err) {
-				return nil, fmt.Errorf("withdrawing ManifestWork from cluster %q: %w", work.GetNamespace(), err)
+			if err := r.withdrawWork(ctx, work); err != nil {
+				return nil, err
 			}
 			continue
 		}
 		ws := fleet.ReadWorkStatus(work, agentRef)
-		statuses = append(statuses, platformv1beta1.ClusterPlacementStatus{
+		status := platformv1beta1.ClusterPlacementStatus{
 			Cluster: name, Backend: "ocm", Applied: ws.Applied, Phase: ws.Phase, Ready: ws.Ready, Endpoint: ws.Endpoint,
-		})
+		}
+		report := &platformv1beta1.PlacedAgentReport{}
+		switch err := r.Get(ctx, client.ObjectKey{Namespace: work.GetNamespace(), Name: work.GetName()}, report); {
+		case err == nil:
+			foldReport(&status, report, ma)
+		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
+			return nil, fmt.Errorf("reading the PlacedAgentReport from cluster %q: %w", work.GetNamespace(), err)
+		}
+		statuses = append(statuses, status)
 	}
 	slices.SortFunc(statuses, func(a, b platformv1beta1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
 	return statuses, nil
@@ -222,11 +231,49 @@ func (r *ManagedAgentReconciler) teardownPlaced(ctx context.Context, ma *platfor
 		return false, err
 	}
 	for i := range works {
-		if err := r.Delete(ctx, &works[i]); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.withdrawWork(ctx, &works[i]); err != nil {
 			return false, err
 		}
 	}
 	return len(works) == 0, nil
+}
+
+// withdrawWork deletes a placed agent's ManifestWork and the cluster's report about it; both share
+// the cluster namespace and the work's name.
+func (r *ManagedAgentReconciler) withdrawWork(ctx context.Context, work *unstructured.Unstructured) error {
+	report := &platformv1beta1.PlacedAgentReport{ObjectMeta: metav1.ObjectMeta{Namespace: work.GetNamespace(), Name: work.GetName()}}
+	if err := r.Delete(ctx, report); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("deleting the PlacedAgentReport in cluster %q: %w", work.GetNamespace(), err)
+	}
+	if err := r.Delete(ctx, work); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("withdrawing ManifestWork from cluster %q: %w", work.GetNamespace(), err)
+	}
+	return nil
+}
+
+// reportMessageLimit bounds each reported condition message copied onto the hub agent: a report
+// is the member cluster's word, and the hub's status is not its megaphone.
+const reportMessageLimit = 1024
+
+// foldReport copies a cluster's PlacedAgentReport onto that cluster's placement status. A report
+// filed under the agent's name but naming another agent is ignored.
+func foldReport(status *platformv1beta1.ClusterPlacementStatus, report *platformv1beta1.PlacedAgentReport, ma *platformv1beta1.ManagedAgent) {
+	if report.Spec.AgentNamespace != ma.Namespace || report.Spec.AgentName != ma.Name {
+		return
+	}
+	conditions := make([]metav1.Condition, 0, len(report.Spec.Conditions))
+	for _, c := range report.Spec.Conditions {
+		if len(c.Message) > reportMessageLimit {
+			c.Message = c.Message[:reportMessageLimit] + "…"
+		}
+		conditions = append(conditions, c)
+	}
+	slices.SortFunc(conditions, func(a, b metav1.Condition) int { return strings.Compare(a.Type, b.Type) })
+	status.Conditions = conditions
+	status.ObservedGeneration = report.Spec.ObservedGeneration
+	status.OperatorVersion = report.Spec.OperatorVersion
+	t := report.Spec.ReportTime
+	status.LastReportTime = &t
 }
 
 func (r *ManagedAgentReconciler) placedWorks(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]unstructured.Unstructured, error) {
@@ -309,6 +356,10 @@ func (r *ManagedAgentReconciler) placementManifests(ctx context.Context, ma *pla
 	}
 	spoke := ma.DeepCopy()
 	spoke.Spec.Placement = nil
+	if spoke.Labels == nil {
+		spoke.Labels = map[string]string{}
+	}
+	spoke.Labels[platformv1beta1.LabelPlacedByHub] = "true" // what the spoke's reporter reports on
 	if err := add(spoke, "ManagedAgent"); err != nil {
 		return nil, err
 	}

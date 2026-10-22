@@ -28,6 +28,9 @@ resources:
 - harnessclass_admin_role.yaml
 - harnessclass_editor_role.yaml
 - harnessclass_viewer_role.yaml
+- placedagentreport_admin_role.yaml
+- placedagentreport_editor_role.yaml
+- placedagentreport_viewer_role.yaml
 - pipelinebinding_admin_role.yaml
 - pipelinebinding_editor_role.yaml
 - pipelinebinding_viewer_role.yaml

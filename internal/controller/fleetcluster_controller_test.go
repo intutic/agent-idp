@@ -153,10 +153,13 @@ var _ = Describe("FleetCluster reconciler", func() {
 		fc := fleetClusterFor("fc-envtest-eu", "EU", "eu-west", "")
 		fc.Generation = 0
 		Expect(k8sClient.Create(ctx, fc)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, fc) })
+		r := &FleetClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		DeferCleanup(func() {
+			_ = k8sClient.Delete(ctx, fc)
+			_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fc)}) // releases the finalizer
+		})
 		Expect(fc.Spec.Operator).To(Equal(platformv1beta1.FleetClusterOperatorPlatform), "operator defaults to Platform")
 
-		r := &FleetClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 		reconcileAndGet := func() *platformv1beta1.FleetCluster {
 			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fc)})
 			Expect(err).NotTo(HaveOccurred())
@@ -166,6 +169,7 @@ var _ = Describe("FleetCluster reconciler", func() {
 			return got
 		}
 		got := reconcileAndGet()
+		Expect(got.Finalizers).To(ContainElement(platformv1beta1.Finalizer), "deleting the record must first withdraw the reporter add-on")
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, platformv1beta1.ConditionReady)).To(BeTrue())
 		Expect(meta.IsStatusConditionTrue(got.Status.Conditions, platformv1beta1.ConditionConsistent)).To(BeTrue())
 		Expect(got.Status.Reported.Jurisdiction).To(Equal("EU"))
