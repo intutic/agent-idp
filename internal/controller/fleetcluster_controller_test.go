@@ -44,9 +44,19 @@ func fleetClusterFor(managedCluster, jurisdiction, region, tenant string) *platf
 }
 
 func TestFleetClusterConditions(t *testing.T) {
-	healthy := fleetClusterObservation{backendInstalled: true, found: true, available: true, availableMessage: "ok", tenantFound: true}
+	healthy := fleetClusterObservation{found: true, available: true, availableReason: platformv1beta1.ReasonManagedClusterReady,
+		availableMessage: "ok", tenantFound: true}
 	withClaims := func(o fleetClusterObservation, claims map[string]string) fleetClusterObservation {
 		o.claims = claims
+		return o
+	}
+	unavailable := func(reason string, found bool) fleetClusterObservation {
+		return fleetClusterObservation{found: found, availableReason: reason, availableMessage: reason, tenantFound: true}
+	}
+	blocked := func(reason string) fleetClusterObservation {
+		o := healthy
+		o.availableReason = platformv1beta1.ReasonKarmadaClusterReady
+		o.blockedReason, o.blockedMessage = reason, reason
 		return o
 	}
 	cases := []struct {
@@ -67,13 +77,20 @@ func TestFleetClusterConditions(t *testing.T) {
 		{"a tenant claim on an unreserved record disagrees", fleetClusterFor("eu", "EU", "", ""),
 			withClaims(healthy, map[string]string{fleet.TenantClaim: "acme"}),
 			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
-		{"no OCM on the hub", fleetClusterFor("eu", "EU", "", ""), fleetClusterObservation{tenantFound: true},
+		{"no OCM on the hub", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonBackendNotInstalled, false),
 			"False", "True", "False", platformv1beta1.ReasonBackendNotInstalled, platformv1beta1.ReasonSpokeAgrees},
-		{"no such ManagedCluster", fleetClusterFor("eu", "EU", "", ""), fleetClusterObservation{backendInstalled: true, tenantFound: true},
+		{"no such ManagedCluster", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonManagedClusterNotFound, false),
 			"False", "True", "False", platformv1beta1.ReasonManagedClusterNotFound, platformv1beta1.ReasonSpokeAgrees},
-		{"ManagedCluster not available", fleetClusterFor("eu", "EU", "", ""),
-			fleetClusterObservation{backendInstalled: true, found: true, availableMessage: "ManagedClusterConditionAvailable is \"Unknown\"", tenantFound: true},
+		{"ManagedCluster not available", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonManagedClusterNotReady, true),
 			"False", "True", "False", platformv1beta1.ReasonManagedClusterNotReady, platformv1beta1.ReasonSpokeAgrees},
+		{"no Karmada control plane configured", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonBackendNotConfigured, false),
+			"False", "True", "False", platformv1beta1.ReasonBackendNotConfigured, platformv1beta1.ReasonSpokeAgrees},
+		{"a Karmada cluster re-registered under the recorded name is frozen", fleetClusterFor("eu", "EU", "", ""),
+			blocked(platformv1beta1.ReasonIdentityChanged),
+			"True", "True", "False", platformv1beta1.ReasonIdentityChanged, platformv1beta1.ReasonSpokeAgrees},
+		{"a Push-mode Karmada cluster is refused", fleetClusterFor("eu", "EU", "", ""),
+			blocked(platformv1beta1.ReasonPushModeRefused),
+			"True", "True", "False", platformv1beta1.ReasonPushModeRefused, platformv1beta1.ReasonSpokeAgrees},
 		{"a second record of the same cluster", fleetClusterFor("eu", "US", "", ""),
 			func() fleetClusterObservation { o := healthy; o.duplicateOf = "eu-first"; return o }(),
 			"True", "True", "False", platformv1beta1.ReasonDuplicateBackend, platformv1beta1.ReasonSpokeAgrees},
@@ -186,6 +203,27 @@ var _ = Describe("FleetCluster reconciler", func() {
 		err := k8sClient.Update(ctx, got)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("backend is immutable"))
+		By("a Karmada record may take its cluster's new uid (re-approval), never another cluster")
+		kfc := &platformv1beta1.FleetCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "fc-envtest-karmada"},
+			Spec: platformv1beta1.FleetClusterSpec{Jurisdiction: "EU", Backend: platformv1beta1.FleetClusterBackend{
+				Karmada: &platformv1beta1.FleetClusterKarmada{Cluster: "member-eu", UID: "uid-1"}}},
+		}
+		Expect(k8sClient.Create(ctx, kfc)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, kfc) })
+		kfc.Spec.Backend.Karmada.UID = "uid-2"
+		Expect(k8sClient.Update(ctx, kfc)).To(Succeed())
+		kfc.Spec.Backend.Karmada.Cluster = "member-us"
+		err = k8sClient.Update(ctx, kfc)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("only backend.karmada.uid may change"))
+		both := fleetClusterFor("fc-envtest-both", "EU", "", "")
+		both.Generation = 0
+		both.Spec.Backend.Karmada = &platformv1beta1.FleetClusterKarmada{Cluster: "x", UID: "y"}
+		err = k8sClient.Create(ctx, both)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("exactly one of backend.ocm and backend.karmada"))
+
 		bad := fleetClusterFor("fc-envtest-bad", "EU", "", "")
 		bad.Generation = 0
 		bad.Spec.Labels = map[string]string{"fleet.agentidp.io/jurisdiction": "US"}

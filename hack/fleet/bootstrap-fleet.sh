@@ -27,9 +27,11 @@ source "${ROOT_DIR}/hack/versions.env"
 HUB_CLUSTER="${HUB_CLUSTER:-agentidp}"
 HUB_CONTEXT="kind-${HUB_CLUSTER}"
 CLUSTER_SET="${CLUSTER_SET:-agentidp-fleet}"
+# shellcheck disable=SC2034 # used by lib-spoke.sh
 AGENTIDP_NAMESPACE="agentidp-system"
 FLEET_KUBECONFIG="${FLEET_KUBECONFIG:-${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}"
 CLUSTERADM="${CLUSTERADM:-${ROOT_DIR}/bin/clusteradm}"
+# shellcheck disable=SC2034 # used by lib-spoke.sh
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 RESERVED_TENANT="${RESERVED_TENANT:-acme}"
 # name:jurisdiction:region[:tenant] — the ManagedCluster name equals the kind cluster name. A
@@ -43,7 +45,8 @@ SPOKES=("agentidp-spoke-eu:EU:eu-west" "agentidp-spoke-us:US:us-east" "agentidp-
 # chart with hack/fleet/spoke-values-substrate.yaml), so a placed Declarative agent runs there
 # the way it does on the hub. Space-separated; empty for none. The other spokes stay operator-only.
 SUBSTRATE_SPOKES="${SUBSTRATE_SPOKES-agentidp-spoke-eu}"
-is_substrate_spoke() { [[ " ${SUBSTRATE_SPOKES} " == *" $1 "* ]]; }
+# shellcheck source=lib-spoke.sh
+source "${ROOT_DIR}/hack/fleet/lib-spoke.sh"
 clusterset_for() { if [[ -n "$1" ]]; then echo "tenant-$1"; else echo "${CLUSTER_SET}"; fi; }
 
 log() { printf '\n==> %s\n' "$*"; }
@@ -76,44 +79,16 @@ for spoke in "${SPOKES[@]}"; do
   IFS=: read -r name jurisdiction region tenant <<<"${spoke}"
   ctx="kind-${name}"
   spokectl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}" "$@"; }
-
-  spoke_config=()
-  if is_substrate_spoke "${name}"; then
-    spoke_config=(--config "${ROOT_DIR}/hack/fleet/kind-spoke-substrate.yaml")
-  fi
-  if ! kind get clusters | grep -x "${name}" >/dev/null; then
-    kind create cluster --name "${name}" --image "${KIND_NODE_IMAGE}" --kubeconfig "${FLEET_KUBECONFIG}" ${spoke_config[@]+"${spoke_config[@]}"}
-  fi
-  kind export kubeconfig --name "${name}" --kubeconfig "${FLEET_KUBECONFIG}"
-
-  substrate_values=()
-  if is_substrate_spoke "${name}"; then
-    # A spoke created before it was named in SUBSTRATE_SPOKES lacks the feature gates, which
-    # cannot be turned on in place: every Substrate pod would crash-loop on its credential bundle.
-    if ! spokectl get --raw /apis/certificates.k8s.io/v1beta1 2>/dev/null | grep podcertificaterequests >/dev/null; then
-      echo "${name} does not serve PodCertificateRequests; recreate it: kind delete cluster --name ${name}" >&2
-      exit 1
-    fi
-    log "${name}: Agent Substrate ${SUBSTRATE_VERSION} + kagent ${KAGENT_V1_VERSION}"
-    adk_image="$(KUBECONFIG="${FLEET_KUBECONFIG}" KUBE_CONTEXT="${ctx}" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" \
-      | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
-    [[ -n "${adk_image}" ]] || { echo "${name}: install-kagent-v1.sh printed no KAGENT_ADK_IMAGE" >&2; exit 1; }
-    substrate_values=(-f "${ROOT_DIR}/hack/fleet/spoke-values-substrate.yaml" --set-string "kagent.adkImage=${adk_image}")
-  fi
-
-  log "${name}: operator (spoke profile)"
-  kind load docker-image ghcr.io/intutic/controller:dev --name "${name}"
-  spokectl apply --server-side --force-conflicts -f "${CHART_DIR}/crds/" >/dev/null
-  helm upgrade --install agentidp "${CHART_DIR}" \
-    --kubeconfig "${FLEET_KUBECONFIG}" --kube-context "${ctx}" \
-    -n "${AGENTIDP_NAMESPACE}" --create-namespace \
-    -f "${ROOT_DIR}/hack/fleet/spoke-values.yaml" ${substrate_values[@]+"${substrate_values[@]}"} --wait --timeout 5m
-  # Floating :dev tag: force the rollout so a rerun runs what was just loaded.
-  spokectl -n "${AGENTIDP_NAMESPACE}" rollout restart deployment/agentidp-controller-manager
-  spokectl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/agentidp-controller-manager --timeout=180s
+  prepare_spoke "${name}"
 
   log "${name}: join hub as ManagedCluster ${name}"
-  if ! hubctl get managedcluster "${name}" >/dev/null 2>&1; then
+  # Join by the spoke, not the hub's records: a recreated spoke (fleet-down, or the Karmada lane in
+  # between) has no klusterlet, though the hub may still hold its ManagedCluster, accepted. The new
+  # agent's CSR then still needs approving, so a fresh join is always followed by accept. (Deleting
+  # that ManagedCluster instead hangs: its ManifestWorks wait for the gone spoke's work agent.)
+  joined=""
+  if ! spokectl get ns open-cluster-management-agent >/dev/null 2>&1; then
+    joined=1
     # --force-internal-endpoint-lookup: the klusterlet reaches the hub at the address in the
     # hub's kube-public/cluster-info (https://<hub>-control-plane:6443), resolvable across kind
     # clusters on the shared "kind" Docker network; HUB_APISERVER is only the CLI's own address.
@@ -123,7 +98,7 @@ for spoke in "${SPOKES[@]}"; do
   fi
   # Accept once. On a rerun the cluster is already accepted, there is no CSR left to approve, and
   # `accept --wait` waits for one until it times out (found re-running the fleet for kagent alpha4).
-  if [[ "$(hubctl get managedcluster "${name}" -o jsonpath='{.spec.hubAcceptsClient}' 2>/dev/null)" != "true" ]]; then
+  if [[ -n "${joined}" || "$(hubctl get managedcluster "${name}" -o jsonpath='{.spec.hubAcceptsClient}' 2>/dev/null)" != "true" ]]; then
     "${CLUSTERADM}" accept --clusters "${name}" --wait --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}"
   fi
 
@@ -174,6 +149,10 @@ done
 log "3b/4: FleetClusters (the hub's own record of each spoke: placement trusts these, not its claims)"
 for spoke in "${SPOKES[@]}"; do
   IFS=: read -r name jurisdiction region tenant <<<"${spoke}"
+  # The backend is immutable: a record of this name left by the Karmada lane is replaced.
+  if [[ -n "$(hubctl get fleetcluster "${name}" -o jsonpath='{.spec.backend.karmada.cluster}' 2>/dev/null)" ]]; then
+    hubctl delete fleetcluster "${name}" --wait=true --timeout=120s >/dev/null
+  fi
   # apply owns every field it wrote: a rerun without a tenant drops a stale reservation.
   cat <<EOF | hubctl apply -f -
 apiVersion: platform.agentidp.io/v1beta1

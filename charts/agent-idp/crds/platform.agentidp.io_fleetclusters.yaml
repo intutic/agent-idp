@@ -64,9 +64,28 @@ spec:
             properties:
               backend:
                 description: |-
-                  backend is the multi-cluster system and identity of the cluster. Immutable: pointing a
-                  record at another cluster would carry its jurisdiction with it.
+                  backend is the multi-cluster system and identity of the cluster. Immutable, except a
+                  Karmada uid: pointing a record at another cluster would carry its jurisdiction with it, but
+                  recording the new uid of the same cluster, re-registered, is how a fleet admin re-approves it.
                 properties:
+                  karmada:
+                    description: karmada is a Karmada member Cluster, registered in
+                      Pull mode.
+                    properties:
+                      cluster:
+                        description: cluster is the Karmada Cluster name.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      uid:
+                        description: uid is the Karmada Cluster's metadata.uid when
+                          it was recorded.
+                        minLength: 1
+                        type: string
+                    required:
+                    - cluster
+                    - uid
+                    type: object
                   ocm:
                     description: ocm is an Open Cluster Management ManagedCluster.
                     properties:
@@ -80,10 +99,13 @@ spec:
                     type: object
                 type: object
                 x-kubernetes-validations:
-                - message: backend is immutable; delete and recreate the FleetCluster
-                  rule: self == oldSelf
-                - message: set backend.ocm
-                  rule: has(self.ocm)
+                - message: backend is immutable (only backend.karmada.uid may change);
+                    delete and recreate the FleetCluster
+                  rule: has(self.ocm) == has(oldSelf.ocm) && (!has(self.ocm) || self.ocm
+                    == oldSelf.ocm) && (!has(self.karmada) || self.karmada.cluster
+                    == oldSelf.karmada.cluster)
+                - message: set exactly one of backend.ocm and backend.karmada
+                  rule: has(self.ocm) != has(self.karmada)
               cordoned:
                 description: cordoned stops new placements onto the cluster. Agents
                   already there stay.

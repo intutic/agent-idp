@@ -407,9 +407,17 @@ func main() {
 	for _, p := range inboundAuth {
 		setupLog.Info("Gateway inbound authentication accepts an issuer", "issuer", p.Issuer, "audiences", p.Audiences)
 	}
+	// Fleet v2 F4: the Karmada control plane, when this hub has one (a Secret holding its
+	// kubeconfig). Read uncached: the operator need not watch every Secret for one.
+	var karmada *controller.KarmadaConnection
+	if secret := os.Getenv("KARMADA_KUBECONFIG_SECRET"); secret != "" {
+		karmada = &controller.KarmadaConnection{Reader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
+			Namespace: cmp.Or(os.Getenv("OPERATOR_NAMESPACE"), "agentidp-system"), SecretName: secret}
+	}
 	if err := (&controller.ManagedAgentReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
+		Karmada:                  karmada,
 		RuntimeClassNames:        parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
 		SnapshotStorageConfig:    os.Getenv("SANDBOX_SNAPSHOT_STORAGE_CONFIG"),
 		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),
@@ -606,6 +614,7 @@ func main() {
 		Scheme:          mgr.GetScheme(),
 		Recorder:        mgr.GetEventRecorderFor("fleetcluster-controller"), //nolint:staticcheck // see the analytics recorder above
 		SystemNamespace: operatorNamespace,
+		Karmada:         karmada,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "fleetcluster")
 		os.Exit(1)

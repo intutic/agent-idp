@@ -39,11 +39,11 @@ import (
 )
 
 // FleetClusterReconciler observes each FleetCluster's backend and reports whether the cluster is
-// eligible for placement (Fleet v2 F1). It never writes the backend: a FleetCluster is the hub's
-// record of a cluster, and a ManagedCluster is OCM's.
+// eligible for placement (Fleet v2 F1, F4). It never writes the backend's record of the cluster: a
+// FleetCluster is the hub's, a ManagedCluster is OCM's, a Karmada Cluster is Karmada's.
 //
-// The ManagedCluster is read on a timer, not watched: a watch on an OCM kind would keep the
-// manager from starting on a hub with no OCM installed (the same reason the placer polls).
+// Backends are read on a timer, not watched: a watch on an OCM or Karmada kind would keep the
+// manager from starting on a hub without them (the same reason the placer polls).
 //
 // It also enables the status reporter add-on (Fleet v2 F3) on every recorded cluster, so a cluster
 // gets a hub identity only once a fleet admin has recorded it.
@@ -54,6 +54,9 @@ type FleetClusterReconciler struct {
 	// SystemNamespace is the namespace the operator runs in, the same on hub and spokes; the
 	// reporter add-on installs there. Defaults to agentidp-system.
 	SystemNamespace string
+	// Karmada reaches the Karmada control plane for Karmada FleetClusters (F4); nil when the hub
+	// has none.
+	Karmada *KarmadaConnection
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch;update;patch
@@ -63,12 +66,19 @@ type FleetClusterReconciler struct {
 
 // fleetClusterObservation is what the reconciler found about one FleetCluster.
 type fleetClusterObservation struct {
-	backendInstalled bool
-	found            bool
+	// available is the backend's view; availableReason and availableMessage explain it.
 	available        bool
+	availableReason  string
 	availableMessage string
-	claims           map[string]string
-	clusterSet       string
+	// found: the backend has a cluster of the recorded name, so claims below are meaningful.
+	found  bool
+	claims map[string]string
+	// clusterSet is OCM's ManagedClusterSet membership.
+	clusterSet string
+	// blockedReason and blockedMessage unready a found, available cluster: a Karmada identity
+	// change (frozen) or Push mode (refused).
+	blockedReason  string
+	blockedMessage string
 	// duplicateOf names the older FleetCluster recording the same backend identity, if any.
 	duplicateOf string
 	tenantFound bool
@@ -83,8 +93,10 @@ func (r *FleetClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// The finalizer withdraws the reporter add-on, and with it the cluster's hub credential, when
 	// the record goes: only recorded clusters may report.
 	if !fc.DeletionTimestamp.IsZero() {
-		if err := r.disableReporter(ctx, fc); err != nil {
-			return ctrl.Result{}, err
+		if fc.Spec.Backend.OCM != nil {
+			if err := r.disableReporter(ctx, fc); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		if controllerutil.RemoveFinalizer(fc, platformv1beta1.Finalizer) {
 			return ctrl.Result{}, r.Update(ctx, fc)
@@ -101,7 +113,7 @@ func (r *FleetClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 
-	if obs.found && obs.duplicateOf == "" {
+	if fc.Spec.Backend.OCM != nil && obs.found && obs.duplicateOf == "" {
 		if err := r.enableReporter(ctx, fc); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -129,23 +141,18 @@ func (r *FleetClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 }
 
 func (r *FleetClusterReconciler) observe(ctx context.Context, fc *platformv1beta1.FleetCluster) (fleetClusterObservation, error) {
-	obs := fleetClusterObservation{tenantFound: true}
-	name := fc.Spec.Backend.OCM.ManagedCluster
-
-	mc := &unstructured.Unstructured{}
-	mc.SetGroupVersionKind(fleet.ManagedClusterGVK)
-	switch err := r.Get(ctx, client.ObjectKey{Name: name}, mc); {
-	case meta.IsNoMatchError(err):
-	case apierrors.IsNotFound(err):
-		obs.backendInstalled = true
-	case err != nil:
-		return obs, fmt.Errorf("reading ManagedCluster %s: %w", name, err)
-	default:
-		obs.backendInstalled, obs.found = true, true
-		obs.available, obs.availableMessage = fleet.ManagedClusterAvailable(mc)
-		obs.claims = fleet.ManagedClusterClaims(mc)
-		obs.clusterSet = mc.GetLabels()[fleet.ClusterSetLabel]
+	var obs fleetClusterObservation
+	var err error
+	switch {
+	case fc.Spec.Backend.OCM != nil:
+		obs, err = r.observeOCM(ctx, fc.Spec.Backend.OCM.ManagedCluster)
+	case fc.Spec.Backend.Karmada != nil:
+		obs, err = r.observeKarmada(ctx, fc.Spec.Backend.Karmada)
 	}
+	if err != nil {
+		return obs, err
+	}
+	obs.tenantFound = true
 
 	var all platformv1beta1.FleetClusterList
 	if err := r.List(ctx, &all); err != nil {
@@ -160,6 +167,68 @@ func (r *FleetClusterReconciler) observe(ctx context.Context, fc *platformv1beta
 		case err != nil:
 			return obs, fmt.Errorf("reading Tenant %s: %w", fc.Spec.Tenant, err)
 		}
+	}
+	return obs, nil
+}
+
+func (r *FleetClusterReconciler) observeOCM(ctx context.Context, name string) (fleetClusterObservation, error) {
+	mc := &unstructured.Unstructured{}
+	mc.SetGroupVersionKind(fleet.ManagedClusterGVK)
+	switch err := r.Get(ctx, client.ObjectKey{Name: name}, mc); {
+	case meta.IsNoMatchError(err):
+		return fleetClusterObservation{availableReason: platformv1beta1.ReasonBackendNotInstalled,
+			availableMessage: "Open Cluster Management is not installed on this hub (no ManagedCluster kind)"}, nil
+	case apierrors.IsNotFound(err):
+		return fleetClusterObservation{availableReason: platformv1beta1.ReasonManagedClusterNotFound,
+			availableMessage: fmt.Sprintf("ManagedCluster %s does not exist", name)}, nil
+	case err != nil:
+		return fleetClusterObservation{}, fmt.Errorf("reading ManagedCluster %s: %w", name, err)
+	}
+	obs := fleetClusterObservation{found: true, claims: fleet.ManagedClusterClaims(mc), clusterSet: mc.GetLabels()[fleet.ClusterSetLabel]}
+	available, msg := fleet.ManagedClusterAvailable(mc)
+	obs.available = available
+	if available {
+		obs.availableReason, obs.availableMessage = platformv1beta1.ReasonManagedClusterReady, fmt.Sprintf("ManagedCluster %s is %s", name, msg)
+	} else {
+		obs.availableReason, obs.availableMessage = platformv1beta1.ReasonManagedClusterNotReady, fmt.Sprintf("ManagedCluster %s: %s", name, msg)
+	}
+	return obs, nil
+}
+
+func (r *FleetClusterReconciler) observeKarmada(ctx context.Context, rec *platformv1beta1.FleetClusterKarmada) (fleetClusterObservation, error) {
+	karmada, err := r.Karmada.Client(ctx)
+	if err != nil {
+		return fleetClusterObservation{}, err
+	}
+	if karmada == nil {
+		return fleetClusterObservation{availableReason: platformv1beta1.ReasonBackendNotConfigured,
+			availableMessage: "this hub has no Karmada control plane configured (fleet.karmada.kubeconfigSecret)"}, nil
+	}
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(fleet.KarmadaClusterGVK)
+	switch err := karmada.Get(ctx, client.ObjectKey{Name: rec.Cluster}, c); {
+	case apierrors.IsNotFound(err):
+		return fleetClusterObservation{availableReason: platformv1beta1.ReasonKarmadaClusterNotFound,
+			availableMessage: fmt.Sprintf("Karmada Cluster %s does not exist", rec.Cluster)}, nil
+	case err != nil:
+		return fleetClusterObservation{}, fmt.Errorf("reading Karmada Cluster %s: %w", rec.Cluster, err)
+	}
+	obs := fleetClusterObservation{found: true, claims: fleet.KarmadaClusterReported(c)}
+	ready, msg := fleet.KarmadaClusterReady(c)
+	obs.available = ready
+	if ready {
+		obs.availableReason, obs.availableMessage = platformv1beta1.ReasonKarmadaClusterReady, fmt.Sprintf("Karmada Cluster %s is Ready", rec.Cluster)
+	} else {
+		obs.availableReason, obs.availableMessage = platformv1beta1.ReasonKarmadaClusterNotReady, fmt.Sprintf("Karmada Cluster %s: %s", rec.Cluster, msg)
+	}
+	switch mode := fleet.KarmadaClusterSyncMode(c); {
+	case string(c.GetUID()) != rec.UID:
+		obs.blockedReason = platformv1beta1.ReasonIdentityChanged
+		obs.blockedMessage = fmt.Sprintf("Karmada Cluster %s has uid %s, not the recorded %s: it was deleted and registered again. "+
+			"Agents already there stay; nothing new is placed until a fleet admin records the new uid", rec.Cluster, c.GetUID(), rec.UID)
+	case mode != fleet.KarmadaSyncModePull:
+		obs.blockedReason = platformv1beta1.ReasonPushModeRefused
+		obs.blockedMessage = fmt.Sprintf("Karmada Cluster %s is in %s mode, which keeps its credentials on the control plane; only Pull-mode members are accepted", rec.Cluster, mode)
 	}
 	return obs, nil
 }
@@ -215,7 +284,8 @@ func (r *FleetClusterReconciler) disableReporter(ctx context.Context, fc *platfo
 func olderRecordOf(fc *platformv1beta1.FleetCluster, all []platformv1beta1.FleetCluster) string {
 	var same []platformv1beta1.FleetCluster
 	for _, other := range all {
-		if other.Spec.Backend.OCM != nil && other.Spec.Backend.OCM.ManagedCluster == fc.Spec.Backend.OCM.ManagedCluster {
+		ob, oc := other.Spec.Backend.Name()
+		if fb, fcl := fc.Spec.Backend.Name(); ob == fb && oc == fcl {
 			same = append(same, other)
 		}
 	}
@@ -242,23 +312,8 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 		}
 		return metav1.Condition{Type: t, Status: s, Reason: reason, Message: msg, ObservedGeneration: gen}
 	}
-	name := fc.Spec.Backend.OCM.ManagedCluster
-
-	var available metav1.Condition
-	switch {
-	case !obs.backendInstalled:
-		available = cond(platformv1beta1.ConditionAvailable, false, platformv1beta1.ReasonBackendNotInstalled,
-			"Open Cluster Management is not installed on this hub (no ManagedCluster kind)")
-	case !obs.found:
-		available = cond(platformv1beta1.ConditionAvailable, false, platformv1beta1.ReasonManagedClusterNotFound,
-			fmt.Sprintf("ManagedCluster %s does not exist", name))
-	case !obs.available:
-		available = cond(platformv1beta1.ConditionAvailable, false, platformv1beta1.ReasonManagedClusterNotReady,
-			fmt.Sprintf("ManagedCluster %s: %s", name, obs.availableMessage))
-	default:
-		available = cond(platformv1beta1.ConditionAvailable, true, platformv1beta1.ReasonManagedClusterReady,
-			fmt.Sprintf("ManagedCluster %s is %s", name, obs.availableMessage))
-	}
+	_, name := fc.Spec.Backend.Name()
+	available := cond(platformv1beta1.ConditionAvailable, obs.available, obs.availableReason, obs.availableMessage)
 
 	var reported *platformv1beta1.FleetClusterReported
 	consistent := cond(platformv1beta1.ConditionConsistent, true, platformv1beta1.ReasonSpokeAgrees,
@@ -294,14 +349,16 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 	switch {
 	case obs.duplicateOf != "":
 		ready = cond(platformv1beta1.ConditionReady, false, platformv1beta1.ReasonDuplicateBackend,
-			fmt.Sprintf("FleetCluster %s already records ManagedCluster %s", obs.duplicateOf, name))
+			fmt.Sprintf("FleetCluster %s already records cluster %s", obs.duplicateOf, name))
 	case !obs.tenantFound:
 		ready = cond(platformv1beta1.ConditionReady, false, platformv1beta1.ReasonTenantNotFound,
 			fmt.Sprintf("reserved for Tenant %s, which does not exist", fc.Spec.Tenant))
-	case available.Status != metav1.ConditionTrue:
-		ready = cond(platformv1beta1.ConditionReady, false, available.Reason, available.Message)
+	case obs.blockedReason != "":
+		ready = cond(platformv1beta1.ConditionReady, false, obs.blockedReason, obs.blockedMessage)
+	case !obs.available:
+		ready = cond(platformv1beta1.ConditionReady, false, obs.availableReason, obs.availableMessage)
 	default:
-		ready = cond(platformv1beta1.ConditionReady, true, platformv1beta1.ReasonManagedClusterReady, "eligible for placement")
+		ready = cond(platformv1beta1.ConditionReady, true, obs.availableReason, "eligible for placement")
 	}
 	return reported, []metav1.Condition{available, consistent, ready}
 }

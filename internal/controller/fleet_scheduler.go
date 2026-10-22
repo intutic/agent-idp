@@ -86,6 +86,12 @@ func (d fleetDecision) message() string {
 	return strings.Join(parts, ", ")
 }
 
+// frozen reports whether fc's Ready condition is False only because its Karmada identity changed.
+func frozen(fc *platformv1beta1.FleetCluster) bool {
+	ready := meta.FindStatusCondition(fc.Status.Conditions, platformv1beta1.ConditionReady)
+	return ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == platformv1beta1.ReasonIdentityChanged
+}
+
 // fleetClusterLabels is the label set a placement selector matches: the record's own labels plus
 // the derived fleet.agentidp.io/ ones.
 func fleetClusterLabels(fc *platformv1beta1.FleetCluster) labels.Set {
@@ -97,9 +103,7 @@ func fleetClusterLabels(fc *platformv1beta1.FleetCluster) labels.Set {
 		platformv1beta1.FleetLabelOperator:     fc.Spec.Operator,
 		platformv1beta1.FleetLabelClusterSet:   fc.Status.ClusterSet,
 	}
-	if fc.Spec.Backend.OCM != nil {
-		derived[platformv1beta1.FleetLabelBackend] = "ocm"
-	}
+	derived[platformv1beta1.FleetLabelBackend], _ = fc.Spec.Backend.Name()
 	for k, v := range derived {
 		if v != "" {
 			set[k] = v
@@ -156,8 +160,14 @@ func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fle
 	for i := range clusters {
 		fc := &clusters[i]
 		reason := ""
+		current := slices.Contains(s.currentlyPlaced, fc.Name)
 		switch {
-		case !fc.DeletionTimestamp.IsZero() || !meta.IsStatusConditionTrue(fc.Status.Conditions, platformv1beta1.ConditionReady):
+		case !fc.DeletionTimestamp.IsZero():
+			reason = excludedNotReady
+		case current && frozen(fc):
+			// A Karmada cluster re-registered under the recorded name: keep what runs there, place
+			// nothing new, until a fleet admin re-records it.
+		case !meta.IsStatusConditionTrue(fc.Status.Conditions, platformv1beta1.ConditionReady):
 			reason = excludedNotReady
 		case fc.Spec.Tenant != s.reservedFor:
 			reason = excludedReservation
@@ -172,7 +182,7 @@ func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fle
 			d.excluded[reason]++
 			continue
 		}
-		if slices.Contains(s.currentlyPlaced, fc.Name) {
+		if current {
 			keep = append(keep, fc.Name)
 			continue
 		}

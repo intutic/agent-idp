@@ -76,6 +76,14 @@ var _ = Describe("M23: fleet (3-kind-cluster lane: agent placed only on jurisdic
 		}
 		return nil
 	}
+	// clusterSetLine is the deprecated placement.clusterSet, which this spec keeps exercising on
+	// the OCM lane; Karmada clusters belong to no OCM ManagedClusterSet.
+	clusterSetLine := func() string {
+		if fleetBackend() == "ocm" {
+			return "    clusterSet: " + clusterSet + "\n"
+		}
+		return ""
+	}
 	agentManifest := func(extraClaims string) string {
 		return fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
@@ -93,8 +101,8 @@ spec:
     provider: mistral
     model: mistral-small
   placement:
-    clusterSet: %s
-%s`, agentName, testNamespace, tenantName, clusterSet, extraClaims)
+    numberOfClusters: 1
+%s%s`, agentName, testNamespace, tenantName, clusterSetLine(), extraClaims)
 	}
 	hubPlacement := func() string {
 		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o",
@@ -110,9 +118,6 @@ spec:
 	BeforeAll(func() {
 		if _, err := os.Stat(fleetKubeconfig); err != nil {
 			Skip("fleet lane not bootstrapped (run hack/fleet/bootstrap-fleet.sh): " + err.Error())
-		}
-		if _, err := utils.Run(exec.Command("kubectl", "get", "managedclusterset", clusterSet)); err != nil {
-			Skip("fleet lane not bootstrapped (no ManagedClusterSet " + clusterSet + ")")
 		}
 		requireSpokesAvailable(spokeEU, spokeUS)
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
@@ -140,7 +145,7 @@ spec:
 
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
-			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent,placements,placementdecisions", "-o", "yaml"))
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", "-o", "yaml"))
 			works, _ := utils.Run(exec.Command("kubectl", "get", "manifestworks", "-A", "-l", "platform.agentidp.io/owner-name="+agentName, "-o", "yaml"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "hub objects:\n%s\nworks:\n%s\n", out, works)
 		}
@@ -252,11 +257,11 @@ spec:
     model: gpt-4o-mini
     apiKeySecret: model-key
   placement:
-    clusterSet: %[4]s
-    requiredClaims:
+    numberOfClusters: 1
+%[4]s    requiredClaims:
     - name: region.agentidp.io
       values: [eu-west]
-`, testNamespace, tenantName, substrateAgent, clusterSet))).To(Succeed())
+`, testNamespace, tenantName, substrateAgent, clusterSetLine()))).To(Succeed())
 		DeferCleanup(func() {
 			_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", substrateAgent, "--ignore-not-found", "--wait=true", "--timeout=180s"))
 		})
@@ -305,10 +310,21 @@ spec:
 // instead of skipping like an un-bootstrapped lane.
 func requireSpokesAvailable(spokes ...string) {
 	for _, name := range spokes {
-		out, err := utils.Run(exec.Command("kubectl", "get", "managedcluster", name, "-o",
-			`jsonpath={.status.conditions[?(@.type=="ManagedClusterConditionAvailable")].status}`))
+		out, err := utils.Run(exec.Command("kubectl", "get", "fleetcluster", name, "-o",
+			`jsonpath={.status.conditions[?(@.type=="Available")].status}`))
 		if err != nil || strings.TrimSpace(out) != "True" {
-			Skip(fmt.Sprintf("fleet spoke %s is not Available on the hub (%q, %v) — re-run hack/fleet/bootstrap-fleet.sh", name, strings.TrimSpace(out), err))
+			Skip(fmt.Sprintf("fleet spoke %s is not Available on the hub (%q, %v) — re-run the fleet bootstrap", name, strings.TrimSpace(out), err))
 		}
 	}
+}
+
+// fleetBackend is the backend the fleet lane's spokes are recorded with: "ocm"
+// (hack/fleet/bootstrap-fleet.sh) or "karmada" (hack/fleet/bootstrap-fleet-karmada.sh). Both lanes
+// use the same spoke names, so a spec reads it from the EU spoke's FleetCluster.
+func fleetBackend() string {
+	out, _ := utils.Run(exec.Command("kubectl", "get", "fleetcluster", "agentidp-spoke-eu", "-o", "jsonpath={.spec.backend.karmada.cluster}"))
+	if strings.TrimSpace(out) != "" {
+		return "karmada"
+	}
+	return "ocm"
 }

@@ -112,3 +112,53 @@ Requirements on the hub:
 
 After an API change, re-run the fleet bootstrap so every spoke gets the new CRDs. Helm never
 upgrades CRDs, and a spoke on an older CRD rejects what the hub now sends.
+
+## Karmada as a second backend (F4)
+
+A FleetCluster can record a Karmada member instead of an OCM ManagedCluster:
+
+```yaml
+spec:
+  backend: {karmada: {cluster: spoke-eu, uid: <the Karmada Cluster's metadata.uid>}}
+  jurisdiction: EU
+  region: eu-west
+```
+
+The hub's scheduler treats Karmada and OCM members alike, so one agent may span both. Karmada
+only delivers:
+- **Templates:** the agent's graph is written to karmada-apiserver as resource templates.
+- **Agent policy:** a PropagationPolicy names the chosen clusters exactly, with `propagateDeps` on.
+  A ResourceInterpreterCustomization reads the agent's namespaced dependencies from an annotation
+  the operator sets, so a Workspace or GuardrailPolicy shared by several agents travels to the
+  union of their clusters.
+- **Tenant policy:** the cluster-scoped Tenant has its own ClusterPropagationPolicy. Each agent
+  records its share in an annotation, and the cluster list is their union.
+- **Status:** each member copy's whole status comes back through the agent's ResourceBinding,
+  bounded as the OCM reports are. No reporter add-on is needed.
+
+Trust rules for Karmada members:
+- **Pull mode only.** A Push-mode Cluster keeps the member's credentials on the control plane, and
+  its record goes `Ready=False/PushModeRefused`. The Karmada lane registers members with
+  `karmadactl register` (least privilege since v1.12) and runs the agent with
+  `--report-secrets=None`.
+- **The identity is pinned by uid.** A member's agent can delete its Cluster and register again
+  under the same name. The record then goes `Ready=False/IdentityChanged`: agents already there
+  stay, nothing new is placed. A fleet admin re-approves by recording the new uid; the uid is the
+  only part of the backend that may change.
+
+Karmada keeps what a deleted policy propagated, so withdrawal deletes templates, not only
+policies:
+- an agent's own template goes when it is withdrawn;
+- the last agent of a tenant takes the Tenant template;
+- the last agent of a namespace takes the namespace template, and with it the shared templates
+  inside.
+
+Setup:
+- The hub needs the karmada-apiserver kubeconfig in a Secret named by
+  `fleet.karmada.kubeconfigSecret`; without it, Karmada records report `BackendNotConfigured`.
+- `make fleet-up-karmada` (`hack/fleet/bootstrap-fleet-karmada.sh`) builds the lane on kind, with
+  Karmada v1.19.0 on the hub cluster. It uses the OCM lane's spoke names, so the fleet specs run
+  unchanged against either lane, one lane at a time.
+- **Limitation:** on that lane the operator uses `karmadactl init`'s admin kubeconfig. A
+  production hub should give it a Karmada identity limited to its templates, policies and
+  ResourceBindings.

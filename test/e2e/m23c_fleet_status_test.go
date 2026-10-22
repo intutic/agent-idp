@@ -34,12 +34,13 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M23c (Fleet v2 F3): the hub sees a placed agent's full status, as the member cluster reports
-// it. The FleetCluster reconciler enables the reporter add-on on every recorded cluster; OCM
-// registers it and hands the spoke a hub kubeconfig scoped to its own cluster namespace; the
-// spoke's operator writes a PlacedAgentReport there; the hub copies the conditions onto the
-// agent's status.placement. A change made on the hub, reconciled on the spoke, comes back as a
-// newer observedGeneration, and deleting the agent withdraws its report.
+// M23c (Fleet v2 F3, F4): the hub sees a placed agent's full status, as the member cluster reports
+// it. On the OCM lane the FleetCluster reconciler enables the reporter add-on on every recorded
+// cluster; OCM registers it and hands the spoke a hub kubeconfig scoped to its own cluster
+// namespace; the spoke's operator writes a PlacedAgentReport there. On the Karmada lane Karmada
+// reflects each member copy's whole status into the agent's ResourceBinding. Either way the hub
+// copies the conditions onto the agent's status.placement. A change made on the hub, reconciled on
+// the spoke, comes back as a newer observedGeneration, and deleting the agent withdraws it.
 var _ = Describe("M23c: fleet status (a member cluster reports a placed agent's full status to the hub)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m23c"
@@ -120,7 +121,10 @@ spec:
 		}
 	})
 
-	It("registers the reporter add-on on the recorded spoke", func() {
+	It("registers the reporter add-on on the recorded spoke (OCM)", func() {
+		if fleetBackend() != "ocm" {
+			Skip("Karmada reflects member status itself; there is no reporter add-on")
+		}
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", spokeEU, "get", "managedclusteraddon", "agentidp-fleet-reporter", "-o",
 				`jsonpath={.status.conditions[?(@.type=="RegistrationApplied")].status}|{.status.registrations[0].kubeClient.subject.user}`))
@@ -135,11 +139,13 @@ spec:
 
 	It("shows the spoke's own conditions on the hub agent, and follows a change made on the hub", func() {
 		Expect(apply(agent("You plan."))).To(Succeed())
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", spokeEU, "get", "placedagentreport", reportName, "-o", "jsonpath={.spec.agentName}"))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal(agentName))
-		}, 4*time.Minute, 5*time.Second).Should(Succeed())
+		if fleetBackend() == "ocm" {
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", spokeEU, "get", "placedagentreport", reportName, "-o", "jsonpath={.spec.agentName}"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal(agentName))
+			}, 4*time.Minute, 5*time.Second).Should(Succeed())
+		}
 
 		Eventually(func(g Gomega) {
 			onSpoke, err := spoke("-n", testNamespace, "get", "managedagent", agentName, "-o",
@@ -155,7 +161,9 @@ spec:
 			`jsonpath={.status.placement.clusters[0].observedGeneration}|{.status.placement.clusters[0].operatorVersion}`))
 		Expect(err).NotTo(HaveOccurred())
 		parts := strings.Split(first, "|")
-		Expect(parts[1]).NotTo(BeEmpty(), "the spoke reports its operator version")
+		if fleetBackend() == "ocm" {
+			Expect(parts[1]).NotTo(BeEmpty(), "the spoke reports its operator version")
+		}
 
 		By("an edit on the hub travels to the spoke and comes back as a newer observedGeneration")
 		Expect(apply(agent("You plan, carefully."))).To(Succeed())
@@ -168,12 +176,16 @@ spec:
 		}, 3*time.Minute, 5*time.Second).Should(Succeed())
 	})
 
-	It("withdraws the report when the agent is deleted", func() {
+	It("withdraws the agent, and on OCM its report, when the agent is deleted", func() {
 		_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", agentName, "--wait=true", "--timeout=180s"))
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
-			_, err := utils.Run(exec.Command("kubectl", "-n", spokeEU, "get", "placedagentreport", reportName))
-			g.Expect(err).To(HaveOccurred())
-		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+			_, err := spoke("-n", testNamespace, "get", "managedagent", agentName)
+			g.Expect(err).To(HaveOccurred(), "the spoke's copy is withdrawn")
+			if fleetBackend() == "ocm" {
+				_, err = utils.Run(exec.Command("kubectl", "-n", spokeEU, "get", "placedagentreport", reportName))
+				g.Expect(err).To(HaveOccurred())
+			}
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
 	})
 })

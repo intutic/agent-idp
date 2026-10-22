@@ -102,20 +102,25 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	if err := r.List(ctx, &members); err != nil {
 		return ctrl.Result{}, fmt.Errorf("listing FleetClusters: %w", err)
 	}
-	byManagedCluster := map[string]*platformv1beta1.FleetCluster{}
-	for i := range members.Items {
-		if ocm := members.Items[i].Spec.Backend.OCM; ocm != nil {
-			byManagedCluster[ocm.ManagedCluster] = &members.Items[i]
-		}
-	}
-	works, err := r.placedWorks(ctx, ma)
+	backends, err := r.fleetBackends(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	recordOf := map[backendCluster]string{} // backend's cluster -> FleetCluster name
+	for i := range members.Items {
+		b, c := members.Items[i].Spec.Backend.Name()
+		recordOf[backendCluster{b, c}] = members.Items[i].Name
+	}
 	var current []string
-	for i := range works {
-		if fc := byManagedCluster[works[i].GetNamespace()]; fc != nil {
-			current = append(current, fc.Name)
+	for _, backend := range backends {
+		clusters, err := backend.current(ctx, ma)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		for _, c := range clusters {
+			if name, ok := recordOf[backendCluster{backend.name(), c}]; ok {
+				current = append(current, name)
+			}
 		}
 	}
 
@@ -134,7 +139,7 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	}
 	decision := scheduleFleet(schedule, members.Items)
 
-	statuses, err := r.deliverPlaced(ctx, ma, members.Items, decision.chosen)
+	statuses, err := r.deliverPlaced(ctx, ma, backends, members.Items, decision.chosen)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -166,76 +171,53 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	}
 }
 
-// deliverPlaced keeps one ManifestWork carrying ma's graph on each chosen FleetCluster's
-// ManagedCluster, withdraws it from every other cluster, and returns what each remaining work
-// reports, sorted by cluster.
-func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent,
+// deliverPlaced hands each backend the chosen FleetClusters it serves (none, for a backend the
+// agent should leave) and returns what each reports, by FleetCluster, sorted.
+func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent, backends []fleetBackend,
 	members []platformv1beta1.FleetCluster, chosen []string) ([]platformv1beta1.ClusterPlacementStatus, error) {
 	manifests, err := r.placementManifests(ctx, ma)
 	if err != nil {
 		return nil, err
 	}
-	agentRef := fleet.AgentRef{Namespace: ma.Namespace, Name: ma.Name}
-	workName := fleet.WorkName(ma.Namespace, ma.Name)
-	applier := NewApplier(r.Client, r.Scheme)
-	chosenBy := map[string]string{} // ManagedCluster name -> FleetCluster name
+	recordOf := map[backendCluster]string{}
+	byBackend := map[string][]string{}
 	for i := range members {
+		b, c := members[i].Spec.Backend.Name()
+		recordOf[backendCluster{b, c}] = members[i].Name
 		if slices.Contains(chosen, members[i].Name) {
-			chosenBy[members[i].Spec.Backend.OCM.ManagedCluster] = members[i].Name
+			byBackend[b] = append(byBackend[b], c)
 		}
-	}
-	for managedCluster := range chosenBy {
-		work := fleet.BuildManifestWork(managedCluster, workName, placementWorkLabels(ma), agentRef, manifests)
-		if err := applier.Apply(ctx, work, nil); err != nil {
-			return nil, fmt.Errorf("applying ManifestWork for cluster %q: %w", managedCluster, err)
-		}
-	}
-
-	works, err := r.placedWorks(ctx, ma)
-	if err != nil {
-		return nil, err
 	}
 	var statuses []platformv1beta1.ClusterPlacementStatus
-	for i := range works {
-		work := &works[i]
-		name, ok := chosenBy[work.GetNamespace()]
-		if !ok {
-			if err := r.withdrawWork(ctx, work); err != nil {
-				return nil, err
-			}
-			continue
+	for _, backend := range backends {
+		got, err := backend.deliver(ctx, ma, manifests, byBackend[backend.name()])
+		if err != nil {
+			return nil, err
 		}
-		ws := fleet.ReadWorkStatus(work, agentRef)
-		status := platformv1beta1.ClusterPlacementStatus{
-			Cluster: name, Backend: "ocm", Applied: ws.Applied, Phase: ws.Phase, Ready: ws.Ready, Endpoint: ws.Endpoint,
+		for cluster, status := range got {
+			status.Cluster, status.Backend = recordOf[backendCluster{backend.name(), cluster}], backend.name()
+			statuses = append(statuses, status)
 		}
-		report := &platformv1beta1.PlacedAgentReport{}
-		switch err := r.Get(ctx, client.ObjectKey{Namespace: work.GetNamespace(), Name: work.GetName()}, report); {
-		case err == nil:
-			foldReport(&status, report, ma)
-		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
-			return nil, fmt.Errorf("reading the PlacedAgentReport from cluster %q: %w", work.GetNamespace(), err)
-		}
-		statuses = append(statuses, status)
 	}
 	slices.SortFunc(statuses, func(a, b platformv1beta1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
 	return statuses, nil
 }
 
-// teardownPlaced deletes every ManifestWork of a placed agent and reports whether they are
-// gone. Works live in cluster namespaces, so owner references cannot garbage-collect them;
-// the Placement itself is owner-referenced and goes with the agent.
+// teardownPlaced withdraws a placed agent from every backend and reports whether it is gone.
 func (r *ManagedAgentReconciler) teardownPlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent) (bool, error) {
-	works, err := r.placedWorks(ctx, ma)
+	backends, err := r.fleetBackends(ctx)
 	if err != nil {
 		return false, err
 	}
-	for i := range works {
-		if err := r.withdrawWork(ctx, &works[i]); err != nil {
+	done := true
+	for _, backend := range backends {
+		gone, err := backend.teardown(ctx, ma)
+		if err != nil {
 			return false, err
 		}
+		done = done && gone
 	}
-	return len(works) == 0, nil
+	return done, nil
 }
 
 // withdrawWork deletes a placed agent's ManifestWork and the cluster's report about it; both share
@@ -261,15 +243,7 @@ func foldReport(status *platformv1beta1.ClusterPlacementStatus, report *platform
 	if report.Spec.AgentNamespace != ma.Namespace || report.Spec.AgentName != ma.Name {
 		return
 	}
-	conditions := make([]metav1.Condition, 0, len(report.Spec.Conditions))
-	for _, c := range report.Spec.Conditions {
-		if len(c.Message) > reportMessageLimit {
-			c.Message = c.Message[:reportMessageLimit] + "…"
-		}
-		conditions = append(conditions, c)
-	}
-	slices.SortFunc(conditions, func(a, b metav1.Condition) int { return strings.Compare(a.Type, b.Type) })
-	status.Conditions = conditions
+	status.Conditions = boundConditions(report.Spec.Conditions)
 	status.ObservedGeneration = report.Spec.ObservedGeneration
 	status.OperatorVersion = report.Spec.OperatorVersion
 	t := report.Spec.ReportTime
@@ -280,6 +254,9 @@ func (r *ManagedAgentReconciler) placedWorks(ctx context.Context, ma *platformv1
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(fleet.ManifestWorkGVK.GroupVersion().WithKind("ManifestWorkList"))
 	if err := r.List(ctx, list, client.MatchingLabels{platformv1beta1.LabelOwnerUID: string(ma.UID)}); err != nil {
+		if meta.IsNoMatchError(err) {
+			return nil, nil // no OCM on this hub
+		}
 		return nil, fmt.Errorf("listing ManifestWorks: %w", err)
 	}
 	return list.Items, nil

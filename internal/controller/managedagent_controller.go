@@ -87,6 +87,10 @@ type ManagedAgentReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
+	// Karmada reaches the Karmada control plane, the second fleet backend (Fleet v2 F4); nil when
+	// the hub has none.
+	Karmada *KarmadaConnection
+
 	// SubReconcilers maps each facet name in reconcileOrder/teardownOrder to its
 	// implementation. Populated by SetupWithManager (defaultSubReconcilers); tests swap
 	// individual entries without changing this reconciler or its ordering.

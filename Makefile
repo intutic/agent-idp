@@ -333,11 +333,18 @@ agent-conformance: ## M25: check one agent against the Agent Runtime Contract, e
 fleet-up: ## M23/M23b: add the OCM fleet lane (hub = the dev kind cluster, plus EU/US kind spokes and one tenant-reserved spoke). Run hack/kind/bootstrap.sh first.
 	hack/fleet/bootstrap-fleet.sh
 
+.PHONY: fleet-up-karmada
+fleet-up-karmada: ## Fleet v2 F4: the Karmada fleet lane (Karmada on the dev kind cluster, plus the same three spokes in Pull mode). Run hack/kind/bootstrap.sh first, and fleet-down if the OCM lane is up.
+	hack/fleet/bootstrap-fleet-karmada.sh
+
 .PHONY: fleet-down
 fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager is left in place).
 	-$(KIND) delete cluster --name agentidp-spoke-eu
 	-$(KIND) delete cluster --name agentidp-spoke-us
 	-$(KIND) delete cluster --name agentidp-spoke-$(or $(RESERVED_TENANT),acme)
+	@# The Karmada lane's port-forward to karmada-apiserver (hack/fleet/bootstrap-fleet-karmada.sh).
+	-@pid_file="$(or $(KARMADA_DATA),$${TMPDIR:-/tmp}/agentidp-karmada)-work/port-forward.pid"; \
+	  if [ -f "$$pid_file" ]; then kill "$$(cat "$$pid_file")" 2>/dev/null; rm -f "$$pid_file"; fi
 
 .PHONY: kind-up
 kind-up: kustomize ## Stand up the M0-M3 sanity-check kind cluster + cert-manager + our CRDs/operator.

@@ -36,6 +36,17 @@ const (
 	ConditionConsistent = "Consistent"
 
 	ReasonBackendNotInstalled    = "BackendNotInstalled"
+	ReasonBackendNotConfigured   = "BackendNotConfigured"
+	ReasonKarmadaClusterNotFound = "KarmadaClusterNotFound"
+	ReasonKarmadaClusterNotReady = "KarmadaClusterNotReady"
+	ReasonKarmadaClusterReady    = "KarmadaClusterReady"
+	// ReasonIdentityChanged: the Karmada Cluster of this name is not the one recorded (its UID
+	// differs). The record is frozen: agents already there stay, nothing new is placed, until a
+	// fleet admin records the new uid in spec.backend.karmada.uid.
+	ReasonIdentityChanged = "IdentityChanged"
+	// ReasonPushModeRefused: the Karmada Cluster is in Push mode, which keeps the cluster's
+	// credentials on the control plane. Only Pull-mode members are accepted.
+	ReasonPushModeRefused        = "PushModeRefused"
 	ReasonManagedClusterNotFound = "ManagedClusterNotFound"
 	ReasonManagedClusterNotReady = "ManagedClusterNotAvailable"
 	ReasonManagedClusterReady    = "ManagedClusterAvailable"
@@ -54,12 +65,41 @@ type FleetClusterOCM struct {
 	ManagedCluster string `json:"managedCluster"`
 }
 
+// FleetClusterKarmada names the Karmada member Cluster a FleetCluster is, by name and by the
+// UID it had when it was recorded: a Cluster deleted and re-registered under the same name (which
+// a member's karmada-agent can do) is a different identity.
+type FleetClusterKarmada struct {
+	// cluster is the Karmada Cluster name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Cluster string `json:"cluster"`
+	// uid is the Karmada Cluster's metadata.uid when it was recorded.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	UID string `json:"uid"`
+}
+
 // FleetClusterBackend is the multi-cluster system that delivers agents to the cluster.
-// +kubebuilder:validation:XValidation:rule="has(self.ocm)",message="set backend.ocm"
+// +kubebuilder:validation:XValidation:rule="has(self.ocm) != has(self.karmada)",message="set exactly one of backend.ocm and backend.karmada"
 type FleetClusterBackend struct {
 	// ocm is an Open Cluster Management ManagedCluster.
 	// +optional
 	OCM *FleetClusterOCM `json:"ocm,omitempty"`
+	// karmada is a Karmada member Cluster, registered in Pull mode.
+	// +optional
+	Karmada *FleetClusterKarmada `json:"karmada,omitempty"`
+}
+
+// Name returns the backend ("ocm" or "karmada") and the cluster's name in it.
+func (b FleetClusterBackend) Name() (backend, cluster string) {
+	switch {
+	case b.OCM != nil:
+		return "ocm", b.OCM.ManagedCluster
+	case b.Karmada != nil:
+		return "karmada", b.Karmada.Cluster
+	}
+	return "", ""
 }
 
 // FleetClusterSpec is the hub's own record of a member cluster. A fleet admin writes it; the
@@ -67,9 +107,10 @@ type FleetClusterBackend struct {
 // cluster says about itself.
 // +kubebuilder:validation:XValidation:rule="!has(self.labels) || self.labels.all(k, !k.startsWith('fleet.agentidp.io/'))",message="label keys under fleet.agentidp.io/ are reserved: they are derived from jurisdiction, region, operator and backend"
 type FleetClusterSpec struct {
-	// backend is the multi-cluster system and identity of the cluster. Immutable: pointing a
-	// record at another cluster would carry its jurisdiction with it.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="backend is immutable; delete and recreate the FleetCluster"
+	// backend is the multi-cluster system and identity of the cluster. Immutable, except a
+	// Karmada uid: pointing a record at another cluster would carry its jurisdiction with it, but
+	// recording the new uid of the same cluster, re-registered, is how a fleet admin re-approves it.
+	// +kubebuilder:validation:XValidation:rule="has(self.ocm) == has(oldSelf.ocm) && (!has(self.ocm) || self.ocm == oldSelf.ocm) && (!has(self.karmada) || self.karmada.cluster == oldSelf.karmada.cluster)",message="backend is immutable (only backend.karmada.uid may change); delete and recreate the FleetCluster"
 	// +required
 	Backend FleetClusterBackend `json:"backend"`
 

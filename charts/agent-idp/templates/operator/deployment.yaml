@@ -109,6 +109,9 @@ spec:
         {{- if .Values.fleet.spoke }}
         - {name: FLEET_SPOKE, value: "true"}
         {{- end }}
+        {{- with .Values.fleet.karmada.kubeconfigSecret }}
+        - {name: KARMADA_KUBECONFIG_SECRET, value: {{ . | quote }}}
+        {{- end }}
         {{- if .Values.sandboxSnapshots.enabled }}
         - {name: SANDBOX_SNAPSHOT_STORAGE_CONFIG, value: {{ .Values.sandboxSnapshots.storageConfigName | quote }}}
         {{- end }}

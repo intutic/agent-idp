@@ -48,6 +48,10 @@ func notReady(fc *platformv1beta1.FleetCluster) {
 func inconsistent(fc *platformv1beta1.FleetCluster) {
 	meta.SetStatusCondition(&fc.Status.Conditions, metav1.Condition{Type: platformv1beta1.ConditionConsistent, Status: metav1.ConditionFalse, Reason: "Test"})
 }
+func identityChanged(fc *platformv1beta1.FleetCluster) {
+	meta.SetStatusCondition(&fc.Status.Conditions, metav1.Condition{Type: platformv1beta1.ConditionReady, Status: metav1.ConditionFalse,
+		Reason: platformv1beta1.ReasonIdentityChanged})
+}
 func cordoned(fc *platformv1beta1.FleetCluster) { fc.Spec.Cordoned = true }
 func thirdParty(fc *platformv1beta1.FleetCluster) {
 	fc.Spec.Operator = platformv1beta1.FleetClusterOperatorThirdParty
@@ -108,6 +112,12 @@ func TestScheduleFleet(t *testing.T) {
 				fc.DeletionTimestamp = &now
 			}), member("staying", "EU")},
 			[]string{"staying"}, map[string]int{excludedNotReady: 1}},
+		{"a Karmada cluster whose identity changed keeps its agents and takes no new ones",
+			fleetSchedule{count: 5, currentlyPlaced: []string{"frozen-current"}},
+			[]platformv1beta1.FleetCluster{
+				member("frozen-current", "EU", identityChanged), member("frozen-new", "EU", identityChanged),
+			},
+			[]string{"frozen-current"}, map[string]int{excludedNotReady: 1}},
 		{"not-Ready clusters are never chosen, current or not",
 			fleetSchedule{count: 5, currentlyPlaced: []string{"down"}},
 			[]platformv1beta1.FleetCluster{member("down", "EU", notReady), member("up", "EU")},

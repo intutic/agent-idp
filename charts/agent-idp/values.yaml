@@ -387,6 +387,11 @@ fleet:
   addonManagerServiceAccount:
     namespace: open-cluster-management-hub
     name: addon-manager-controller-sa
+  # karmada (Fleet v2 F4): a Karmada control plane as a second delivery backend. kubeconfigSecret
+  # names a Secret in the release namespace whose `kubeconfig` key reaches karmada-apiserver;
+  # empty, Karmada FleetClusters report BackendNotConfigured and are never chosen.
+  karmada:
+    kubeconfigSecret: ""
 
 # providerJurisdictions (M23): overrides and extensions to the operator's compiled-in
 # provider -> jurisdiction table (pkg/providerrouter.DefaultJurisdictions), rendered into the
