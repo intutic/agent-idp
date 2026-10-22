@@ -125,6 +125,30 @@ func TestFleetClusterConditions(t *testing.T) {
 	}
 }
 
+func TestCompatibleCondition(t *testing.T) {
+	for _, c := range []struct {
+		minimum, reported string
+		status            metav1.ConditionStatus
+		reason            string
+	}{
+		{"0.2.0", "0.2.0", metav1.ConditionTrue, platformv1beta1.ReasonOperatorCurrent},
+		{"0.2.0", "0.3.1", metav1.ConditionTrue, platformv1beta1.ReasonOperatorCurrent},
+		{"0.2.0", "0.1.9", metav1.ConditionFalse, platformv1beta1.ReasonOperatorOutdated},
+		{"0.2.0", "", metav1.ConditionUnknown, platformv1beta1.ReasonOperatorVersionUnknown},
+		{"0.2.0", "dev", metav1.ConditionUnknown, platformv1beta1.ReasonOperatorVersionUnknown},
+		{"dev", "0.0.1", metav1.ConditionTrue, platformv1beta1.ReasonNoMinimumVersion},
+		{"", "0.0.1", metav1.ConditionTrue, platformv1beta1.ReasonNoMinimumVersion},
+	} {
+		got := compatibleCondition(fleetClusterObservation{minVersion: c.minimum, operatorVersion: c.reported}, 1)
+		if got.Status != c.status || got.Reason != c.reason {
+			t.Errorf("minimum %q, reported %q: %s/%s, want %s/%s", c.minimum, c.reported, got.Status, got.Reason, c.status, c.reason)
+		}
+	}
+	if !versionLess("0.1.0", "0.2.0") || versionLess("0.2.0", "0.1.0") || !versionLess("dev", "0.1.0") {
+		t.Error("versionLess orders semantic versions, and puts a non-semantic one first")
+	}
+}
+
 func TestOlderRecordOf(t *testing.T) {
 	at := func(name, mc string, sec int64) platformv1beta1.FleetCluster {
 		fc := fleetClusterFor(mc, "", "", "")

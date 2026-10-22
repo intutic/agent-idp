@@ -414,10 +414,14 @@ func main() {
 		karmada = &controller.KarmadaConnection{Reader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
 			Namespace: cmp.Or(os.Getenv("OPERATOR_NAMESPACE"), "agentidp-system"), SecretName: secret}
 	}
+	// operatorVersion is this build's release (the chart version), recorded on agents and, on a
+	// member cluster, reported to the hub.
+	operatorVersion := cmp.Or(os.Getenv("OPERATOR_VERSION"), "dev")
 	if err := (&controller.ManagedAgentReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
 		Karmada:                  karmada,
+		OperatorVersion:          operatorVersion,
 		RuntimeClassNames:        parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
 		SnapshotStorageConfig:    os.Getenv("SANDBOX_SNAPSHOT_STORAGE_CONFIG"),
 		TestModelBaseURLOverride: os.Getenv("TEST_MODEL_BASE_URL_OVERRIDE"),
@@ -615,6 +619,8 @@ func main() {
 		Recorder:        mgr.GetEventRecorderFor("fleetcluster-controller"), //nolint:staticcheck // see the analytics recorder above
 		SystemNamespace: operatorNamespace,
 		Karmada:         karmada,
+		// By default a member must run at least the hub's own version.
+		MinOperatorVersion: cmp.Or(os.Getenv("FLEET_MIN_OPERATOR_VERSION"), operatorVersion),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "fleetcluster")
 		os.Exit(1)
@@ -624,7 +630,7 @@ func main() {
 			Client:    mgr.GetClient(),
 			Scheme:    mgr.GetScheme(),
 			Namespace: operatorNamespace,
-			Version:   cmp.Or(os.Getenv("OPERATOR_VERSION"), "dev"),
+			Version:   operatorVersion,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "fleetreporter")
 			os.Exit(1)
@@ -730,6 +736,13 @@ func main() {
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		if err := webhookv1beta1.SetupMemoryBindingWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "MemoryBinding")
+			os.Exit(1)
+		}
+	}
+	// nolint:goconst
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		if err := webhookv1beta1.SetupFleetClusterWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "FleetCluster")
 			os.Exit(1)
 		}
 	}

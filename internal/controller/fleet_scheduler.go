@@ -41,10 +41,12 @@ const (
 	excludedNotReady     = "not Ready"
 	excludedReservation  = "reserved for another tenant, or not for this one"
 	excludedJurisdiction = "outside the required jurisdiction"
+	excludedDenied       = "in a jurisdiction the provider policy denies"
 	excludedThirdParty   = "run by a third party, which the tenant does not allow"
 	excludedSelector     = "not matching the selector"
 	excludedCordoned     = "cordoned"
 	excludedInconsistent = "contradicted by the cluster's own claims"
+	excludedOutdated     = "running an operator older than the hub's minimum"
 )
 
 // fleetSchedule is what the scheduler needs to know about one placed agent.
@@ -55,6 +57,8 @@ type fleetSchedule struct {
 	selector labels.Selector
 	// jurisdiction is the one residency requires, "" when unconstrained.
 	jurisdiction string
+	// denied are the jurisdictions the agent's ProviderPolicy denies.
+	denied []string
 	// reservedFor is the tenant name when the agent's tenant is cluster-isolated.
 	reservedFor     string
 	allowThirdParty bool
@@ -150,10 +154,10 @@ func placementSelector(p *platformv1beta1.PlacementSpec) (labels.Selector, error
 }
 
 // scheduleFleet chooses up to s.count clusters. A cluster is eligible when it is Ready, reserved
-// exactly as the tenant requires, in the required jurisdiction, allowed by the tenant's
+// exactly as the tenant requires, in the required jurisdiction and not a denied one, allowed by the tenant's
 // third-party setting and matched by the selector. Clusters already running the agent keep it
-// while eligible (a cordon or a disagreeing cluster stops only new placements); the rest are
-// filled in an order seeded by the agent's UID.
+// while eligible (a cordon, a disagreeing cluster or an outdated operator stops only new
+// placements); the rest are filled in an order seeded by the agent's UID.
 func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fleetDecision {
 	d := fleetDecision{excluded: map[string]int{}}
 	var keep, fresh []string
@@ -173,6 +177,8 @@ func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fle
 			reason = excludedReservation
 		case s.jurisdiction != "" && !strings.EqualFold(fc.Spec.Jurisdiction, s.jurisdiction):
 			reason = excludedJurisdiction
+		case slices.ContainsFunc(s.denied, func(j string) bool { return strings.EqualFold(j, fc.Spec.Jurisdiction) }):
+			reason = excludedDenied
 		case fc.Spec.Operator == platformv1beta1.FleetClusterOperatorThirdParty && !s.allowThirdParty:
 			reason = excludedThirdParty
 		case s.selector != nil && !s.selector.Matches(fleetClusterLabels(fc)):
@@ -191,6 +197,8 @@ func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fle
 			d.excluded[excludedCordoned]++
 		case meta.IsStatusConditionFalse(fc.Status.Conditions, platformv1beta1.ConditionConsistent):
 			d.excluded[excludedInconsistent]++
+		case meta.IsStatusConditionFalse(fc.Status.Conditions, platformv1beta1.ConditionCompatible):
+			d.excluded[excludedOutdated]++
 		default:
 			fresh = append(fresh, fc.Name)
 		}

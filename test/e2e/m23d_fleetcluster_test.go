@@ -41,6 +41,9 @@ import (
 // rewrites one of its own ClusterClaims makes its record Consistent=False (SpokeDisagrees, with
 // an event) and stays Ready: what a cluster says about itself is checked, never obeyed. The claim
 // rewritten is region, which no fleet spec places on, so the rest of the lane is undisturbed.
+// Only agentidp-fleet-admin writes FleetClusters. A cluster whose operator is older than the hub's
+// minimum takes no new agents. On Karmada, deleting a member's Cluster withdraws its agents, and
+// registering it again freezes its record until the new uid is recorded.
 var _ = Describe("M23d: FleetCluster (the hub's record of each spoke is checked against what the spoke claims, never overridden by it)", Ordered, func() {
 	const spokeEU = "agentidp-spoke-eu"
 	fleetKubeconfig := os.Getenv("FLEET_KUBECONFIG")
@@ -223,5 +226,182 @@ spec:
 		Eventually(func() string {
 			return field(name, `{.status.conditions[?(@.type=="Ready")].status}/{.status.conditions[?(@.type=="Ready")].reason}`)
 		}, 2*time.Minute, 5*time.Second).Should(Equal("False/PushModeRefused"))
+	})
+
+	It("lets only fleet admins write FleetClusters, and no user write a cluster's reports", func() {
+		const editor, fleetAdmin = "m23d-editor@example.com", "m23d-fleet-admin@example.com"
+		for binding, role := range map[string]string{"m23d-editor": "agentidp-editor", "m23d-fleet-admin": "agentidp-fleet-admin"} {
+			user := editor
+			if role == "agentidp-fleet-admin" {
+				user = fleetAdmin
+			}
+			_, err := utils.Run(exec.Command("kubectl", "create", "clusterrolebinding", binding, "--clusterrole", role, "--user", user))
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() {
+				_, _ = utils.Run(exec.Command("kubectl", "delete", "clusterrolebinding", binding, "--ignore-not-found"))
+			})
+		}
+		// The answer is the last line: kubectl warns first about a cluster-scoped kind with -n.
+		can := func(user string, args ...string) string {
+			out, _ := utils.Run(exec.Command("kubectl", append([]string{"auth", "can-i", "--as", user}, args...)...))
+			lines := strings.Split(strings.TrimSpace(out), "\n")
+			return strings.TrimSpace(lines[len(lines)-1])
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(can(editor, "create", "managedagents.platform.agentidp.io", "-n", "default")).To(Equal("yes"), "the editor role works")
+			g.Expect(can(editor, "patch", "fleetclusters.platform.agentidp.io")).To(Equal("no"), "an editor cannot move a cluster's jurisdiction")
+			g.Expect(can(editor, "create", "placedagentreports.platform.agentidp.io", "-n", spokeEU)).To(Equal("no"))
+			g.Expect(can(fleetAdmin, "patch", "fleetclusters.platform.agentidp.io")).To(Equal("yes"))
+			g.Expect(can(fleetAdmin, "create", "placedagentreports.platform.agentidp.io", "-n", spokeEU)).To(Equal("no"),
+				"only the cluster's reporter writes its reports")
+		}, time.Minute, 5*time.Second).Should(Succeed())
+	})
+
+	// The hub's minimum is its own chart version; the US spoke's operator is made to report an
+	// older one. On Karmada the version reaches the hub only through an agent placed there, so the
+	// spec places one first on either lane.
+	It("places nothing new on a cluster whose operator is older than the hub's minimum, and keeps what runs there", func() {
+		const (
+			ns     = "e2e-m23d-skew"
+			tenant = "e2e-m23d-skew-tenant"
+			spokeU = "agentidp-spoke-us"
+		)
+		requireSpokesAvailable(spokeU)
+		_, _ = utils.Run(exec.Command("kubectl", "create", "ns", ns))
+		agent := func(name string) string {
+			return fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: %s, namespace: %s}
+spec:
+  tenantRef: %s
+  harness: {type: Declarative, systemMessage: "You plan."}
+  model: {backend: ExternalAPI, provider: openai, model: gpt-4o-mini}
+  placement: {numberOfClusters: 1}
+`, name, ns, tenant)
+		}
+		apply := func(manifest string) {
+			cmd := exec.Command("kubectl", "apply", "-f", "-")
+			cmd.Stdin = strings.NewReader(manifest)
+			out, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), out)
+		}
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "managedagent", "--all", "--wait=true", "--timeout=180s"))
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", ns, "--wait=false"))
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "tenant", tenant, "--ignore-not-found"))
+		})
+		apply(fmt.Sprintf("apiVersion: platform.agentidp.io/v1beta1\nkind: Tenant\nmetadata: {name: %s}\nspec: {residency: us}\n", tenant))
+		placed := func(name string) string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", ns, "get", "managedagent", name, "-o",
+				`jsonpath={.status.conditions[?(@.type=="Placed")].reason}|{.status.placement.clusters[*].cluster}|{.status.conditions[?(@.type=="Placed")].message}`))
+			return strings.TrimSpace(out)
+		}
+		compatible := func() string {
+			return field(spokeU, `{.status.conditions[?(@.type=="Compatible")].status}/{.status.conditions[?(@.type=="Compatible")].reason}`)
+		}
+
+		apply(agent("veteran"))
+		Eventually(func() string { return placed("veteran") }, 3*time.Minute, 5*time.Second).Should(HavePrefix("Placed|" + spokeU + "|"))
+		Eventually(compatible, 3*time.Minute, 5*time.Second).Should(Equal("True/OperatorCurrent"))
+		reportedVersion := field(spokeU, "{.status.reported.operatorVersion}")
+		Expect(reportedVersion).NotTo(BeEmpty())
+
+		By("the cluster's operator reports an older version")
+		setVersion := func(v string) {
+			_, err := spoke(spokeU, "-n", "agentidp-system", "set", "env", "deployment/agentidp-controller-manager", "-c", "manager", "OPERATOR_VERSION="+v)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = spoke(spokeU, "-n", "agentidp-system", "rollout", "status", "deployment/agentidp-controller-manager", "--timeout=180s")
+			Expect(err).NotTo(HaveOccurred())
+		}
+		setVersion("0.0.1")
+		DeferCleanup(func() { setVersion(reportedVersion) })
+		Eventually(compatible, 3*time.Minute, 5*time.Second).Should(Equal("False/OperatorOutdated"))
+
+		apply(agent("newcomer"))
+		Eventually(func() string { return placed("newcomer") }, 2*time.Minute, 5*time.Second).Should(And(
+			HavePrefix("NoMatchingClusters||"), ContainSubstring("running an operator older than the hub's minimum")))
+		Consistently(func() string { return placed("veteran") }, 30*time.Second, 5*time.Second).Should(
+			HavePrefix("Placed|"+spokeU+"|"), "agents already there stay")
+
+		By("the cluster runs a current operator again")
+		setVersion(reportedVersion)
+		Eventually(compatible, 3*time.Minute, 5*time.Second).Should(Equal("True/OperatorCurrent"))
+		Eventually(func() string { return placed("newcomer") }, 3*time.Minute, 5*time.Second).Should(HavePrefix("Placed|" + spokeU + "|"))
+	})
+
+	It("withdraws a Karmada member's agents when its Cluster is deleted, freezes it when registered again, and places again once the new uid is recorded", func() {
+		if fleetBackend() != "karmada" {
+			Skip("Karmada lane only")
+		}
+		const (
+			ns     = "e2e-m23d-reregister"
+			tenant = "e2e-m23d-reregister-tenant"
+			spokeU = "agentidp-spoke-us"
+		)
+		requireSpokesAvailable(spokeU)
+		_, _ = utils.Run(exec.Command("kubectl", "create", "ns", ns))
+		cmd := exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: Tenant
+metadata: {name: %[2]s}
+spec: {residency: us}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: survivor, namespace: %[1]s}
+spec:
+  tenantRef: %[2]s
+  harness: {type: Declarative, systemMessage: "You plan."}
+  model: {backend: ExternalAPI, provider: openai, model: gpt-4o-mini}
+  placement: {numberOfClusters: 1}
+`, ns, tenant))
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "managedagent", "survivor", "--wait=true", "--timeout=180s"))
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", ns, "--wait=false"))
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "tenant", tenant, "--ignore-not-found"))
+		})
+		placedOn := func() string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", ns, "get", "managedagent", "survivor", "-o", "jsonpath={.status.placement.clusters[*].cluster}"))
+			return strings.TrimSpace(out)
+		}
+		ready := func() string {
+			return field(spokeU, `{.status.conditions[?(@.type=="Ready")].status}/{.status.conditions[?(@.type=="Ready")].reason}`)
+		}
+		Eventually(placedOn, 3*time.Minute, 5*time.Second).Should(Equal(spokeU))
+		oldUID := field(spokeU, "{.spec.backend.karmada.uid}")
+		// Whatever happens below, leave the record matching the member Karmada has now, so the lane
+		// stays usable.
+		DeferCleanup(func() {
+			if uid, err := karmada("get", "cluster", spokeU, "-o", "jsonpath={.metadata.uid}"); err == nil && strings.TrimSpace(uid) != "" {
+				_, _ = utils.Run(exec.Command("kubectl", "patch", "fleetcluster", spokeU, "--type", "merge",
+					"-p", fmt.Sprintf(`{"spec":{"backend":{"karmada":{"uid":%q}}}}`, strings.TrimSpace(uid))))
+			}
+		})
+
+		By("deleting the member's Karmada Cluster takes its agents off it")
+		_, err = karmada("delete", "cluster", spokeU, "--wait=true", "--timeout=180s")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(ready, 2*time.Minute, 5*time.Second).Should(Equal("False/KarmadaClusterNotFound"))
+		Eventually(placedOn, 2*time.Minute, 5*time.Second).Should(BeEmpty())
+
+		By("registered again, the member has a new uid and its record freezes")
+		out, err := utils.Run(exec.Command("hack/fleet/karmada-register.sh", spokeU, "us-east"))
+		Expect(err).NotTo(HaveOccurred())
+		lines := strings.Fields(strings.TrimSpace(out))
+		newUID := lines[len(lines)-1]
+		Expect(newUID).NotTo(Equal(oldUID))
+		Eventually(ready, 3*time.Minute, 5*time.Second).Should(Equal("False/IdentityChanged"))
+		Consistently(placedOn, 30*time.Second, 5*time.Second).Should(BeEmpty(), "a frozen cluster takes no new agents")
+
+		By("a fleet admin records the new uid: the agent is placed there again")
+		_, err = utils.Run(exec.Command("kubectl", "patch", "fleetcluster", spokeU, "--type", "merge",
+			"-p", fmt.Sprintf(`{"spec":{"backend":{"karmada":{"uid":%q}}}}`, newUID)))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(ready, 3*time.Minute, 5*time.Second).Should(HavePrefix("True/"))
+		Eventually(placedOn, 3*time.Minute, 5*time.Second).Should(Equal(spokeU))
 	})
 })

@@ -166,8 +166,9 @@ spec:
               conditions:
                 description: |-
                   conditions: Available (the backend reaches the cluster), Consistent (the cluster's own
-                  claims agree with this record) and Ready (eligible for placement: available, the only
-                  record of its backend identity, and its reserved tenant exists).
+                  claims agree with this record), Compatible (its operator is not older than the hub's
+                  minimum) and Ready (eligible for placement: available, the only record of its backend
+                  identity, and its reserved tenant exists).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -235,6 +236,10 @@ spec:
                 description: reported is what the cluster reports about itself.
                 properties:
                   jurisdiction:
+                    type: string
+                  operatorVersion:
+                    description: operatorVersion is the version of the Agent-IDP operator
+                      the cluster runs.
                     type: string
                   region:
                     type: string

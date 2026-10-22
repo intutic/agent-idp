@@ -80,6 +80,10 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
 	}
 	ma.Status.Placement.Jurisdiction = jurisdiction
+	denied, err := providerrouter.AgentDeniedJurisdictions(ctx, r.Client, ma)
+	if err != nil {
+		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
+	}
 	tenant, err := r.placementTenant(ctx, ma)
 	if err != nil {
 		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
@@ -129,6 +133,7 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		count:           max(int(placement.NumberOfClusters), 1),
 		selector:        selector,
 		jurisdiction:    jurisdiction,
+		denied:          denied,
 		currentlyPlaced: current,
 	}
 	if tenant != nil {
@@ -203,6 +208,7 @@ func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platform
 		}
 	}
 	slices.SortFunc(statuses, func(a, b platformv1beta1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
+	markUnheard(statuses, members, time.Now())
 	return statuses, nil
 }
 

@@ -217,13 +217,30 @@ const managedAgentDependenciesLua = `function GetDependencies(desiredObj)
   return refs
 end`
 
+// managedAgentHealthLua reports a member copy healthy when its Ready condition is True, so
+// Karmada's own view of the agent (ResourceBinding aggregatedStatus[].health) agrees with the
+// hub's. No Retain: a member's operator writes only status, which Karmada reflects and never
+// overwrites.
+const managedAgentHealthLua = `function InterpretHealth(observedObj)
+  if observedObj.status == nil or observedObj.status.conditions == nil then
+    return false
+  end
+  for _, c in ipairs(observedObj.status.conditions) do
+    if c.type == 'Ready' then
+      return c.status == 'True'
+    end
+  end
+  return false
+end`
+
 // BuildManagedAgentInterpreter is the ResourceInterpreterCustomization that tells Karmada a
-// ManagedAgent template's dependencies.
+// ManagedAgent template's dependencies and how to judge a member copy's health.
 func BuildManagedAgentInterpreter() *unstructured.Unstructured {
 	ric := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
 		"target": map[string]any{"apiVersion": platformAPIVersion, "kind": "ManagedAgent"},
 		"customizations": map[string]any{
 			"dependencyInterpretation": map[string]any{"luaScript": managedAgentDependenciesLua},
+			"healthInterpretation":     map[string]any{"luaScript": managedAgentHealthLua},
 		},
 	}}}
 	ric.SetGroupVersionKind(KarmadaInterpreterCustomizationGVK)
@@ -252,6 +269,19 @@ func ReadBindingStatus(binding *unstructured.Unstructured) map[string]KarmadaMem
 		applied, _ := m["applied"].(bool)
 		status, _ := m["status"].(map[string]any)
 		out[name] = KarmadaMemberStatus{Applied: applied, Status: status}
+	}
+	return out
+}
+
+// KarmadaReportedOperatorVersion is the operator version the members report through a
+// ResourceBinding of a placed ManagedAgent, by cluster name: each member copy's
+// status.operatorVersion, as Karmada reflected it.
+func KarmadaReportedOperatorVersion(binding *unstructured.Unstructured) map[string]string {
+	out := map[string]string{}
+	for cluster, member := range ReadBindingStatus(binding) {
+		if v, _ := member.Status["operatorVersion"].(string); v != "" {
+			out[cluster] = v
+		}
 	}
 	return out
 }

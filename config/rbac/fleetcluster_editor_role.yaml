@@ -11,7 +11,7 @@ metadata:
   labels:
     app.kubernetes.io/name: agent-idp
     app.kubernetes.io/managed-by: kustomize
-    rbac.agentidp.io/aggregate-to-editor: "true"
+    rbac.agentidp.io/aggregate-to-fleet-admin: "true"
   name: fleetcluster-editor-role
 rules:
 - apiGroups:

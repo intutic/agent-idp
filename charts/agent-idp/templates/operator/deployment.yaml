@@ -109,6 +109,9 @@ spec:
         {{- if .Values.fleet.spoke }}
         - {name: FLEET_SPOKE, value: "true"}
         {{- end }}
+        {{- with .Values.fleet.minOperatorVersion }}
+        - {name: FLEET_MIN_OPERATOR_VERSION, value: {{ . | quote }}}
+        {{- end }}
         {{- with .Values.fleet.karmada.kubeconfigSecret }}
         - {name: KARMADA_KUBECONFIG_SECRET, value: {{ . | quote }}}
         {{- end }}

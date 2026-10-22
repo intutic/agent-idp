@@ -248,8 +248,10 @@ rules:
   resources:
   - clusterclaims
   verbs:
+  - create
   - get
   - list
+  - update
   - watch
 - apiGroups:
   - cluster.open-cluster-management.io

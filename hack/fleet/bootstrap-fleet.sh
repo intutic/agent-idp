@@ -153,6 +153,9 @@ for spoke in "${SPOKES[@]}"; do
   if [[ -n "$(hubctl get fleetcluster "${name}" -o jsonpath='{.spec.backend.karmada.cluster}' 2>/dev/null)" ]]; then
     hubctl delete fleetcluster "${name}" --wait=true --timeout=120s >/dev/null
   fi
+  # The FleetCluster webhook refuses a reservation for a Tenant that does not exist.
+  [[ -z "${tenant}" ]] || hubctl get tenant "${tenant}" >/dev/null 2>&1 || \
+    printf 'apiVersion: platform.agentidp.io/v1beta1\nkind: Tenant\nmetadata: {name: %s}\nspec: {isolationMode: cluster}\n' "${tenant}" | hubctl apply -f - >/dev/null
   # apply owns every field it wrote: a rerun without a tenant drops a stale reservation.
   cat <<EOF | hubctl apply -f -
 apiVersion: platform.agentidp.io/v1beta1

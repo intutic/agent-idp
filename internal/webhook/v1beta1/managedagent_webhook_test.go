@@ -818,6 +818,34 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("clusterSelector replaces clusterSet and requiredClaims"))
 		})
 
+		It("denies a placement requiring a jurisdiction the agent's provider policy denies", func() {
+			pp := &platformv1beta1.ProviderPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("pp-denied"), Namespace: testNamespace},
+				Spec:       platformv1beta1.ProviderPolicySpec{AllowedProviders: []string{"mistral"}, DeniedJurisdictions: []string{"PRC"}},
+			}
+			Expect(k8sClient.Create(ctx, pp)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(pp) })
+			mr := &platformv1beta1.ModelRoute{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("mr-denied"), Namespace: testNamespace},
+				Spec:       platformv1beta1.ModelRouteSpec{Preference: []string{"mistral"}, ProviderPolicyRef: pp.Name},
+			}
+			Expect(k8sClient.Create(ctx, mr)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(mr) })
+
+			ma := placedAgent("")
+			ma.Spec.Model.ModelRouteRef = mr.Name
+			ma.Spec.Placement = &platformv1beta1.PlacementSpec{ClusterSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{platformv1beta1.FleetLabelJurisdiction: "prc"},
+			}}
+			err := k8sClient.Create(ctx, ma)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("placement requires fleet.agentidp.io/jurisdiction=prc, which the agent's provider policy denies"))
+
+			ma.Spec.Placement.ClusterSelector.MatchLabels[platformv1beta1.FleetLabelJurisdiction] = "EU"
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ma) })
+		})
+
 		It("admits a clusterSelector placement without warnings, and warns on the deprecated fields", func() {
 			ma := placedAgent("eu", "EU")
 			warnings, err := (&ManagedAgentCustomValidator{Client: k8sClient}).ValidateCreate(ctx, ma)

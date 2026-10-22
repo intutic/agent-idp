@@ -13,9 +13,9 @@ record kept OCM alone and named three triggers to revisit that choice. All three
 Support both, behind one placement model the hub owns:
 
 - **The hub decides placement.** A cluster-scoped `FleetCluster` that only fleet admins write
-  records each member: its backend, jurisdiction, region, tenant reservation and operator. The
-  operator's scheduler (`internal/controller/fleet_scheduler.go`) chooses clusters from these
-  records alone. Nothing a cluster says about itself is an input.
+  (`agentidp-fleet-admin`) records each member: its backend, jurisdiction, region, tenant
+  reservation and operator. The operator's scheduler (`internal/controller/fleet_scheduler.go`)
+  chooses clusters from these records alone. Nothing a cluster says about itself is an input.
 - **Backends only deliver.** OCM delivers by ManifestWork. Karmada delivers by resource template
   and PropagationPolicy, naming exact clusters. Both sit behind one interface,
   `fleetBackend` in `internal/controller/fleet_backends.go`, so one agent can span both (M23e).

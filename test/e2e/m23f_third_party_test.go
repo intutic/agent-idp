@@ -21,7 +21,9 @@ package e2e
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,13 +37,22 @@ import (
 // ThirdParty for the length of the spec. A US-resident tenant that has not opted in gets nothing
 // placed there (the only US cluster), and is told why; once it allows third-party clusters its agent
 // lands there and the agent's status says who runs the cluster. Cordoning the cluster keeps that
-// agent and refuses a new one, until the cordon is lifted. Runs on either fleet lane.
+// agent and refuses a new one, until the cordon is lifted. Deleting its record withdraws both
+// agents; recording it again places them back. Runs on either fleet lane.
 var _ = Describe("M23f: third-party clusters and the cordon (a tenant opts in to clusters it does not control; a cordon stops new placements only)", Ordered, func() {
 	const (
 		ns      = "e2e-m23f"
 		tenant  = "e2e-m23f-tenant"
 		spokeUS = "agentidp-spoke-us"
 	)
+	fleetKubeconfig := os.Getenv("FLEET_KUBECONFIG")
+	if fleetKubeconfig == "" {
+		fleetKubeconfig = filepath.Join(os.TempDir(), "agentidp-fleet.kubeconfig")
+	}
+	contextPrefix := os.Getenv("FLEET_CONTEXT_PREFIX")
+	if contextPrefix == "" {
+		contextPrefix = "kind-"
+	}
 	apply := func(manifest string) {
 		cmd := exec.Command("kubectl", "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(manifest)
@@ -118,5 +129,34 @@ spec:
 		patchRecord(`{"spec":{"cordoned":false}}`)
 		Eventually(func() string { return placement("second") }, 3*time.Minute, 5*time.Second).Should(
 			HavePrefix("Placed|" + spokeUS + "|"))
+	})
+
+	It("withdraws every agent from a cluster whose record is deleted, and places them again once it is recorded again", func() {
+		spec, err := utils.Run(exec.Command("kubectl", "get", "fleetcluster", spokeUS, "-o", "jsonpath={.spec}"))
+		Expect(err).NotTo(HaveOccurred())
+		record := fmt.Sprintf(`{"apiVersion":"platform.agentidp.io/v1beta1","kind":"FleetCluster","metadata":{"name":%q},"spec":%s}`, spokeUS, spec)
+		rerecord := func() {
+			if _, err := utils.Run(exec.Command("kubectl", "get", "fleetcluster", spokeUS)); err == nil {
+				return
+			}
+			apply(record)
+		}
+		DeferCleanup(rerecord) // the rest of the lane needs the record
+
+		_, err = utils.Run(exec.Command("kubectl", "delete", "fleetcluster", spokeUS, "--wait=true", "--timeout=120s"))
+		Expect(err).NotTo(HaveOccurred())
+		for _, name := range []string{"first", "second"} {
+			Eventually(func() string { return placement(name) }, 2*time.Minute, 5*time.Second).Should(HavePrefix("NoMatchingClusters|||"))
+		}
+		Eventually(func() error {
+			_, err := utils.Run(exec.Command("kubectl", "--kubeconfig", fleetKubeconfig, "--context", contextPrefix+spokeUS,
+				"-n", ns, "get", "managedagent", "first"))
+			return err
+		}, 3*time.Minute, 5*time.Second).Should(HaveOccurred(), "the cluster's copy is withdrawn")
+
+		rerecord()
+		for _, name := range []string{"first", "second"} {
+			Eventually(func() string { return placement(name) }, 3*time.Minute, 5*time.Second).Should(HavePrefix("Placed|" + spokeUS + "|"))
+		}
 	})
 })

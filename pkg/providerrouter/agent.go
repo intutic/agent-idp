@@ -107,18 +107,42 @@ func AgentPlacementJurisdiction(ctx context.Context, c client.Reader, ma *platfo
 		}
 		tenantResidency = tenant.Spec.Residency
 	}
-	if ref := ma.Spec.Model.ModelRouteRef; ref != "" {
-		mr := &platformv1beta1.ModelRoute{}
-		if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ref}, mr); err != nil {
-			return "", fmt.Errorf("resolving modelRouteRef %q: %w", ref, err)
-		}
-		pp := &platformv1beta1.ProviderPolicy{}
-		if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
-			return "", fmt.Errorf("resolving providerPolicyRef %q: %w", mr.Spec.ProviderPolicyRef, err)
-		}
+	pp, err := agentProviderPolicy(ctx, c, ma)
+	if err != nil {
+		return "", err
+	}
+	if pp != nil {
 		policyResidency = pp.Spec.DataResidency
 	}
 	return PlacementJurisdiction(policyResidency, tenantResidency)
+}
+
+// AgentDeniedJurisdictions are the jurisdictions the ProviderPolicy of ma's ModelRoute denies
+// (Fleet v2): a placed agent runs on no cluster in one, as it calls no provider hosted in one.
+// None when the agent uses no ModelRoute.
+func AgentDeniedJurisdictions(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) ([]string, error) {
+	pp, err := agentProviderPolicy(ctx, c, ma)
+	if err != nil || pp == nil {
+		return nil, err
+	}
+	return pp.Spec.DeniedJurisdictions, nil
+}
+
+// agentProviderPolicy is the ProviderPolicy of ma's ModelRoute, or nil when it uses none.
+func agentProviderPolicy(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.ProviderPolicy, error) {
+	ref := ma.Spec.Model.ModelRouteRef
+	if ref == "" {
+		return nil, nil
+	}
+	mr := &platformv1beta1.ModelRoute{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: ref}, mr); err != nil {
+		return nil, fmt.Errorf("resolving modelRouteRef %q: %w", ref, err)
+	}
+	pp := &platformv1beta1.ProviderPolicy{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: mr.Spec.ProviderPolicyRef}, pp); err != nil {
+		return nil, fmt.Errorf("resolving providerPolicyRef %q: %w", mr.Spec.ProviderPolicyRef, err)
+	}
+	return pp, nil
 }
 
 // ExternalAgentResidency is CheckExternalResidency for an External agent against its own

@@ -5,13 +5,17 @@
 # agentidp-editor, agentidp-admin — rather than a per-kind role; each collects every role
 # carrying its rbac.agentidp.io/aggregate-to-<tier> label, so a kind added later joins
 # automatically. None of these is used by the operator itself.
+#
+# Two kinds aggregate their write tiers elsewhere (writers below): FleetCluster into
+# agentidp-fleet-admin, since placement trusts what a FleetCluster asserts; PlacedAgentReport into
+# nothing, since only each member's reporter add-on writes one.
 {{- $kinds := list
   (dict "singular" "agentcard" "plural" "agentcards" "status" true)
   (dict "singular" "agentsession" "plural" "agentsessions" "status" true)
   (dict "singular" "agentworkflow" "plural" "agentworkflows" "status" true)
   (dict "singular" "approvalpolicy" "plural" "approvalpolicies" "status" true)
   (dict "singular" "approvalrequest" "plural" "approvalrequests" "status" true)
-  (dict "singular" "fleetcluster" "plural" "fleetclusters" "status" true)
+  (dict "singular" "fleetcluster" "plural" "fleetclusters" "status" true "writers" "fleet-admin")
   (dict "singular" "guardrailpolicy" "plural" "guardrailpolicies" "status" true)
   (dict "singular" "harnessclass" "plural" "harnessclasses" "status" false)
   (dict "singular" "managedagent" "plural" "managedagents" "status" true)
@@ -22,7 +26,7 @@
   (dict "singular" "modelpool" "plural" "modelpools" "status" true)
   (dict "singular" "modelroute" "plural" "modelroutes" "status" true)
   (dict "singular" "pipelinebinding" "plural" "pipelinebindings" "status" true)
-  (dict "singular" "placedagentreport" "plural" "placedagentreports" "status" false)
+  (dict "singular" "placedagentreport" "plural" "placedagentreports" "status" false "writers" "")
   (dict "singular" "providerpolicy" "plural" "providerpolicies" "status" true)
   (dict "singular" "telemetrypolicy" "plural" "telemetrypolicies" "status" true)
   (dict "singular" "tenant" "plural" "tenants" "status" true)
@@ -43,7 +47,13 @@ metadata:
   name: {{ $kind.singular }}-{{ $tier }}-role
   labels:
     {{- include "agent-idp.labels" $ | nindent 4 }}
-    rbac.agentidp.io/aggregate-to-{{ $tier }}: "true"
+    {{- $aggregate := $tier }}
+    {{- if and (ne $tier "viewer") (hasKey $kind "writers") }}
+    {{- $aggregate = $kind.writers }}
+    {{- end }}
+    {{- if $aggregate }}
+    rbac.agentidp.io/aggregate-to-{{ $aggregate }}: "true"
+    {{- end }}
 rules:
 - apiGroups:
   - platform.agentidp.io
@@ -63,7 +73,7 @@ rules:
 {{- end }}
 {{- end }}
 {{- end }}
-{{- range $tier := list "viewer" "editor" "admin" }}
+{{- range $tier := list "viewer" "editor" "admin" "fleet-admin" }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

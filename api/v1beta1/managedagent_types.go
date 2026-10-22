@@ -700,6 +700,11 @@ type ManagedAgentStatus struct {
 	// +optional
 	Phase Phase `json:"phase,omitempty"`
 
+	// operatorVersion is the version of the operator that last reconciled the agent here. On a
+	// member cluster it tells the hub what the cluster runs (Fleet v2 version-skew guard).
+	// +optional
+	OperatorVersion string `json:"operatorVersion,omitempty"`
+
 	// replicas mirrors the harness's current ready replica count (scale subresource): kagent
 	// 0.10's agent Deployment's ready replicas, and 0 on every runtime spec.replicas does not scale.
 	// +optional

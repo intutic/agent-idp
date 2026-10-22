@@ -162,6 +162,9 @@ var _ = BeforeSuite(func() {
 	err = SetupMemoryBindingWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = SetupFleetClusterWebhookWithManager(mgr)
+	Expect(err).NotTo(HaveOccurred())
+
 	// +kubebuilder:scaffold:webhook
 
 	go func() {

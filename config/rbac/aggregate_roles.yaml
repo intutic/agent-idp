@@ -2,6 +2,11 @@
 # per-kind ClusterRole in this directory carrying its rbac.agentidp.io/aggregate-to-<tier>
 # label (the API server fills `rules` in), so a kind added later joins automatically once its
 # scaffolded roles carry the label — hack/check-user-roles.py fails the build otherwise.
+#
+# Writing FleetClusters is not part of agentidp-editor or agentidp-admin: a FleetCluster asserts
+# a member cluster's jurisdiction, tenant reservation and operator, which placement trusts, so its
+# write roles aggregate into agentidp-fleet-admin alone. PlacedAgentReports are written only by
+# each member's reporter add-on; their write roles aggregate into nothing.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -40,4 +45,17 @@ aggregationRule:
   clusterRoleSelectors:
   - matchLabels:
       rbac.agentidp.io/aggregate-to-admin: "true"
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: agentidp-fleet-admin
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      rbac.agentidp.io/aggregate-to-fleet-admin: "true"
 rules: []

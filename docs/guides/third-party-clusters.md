@@ -36,12 +36,13 @@ technical claim beyond that.
   `spec.placement.allowThirdPartyClusters: true`. Without it the agent's `Placed` condition says
   how many clusters were "run by a third party, which the tenant does not allow".
 - **The record is the hub's.** Jurisdiction, region, tenant reservation and operator come from
-  the FleetCluster, which only fleet admins write. A cluster cannot move itself into a jurisdiction
+  the FleetCluster, which only `agentidp-fleet-admin` can write. A cluster cannot move itself into a jurisdiction
   or out of a reservation. Where its own claims disagree, its record goes `Consistent=False` with a
   `SpokeDisagrees` event and takes no new agents.
-- **Reports are bounded and never trusted.** The hub keeps at most 32 conditions, cuts messages to
-  1024 characters, and ignores a report filed under another agent's name. Placement and admission
-  never read a report.
+- **Reports are bounded and never trusted.** The hub keeps at most 32 conditions and 16 KiB per
+  cluster, cuts messages to 1024 characters, and ignores a report filed under another agent's
+  name. A cluster that stops reporting has its conditions shown `Unknown` (`ReportStale`).
+  Placement and admission never read a report.
 - **The agent says who runs it.** `status.placement.clusters[].operator` is `ThirdParty` for such a
   cluster, beside that cluster's reported conditions, so a reader knows whose word they are reading.
 - **Identity is pinned.** OCM: the cluster's credentials are its klusterlet's, issued when the hub

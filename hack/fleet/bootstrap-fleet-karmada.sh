@@ -54,30 +54,8 @@ kctl() { kubectl --kubeconfig "${KARMADA_KUBECONFIG}" "$@"; }
 # shellcheck source=lib-spoke.sh
 source "${ROOT_DIR}/hack/fleet/lib-spoke.sh"
 
-ARCH="$(uname -m)"; [ "${ARCH}" = "x86_64" ] && ARCH=amd64; [ "${ARCH}" = "aarch64" ] && ARCH=arm64
-KARMADACTL="${ROOT_DIR}/bin/karmadactl-linux-${ARCH}-${KARMADA_VERSION}"
-if [[ ! -x "${KARMADACTL}" ]]; then
-  log "karmadactl ${KARMADA_VERSION} (linux/${ARCH}, run on the kind network)"
-  base="https://github.com/karmada-io/karmada/releases/download/${KARMADA_VERSION}/karmadactl-linux-${ARCH}.tgz"
-  work="$(mktemp -d)"
-  curl -fsSL -o "${work}/k.tgz" "${base}"
-  want="$(curl -fsSL "${base}.sha256" | awk '{print $1}')"
-  got="$(shasum -a 256 "${work}/k.tgz" | awk '{print $1}')"
-  [[ -n "${want}" && "${got}" == "${want}" ]] || { echo "karmadactl: sha256 ${got}, want ${want}" >&2; exit 1; }
-  tar -xzf "${work}/k.tgz" -C "${work}"
-  mkdir -p "${ROOT_DIR}/bin"
-  install -m 0755 "${work}/karmadactl" "${KARMADACTL}"
-  rm -rf "${work}"
-fi
-# karmadactl_ runs karmadactl in a container on the kind network, with KARMADA_DATA's parent
-# (and so KARMADA_WORK) mounted.
-karmadactl_() {
-  local parent
-  parent="$(dirname "${KARMADA_DATA}")"
-  # The parent is mounted, not KARMADA_DATA itself: init removes and recreates that directory.
-  docker run --rm --network kind -v "${parent}:${parent}" -v "${KARMADACTL}:/usr/local/bin/karmadactl:ro" \
-    "${KARMADACTL_IMAGE:-alpine:3.20}" karmadactl "$@"
-}
+# shellcheck source=lib-karmada.sh
+source "${ROOT_DIR}/hack/fleet/lib-karmada.sh"
 
 kind get clusters | grep -x "${HUB_CLUSTER}" >/dev/null || { echo "hub kind cluster ${HUB_CLUSTER} not found — run hack/kind/bootstrap.sh first" >&2; exit 1; }
 kind export kubeconfig --name "${HUB_CLUSTER}" --kubeconfig "${FLEET_KUBECONFIG}"
@@ -177,48 +155,10 @@ rm -f "${values}"
 hubctl -n "${AGENTIDP_NAMESPACE}" rollout status deployment/agentidp-controller-manager --timeout=180s
 
 log "3/4: spokes, registered with Karmada in Pull mode"
-register="$(karmadactl_ token create --print-register-command --kubeconfig "${KARMADA_DATA}/karmada-apiserver.config")"
-token="$(sed -n 's/.*--token \([^ ]*\).*/\1/p' <<<"${register}")"
-ca_hash="$(sed -n 's/.*--discovery-token-ca-cert-hash \([^ ]*\).*/\1/p' <<<"${register}")"
-endpoint="$(awk '{for (i=1;i<=NF;i++) if ($i=="register") {print $(i+1); exit}}' <<<"${register}")"
-[[ -n "${token}" && -n "${ca_hash}" && -n "${endpoint}" ]] || { echo "could not read the register command: ${register}" >&2; exit 1; }
 for spoke in "${SPOKES[@]}"; do
   IFS=: read -r name jurisdiction region tenant <<<"${spoke}"
-  ctx="kind-${name}"
-  spokectl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${ctx}" "$@"; }
   prepare_spoke "${name}"
-  # Register by the spoke, not Karmada's records: a recreated spoke (fleet-down) has no agent, and
-  # a Cluster Karmada kept under its name is a stale identity, removed first.
-  if ! spokectl -n karmada-system get deployment karmada-agent >/dev/null 2>&1 && kctl get cluster "${name}" >/dev/null 2>&1; then
-    log "${name}: removing the stale Karmada Cluster of a recreated spoke"
-    kctl delete cluster "${name}" --wait=true --timeout=180s >/dev/null
-  fi
-  if ! kctl get cluster "${name}" >/dev/null 2>&1; then
-    log "${name}: karmadactl register (Pull)"
-    # Registering again (the Cluster was deleted): register refuses the previous agent's objects.
-    # (--ignore-not-found does not cover a missing namespace: a new spoke has none yet.)
-    if spokectl get ns karmada-system >/dev/null 2>&1; then
-      spokectl -n karmada-system delete deployment/karmada-agent serviceaccount/karmada-agent-sa secret/karmada-kubeconfig \
-        --ignore-not-found --wait=true >/dev/null
-    fi
-    member="${KARMADA_WORK}/${name}-internal.config"
-    kind get kubeconfig --internal --name "${name}" >"${member}"
-    karmadactl_ register "${endpoint}" --token "${token}" --discovery-token-ca-cert-hash "${ca_hash}" \
-      --cluster-name "${name}" --cluster-region "${region}" --kubeconfig "${member}"
-    rm -f "${member}"
-  fi
-  # No member credentials on the control plane: the agent reports none (register does not set it).
-  # karmadactl register puts every flag in the container's command.
-  if ! spokectl -n karmada-system get deployment karmada-agent -o jsonpath='{.spec.template.spec.containers[0].command}' | grep -q -- '--report-secrets=None'; then
-    spokectl -n karmada-system patch deployment karmada-agent --type json \
-      -p '[{"op":"add","path":"/spec/template/spec/containers/0/command/-","value":"--report-secrets=None"}]'
-  fi
-  spokectl -n karmada-system rollout status deployment/karmada-agent --timeout=180s
-  for _ in $(seq 1 60); do
-    [[ "$(kctl get cluster "${name}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" == "True" ]] && break
-    sleep 5
-  done
-  [[ "$(kctl get cluster "${name}" -o jsonpath='{.spec.syncMode}')" == "Pull" ]] || { echo "${name} registered, but not in Pull mode" >&2; exit 1; }
+  register_member "${name}" "${region}"
 
   log "${name}: FleetCluster (${jurisdiction}/${region}${tenant:+, reserved for ${tenant}})"
   uid="$(kctl get cluster "${name}" -o jsonpath='{.metadata.uid}')"
@@ -226,6 +166,9 @@ for spoke in "${SPOKES[@]}"; do
   if [[ "$(hubctl get fleetcluster "${name}" -o jsonpath='{.spec.backend.karmada.uid}' 2>/dev/null)" != "${uid}" ]]; then
     hubctl delete fleetcluster "${name}" --ignore-not-found --wait=true --timeout=120s >/dev/null
   fi
+  # The FleetCluster webhook refuses a reservation for a Tenant that does not exist.
+  [[ -z "${tenant}" ]] || hubctl get tenant "${tenant}" >/dev/null 2>&1 || \
+    printf 'apiVersion: platform.agentidp.io/v1beta1\nkind: Tenant\nmetadata: {name: %s}\nspec: {isolationMode: cluster}\n' "${tenant}" | hubctl apply -f - >/dev/null
   cat <<EOF | hubctl apply -f -
 apiVersion: platform.agentidp.io/v1beta1
 kind: FleetCluster

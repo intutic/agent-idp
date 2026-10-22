@@ -12,6 +12,11 @@ The chart (charts/agent-idp/templates/operator/user-roles.yaml) must render the 
 with the same rules and labels, and the same three aggregates — it is a hand-kept mirror
 of a hand-kept kinds list, so the drift this catches is real.
 
+Two kinds aggregate their write tiers (editor, admin) elsewhere, per WRITERS: FleetCluster
+into agentidp-fleet-admin (placement trusts what a FleetCluster asserts), PlacedAgentReport into
+nothing (only each member's reporter add-on writes one). Their write roles must not carry the
+editor or admin label.
+
 Exit 0 when everything agrees; exit 1 naming every mismatch otherwise.
 """
 import pathlib
@@ -26,6 +31,9 @@ RBAC_DIR = ROOT / "config" / "rbac"
 CHART_DIR = ROOT / "charts" / "agent-idp"
 GROUP = "platform.agentidp.io"
 TIERS = ("viewer", "editor", "admin")
+# kind -> the aggregate its write tiers join instead of their own ("" for none).
+WRITERS = {"fleetcluster": "fleet-admin", "placedagentreport": ""}
+AGGREGATES = TIERS + ("fleet-admin",)
 VERBS = {
     "viewer": ["get", "list", "watch"],
     "editor": ["create", "delete", "get", "list", "patch", "update", "watch"],
@@ -76,7 +84,9 @@ def main():
     for singular, plural, status in crds():
         for tier in TIERS:
             name = f"{singular}-{tier}-role"
-            label = f"rbac.agentidp.io/aggregate-to-{tier}"
+            aggregate = WRITERS[singular] if tier != "viewer" and singular in WRITERS else tier
+            label = f"rbac.agentidp.io/aggregate-to-{aggregate}" if aggregate else None
+            forbidden = [f"rbac.agentidp.io/aggregate-to-{t}" for t in AGGREGATES if t != aggregate]
             filename = f"{singular}_{tier}_role.yaml"
             path = RBAC_DIR / filename
             want = expected_rules(plural, status, tier)
@@ -86,8 +96,10 @@ def main():
                 role = yaml.safe_load(path.read_text())
                 if role["metadata"]["name"] != name:
                     problems.append(f"config/rbac/{filename}: name {role['metadata']['name']!r}, want {name!r}")
-                if role["metadata"].get("labels", {}).get(label) != "true":
+                labels = role["metadata"].get("labels", {})
+                if label and labels.get(label) != "true":
                     problems.append(f"config/rbac/{filename}: missing label {label}=true (not aggregated)")
+                problems += [f"config/rbac/{filename}: must not carry {f} (aggregated too widely)" for f in forbidden if f in labels]
                 if normalize(role.get("rules")) != want:
                     problems.append(f"config/rbac/{filename}: rules differ from the {tier} tier for {plural}")
                 if filename not in kustomization:
@@ -96,8 +108,10 @@ def main():
             if rendered is None:
                 problems.append(f"chart: ClusterRole {name} not rendered (add {singular} to user-roles.yaml)")
             else:
-                if rendered["metadata"].get("labels", {}).get(label) != "true":
+                labels = rendered["metadata"].get("labels", {})
+                if label and labels.get(label) != "true":
                     problems.append(f"chart: ClusterRole {name} missing label {label}=true")
+                problems += [f"chart: ClusterRole {name} must not carry {f} (aggregated too widely)" for f in forbidden if f in labels]
                 if normalize(rendered.get("rules")) != want:
                     problems.append(f"chart: ClusterRole {name} rules differ from config/rbac/{filename}")
     if "aggregate_roles.yaml" not in kustomization:
@@ -107,7 +121,7 @@ def main():
         for doc in yaml.safe_load_all((RBAC_DIR / "aggregate_roles.yaml").read_text())
         if doc
     }
-    for tier in TIERS:
+    for tier in AGGREGATES:
         name = f"agentidp-{tier}"
         selector = [{"matchLabels": {f"rbac.agentidp.io/aggregate-to-{tier}": "true"}}]
         for source, roles in (("config/rbac/aggregate_roles.yaml", aggregates), ("chart", chart)):
@@ -121,7 +135,7 @@ def main():
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         return 1
-    print(f"OK: every CRD has viewer/editor/admin roles in config/rbac and the chart, aggregated into agentidp-{{viewer,editor,admin}}")
+    print(f"OK: every CRD has viewer/editor/admin roles in config/rbac and the chart, aggregated into agentidp-{{viewer,editor,admin,fleet-admin}}")
     return 0
 
 

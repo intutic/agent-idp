@@ -97,6 +97,7 @@ operator:
 
 # User-facing ClusterRoles: a viewer/editor/admin trio per CRD plus the aggregates
 # agentidp-viewer, agentidp-editor and agentidp-admin that collect them (bind those).
+# Writing FleetClusters takes agentidp-fleet-admin: editor and admin do not include it.
 # Cluster-scoped, so leave this off when the same roles are installed from config/rbac.
 userRoles:
   enabled: true
@@ -387,6 +388,10 @@ fleet:
   addonManagerServiceAccount:
     namespace: open-cluster-management-hub
     name: addon-manager-controller-sa
+  # minOperatorVersion: the oldest member operator new agents are placed with (a FleetCluster
+  # reporting an older one goes Compatible=False; its agents stay). Empty: this hub's own chart
+  # version.
+  minOperatorVersion: ""
   # karmada (Fleet v2 F4): a Karmada control plane as a second delivery backend. kubeconfigSecret
   # names a Secret in the release namespace whose `kubeconfig` key reaches karmada-apiserver;
   # empty, Karmada FleetClusters report BackendNotConfigured and are never chosen.

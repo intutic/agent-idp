@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,6 +58,9 @@ type FleetClusterReconciler struct {
 	// Karmada reaches the Karmada control plane for Karmada FleetClusters (F4); nil when the hub
 	// has none.
 	Karmada *KarmadaConnection
+	// MinOperatorVersion is the oldest member operator new agents are placed with, a semantic
+	// version; empty or not semantic, nothing is checked.
+	MinOperatorVersion string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch;update;patch
@@ -82,6 +86,9 @@ type fleetClusterObservation struct {
 	// duplicateOf names the older FleetCluster recording the same backend identity, if any.
 	duplicateOf string
 	tenantFound bool
+	// operatorVersion is what the cluster reports its operator to be; minVersion the hub's minimum.
+	operatorVersion string
+	minVersion      string
 }
 
 // Reconcile observes one FleetCluster and writes its status.
@@ -153,6 +160,7 @@ func (r *FleetClusterReconciler) observe(ctx context.Context, fc *platformv1beta
 		return obs, err
 	}
 	obs.tenantFound = true
+	obs.minVersion = r.MinOperatorVersion
 
 	var all platformv1beta1.FleetClusterList
 	if err := r.List(ctx, &all); err != nil {
@@ -185,6 +193,7 @@ func (r *FleetClusterReconciler) observeOCM(ctx context.Context, name string) (f
 		return fleetClusterObservation{}, fmt.Errorf("reading ManagedCluster %s: %w", name, err)
 	}
 	obs := fleetClusterObservation{found: true, claims: fleet.ManagedClusterClaims(mc), clusterSet: mc.GetLabels()[fleet.ClusterSetLabel]}
+	obs.operatorVersion = obs.claims[fleet.OperatorVersionClaim]
 	available, msg := fleet.ManagedClusterAvailable(mc)
 	obs.available = available
 	if available {
@@ -214,6 +223,9 @@ func (r *FleetClusterReconciler) observeKarmada(ctx context.Context, rec *platfo
 		return fleetClusterObservation{}, fmt.Errorf("reading Karmada Cluster %s: %w", rec.Cluster, err)
 	}
 	obs := fleetClusterObservation{found: true, claims: fleet.KarmadaClusterReported(c)}
+	if obs.operatorVersion, err = karmadaOperatorVersion(ctx, karmada, rec.Cluster); err != nil {
+		return fleetClusterObservation{}, err
+	}
 	ready, msg := fleet.KarmadaClusterReady(c)
 	obs.available = ready
 	if ready {
@@ -231,6 +243,63 @@ func (r *FleetClusterReconciler) observeKarmada(ctx context.Context, rec *platfo
 		obs.blockedMessage = fmt.Sprintf("Karmada Cluster %s is in %s mode, which keeps its credentials on the control plane; only Pull-mode members are accepted", rec.Cluster, mode)
 	}
 	return obs, nil
+}
+
+// karmadaOperatorVersion is the oldest operator version the agents placed on a Karmada member
+// report, or "" before any agent is placed there: Karmada has no member-asserted properties to
+// carry it otherwise. The operator's Karmada identity may list ResourceBindings everywhere.
+func karmadaOperatorVersion(ctx context.Context, karmada client.Client, cluster string) (string, error) {
+	bindings := &unstructured.UnstructuredList{}
+	bindings.SetGroupVersionKind(fleet.KarmadaResourceBindingGVK)
+	if err := karmada.List(ctx, bindings); err != nil {
+		return "", fmt.Errorf("listing Karmada ResourceBindings: %w", err)
+	}
+	oldest := ""
+	for i := range bindings.Items {
+		if v := fleet.KarmadaReportedOperatorVersion(&bindings.Items[i])[cluster]; v != "" && (oldest == "" || versionLess(v, oldest)) {
+			oldest = v
+		}
+	}
+	return oldest, nil
+}
+
+// versionLess orders semantic versions; a version that is not one sorts first, so it is the one
+// reported.
+func versionLess(a, b string) bool {
+	va, errA := version.ParseSemantic(a)
+	vb, errB := version.ParseSemantic(b)
+	switch {
+	case errA != nil:
+		return true
+	case errB != nil:
+		return false
+	}
+	return va.LessThan(vb)
+}
+
+// compatibleCondition compares the reported operator version with the minimum.
+func compatibleCondition(obs fleetClusterObservation, gen int64) metav1.Condition {
+	c := metav1.Condition{Type: platformv1beta1.ConditionCompatible, ObservedGeneration: gen}
+	minimum, minErr := version.ParseSemantic(obs.minVersion)
+	reported, repErr := version.ParseSemantic(obs.operatorVersion)
+	switch {
+	case minErr != nil:
+		c.Status, c.Reason = metav1.ConditionTrue, platformv1beta1.ReasonNoMinimumVersion
+		c.Message = fmt.Sprintf("the hub sets no semantic minimum operator version (%q)", obs.minVersion)
+	case obs.operatorVersion == "":
+		c.Status, c.Reason = metav1.ConditionUnknown, platformv1beta1.ReasonOperatorVersionUnknown
+		c.Message = "the cluster has not reported its operator version"
+	case repErr != nil:
+		c.Status, c.Reason = metav1.ConditionUnknown, platformv1beta1.ReasonOperatorVersionUnknown
+		c.Message = fmt.Sprintf("the cluster reports operator version %q, which is not a semantic version", obs.operatorVersion)
+	case reported.LessThan(minimum):
+		c.Status, c.Reason = metav1.ConditionFalse, platformv1beta1.ReasonOperatorOutdated
+		c.Message = fmt.Sprintf("the cluster runs operator %s, older than the hub's minimum %s: no new agents are placed there", obs.operatorVersion, obs.minVersion)
+	default:
+		c.Status, c.Reason = metav1.ConditionTrue, platformv1beta1.ReasonOperatorCurrent
+		c.Message = fmt.Sprintf("the cluster runs operator %s (minimum %s)", obs.operatorVersion, obs.minVersion)
+	}
+	return c
 }
 
 // enableReporter applies the reporter add-on's hub-wide objects and enables it on fc's cluster,
@@ -301,8 +370,8 @@ func olderRecordOf(fc *platformv1beta1.FleetCluster, all []platformv1beta1.Fleet
 	return same[0].Name
 }
 
-// fleetClusterConditions derives the reported properties and the Available, Consistent and Ready
-// conditions from an observation.
+// fleetClusterConditions derives the reported properties and the Available, Consistent,
+// Compatible and Ready conditions from an observation.
 func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterObservation) (*platformv1beta1.FleetClusterReported, []metav1.Condition) {
 	gen := fc.Generation
 	cond := func(t string, ok bool, reason, msg string) metav1.Condition {
@@ -323,6 +392,8 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 			Jurisdiction: obs.claims[fleet.JurisdictionClaim],
 			Region:       obs.claims[fleet.RegionClaim],
 			Tenant:       obs.claims[fleet.TenantClaim],
+
+			OperatorVersion: obs.operatorVersion,
 		}
 		// A claim the cluster does not make is no disagreement; one it makes must match. A tenant
 		// claim on a cluster this record does not reserve is a disagreement too.
@@ -360,7 +431,7 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 	default:
 		ready = cond(platformv1beta1.ConditionReady, true, obs.availableReason, "eligible for placement")
 	}
-	return reported, []metav1.Condition{available, consistent, ready}
+	return reported, []metav1.Condition{available, consistent, compatibleCondition(obs, gen), ready}
 }
 
 // SetupWithManager registers the reconciler with the manager.

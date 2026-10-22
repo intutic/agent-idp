@@ -452,8 +452,9 @@ func (v *ManagedAgentCustomValidator) validateClusterIsolation(ctx context.Conte
 
 // validatePlacement denies a fleet placement that residency makes unsatisfiable: a
 // tenant/provider residency conflict, or a selector (or deprecated jurisdiction claim) the user
-// wrote that allows a jurisdiction the residency forbids. The hub's scheduler enforces the
-// residency jurisdiction regardless; this catches the contradiction where the user can see it.
+// wrote that allows a jurisdiction the residency forbids or the provider policy denies. The
+// hub's scheduler enforces both regardless; this catches the contradiction where the user can
+// see it.
 func (v *ManagedAgentCustomValidator) validatePlacement(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	p := ma.Spec.Placement
 	if p.ClusterSelector != nil {
@@ -465,13 +466,28 @@ func (v *ManagedAgentCustomValidator) validatePlacement(ctx context.Context, ma 
 	if err != nil {
 		return denyf("resolving placement jurisdiction: %v", err)
 	}
-	if jurisdiction == "" {
+	denied, err := providerrouter.AgentDeniedJurisdictions(ctx, v.Client, ma)
+	if err != nil {
+		return denyf("resolving denied jurisdictions: %v", err)
+	}
+	isDenied := func(j string) bool {
+		return slices.ContainsFunc(denied, func(d string) bool { return strings.EqualFold(d, j) })
+	}
+	if jurisdiction != "" && isDenied(jurisdiction) {
+		return denyf("residency confines this agent to jurisdiction %s, which its provider policy denies", jurisdiction)
+	}
+	if jurisdiction == "" && len(denied) == 0 {
 		return nil
 	}
+	// contradicts denies a placement requiring a jurisdiction residency forbids or the provider
+	// policy denies.
 	contradicts := func(source string, values []string) error {
 		for _, value := range values {
-			if !strings.EqualFold(value, jurisdiction) {
+			if jurisdiction != "" && !strings.EqualFold(value, jurisdiction) {
 				return denyf("placement requires %s=%s, but residency confines this agent to jurisdiction %s", source, value, jurisdiction)
+			}
+			if isDenied(value) {
+				return denyf("placement requires %s=%s, which the agent's provider policy denies", source, value)
 			}
 		}
 		return nil

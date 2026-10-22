@@ -40,7 +40,9 @@ import (
 // namespace; the spoke's operator writes a PlacedAgentReport there. On the Karmada lane Karmada
 // reflects each member copy's whole status into the agent's ResourceBinding. Either way the hub
 // copies the conditions onto the agent's status.placement. A change made on the hub, reconciled on
-// the spoke, comes back as a newer observedGeneration, and deleting the agent withdraws it.
+// the spoke, comes back as a newer observedGeneration; a change made on the spoke alone (its own
+// provider-jurisdiction table) comes back as a changed condition; on OCM a spoke that stops
+// reporting has its conditions shown Unknown/ReportStale. Deleting the agent withdraws it.
 var _ = Describe("M23c: fleet status (a member cluster reports a placed agent's full status to the hub)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m23c"
@@ -174,6 +176,62 @@ spec:
 			g.Expect(out).NotTo(Equal(parts[0]))
 			g.Expect(out).NotTo(BeEmpty())
 		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+	})
+
+	// The spoke's own provider-jurisdiction table reclassifies the agent's provider (mistral) as
+	// US-hosted: the EU-resident agent loses model access there, on the spoke's say alone, and the
+	// hub shows it. Nothing on the hub changes.
+	It("follows a condition change made on the cluster itself", func() {
+		modelReady := func() string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o",
+				`jsonpath={.status.placement.clusters[0].conditions[?(@.type=="ModelReady")].status}/{.status.placement.clusters[0].conditions[?(@.type=="ModelReady")].reason}`))
+			return strings.TrimSpace(out)
+		}
+		before := modelReady()
+		Expect(before).NotTo(HavePrefix("False/ProviderPolicyDenied"))
+		Expect(before).NotTo(Equal("/"))
+		cmd := exec.Command("kubectl", "--kubeconfig", fleetKubeconfig, "--context", contextPrefix+spokeEU, "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: agentidp-provider-jurisdictions, namespace: agentidp-system}\ndata: {mistral: US}\n")
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+		restore := func() {
+			_, _ = spoke("-n", "agentidp-system", "delete", "configmap", "agentidp-provider-jurisdictions", "--ignore-not-found")
+		}
+		DeferCleanup(restore)
+		Eventually(modelReady, 3*time.Minute, 5*time.Second).Should(Equal("False/ProviderPolicyDenied"))
+
+		restore()
+		Eventually(modelReady, 3*time.Minute, 5*time.Second).Should(Equal(before))
+	})
+
+	It("shows the cluster's conditions as Unknown once it stops reporting (OCM), and as reported once it resumes", func() {
+		if fleetBackend() != "ocm" {
+			Skip("Karmada reflects status itself: a member that stops reporting goes NotReady, and its agents are placed elsewhere")
+		}
+		reasons := func() string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o",
+				`jsonpath={range .status.placement.clusters[0].conditions[*]}{.status}/{.reason} {end}`))
+			return strings.TrimSpace(out)
+		}
+		scale := func(n string) {
+			_, err := spoke("-n", "agentidp-system", "scale", "deployment/agentidp-controller-manager", "--replicas="+n)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		scale("0")
+		DeferCleanup(func() {
+			scale("1")
+			_, _ = spoke("-n", "agentidp-system", "rollout", "status", "deployment/agentidp-controller-manager", "--timeout=180s")
+		})
+		Eventually(func(g Gomega) {
+			pairs := strings.Fields(reasons())
+			g.Expect(pairs).NotTo(BeEmpty())
+			for _, p := range pairs {
+				g.Expect(p).To(Equal("Unknown/ReportStale"))
+			}
+		}, 6*time.Minute, 10*time.Second).Should(Succeed(), "three missed reports, and the hub stops vouching for what the cluster said")
+
+		scale("1")
+		Eventually(reasons, 3*time.Minute, 5*time.Second).ShouldNot(ContainSubstring("ReportStale"))
 	})
 
 	It("withdraws the agent, and on OCM its report, when the agent is deleted", func() {

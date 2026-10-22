@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -234,6 +235,7 @@ func memberPlacementStatus(member fleet.KarmadaMemberStatus) platformv1beta1.Clu
 	status.Phase = string(spoke.Phase)
 	status.Endpoint = spoke.Endpoint
 	status.ObservedGeneration = spoke.ObservedGeneration
+	status.OperatorVersion = spoke.OperatorVersion
 	status.Conditions = boundConditions(spoke.Conditions)
 	if ready := meta.FindStatusCondition(spoke.Conditions, platformv1beta1.ConditionReady); ready != nil {
 		status.Ready = string(ready.Status)
@@ -324,18 +326,79 @@ func (d karmadaDelivery) teardown(ctx context.Context, ma *platformv1beta1.Manag
 	return false, client.IgnoreNotFound(err)
 }
 
-// boundConditions copies a member's conditions, sorted, with messages cut to reportMessageLimit.
+// reportBytesLimit bounds what one cluster's conditions may add to the hub agent's status.
+const reportBytesLimit = 16 << 10
+
+// boundConditions copies a member's conditions, sorted: at most 32, messages cut to
+// reportMessageLimit, and no more than reportBytesLimit in all.
 func boundConditions(in []metav1.Condition) []metav1.Condition {
 	if len(in) > 32 {
 		in = in[:32]
 	}
 	out := make([]metav1.Condition, 0, len(in))
+	size := 0
 	for _, c := range in {
 		if len(c.Message) > reportMessageLimit {
 			c.Message = c.Message[:reportMessageLimit] + "…"
+		}
+		if size += len(c.Type) + len(c.Reason) + len(c.Message) + 64; size > reportBytesLimit {
+			break
 		}
 		out = append(out, c)
 	}
 	slices.SortFunc(out, func(a, b metav1.Condition) int { return strings.Compare(a.Type, b.Type) })
 	return out
+}
+
+// reportStaleAfter is how long a cluster may go without reporting an agent before the hub stops
+// presenting what it last said as current: three missed re-reports (reportInterval).
+const reportStaleAfter = 3 * reportInterval
+
+// Reasons the hub shows, in place of a cluster's own, on the conditions it can no longer vouch for.
+const (
+	reasonClusterUnavailable = "ClusterUnavailable"
+	reasonReportStale        = "ReportStale"
+)
+
+// markUnheard turns each cluster's reported conditions to Unknown when the hub cannot currently
+// hear from that cluster: its FleetCluster is not Available, or (OCM) its last report is older
+// than reportStaleAfter. The last reported status and reason stay in the message.
+func markUnheard(statuses []platformv1beta1.ClusterPlacementStatus, members []platformv1beta1.FleetCluster, now time.Time) {
+	for i := range statuses {
+		s := &statuses[i]
+		var reason, why string
+		// Only an observed unavailability counts: a record not yet observed has no Available.
+		var availability *metav1.Condition
+		if fc := memberNamed(members, s.Cluster); fc != nil {
+			availability = meta.FindStatusCondition(fc.Status.Conditions, platformv1beta1.ConditionAvailable)
+		}
+		switch {
+		case availability != nil && availability.Status != metav1.ConditionTrue:
+			reason, why = reasonClusterUnavailable, "the cluster is not available"
+		case s.LastReportTime != nil && now.Sub(s.LastReportTime.Time) > reportStaleAfter:
+			reason, why = reasonReportStale, "no report since "+s.LastReportTime.UTC().Format(time.RFC3339)
+		default:
+			continue
+		}
+		for j := range s.Conditions {
+			c := &s.Conditions[j]
+			if c.Status == metav1.ConditionUnknown && (c.Reason == reasonClusterUnavailable || c.Reason == reasonReportStale) {
+				continue
+			}
+			c.Message = fmt.Sprintf("%s; last reported %s/%s: %s", why, c.Status, c.Reason, c.Message)
+			if len(c.Message) > reportMessageLimit {
+				c.Message = c.Message[:reportMessageLimit] + "…"
+			}
+			c.Status, c.Reason = metav1.ConditionUnknown, reason
+		}
+	}
+}
+
+func memberNamed(members []platformv1beta1.FleetCluster, name string) *platformv1beta1.FleetCluster {
+	for i := range members {
+		if members[i].Name == name {
+			return &members[i]
+		}
+	}
+	return nil
 }

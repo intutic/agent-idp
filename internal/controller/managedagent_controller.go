@@ -80,6 +80,9 @@ var teardownOrder = []string{facetGuardrail, facetNetwork, facetGateway, facetSa
 
 // ManagedAgentReconciler reconciles a ManagedAgent object
 type ManagedAgentReconciler struct {
+	// OperatorVersion is this operator's version, recorded on every agent it reconciles locally:
+	// on a member cluster that is how the hub learns what the cluster runs.
+	OperatorVersion string
 	// RuntimeClassNames: see SubReconcilerOptions.RuntimeClassNames.
 	RuntimeClassNames map[string]string
 	// SnapshotStorageConfig: see SandboxReconciler.SnapshotStorageConfig.
@@ -251,6 +254,7 @@ func (r *ManagedAgentReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		ma.Status.Phase = computePhase(ma.Status.Phase, false, allReady, anyFailed, activity, sandboxTTLDeadline(ma), r.now())
 	}
 	ma.Status.ObservedGeneration = ma.Generation
+	ma.Status.OperatorVersion = r.OperatorVersion
 
 	if err := r.Status().Update(ctx, ma); err != nil {
 		return ctrl.Result{}, err

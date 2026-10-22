@@ -11,8 +11,10 @@ Clusters run by someone else: [third-party-clusters.md](third-party-clusters.md)
 
 ## Recording a member cluster
 
-Each member needs a `FleetCluster` on the hub. Only fleet admins write these. Bind
-`fleetcluster-editor-role` cluster-wide to those admins and to nobody else.
+Each member needs a `FleetCluster` on the hub. Only fleet admins write these: bind
+`agentidp-fleet-admin` to them (with `agentidp-viewer` to read the rest). `agentidp-editor` and
+`agentidp-admin` can read FleetClusters but not write them, since placement trusts what a record
+asserts. Nobody but a cluster's own reporter add-on can write its `PlacedAgentReport`s.
 
 ```yaml
 apiVersion: platform.agentidp.io/v1beta1
@@ -30,14 +32,16 @@ spec:
 ```
 
 The backend is fixed once set. On Karmada, only `uid` may change: that is how an admin
-re-approves a member that registered again. A cluster with no record is never chosen.
+re-approves a member that registered again. A cluster with no record is never chosen. A record
+reserved for a tenant is refused unless that Tenant exists.
 
-`kubectl get fleetclusters` shows three conditions:
+`kubectl get fleetclusters` shows four conditions:
 
 | Condition | Means | When False, the reason says why |
 |---|---|---|
 | `Available` | The backend can reach the cluster | `ManagedClusterNotFound`, `ManagedClusterNotAvailable`, `KarmadaClusterNotFound`, `KarmadaClusterNotReady`, `BackendNotConfigured` (Karmada with no connection), `BackendNotInstalled` |
 | `Consistent` | What the cluster says about itself matches the record | `SpokeDisagrees`: its ClusterClaims (OCM) or registered region (Karmada) differ. It takes no new agents, and an event is raised |
+| `Compatible` | The cluster's operator is not older than the hub's minimum | `OperatorOutdated`: it takes no new agents; those there stay. `Unknown` (`OperatorVersionUnknown`) does not block |
 | `Ready` | The scheduler may choose it | `IdentityChanged` (Karmada uid; frozen), `PushModeRefused`, `TenantNotFound` (reserved for a tenant that does not exist), `DuplicateBackend` |
 
 ## Placing an agent
@@ -58,11 +62,12 @@ The selector matches a record's `labels`, plus labels derived from it:
 A cluster is eligible when its record is Ready and all of these hold:
 - it is reserved exactly as the tenant requires;
 - it is in the jurisdiction the tenant's residency requires;
+- it is not in a jurisdiction the agent's ProviderPolicy lists in `deniedJurisdictions`;
 - it is run by a third party only if the tenant allows that;
 - it matches the selector.
 
-Clusters already running the agent keep it while they stay eligible. A cordoned cluster, an
-inconsistent one or a frozen one keeps its agents and takes no new ones. New clusters are taken in
+Clusters already running the agent keep it while they stay eligible. A cordoned, inconsistent,
+outdated or frozen cluster keeps its agents and takes no new ones. New clusters are taken in
 an order seeded by the agent's UID, so agents spread out. When fewer are eligible than asked for,
 the agent's `Placed` condition counts the rest by reason.
 
@@ -76,7 +81,24 @@ the agent's `Placed` condition counts the rest by reason.
 
 OCM members report through the `agentidp-fleet-reporter` add-on, which the hub enables per record.
 Karmada reflects status through the agent's ResourceBinding. Either way the hub bounds what it
-copies, and it never places from it.
+copies (32 conditions, 1,024-character messages, 16 KiB per cluster), and it never places from it.
+
+When the hub cannot currently hear from a cluster, it stops presenting what the cluster last said
+as current. Each condition turns `Unknown` with the last reported status in its message:
+- `ClusterUnavailable`: the cluster's FleetCluster is not Available;
+- `ReportStale` (OCM): no report for three minutes. The reporter re-reports every minute.
+
+## Operator versions
+
+Each member reports the version of the Agent-IDP operator it runs:
+- OCM: the member's operator keeps an `operator-version.agentidp.io` ClusterClaim, so the version is
+  known as soon as the cluster joins.
+- Karmada: there is no member-asserted property to carry it, so it comes from the agents placed
+  there (`status.operatorVersion`, reflected by Karmada). A Karmada member's version is `Unknown`
+  until its first agent is placed.
+
+The hub's minimum is `fleet.minOperatorVersion`, by default the hub's own chart version. Upgrade
+members first, then the hub.
 
 ## Setting up the hub
 
@@ -110,6 +132,8 @@ E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ 
 ```
 
 The Karmada lanes run `karmadactl` in a container on the kind network, and reach karmada-apiserver
-from the host through a port-forward that `make fleet-down` stops. The GKE fleet lane
+from the host through a port-forward that `make fleet-down` stops. `hack/fleet/karmada-register.sh
+NAME REGION` registers one member again (M23d uses it after deleting the member's Cluster); it
+leaves the FleetCluster alone, so the record freezes until its new uid is recorded. The GKE fleet lane
 (`hack/fleet/bootstrap-fleet-gke.sh`) records FleetClusters, but has not been run since Fleet v2:
 see [live-gke-lanes.md](../lanes/live-gke-lanes.md).

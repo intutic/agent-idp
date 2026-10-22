@@ -53,6 +53,9 @@ func identityChanged(fc *platformv1beta1.FleetCluster) {
 		Reason: platformv1beta1.ReasonIdentityChanged})
 }
 func cordoned(fc *platformv1beta1.FleetCluster) { fc.Spec.Cordoned = true }
+func outdated(fc *platformv1beta1.FleetCluster) {
+	meta.SetStatusCondition(&fc.Status.Conditions, metav1.Condition{Type: platformv1beta1.ConditionCompatible, Status: metav1.ConditionFalse, Reason: "Test"})
+}
 func thirdParty(fc *platformv1beta1.FleetCluster) {
 	fc.Spec.Operator = platformv1beta1.FleetClusterOperatorThirdParty
 }
@@ -81,6 +84,14 @@ func TestScheduleFleet(t *testing.T) {
 			fleetSchedule{count: 5, jurisdiction: "EU"},
 			[]platformv1beta1.FleetCluster{member("eu-a", "eu"), member("us-a", "US"), member("none", "")},
 			[]string{"eu-a"}, map[string]int{excludedJurisdiction: 2}},
+		{"a jurisdiction the provider policy denies is excluded, case-insensitively, even where the agent runs now",
+			fleetSchedule{count: 5, denied: []string{"PRC"}, currentlyPlaced: []string{"cn-a"}},
+			[]platformv1beta1.FleetCluster{member("eu-a", "EU"), member("cn-a", "prc"), member("none", "")},
+			[]string{"eu-a", "none"}, map[string]int{excludedDenied: 1}},
+		{"an outdated operator keeps its agents and takes no new ones",
+			fleetSchedule{count: 5, currentlyPlaced: []string{"old-a"}},
+			[]platformv1beta1.FleetCluster{member("old-a", "EU", outdated), member("old-b", "EU", outdated), member("new", "EU")},
+			[]string{"new", "old-a"}, map[string]int{excludedOutdated: 1}},
 		{"an unconstrained agent may use a cluster with no jurisdiction",
 			fleetSchedule{count: 5},
 			[]platformv1beta1.FleetCluster{member("eu-a", "EU"), member("none", "")},

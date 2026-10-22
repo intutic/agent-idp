@@ -171,3 +171,56 @@ var _ = Describe("Fleet status reporter (Fleet v2 F3)", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, reportKey, report))).To(BeTrue())
 	})
 })
+
+func TestBoundConditionsCapsTotalSize(t *testing.T) {
+	in := make([]metav1.Condition, 0, 32)
+	for i := range 32 {
+		in = append(in, metav1.Condition{Type: fmt.Sprintf("C%02d", i), Status: metav1.ConditionTrue, Reason: "Ok", Message: strings.Repeat("m", 2000)})
+	}
+	out := boundConditions(in)
+	size := 0
+	for _, c := range out {
+		size += len(c.Type) + len(c.Reason) + len(c.Message)
+	}
+	if len(out) == 0 || len(out) == 32 || size > reportBytesLimit {
+		t.Errorf("kept %d conditions, %d bytes; want some, not all, within %d", len(out), size, reportBytesLimit)
+	}
+}
+
+func TestMarkUnheard(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	member := func(name string, available metav1.ConditionStatus) platformv1beta1.FleetCluster {
+		fc := platformv1beta1.FleetCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		fc.Status.Conditions = []metav1.Condition{{Type: platformv1beta1.ConditionAvailable, Status: available, Reason: "Test"}}
+		return fc
+	}
+	members := []platformv1beta1.FleetCluster{member("fresh", metav1.ConditionTrue), member("quiet", metav1.ConditionTrue), member("gone", metav1.ConditionUnknown)}
+	at := func(age time.Duration) *metav1.Time { t := metav1.NewTime(now.Add(-age)); return &t }
+	ready := func() []metav1.Condition {
+		return []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "AgentReady", Message: "all good"}}
+	}
+	statuses := []platformv1beta1.ClusterPlacementStatus{
+		{Cluster: "fresh", LastReportTime: at(time.Minute), Conditions: ready()},
+		{Cluster: "quiet", LastReportTime: at(reportStaleAfter + time.Second), Conditions: ready()},
+		{Cluster: "gone", Conditions: ready()}, // Karmada: no report time
+	}
+	markUnheard(statuses, members, now)
+	got := func(i int) string {
+		c := statuses[i].Conditions[0]
+		return string(c.Status) + "/" + c.Reason
+	}
+	if got(0) != "True/AgentReady" {
+		t.Errorf("a fresh report is shown as reported: %s", got(0))
+	}
+	if got(1) != "Unknown/"+reasonReportStale || !strings.Contains(statuses[1].Conditions[0].Message, "last reported True/AgentReady: all good") {
+		t.Errorf("a stale report is Unknown and keeps what it said: %+v", statuses[1].Conditions[0])
+	}
+	if got(2) != "Unknown/"+reasonClusterUnavailable {
+		t.Errorf("an unavailable cluster's conditions are Unknown: %s", got(2))
+	}
+	before := statuses[1].Conditions[0].Message
+	markUnheard(statuses, members, now)
+	if statuses[1].Conditions[0].Message != before {
+		t.Error("marking again must not stack prefixes")
+	}
+}

@@ -79,6 +79,9 @@ const (
 	TenantClaim = "tenant.agentidp.io"
 	// RegionClaim is the ClusterClaim a spoke declares its region with.
 	RegionClaim = "region.agentidp.io"
+	// OperatorVersionClaim is the ClusterClaim an OCM member's operator declares its own version
+	// with, so the hub knows it before any agent is placed there.
+	OperatorVersionClaim = "operator-version.agentidp.io"
 )
 
 // PlacementName is the name of an agent's pre-Fleet-v2 Placement, in the agent's namespace.

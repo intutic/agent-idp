@@ -927,6 +927,11 @@ spec:
                   reconciled.
                 format: int64
                 type: integer
+              operatorVersion:
+                description: |-
+                  operatorVersion is the version of the operator that last reconciled the agent here. On a
+                  member cluster it tells the hub what the cluster runs (Fleet v2 version-skew guard).
+                type: string
               phase:
                 description: phase is the coarse-grained lifecycle phase.
                 type: string

@@ -34,6 +34,10 @@ const (
 	// ConditionConsistent compares what the cluster reports about itself (its ClusterClaims)
 	// with this record. False never moves an agent; it is a signal for the fleet admin.
 	ConditionConsistent = "Consistent"
+	// ConditionCompatible compares the operator version the cluster reports with the hub's
+	// minimum. False stops new placements there (agents already there stay); Unknown, a version
+	// not yet reported or not a semantic version, does not.
+	ConditionCompatible = "Compatible"
 
 	ReasonBackendNotInstalled    = "BackendNotInstalled"
 	ReasonBackendNotConfigured   = "BackendNotConfigured"
@@ -54,6 +58,10 @@ const (
 	ReasonTenantNotFound         = "TenantNotFound"
 	ReasonSpokeAgrees            = "SpokeAgrees"
 	ReasonSpokeDisagrees         = "SpokeDisagrees"
+	ReasonOperatorCurrent        = "OperatorCurrent"
+	ReasonOperatorOutdated       = "OperatorOutdated"
+	ReasonOperatorVersionUnknown = "OperatorVersionUnknown"
+	ReasonNoMinimumVersion       = "NoMinimumVersion"
 )
 
 // FleetClusterOCM names the Open Cluster Management ManagedCluster a FleetCluster is.
@@ -152,9 +160,11 @@ type FleetClusterSpec struct {
 	Cordoned bool `json:"cordoned,omitempty"`
 }
 
-// FleetClusterReported is what the cluster says about itself, read from its ClusterClaims
-// (jurisdiction.agentidp.io, region.agentidp.io, tenant.agentidp.io). Advisory only: compared
-// with the spec, never used to place.
+// FleetClusterReported is what the cluster says about itself: on OCM its ClusterClaims
+// (jurisdiction.agentidp.io, region.agentidp.io, tenant.agentidp.io,
+// operator-version.agentidp.io), on Karmada its registered region and the operator version its
+// placed agents report. Advisory only: compared with the spec and the hub's minimum version, never
+// used to choose where an agent runs.
 type FleetClusterReported struct {
 	// +optional
 	Jurisdiction string `json:"jurisdiction,omitempty"`
@@ -162,6 +172,9 @@ type FleetClusterReported struct {
 	Region string `json:"region,omitempty"`
 	// +optional
 	Tenant string `json:"tenant,omitempty"`
+	// operatorVersion is the version of the Agent-IDP operator the cluster runs.
+	// +optional
+	OperatorVersion string `json:"operatorVersion,omitempty"`
 }
 
 // FleetClusterStatus is the observed state of a member cluster.
@@ -181,8 +194,9 @@ type FleetClusterStatus struct {
 	ClusterSet string `json:"clusterSet,omitempty"`
 
 	// conditions: Available (the backend reaches the cluster), Consistent (the cluster's own
-	// claims agree with this record) and Ready (eligible for placement: available, the only
-	// record of its backend identity, and its reserved tenant exists).
+	// claims agree with this record), Compatible (its operator is not older than the hub's
+	// minimum) and Ready (eligible for placement: available, the only record of its backend
+	// identity, and its reserved tenant exists).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

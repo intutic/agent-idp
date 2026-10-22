@@ -38,9 +38,11 @@ an agent or tenant had is deleted on its next reconcile.
 
    `kubectl get fleetclusters` shows Ready and Consistent. A cluster with no record is never
    chosen.
-2. **Grant writes deliberately.** `fleetcluster-editor-role` and `-admin-role` exist like every
-   kind's. Bind them cluster-wide only to fleet admins. A namespace RoleBinding cannot reach a
-   cluster-scoped kind.
+2. **Grant writes deliberately.** Writing FleetClusters takes `agentidp-fleet-admin`; it is not
+   part of `agentidp-editor` or `agentidp-admin`. Anyone who wrote FleetClusters through those
+   roles needs `agentidp-fleet-admin` bound cluster-wide. A namespace RoleBinding cannot reach a
+   cluster-scoped kind. No user role writes PlacedAgentReports: only each cluster's reporter does.
+   A FleetCluster reserved for a tenant is refused at admission unless that Tenant exists.
 3. **Reserve clusters by record, not by ClusterSet.** For a tenant with `isolationMode: cluster`,
    set `spec.tenant` on its FleetClusters. `Tenant.spec.placement.clusterSet` is no longer needed
    (it is deprecated). `Tenant.status.reservedClusters` lists the Ready ones.
@@ -72,12 +74,15 @@ region needs a matching FleetCluster label, or nothing matches.
 A cluster is eligible when its FleetCluster is Ready and all of the following hold:
 - it is reserved for exactly the agent's tenant when that tenant is cluster-isolated, and
   reserved for nobody otherwise;
-- it is in the jurisdiction the agent's residency requires;
+- it is in the jurisdiction the agent's residency requires, and not one its ProviderPolicy's
+  `deniedJurisdictions` lists;
 - it is not run by a third party, unless the tenant allows that;
 - it matches the selector.
 
-Clusters already running the agent keep it while they stay eligible. A cordoned cluster, or one
-whose own claims contradict its record, takes no new agents. The remaining clusters are filled in
+Clusters already running the agent keep it while they stay eligible. A cordoned cluster, one
+whose own claims contradict its record, and one whose operator is older than the hub's minimum
+(`Compatible=False`, `fleet.minOperatorVersion`, by default the hub's own version) take no new
+agents. The remaining clusters are filled in
 an order seeded by the agent's UID, so agents spread across the fleet. When fewer clusters are
 eligible than asked for, the `Placed` condition says how many, and why the others were excluded.
 
@@ -99,7 +104,9 @@ How it gets there:
 
 The hub treats a report as the cluster's word:
 - It ignores a report that names another agent, cuts messages to 1024 characters, and keeps at
-  most 32 conditions.
+  most 32 conditions and 16 KiB per cluster.
+- It shows the conditions as `Unknown` (`ReportStale`) once a cluster has not reported for three
+  minutes, and (`ClusterUnavailable`) while the cluster's FleetCluster is not Available.
 - It never decides anything from a report: placement uses FleetCluster records, and Ready comes
   from OCM's feedback.
 

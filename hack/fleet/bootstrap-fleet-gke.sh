@@ -161,6 +161,9 @@ done
 # FleetClusters: the hub's own record of each spoke; placement trusts these, not its claims.
 for s in "${SPOKES[@]}"; do
   IFS=: read -r _ _ mc jurisdiction region tenant <<<"${s}"
+  # The FleetCluster webhook refuses a reservation for a Tenant that does not exist.
+  [[ -z "${tenant}" ]] || hubctl get tenant "${tenant}" >/dev/null 2>&1 || \
+    printf 'apiVersion: platform.agentidp.io/v1beta1\nkind: Tenant\nmetadata: {name: %s}\nspec: {isolationMode: cluster}\n' "${tenant}" | hubctl apply -f - >/dev/null
   cat <<EOF | hubctl apply -f -
 apiVersion: platform.agentidp.io/v1beta1
 kind: FleetCluster

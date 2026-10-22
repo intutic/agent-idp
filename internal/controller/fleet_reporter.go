@@ -24,7 +24,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -32,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -62,6 +65,7 @@ type FleetReporterReconciler struct {
 
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=clusterclaims,verbs=get;create;update
 
 // Reconcile reports one placed agent, or withdraws its report.
 func (r *FleetReporterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -185,8 +189,49 @@ func (r *FleetReporterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	placed := predicate.NewPredicateFuncs(func(o client.Object) bool {
 		return o.GetLabels()[platformv1beta1.LabelPlacedByHub] == "true"
 	})
+	if err := mgr.Add(manager.RunnableFunc(r.claimVersion)); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.ManagedAgent{}, builder.WithPredicates(placed)).
 		Named("fleetreporter").
 		Complete(r)
+}
+
+// claimVersion keeps this cluster's operator-version.agentidp.io ClusterClaim at r.Version, every
+// reportInterval, so the hub knows the version before any agent is placed here. A member without
+// OCM (Karmada) has no ClusterClaim kind; its agents report the version instead.
+func (r *FleetReporterReconciler) claimVersion(ctx context.Context) error {
+	log := logf.FromContext(ctx).WithName("fleet-version-claim")
+	ticker := time.NewTicker(reportInterval)
+	defer ticker.Stop()
+	for {
+		if err := r.applyVersionClaim(ctx); err != nil && !meta.IsNoMatchError(err) {
+			log.Error(err, "claiming the operator version")
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *FleetReporterReconciler) applyVersionClaim(ctx context.Context) error {
+	claim := &unstructured.Unstructured{}
+	claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
+	err := r.Get(ctx, client.ObjectKey{Name: fleet.OperatorVersionClaim}, claim)
+	if apierrors.IsNotFound(err) {
+		claim.SetName(fleet.OperatorVersionClaim)
+		claim.Object["spec"] = map[string]any{"value": r.Version}
+		return r.Create(ctx, claim)
+	}
+	if err != nil {
+		return err
+	}
+	if value, _, _ := unstructured.NestedString(claim.Object, "spec", "value"); value == r.Version {
+		return nil
+	}
+	claim.Object["spec"] = map[string]any{"value": r.Version}
+	return r.Update(ctx, claim)
 }
