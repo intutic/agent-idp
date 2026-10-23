@@ -178,3 +178,40 @@ and the worker pool's NetworkPolicy take their place.
   agent-sandbox; and its model must be OpenAI-compatible or Anthropic, the providers the bridge proxies.
 - An agent you run yourself, elsewhere, needs no harness image at all: register it as `type: External`
   ([external-agents.md](external-agents.md)), and the gateway fronts it.
+
+## Claude Code: build it yourself
+
+The `ClaudeCode` harness type (`images/harness-claudecode`) runs Anthropic's Claude Code CLI. The
+CLI is proprietary (Anthropic's Commercial Terms of Service), so this project publishes only the
+Dockerfile and the adapter, which are Apache-2.0, and never an image. The chart installs the
+`claudecode` HarnessClass switched off, with no image.
+
+To use it:
+
+1. Build the image with the pinned CLI version (`CLAUDE_CODE_VERSION` in `hack/versions.env`). The
+   build downloads the CLI from npm, under Anthropic's terms, which you accept by building and
+   running it:
+
+   ```bash
+   hack/build-harness-images.sh claudecode
+   ```
+2. Push it to your own registry:
+
+   ```bash
+   docker tag ghcr.io/intutic/harness-claudecode:dev registry.example.com/harness-claudecode:2.1
+   docker push registry.example.com/harness-claudecode:2.1
+   ```
+3. Enable the class with your image (a digest is required for the kagent 1.0 byo runtime):
+
+   ```bash
+   helm upgrade agentidp charts/agent-idp --reuse-values \
+     --set harnessClasses.claudecode.enabled=true \
+     --set harnessClasses.claudecode.image.repository=registry.example.com/harness-claudecode \
+     --set harnessClasses.claudecode.image.tag=2.1
+   ```
+
+Claude Code calls the agent's model through the platform's model proxy like every harness, so the
+Anthropic access it uses is the provider credential you configure for the platform; it never
+receives that credential itself. `dev-values.yaml` enables the class with the locally built
+image for kind and CI.
+

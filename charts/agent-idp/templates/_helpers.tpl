@@ -101,3 +101,62 @@ agent-idp.inboundAuthJWT is "true" when the gateway requires callers' JWTs.
 {{- define "agent-idp.inboundAuthJWT" -}}
 {{- if and .Values.agentgateway.enabled (eq .Values.agentgateway.inboundAuth.mode "jwt") -}}true{{- end -}}
 {{- end -}}
+
+{{/*
+The object store (values objectStore): its S3 endpoint ("" = AWS S3), the name of its
+credentials Secret (objectStore.credentialsSecret, else agentidp-object-store, which the chart
+writes for its development MinIO), and whether one is configured at all. With minio.enabled and
+neither endpoint nor Secret set, the store is the chart's MinIO.
+*/}}
+{{- define "agent-idp.objectStore.endpoint" -}}
+{{- if .Values.objectStore.endpoint -}}
+{{ .Values.objectStore.endpoint }}
+{{- else if and .Values.minio.enabled (not .Values.objectStore.credentialsSecret) -}}
+http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000
+{{- end -}}
+{{- end }}
+
+{{- define "agent-idp.objectStore.secret" -}}
+{{ .Values.objectStore.credentialsSecret | default "agentidp-object-store" }}
+{{- end }}
+
+{{- define "agent-idp.objectStore.configured" -}}
+{{- if or .Values.objectStore.credentialsSecret .Values.minio.enabled -}}true{{- end -}}
+{{- end }}
+
+{{/*
+The AWS_* environment a pipeline step reaches the object store with, from its credentials Secret
+in the pipelines namespace.
+*/}}
+{{- define "agent-idp.objectStore.awsEnv" -}}
+{{- $secret := include "agent-idp.objectStore.secret" . -}}
+- name: AWS_ACCESS_KEY_ID
+  valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: accessKeyId}}
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: secretAccessKey}}
+{{- with include "agent-idp.objectStore.endpoint" . }}
+- {name: AWS_ENDPOINT_URL, value: {{ . | quote }}}
+{{- end }}
+- {name: AWS_DEFAULT_REGION, value: {{ .Values.objectStore.region | quote }}}
+{{- end }}
+
+{{/*
+The RCLONE_CONFIG_STORE_* environment that makes remote "store" the object store, for rclone.
+*/}}
+{{- define "agent-idp.objectStore.rcloneEnv" -}}
+{{- $secret := include "agent-idp.objectStore.secret" . -}}
+- {name: HOME, value: /tmp}
+- {name: RCLONE_CONFIG_STORE_TYPE, value: s3}
+- name: RCLONE_CONFIG_STORE_ACCESS_KEY_ID
+  valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: accessKeyId}}
+- name: RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY
+  valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: secretAccessKey}}
+- {name: RCLONE_CONFIG_STORE_REGION, value: {{ .Values.objectStore.region | quote }}}
+{{- with include "agent-idp.objectStore.endpoint" . }}
+- {name: RCLONE_CONFIG_STORE_PROVIDER, value: Other}
+- {name: RCLONE_CONFIG_STORE_ENDPOINT, value: {{ . | quote }}}
+- {name: RCLONE_CONFIG_STORE_FORCE_PATH_STYLE, value: "true"}
+{{- else }}
+- {name: RCLONE_CONFIG_STORE_PROVIDER, value: AWS}
+{{- end }}
+{{- end }}

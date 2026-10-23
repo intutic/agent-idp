@@ -23,33 +23,30 @@ spec:
       restartPolicy: OnFailure
       initContainers:
       - name: wait-for-minio
-        image: {{ .Values.minio.mcImage }}
+        image: {{ .Values.objectStore.clientImage }}
         command: ["sh", "-c"]
         args:
         - |
-          set -e
           for i in $(seq 1 60); do
-            mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 && exit 0
+            rclone lsd store: >/dev/null 2>&1 && exit 0
             sleep 2
           done
           echo "minio never became reachable" >&2
           exit 1
-        env:
-        - name: MINIO_ROOT_USER
+        env: &minioRemote
+        - {name: HOME, value: /tmp}
+        - {name: RCLONE_CONFIG_STORE_TYPE, value: s3}
+        - {name: RCLONE_CONFIG_STORE_PROVIDER, value: Minio}
+        - {name: RCLONE_CONFIG_STORE_ENDPOINT, value: "http://minio:9000"}
+        - name: RCLONE_CONFIG_STORE_ACCESS_KEY_ID
           valueFrom: {secretKeyRef: {name: minio-credentials, key: rootUser}}
-        - name: MINIO_ROOT_PASSWORD
+        - name: RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY
           valueFrom: {secretKeyRef: {name: minio-credentials, key: rootPassword}}
       containers:
-      - name: mc
-        image: {{ .Values.minio.mcImage }}
+      - name: create-bucket
+        image: {{ .Values.objectStore.clientImage }}
         command: ["sh", "-c"]
         args:
-        - |
-          mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" &&
-          mc mb -p local/{{ .Values.minio.bucket }}
-        env:
-        - name: MINIO_ROOT_USER
-          valueFrom: {secretKeyRef: {name: minio-credentials, key: rootUser}}
-        - name: MINIO_ROOT_PASSWORD
-          valueFrom: {secretKeyRef: {name: minio-credentials, key: rootPassword}}
+        - rclone mkdir store:{{ .Values.objectStore.bucket }}
+        env: *minioRemote
 {{- end }}

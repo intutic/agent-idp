@@ -11,6 +11,21 @@ metadata:
     # relied on by this chart or bootstrap.sh today; harmless either way.
     kueue-managed: "true"
 ---
+{{- if and .Values.minio.enabled (not .Values.objectStore.credentialsSecret) }}
+# The development MinIO's credentials, where the pipelines read the object store's Secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agentidp-object-store
+  namespace: {{ .Values.workflowTemplates.pipelinesNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  accessKeyId: {{ .Values.minio.rootUser | quote }}
+  secretAccessKey: {{ .Values.minio.rootPassword | quote }}
+---
+{{- end }}
 # The model-onboarding pipeline (images/model-onboard): downloads a Hugging Face artifact into
 # the platform's model store, verifies a fine-tune export where it already is, or looks an
 # Ollama library model up in its registry — and reports the content hash, the declared license
@@ -18,10 +33,9 @@ metadata:
 # Argo output-parameter path). ClusterWorkflowTemplate is cluster-scoped: this object lives
 # outside any namespace regardless of .Release.Namespace.
 #
-# Credentials: the run executes in the pipelines namespace, not MinIO's, and a Secret does not
-# cross namespaces, so the dev MinIO's well-known credentials are templated in as values (the
-# same trade-off as the real fine-tune template below and bootstrap's minio-artifact-cred);
-# a real S3 target needs a Secret provisioned in the pipelines namespace instead.
+# Credentials: the run executes in the pipelines namespace, and a Secret does not cross
+# namespaces, so the object store's credentials Secret (values objectStore) must exist there
+# too: the chart writes it for its development MinIO, a bring-your-own store's is yours.
 apiVersion: argoproj.io/v1alpha1
 kind: ClusterWorkflowTemplate
 metadata:
@@ -50,14 +64,11 @@ spec:
       - --source-ref={{`{{inputs.parameters.source-ref}}`}}
       - --format={{`{{inputs.parameters.format}}`}}
       - --quantization={{`{{inputs.parameters.quantization}}`}}
-      - --bucket={{ .Values.minio.bucket }}
+      - --bucket={{ .Values.objectStore.bucket }}
       - --prefix={{`{{inputs.parameters.namespace}}`}}/{{`{{inputs.parameters.name}}`}}
       - --out-dir=/tmp/out
       env:
-      - {name: AWS_ACCESS_KEY_ID, value: {{ .Values.minio.rootUser | quote }}}
-      - {name: AWS_SECRET_ACCESS_KEY, value: {{ .Values.minio.rootPassword | quote }}}
-      - {name: AWS_ENDPOINT_URL, value: "http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000"}
-      - {name: AWS_DEFAULT_REGION, value: "us-east-1"}
+      {{- include "agent-idp.objectStore.awsEnv" . | nindent 6 }}
       resources:
         {{- toYaml .Values.workflowTemplates.onboardResources | nindent 8 }}
     outputs:
@@ -90,26 +101,22 @@ spec:
       - {name: export-prefix, value: ""}
       - {name: export-count, value: "1"}
     container:
-      image: {{ .Values.minio.mcImage | quote }}
+      image: {{ .Values.objectStore.clientImage | quote }}
       command: ["/bin/sh", "-c"]
       args:
       - |
         set -e
-        MC=$(command -v mc || echo /opt/bitnami/minio-client/bin/mc)
-        $MC alias set store "$AWS_ENDPOINT_URL" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null
         i=0
         while [ "$i" -lt "{{`{{inputs.parameters.export-count}}`}}" ]; do
           printf '{"stub": true, "method": "%s", "base": "%s", "dataset": "%s:%s", "export": %s}\n' \
             "{{`{{inputs.parameters.method}}`}}" "{{`{{inputs.parameters.base-artifact-ref}}`}}" \
             "{{`{{inputs.parameters.dataset-type}}`}}" "{{`{{inputs.parameters.dataset-ref}}`}}" "$i" \
-            | $MC pipe "store/{{ .Values.minio.bucket }}/{{`{{inputs.parameters.export-prefix}}`}}/export-$i/adapter_config.json"
-          echo "published stub export $i to s3://{{ .Values.minio.bucket }}/{{`{{inputs.parameters.export-prefix}}`}}/export-$i/"
+            | rclone rcat "store:{{ .Values.objectStore.bucket }}/{{`{{inputs.parameters.export-prefix}}`}}/export-$i/adapter_config.json"
+          echo "published stub export $i to s3://{{ .Values.objectStore.bucket }}/{{`{{inputs.parameters.export-prefix}}`}}/export-$i/"
           i=$((i + 1))
         done
       env:
-      - {name: AWS_ACCESS_KEY_ID, value: {{ .Values.minio.rootUser | quote }}}
-      - {name: AWS_SECRET_ACCESS_KEY, value: {{ .Values.minio.rootPassword | quote }}}
-      - {name: AWS_ENDPOINT_URL, value: "http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000"}
+      {{- include "agent-idp.objectStore.rcloneEnv" . | nindent 6 }}
 ---
 # quick-start-minimal's own RBAC only covers the "argo" namespace's default ServiceAccount
 # for workflowtaskresults create/patch — every Workflow submitted into a DIFFERENT namespace

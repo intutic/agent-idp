@@ -4,7 +4,7 @@
 # operator, webhooks, guardian (image ref only: the operator injects it as a sidecar into
 # per-agent sandbox pods and runs one per-agent Deployment for kagent-routed agents — see
 # internal/controller/guardian.go), LiteLLM + its dedicated Postgres, the metering pipeline (usage-postgres,
-# usage-ingest, OTel Collector), MinIO (dev-only object store), the two Argo
+# usage-ingest, OTel Collector), MinIO (a development object store, off by default), the two Argo
 # ClusterWorkflowTemplates, the shared sandbox warm pool, and the mockllm/harness-echo test
 # doubles. It does NOT install genuine third-party upstreams this operator depends on
 # (Cilium, cert-manager, kagent, agent-sandbox, KubeRay operator, Argo Workflows itself) —
@@ -515,18 +515,41 @@ memory:
         requests: {cpu: 100m, memory: 256Mi}
         limits: {memory: 2Gi}
 
+# objectStore: the S3-compatible store model artifacts and pipeline exports live in. Bring your
+# own: AWS S3, Google Cloud Storage's S3 interoperability, Ceph RGW, SeaweedFS, any S3 API.
+#   endpoint          the S3 endpoint; empty means AWS S3 itself.
+#   region            the bucket's region.
+#   bucket            created by you (the chart creates it only in its development MinIO).
+#   credentialsSecret a Secret (default name agentidp-object-store) with keys accessKeyId and
+#                     secretAccessKey, in the release namespace
+#                     (the operator copies it to each ModelPool's namespace) and in
+#                     workflowTemplates.pipelinesNamespace (the onboarding and fine-tune
+#                     workflows read it there).
+#   clientImage       the S3 client the model sync and pipeline steps run: rclone (MIT).
+# With minio.enabled (dev-values.yaml) and endpoint and credentialsSecret left empty, the chart's
+# MinIO is the store and the chart writes its credentials Secret in both namespaces. With
+# neither, nothing that needs a store (model onboarding, fine-tuning, a ModelPool syncing an
+# s3:// artifact) works, and NOTES.txt says so.
+objectStore:
+  endpoint: ""
+  region: us-east-1
+  bucket: models
+  credentialsSecret: ""
+  clientImage: docker.io/rclone/rclone:1.69.1
+
+# minio: a development object store, off by default. MinIO is AGPL-3.0, so this chart does not
+# install it unless asked; dev-values.yaml turns it on for kind and CI. Use objectStore for
+# anything else.
 minio:
-  enabled: true
+  enabled: false
   # Images: quay.io/minio stopped serving anonymous pulls on 2026-09-24 (401 on every tag, old and
   # new), and minio/minio on Docker Hub is gone; Bitnami's legacy repository still publishes the
   # upstream MinIO and mc binaries (multi-arch) and is what kind and CI can pull. The Deployment
   # runs the `minio` binary directly (bitnami's entrypoint is bypassed), so the server flags and
   # MINIO_ROOT_* env are the upstream ones.
   image: docker.io/bitnamilegacy/minio:2025.7.23-debian-12-r5
-  mcImage: docker.io/bitnamilegacy/minio-client:2025.7.21-debian-12-r3
   rootUser: minioadmin
   rootPassword: minioadmin123
-  bucket: models
   # persistence backs /data with a PersistentVolumeClaim (the model store survives a pod
   # restart). Off by default so the chart installs on a cluster without a default
   # StorageClass; dev-values.yaml turns it on for kind (local-path).
@@ -636,9 +659,14 @@ sandboxSnapshots:
 # sandbox.enabled: false runs as a kagent byo Harness -- which needs the image pinned by digest
 # (image.digest), and the harness's command (defaults.command) that the bridge runs.
 harnessClasses:
+  # claudecode is off and has no image: the image contains Anthropic's Claude Code CLI, which is
+  # proprietary, so this project never publishes it. Build it yourself
+  # (docs/guides/byo-harness.md, "Claude Code"), push it to your registry, then set enabled and
+  # image. dev-values.yaml enables the locally built image for kind and CI.
   claudecode:
+    enabled: false
     description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
-    image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+    image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
     defaults: {command: [python3, /app/main.py]}
   langgraph:

@@ -11,6 +11,22 @@ stringData:
   rootUser: {{ .Values.minio.rootUser | quote }}
   rootPassword: {{ .Values.minio.rootPassword | quote }}
 ---
+{{- if not .Values.objectStore.credentialsSecret }}
+# MinIO as the object store: its credentials in the keys every store's Secret has (values
+# objectStore). The pipelines namespace gets the same Secret (templates/argo-integration).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agentidp-object-store
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  accessKeyId: {{ .Values.minio.rootUser | quote }}
+  secretAccessKey: {{ .Values.minio.rootPassword | quote }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

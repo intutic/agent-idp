@@ -7,13 +7,9 @@
 # fixed onboarding template, a build's shape varies by spec.method", pipelineRef is
 # caller-chosen precisely for this kind of variation.
 #
-# Credentials: this Workflow runs in the pipelines namespace, not wherever MinIO itself
-# lives (see templates/minio/minio.yaml) — Secrets don't cross namespaces, so (matching
-# hack/kind/bootstrap.sh's own minio-artifact-cred precedent, which hits the identical
-# cross-namespace constraint for Argo's artifactRepository) this passes the well-known
-# dev credentials as plain templated values, not a secretKeyRef. Fine for the dev-only
-# MinIO this chart ships; a real S3 target would need a real Secret provisioned in the
-# pipelines namespace instead.
+# Credentials: this Workflow runs in the pipelines namespace, and Secrets don't cross
+# namespaces, so it reads the object store's credentials Secret (values objectStore) there: the
+# chart writes it for its development MinIO; a bring-your-own store's is provisioned by you.
 apiVersion: argoproj.io/v1alpha1
 kind: ClusterWorkflowTemplate
 metadata:
@@ -43,12 +39,9 @@ spec:
       - --adapter-name={{`{{inputs.parameters.adapter-name}}`}}
       - --s3-prefix={{`{{inputs.parameters.s3-prefix}}`}}
       - --max-steps={{`{{inputs.parameters.max-steps}}`}}
-      - --s3-bucket={{ .Values.minio.bucket }}
+      - --s3-bucket={{ .Values.objectStore.bucket }}
       resources:
         {{- toYaml .Values.workflowTemplates.unslothReal.resources | nindent 8 }}
       env:
-      - {name: AWS_ACCESS_KEY_ID, value: {{ .Values.minio.rootUser | quote }}}
-      - {name: AWS_SECRET_ACCESS_KEY, value: {{ .Values.minio.rootPassword | quote }}}
-      - {name: AWS_ENDPOINT_URL, value: "http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000"}
-      - {name: AWS_DEFAULT_REGION, value: "us-east-1"}
+      {{- include "agent-idp.objectStore.awsEnv" . | nindent 6 }}
 {{- end }}

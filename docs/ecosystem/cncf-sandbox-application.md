@@ -84,10 +84,18 @@ What remains is trigger-gated, each item with a checkable condition ([docs/roadm
 
 - **Go code: all allowlisted.** go-licenses v2.0.1 over the root module and the 7 nested modules found 226 distinct dependencies: Apache-2.0 (114), BSD-3-Clause (70), MIT (38), ISC (2), BSD-2-Clause (2). The only "unknowns" are this project's own nested modules, which the root LICENSE (Apache-2.0) covers.
 - **Third-party material in the repository:** upstream CRDs and kagent protos, all Apache-2.0 (see NOTICE).
-- **Images the chart installs:** LiteLLM is MIT outside its `enterprise/` directory, which the chart does not enable. Dex, Milvus and the OpenTelemetry Collector are Apache-2.0. Presidio is MIT. Postgres and pgvector use the PostgreSQL License.
-- **Needs an exception, or a change, before filing:**
-  - **MinIO (AGPL-3.0)**, installed by default (`minio.enabled: true`) as the in-cluster object store for model artifacts and pipelines. It runs as a separate server the project talks to over S3; nothing links it. There are two routes, and the maintainers choose: request a CNCF license exception for it as a separately deployed service, or turn it off by default (keeping it in `dev-values.yaml`) and document "bring your own S3-compatible store".
-  - **Claude Code (proprietary, Anthropic Commercial Terms)**, installed by `images/harness-claudecode` at image build time. The repository holds only the Dockerfile and adapter, and the CLI is downloaded when the image is built. But a project-published harness-claudecode image would redistribute it. The safe route: never publish that image, and document it as build-it-yourself (the chart's HarnessClass then points at the adopter's own registry).
+- **Images the chart installs:** LiteLLM is MIT outside its `enterprise/` directory, which the chart does not enable. Dex, Milvus and the OpenTelemetry Collector are Apache-2.0. Presidio is MIT. Postgres and pgvector use the PostgreSQL License. rclone, the object-store client, is MIT.
+- **Decided (2026-10-23): no exceptions needed.**
+  - **MinIO (AGPL-3.0) is no longer installed by default.** The chart's `objectStore` takes any
+    S3-compatible store the adopter brings (AWS S3, GCS, Ceph RGW, SeaweedFS). `minio.enabled`
+    installs a development MinIO from its upstream image; `dev-values.yaml` uses it for kind and
+    CI. The MinIO client (`mc`, also AGPL-3.0) was replaced everywhere by rclone (MIT). The
+    project does not redistribute MinIO.
+  - **Claude Code (proprietary, Anthropic Commercial Terms) is build-it-yourself.** The repository
+    holds only the Apache-2.0 Dockerfile and adapter; the CLI is downloaded when the adopter builds
+    the image. The project never publishes the image (CI builds it for the conformance check and
+    does not push it), and the chart ships the `claudecode` HarnessClass off, with no image
+    (docs/guides/byo-harness.md, "Claude Code").
 - **Harness images, Python packages:** LangGraph, CrewAI, Microsoft Agent Framework, OpenHands SDK and SWE-agent are MIT. AutoGen is MIT for code (CC-BY-4.0 covers only its docs). Google ADK, Aider and goose are Apache-2.0. LiteLLM is MIT as above.
 
 **Contacts and signatory.** _To be completed by the maintainers._

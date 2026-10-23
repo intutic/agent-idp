@@ -199,12 +199,13 @@ spec:
         - {name: API_SERVER_EGRESS_CIDRS, value: {{ join "," (.cidrs | default list) | quote }}}
         - {name: API_SERVER_EGRESS_PORT, value: {{ .port | default 443 | quote }}}
         {{- end }}
-        {{- if .Values.minio.enabled }}
-        # The model store: pools sync their weights from it (pkg/backends/modelsync) with this
-        # MinIO client image; the operator copies minio-credentials into each pool's namespace.
-        - {name: MINIO_CLIENT_IMAGE, value: {{ .Values.minio.mcImage | quote }}}
-        - {name: MODEL_STORE_ENDPOINT, value: "http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000"}
-        {{- end }}
+        # The object store (values objectStore): pools sync their weights from it
+        # (pkg/backends/modelsync) with this S3 client; the operator copies the credentials
+        # Secret into each pool's namespace.
+        - {name: OBJECT_STORE_SECRET, value: {{ include "agent-idp.objectStore.secret" . | quote }}}
+        - {name: OBJECT_STORE_ENDPOINT, value: {{ include "agent-idp.objectStore.endpoint" . | quote }}}
+        - {name: OBJECT_STORE_REGION, value: {{ .Values.objectStore.region | quote }}}
+        - {name: OBJECT_STORE_CLIENT_IMAGE, value: {{ .Values.objectStore.clientImage | quote }}}
         {{- if .Values.operator.env.rayServeImage }}
         - {name: RAY_SERVE_IMAGE, value: {{ .Values.operator.env.rayServeImage | quote }}}
         {{- end }}

@@ -8,6 +8,7 @@ memory: {enabled: false}
 # ModelArtifact, and the artifact reconciler onboards it through the aidp-model-onboarding
 # Argo Workflow, whose output parameters go through Argo's artifact repository — so the lane
 # installs Argo Workflows and points its repository at this MinIO, as hack/kind/bootstrap.sh does.
+minio: {enabled: true}
 sandboxPool: {enabled: false}
 testDoubles: {enabled: false}
 networkPolicy: {enabled: false}

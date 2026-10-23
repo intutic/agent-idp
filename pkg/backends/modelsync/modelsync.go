@@ -41,23 +41,25 @@ const (
 	CacheMountPath  = "/models"
 	// InitContainerName is the sync init container.
 	InitContainerName = "model-sync"
-	// CredentialsSecretName is the Secret in the pool's namespace holding the model store's
-	// credentials — a copy of the chart's minio-credentials the ModelPool reconciler makes,
-	// since a Secret does not cross namespaces. Same keys as the chart's Secret.
+	// CredentialsSecretName is the Secret in the pool's namespace holding the object store's
+	// credentials — a copy of the chart's objectStore credentials Secret the ModelPool
+	// reconciler makes, since a Secret does not cross namespaces. Same keys as that Secret.
 	CredentialsSecretName = "agentidp-model-store"
-	CredentialsUserKey    = "rootUser"
-	CredentialsPassword   = "rootPassword"
+	CredentialsUserKey    = "accessKeyId"
+	CredentialsPassword   = "secretAccessKey"
 )
 
 // PVCName is the pool's cache PersistentVolumeClaim.
 func PVCName(pool *platformv1beta1.ModelPool) string { return pool.Name + "-cache" }
 
-// Options are the platform-side inputs of a sync: the mc image and the store's endpoint.
+// Options are the platform-side inputs of a sync: the S3 client image and the store's address.
 type Options struct {
-	// MCImage is the MinIO client image the init container runs.
-	MCImage string
-	// Endpoint is the model store's S3 endpoint (http://minio.<system ns>.svc:9000).
+	// ClientImage is the rclone image the init container runs.
+	ClientImage string
+	// Endpoint is the object store's S3 endpoint; empty means AWS S3 itself.
 	Endpoint string
+	// Region is the store's region (AWS S3 needs the bucket's).
+	Region string
 }
 
 // Load is what an engine builder needs: the reference to load, and the sync to run first.
@@ -97,27 +99,44 @@ func Plan(pool *platformv1beta1.ModelPool, artifactName, uri, sourceRef string, 
 	return load
 }
 
-// initContainer mirrors uri into dest with the MinIO client. `mc mirror --overwrite` is
-// idempotent, so a restarted pod on a persistent cache only copies what changed.
+// initContainer mirrors uri into dest with rclone, configured from the environment as remote
+// "store". `rclone copy` skips files already there unchanged, so a restarted pod on a persistent
+// cache only copies what changed. Any S3-compatible store works: AWS S3 when no endpoint is
+// set, otherwise the endpoint with path-style addressing.
 func initContainer(uri, dest string, opts Options) *corev1.Container {
 	bucketAndPrefix := strings.TrimPrefix(uri, "s3://")
 	script := fmt.Sprintf(`set -e
-mc alias set store "$MODEL_STORE_ENDPOINT" "$MODEL_STORE_USER" "$MODEL_STORE_PASSWORD" >/dev/null
 mkdir -p %[2]q
-mc mirror --overwrite --quiet "store/%[1]s" %[2]q
+rclone copy --quiet "store:%[1]s" %[2]q
 echo "synced s3://%[1]s -> %[2]s"`, bucketAndPrefix, dest)
+	secret := func(key string) *corev1.EnvVarSource {
+		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: CredentialsSecretName}, Key: key}}
+	}
+	env := []corev1.EnvVar{
+		{Name: "HOME", Value: "/tmp"},
+		{Name: "RCLONE_CONFIG_STORE_TYPE", Value: "s3"},
+		{Name: "RCLONE_CONFIG_STORE_ACCESS_KEY_ID", ValueFrom: secret(CredentialsUserKey)},
+		{Name: "RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY", ValueFrom: secret(CredentialsPassword)},
+		{Name: "RCLONE_CONFIG_STORE_REGION", Value: opts.Region},
+	}
+	if opts.Endpoint == "" {
+		env = append(env, corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_PROVIDER", Value: "AWS"})
+	} else {
+		env = append(env,
+			corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_PROVIDER", Value: "Other"},
+			corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_ENDPOINT", Value: opts.Endpoint},
+			corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_FORCE_PATH_STYLE", Value: "true"})
+	}
+	user, nonRoot := syncGroup, true
 	return &corev1.Container{
 		Name:    InitContainerName,
-		Image:   opts.MCImage,
+		Image:   opts.ClientImage,
 		Command: []string{"/bin/sh", "-c", script},
-		Env: []corev1.EnvVar{
-			{Name: "MODEL_STORE_ENDPOINT", Value: opts.Endpoint},
-			{Name: "MODEL_STORE_USER", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: CredentialsSecretName}, Key: CredentialsUserKey}}},
-			{Name: "MODEL_STORE_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: CredentialsSecretName}, Key: CredentialsPassword}}},
-		},
-		VolumeMounts: []corev1.VolumeMount{{Name: CacheVolumeName, MountPath: CacheMountPath}},
+		Env:     env,
+		// The sync runs as syncGroup, so the model directory it creates belongs to that group.
+		SecurityContext: &corev1.SecurityContext{RunAsUser: &user, RunAsGroup: &user, RunAsNonRoot: &nonRoot},
+		VolumeMounts:    []corev1.VolumeMount{{Name: CacheVolumeName, MountPath: CacheMountPath}},
 	}
 }
 
@@ -134,12 +153,12 @@ func Mount() corev1.VolumeMount {
 	return corev1.VolumeMount{Name: CacheVolumeName, MountPath: CacheMountPath}
 }
 
-// syncGroup is the group the sync image runs as (Bitnami's minio-client: 1001).
+// syncGroup is the user and group the sync runs as.
 const syncGroup int64 = 1001
 
 // Attach adds the plan's volume and init container to podSpec. A cache PVC is handed to the sync
 // image's group (fsGroup): a freshly provisioned block volume is root-owned, so the non-root
-// mc could not create the model directory on it (found live on GKE pd-standard, 2026-09-26 —
+// sync could not create the model directory on it (found live on GKE pd-standard, 2026-09-26 —
 // kind's local-path volumes are world-writable and hid it). Engines running as root are unaffected.
 func (l Load) Attach(podSpec *corev1.PodSpec) {
 	podSpec.Volumes = append(podSpec.Volumes, l.Volume)

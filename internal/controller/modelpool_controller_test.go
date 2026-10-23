@@ -291,7 +291,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		systemNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: defaultSystemNamespace}}
 		_ = k8sClient.Create(ctx, systemNS)
 		creds := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: defaultModelStoreSecret, Namespace: defaultSystemNamespace},
-			StringData: map[string]string{"rootUser": "minioadmin", "rootPassword": "minioadmin123"}}
+			StringData: map[string]string{"accessKeyId": "minioadmin", "secretAccessKey": "minioadmin123"}}
 		if err := k8sClient.Create(ctx, creds); err != nil {
 			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), err.Error())
 		}
@@ -307,7 +307,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
 		spec := dep.Spec.Template.Spec
 		Expect(spec.InitContainers).To(HaveLen(1))
-		Expect(spec.InitContainers[0].Command[2]).To(ContainSubstring("mc mirror --overwrite --quiet \"store/models/" + testDefaultNamespace + "/" + artifact.Name + "\""))
+		Expect(spec.InitContainers[0].Command[2]).To(ContainSubstring("rclone copy --quiet \"store:models/" + testDefaultNamespace + "/" + artifact.Name + "\""))
 		Expect(spec.Containers[0].Args).To(ContainElement("/models/"+artifact.Name), "vLLM loads the synced directory, not the Hugging Face repo")
 		var cache *corev1.Volume
 		for i := range spec.Volumes {
@@ -325,7 +325,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 
 		copied := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: "agentidp-model-store"}, copied)).To(Succeed())
-		Expect(string(copied.Data["rootUser"])).To(Equal("minioadmin"))
+		Expect(string(copied.Data["accessKeyId"])).To(Equal("minioadmin"))
 	})
 
 	It("reports RouterDisabled instead of registering when the operator runs without LiteLLM", func() {

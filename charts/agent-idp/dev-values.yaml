@@ -21,7 +21,15 @@ sandboxPool:
       repository: ghcr.io/intutic/harness-echo
       tag: dev
 
+# The Claude Code harness, built locally (hack/build-harness-images.sh claudecode) and never
+# published: values.yaml leaves it off.
+harnessClasses:
+  claudecode:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+
 minio:
+  enabled: true
   persistence:
     enabled: true
     size: 20Gi

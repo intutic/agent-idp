@@ -91,10 +91,12 @@ const (
 	// qwen2.5:0.5b pulled in 11 s, first answer in 2.0 s). Keep in step with OLLAMA_IMAGE in
 	// hack/versions.env.
 	defaultOllamaStandaloneImage = "ollama/ollama:0.34.4"
-	// The MinIO client the model-sync init container runs; the chart's minio.mcImage.
-	defaultMCImage = "docker.io/bitnamilegacy/minio-client:2025.7.21-debian-12-r3"
-	// The chart's model store credentials Secret (templates/minio/minio.yaml).
-	defaultModelStoreSecret = "minio-credentials"
+	// The S3 client (rclone, MIT) the model-sync init container runs; the chart's
+	// objectStore.clientImage.
+	defaultStoreClientImage = "docker.io/rclone/rclone:1.69.1"
+	// The object store credentials Secret the chart renders for its development MinIO
+	// (templates/minio/minio.yaml); a bring-your-own store names its own (objectStore.credentialsSecret).
+	defaultModelStoreSecret = "agentidp-object-store"
 )
 
 // ModelPoolReconciler reconciles a ModelPool object: gates on its referenced
@@ -123,17 +125,20 @@ type ModelPoolReconciler struct {
 	SGLangStandaloneImage string
 	OllamaStandaloneImage string
 
-	// SystemNamespace is where the model router (LiteLLM) and the model store (MinIO) run —
+	// SystemNamespace is where the model router (LiteLLM) and, in development, the model store
+	// (MinIO) run —
 	// the one caller each pool's NetworkPolicy admits on its serving port, and where the store
 	// credentials are read from. Empty falls back to the chart's default namespace.
 	SystemNamespace string
 
-	// MCImage is the MinIO client image the model-sync init container runs; ModelStoreEndpoint
-	// the store's S3 endpoint (empty = http://minio.<SystemNamespace>.svc.cluster.local:9000);
-	// ModelStoreSecret the chart's credentials Secret in SystemNamespace (empty = the chart's
-	// default name), copied into each pool's namespace as modelsync.CredentialsSecretName.
-	MCImage            string
+	// The object store model artifacts live in (the chart's objectStore): StoreClientImage the
+	// S3 client the model-sync init container runs; ModelStoreEndpoint its S3 endpoint (empty =
+	// AWS S3); ModelStoreRegion its region (empty = us-east-1); ModelStoreSecret the credentials
+	// Secret in SystemNamespace (empty = the chart's development MinIO's), copied into each
+	// pool's namespace as modelsync.CredentialsSecretName.
+	StoreClientImage   string
 	ModelStoreEndpoint string
+	ModelStoreRegion   string
 	ModelStoreSecret   string
 
 	// VolcanoQueue names the Volcano Queue every RayService this reconciler builds gets
@@ -199,23 +204,23 @@ func (r *ModelPoolReconciler) systemNamespace() string {
 	return defaultSystemNamespace
 }
 
-func (r *ModelPoolReconciler) modelStoreEndpoint() string {
-	if r.ModelStoreEndpoint != "" {
-		return r.ModelStoreEndpoint
+func (r *ModelPoolReconciler) modelStoreRegion() string {
+	if r.ModelStoreRegion != "" {
+		return r.ModelStoreRegion
 	}
-	return fmt.Sprintf("http://minio.%s.svc.cluster.local:%d", r.systemNamespace(), 9000)
+	return "us-east-1"
 }
 
-func (r *ModelPoolReconciler) mcImage() string {
-	if r.MCImage != "" {
-		return r.MCImage
+func (r *ModelPoolReconciler) storeClientImage() string {
+	if r.StoreClientImage != "" {
+		return r.StoreClientImage
 	}
-	return defaultMCImage
+	return defaultStoreClientImage
 }
 
 // syncOptions are the platform-side inputs of a pool's model sync (pkg/backends/modelsync).
 func (r *ModelPoolReconciler) syncOptions() modelsync.Options {
-	return modelsync.Options{MCImage: r.mcImage(), Endpoint: r.modelStoreEndpoint()}
+	return modelsync.Options{ClientImage: r.storeClientImage(), Endpoint: r.ModelStoreEndpoint, Region: r.modelStoreRegion()}
 }
 
 // ensureModelStoreSecret copies the model store's credentials into pool's namespace (owned by
@@ -228,7 +233,8 @@ func (r *ModelPoolReconciler) ensureModelStoreSecret(ctx context.Context, pool *
 	}
 	src := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: r.systemNamespace(), Name: name}, src); err != nil {
-		return fmt.Errorf("reading model store credentials %s/%s: %w", r.systemNamespace(), name, err)
+		return fmt.Errorf("reading object store credentials %s/%s (the chart's objectStore.credentialsSecret, or minio.enabled "+
+			"for development): %w", r.systemNamespace(), name, err)
 	}
 	dst := &corev1.Secret{
 		TypeMeta:   metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
@@ -539,7 +545,7 @@ func (r *ModelPoolReconciler) reconcileRayService(
 
 	rs, err := ray.BuildRayService(pool, modelSource, loraPrefix, ray.Options{
 		Image: r.rayServeImage(), RayVersion: r.rayVersion(), VolcanoQueue: r.VolcanoQueue,
-		ModelStoreEndpoint: r.modelStoreEndpoint(),
+		ModelStoreEndpoint: r.ModelStoreEndpoint, ModelStoreRegion: r.modelStoreRegion(),
 	})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("building RayService: %w", err)

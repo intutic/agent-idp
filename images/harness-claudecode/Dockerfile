@@ -1,5 +1,7 @@
 # harness-claudecode: Anthropic's Claude Code CLI as the ClaudeCode catalog harness. Build context is images/:
 #   docker build -f images/harness-claudecode/Dockerfile --build-arg CLAUDE_CODE_VERSION=... images
+# The CLI is proprietary (Anthropic's Commercial Terms of Service): this project never publishes the
+# built image. Build it yourself and push it to your own registry (docs/guides/byo-harness.md).
 # Node for the CLI, Python for arc-shim.
 ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
 FROM ${BRIDGE_IMAGE} AS bridge

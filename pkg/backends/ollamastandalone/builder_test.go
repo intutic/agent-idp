@@ -89,7 +89,7 @@ func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 
 func TestBuildDeploymentImportsASyncedGGUF(t *testing.T) {
 	pool := testPool()
-	load := modelsync.Plan(pool, "qwen-gguf", "s3://models/team-a/qwen-gguf", "unused", modelsync.Options{MCImage: "mc:x", Endpoint: "http://minio:9000"})
+	load := modelsync.Plan(pool, "qwen-gguf", "s3://models/team-a/qwen-gguf", "unused", modelsync.Options{ClientImage: "rclone:x", Endpoint: "http://minio:9000"})
 	dep := BuildDeployment(pool, "ollama/ollama:0.34.4", load)
 	spec := dep.Spec.Template.Spec
 	if len(spec.InitContainers) != 1 || spec.InitContainers[0].Name != modelsync.InitContainerName {

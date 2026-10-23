@@ -11,7 +11,7 @@ This chart consolidates every component this project deploys **itself**:
 - all 12 CRDs (`crds/`)
 - LiteLLM + its dedicated Postgres (provider routing)
 - the metering pipeline: usage-postgres, `cmd/usage-ingest`, an OTel Collector
-- MinIO (dev-only object store) + its bucket bootstrap
+- MinIO (a development object store, off by default: `minio.enabled`) + its bucket bootstrap; see "Object store"
 - both Argo `ClusterWorkflowTemplate`s (model onboarding, fine-tune export-publish) and the
   `agentidp-pipelines` namespace + executor RBAC they run in
 - the shared sandbox warm pool (`pool-standard`) and an optional dummy `gvisor`
@@ -174,13 +174,40 @@ kagent). Pure v1 `NetworkPolicy` — enforced by any CNI that implements it, no
 CiliumNetworkPolicy-specific (FQDN/L7) rules, since the one thing that would need those
 (egress-gateway's SNI/FQDN allowlist) already enforces it in the guardian binary itself.
 
+## Object store (`objectStore`)
+
+Model onboarding (ModelArtifact), fine-tuning (ModelBuild) and ModelPools that serve an `s3://`
+artifact need an S3-compatible object store. Bring your own: AWS S3, Google Cloud Storage
+through its S3 interoperability, Ceph RGW, SeaweedFS, or anything else that speaks the S3 API.
+
+1. Create the bucket (`objectStore.bucket`, default `models`).
+2. Create a Secret with keys `accessKeyId` and `secretAccessKey`, in the release namespace and in
+   `workflowTemplates.pipelinesNamespace` (the onboarding and fine-tune workflows run there):
+
+   ```bash
+   for ns in agentidp-system agentidp-pipelines; do
+     kubectl -n "$ns" create secret generic my-object-store \
+       --from-literal=accessKeyId=... --from-literal=secretAccessKey=...
+   done
+   ```
+3. Install with `--set objectStore.credentialsSecret=my-object-store`, plus
+   `objectStore.endpoint` (for example `https://storage.googleapis.com`) for anything but AWS S3,
+   and `objectStore.region`.
+
+The operator copies the Secret into each ModelPool's namespace. Model sync and the pipeline steps
+use rclone (MIT), `objectStore.clientImage`.
+
+MinIO is AGPL-3.0, so the chart does not install it by default. `minio.enabled: true` installs a
+single-node MinIO as a development store, with its credentials written as `agentidp-object-store`
+in both namespaces; `dev-values.yaml` does this for kind and CI. Don't use it in production.
+
 ## Known scope boundaries (M11)
 
 Documented here rather than silently glossed over:
 
 - **The Argo `artifactRepository` integration** (pointing Argo's own
-  `workflow-controller-configmap`, in Argo's own namespace, at this chart's MinIO) is
-  deliberately left out of the chart itself — see `values.yaml`'s `minio.bucket` comment
+  `workflow-controller-configmap`, in Argo's own namespace, at the object store) is
+  deliberately left out of the chart itself — see `values.yaml`'s `minio` comment
   for why reaching into another release's namespace from a Helm hook was judged a worse
   tradeoff than a documented day-2 step. `hack/kind/bootstrap.sh` does this imperatively
   for dev/e2e; a production install pointing at a pre-existing Argo needs the equivalent

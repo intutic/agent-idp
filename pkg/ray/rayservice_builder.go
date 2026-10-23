@@ -70,9 +70,11 @@ type Options struct {
 	// RayVersion is rayClusterConfig.rayVersion (must match the Ray version baked into
 	// Image — KubeRay does not verify this itself).
 	RayVersion string
-	// ModelStoreEndpoint is the platform's S3 model store (MinIO in the system namespace),
-	// where an onboarded artifact's s3:// model source and any LoRA registry live.
+	// ModelStoreEndpoint is the platform's S3 object store (the chart's objectStore; empty = AWS
+	// S3), where an onboarded artifact's s3:// model source and any LoRA registry live, and
+	// ModelStoreRegion its region.
 	ModelStoreEndpoint string
+	ModelStoreRegion   string
 	// VolcanoQueue names the Volcano scheduling.volcano.sh Queue this RayService's worker
 	// group gang-schedules through (M12e). Empty when Volcano isn't installed/enabled —
 	// see charts/agent-idp/README.md's Kueue/Volcano section. No ray.io/scheduler-name
@@ -113,7 +115,7 @@ func BuildRayService(
 	// pods carry the store's endpoint and credentials whenever either points there.
 	var loraEnv []any
 	if loraPrefix != "" || strings.HasPrefix(modelSource, "s3://") {
-		loraEnv = s3Env(opts.ModelStoreEndpoint)
+		loraEnv = s3Env(opts.ModelStoreEndpoint, opts.ModelStoreRegion)
 	}
 
 	spec := map[string]any{
@@ -166,9 +168,9 @@ func headGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any)
 }
 
 // s3Env carries the credentials and endpoint Ray Serve LLM's loaders need to resolve an
-// s3:// model source or LoRA registry against the platform's in-cluster MinIO instead of
-// real AWS S3 — nothing reads AWS_* by default inside the ray-llm image otherwise, so such
-// a pool would silently try (and fail) to resolve against AWS. Standard boto3 env vars, set
+// s3:// model source or LoRA registry against the platform's object store — nothing reads
+// AWS_* by default inside the ray-llm image otherwise. With no endpoint (AWS S3 itself) only
+// the credentials and region are set. Standard boto3 env vars, set
 // on both head and worker: the initial serve-application build (head) and the per-replica
 // load (worker) can each resolve these paths depending on Ray Serve LLM's internals. The
 // credentials Secret is the store's, mirrored into the pool's namespace by the ModelPool
@@ -182,20 +184,27 @@ func headGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any)
 // but this hasn't been confirmed against the specific botocore/s3fs/pyarrow version
 // bundled in the ray-llm image — if adapter resolution fails with a virtual-hosted-style
 // DNS error, that's the next thing to fix (likely a mounted ~/.aws/config, not an env var).
-func s3Env(endpoint string) []any {
+func s3Env(endpoint, region string) []any {
 	secretRef := func(key string) map[string]any {
 		return map[string]any{
 			"secretKeyRef": map[string]any{"name": modelsync.CredentialsSecretName, "key": key},
 		}
 	}
-	return []any{
+	if region == "" {
+		region = "us-east-1"
+	}
+	env := []any{
 		map[string]any{"name": "AWS_ACCESS_KEY_ID", "valueFrom": secretRef(modelsync.CredentialsUserKey)},
 		map[string]any{"name": "AWS_SECRET_ACCESS_KEY", "valueFrom": secretRef(modelsync.CredentialsPassword)},
-		map[string]any{"name": "AWS_ENDPOINT_URL", "value": endpoint},
-		map[string]any{"name": "AWS_ENDPOINT_URL_S3", "value": endpoint},
-		map[string]any{"name": "AWS_DEFAULT_REGION", "value": "us-east-1"},
-		map[string]any{"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
 	}
+	if endpoint != "" {
+		env = append(env,
+			map[string]any{"name": "AWS_ENDPOINT_URL", "value": endpoint},
+			map[string]any{"name": "AWS_ENDPOINT_URL_S3", "value": endpoint})
+	}
+	return append(env,
+		map[string]any{"name": "AWS_DEFAULT_REGION", "value": region},
+		map[string]any{"name": "AWS_EC2_METADATA_DISABLED", "value": "true"})
 }
 
 // workerGroupSpec carries the LLM deployment's actual replicas and, when the pool

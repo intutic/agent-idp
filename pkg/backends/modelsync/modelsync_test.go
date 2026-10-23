@@ -36,17 +36,29 @@ func pool(cache bool) *platformv1beta1.ModelPool {
 }
 
 func TestPlanSyncsAStoreArtifactIntoTheCache(t *testing.T) {
-	opts := Options{MCImage: "bitnamilegacy/minio-client:x", Endpoint: "http://minio.agentidp-system.svc.cluster.local:9000"}
+	opts := Options{ClientImage: "rclone/rclone:x", Endpoint: "http://minio.agentidp-system.svc.cluster.local:9000", Region: "us-east-1"}
 	load := Plan(pool(true), "qwen-artifact", "s3://models/team-a/qwen-artifact", "Qwen/Qwen2.5-0.5B-Instruct", opts)
 	if !load.Synced() || load.Ref != "/models/qwen-artifact" {
 		t.Fatalf("a store artifact must be synced and loaded from the cache: %+v", load)
 	}
-	wantMirror := `mc mirror --overwrite --quiet "store/models/team-a/qwen-artifact" "/models/qwen-artifact"`
-	if load.Init.Image != opts.MCImage || !strings.Contains(load.Init.Command[2], wantMirror) {
+	wantCopy := `rclone copy --quiet "store:models/team-a/qwen-artifact" "/models/qwen-artifact"`
+	if load.Init.Image != opts.ClientImage || !strings.Contains(load.Init.Command[2], wantCopy) {
 		t.Fatalf("init container = %+v", load.Init)
 	}
-	if load.Init.Env[1].ValueFrom.SecretKeyRef.Name != CredentialsSecretName {
+	env := map[string]corev1.EnvVar{}
+	for _, e := range load.Init.Env {
+		env[e.Name] = e
+	}
+	ref := env["RCLONE_CONFIG_STORE_ACCESS_KEY_ID"].ValueFrom
+	if ref == nil || ref.SecretKeyRef.Name != CredentialsSecretName || ref.SecretKeyRef.Key != CredentialsUserKey {
 		t.Fatalf("credentials must come from the mirrored store Secret: %+v", load.Init.Env)
+	}
+	if env["RCLONE_CONFIG_STORE_PROVIDER"].Value != "Other" || env["RCLONE_CONFIG_STORE_ENDPOINT"].Value != opts.Endpoint ||
+		env["RCLONE_CONFIG_STORE_FORCE_PATH_STYLE"].Value != "true" {
+		t.Fatalf("an endpoint is an S3-compatible store, addressed path-style: %+v", load.Init.Env)
+	}
+	if sc := load.Init.SecurityContext; sc == nil || *sc.RunAsUser != 1001 || *sc.RunAsGroup != 1001 {
+		t.Fatalf("the sync runs as the sync group: %+v", sc)
 	}
 	if load.Volume.PersistentVolumeClaim == nil || load.Volume.PersistentVolumeClaim.ClaimName != "qwen-cache" {
 		t.Fatalf("a pool with spec.storage.cache mounts its PVC: %+v", load.Volume)
@@ -55,6 +67,24 @@ func TestPlanSyncsAStoreArtifactIntoTheCache(t *testing.T) {
 	load.Attach(&podSpec)
 	if len(podSpec.InitContainers) != 1 || len(podSpec.Volumes) != 1 {
 		t.Fatalf("Attach must add the init container and the volume: %+v", podSpec)
+	}
+}
+
+func TestPlanWithoutAnEndpointSyncsFromAWSS3(t *testing.T) {
+	load := Plan(pool(false), "a", "s3://my-bucket/ns/a", "org/model", Options{ClientImage: "rclone", Region: "eu-west-1"})
+	for _, e := range load.Init.Env {
+		switch e.Name {
+		case "RCLONE_CONFIG_STORE_PROVIDER":
+			if e.Value != "AWS" {
+				t.Errorf("no endpoint means AWS S3, got provider %q", e.Value)
+			}
+		case "RCLONE_CONFIG_STORE_ENDPOINT":
+			t.Error("no endpoint is set for AWS S3")
+		case "RCLONE_CONFIG_STORE_REGION":
+			if e.Value != "eu-west-1" {
+				t.Errorf("region %q", e.Value)
+			}
+		}
 	}
 }
 
@@ -73,14 +103,14 @@ func TestAttach_CachePVCIsHandedToTheSyncGroup(t *testing.T) {
 	cached := &platformv1beta1.ModelPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns"},
 		Spec: platformv1beta1.ModelPoolSpec{Storage: &platformv1beta1.ModelPoolStorage{Cache: &platformv1beta1.ModelPoolCache{Size: resource.MustParse("5Gi")}}}}
 	var spec corev1.PodSpec
-	Plan(cached, "a", "s3://models/ns/a", "org/model", Options{MCImage: "mc", Endpoint: "http://minio:9000"}).Attach(&spec)
+	Plan(cached, "a", "s3://models/ns/a", "org/model", Options{ClientImage: "rclone", Endpoint: "http://minio:9000"}).Attach(&spec)
 	if spec.SecurityContext == nil || spec.SecurityContext.FSGroup == nil || *spec.SecurityContext.FSGroup != 1001 {
 		t.Fatalf("a synced cache PVC must be handed to the sync image's group: %+v", spec.SecurityContext)
 	}
 	uncached := cached.DeepCopy()
 	uncached.Spec.Storage = nil
 	var plain corev1.PodSpec
-	Plan(uncached, "a", "s3://models/ns/a", "org/model", Options{MCImage: "mc", Endpoint: "http://minio:9000"}).Attach(&plain)
+	Plan(uncached, "a", "s3://models/ns/a", "org/model", Options{ClientImage: "rclone", Endpoint: "http://minio:9000"}).Attach(&plain)
 	if plain.SecurityContext != nil {
 		t.Fatalf("an emptyDir needs no fsGroup: %+v", plain.SecurityContext)
 	}

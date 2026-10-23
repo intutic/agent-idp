@@ -52,7 +52,7 @@ the maintainers still have to provide:
 
 **What it costs:**
 - a public repository, so item 1 comes first;
-- deciding the two license items the scan (2026-10-20) found: MinIO (AGPL-3.0, on by default) and the Claude Code harness image (proprietary CLI inside). The options for each are in [the draft's license answer](cncf-sandbox-application.md). Everything else is allowlisted;
+- ~~deciding the two license items the scan (2026-10-20) found~~: decided 2026-10-23. MinIO is off by default, with a bring-your-own `objectStore` and rclone in place of `mc`; Claude Code is build-it-yourself, never published. See [the draft's license answer](cncf-sandbox-application.md). Everything else is allowlisted;
 - above all, a second maintainer from another organization. A single-maintainer project is a
   standing objection, and the TOC can also read the project as "an operator enabling other
   projects". The draft argues against that reading, with a fallback: propose the Agent Runtime

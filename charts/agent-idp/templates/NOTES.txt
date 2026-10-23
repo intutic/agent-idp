@@ -10,7 +10,19 @@ Check the operator is healthy:
 {{- if .Values.workflowTemplates.enabled }}
 Argo integration: this chart created the "{{ .Values.workflowTemplates.pipelinesNamespace }}"
 namespace, its argo-executor RBAC, and both ClusterWorkflowTemplates, but does NOT patch
-Argo's own workflow-controller-configmap to point at this chart's MinIO (see values.yaml's
-minio.bucket comment) — that one-time step against Argo's own release/namespace is a
-documented day-2 step, not something this chart automates.
+Argo's own workflow-controller-configmap to point at the object store (see values.yaml's
+minio comment) — that one-time step against Argo's own release/namespace is a documented
+day-2 step, not something this chart automates.
+{{- end }}
+{{- if not (include "agent-idp.objectStore.configured" .) }}
+
+No object store is configured, so model onboarding, fine-tuning, and ModelPools that sync an
+s3:// artifact will not work. Set objectStore.credentialsSecret (and objectStore.endpoint for
+anything but AWS S3), or create a Secret named agentidp-object-store; see the chart README's
+"Object store" section.
+{{- else if .Values.objectStore.credentialsSecret }}
+
+Object store: {{ include "agent-idp.objectStore.endpoint" . | default "AWS S3" }}, bucket {{ .Values.objectStore.bucket }}. The
+Secret {{ .Values.objectStore.credentialsSecret }} (keys accessKeyId, secretAccessKey) must exist in
+{{ .Release.Namespace }}{{ if .Values.workflowTemplates.enabled }} and in {{ .Values.workflowTemplates.pipelinesNamespace }}{{ end }}.
 {{- end }}

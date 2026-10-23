@@ -218,6 +218,23 @@ func TestBuildRayService_LoraPrefixWiresMinIOEnv(t *testing.T) {
 	}
 }
 
+// With no endpoint the store is AWS S3 itself: no endpoint override, the configured region.
+func TestBuildRayService_AWSStoreSetsNoEndpoint(t *testing.T) {
+	opts := testOptions
+	opts.ModelStoreEndpoint, opts.ModelStoreRegion = "", "eu-west-1"
+	rs, err := BuildRayService(testPool("qwen-pool"), testModelSource, "s3://models/loras/ns/qwen-pool/", opts)
+	if err != nil {
+		t.Fatalf("BuildRayService: %v", err)
+	}
+	env := containerEnv(t, headContainer(t, rs))
+	if _, set := env["AWS_ENDPOINT_URL"]; set {
+		t.Errorf("AWS S3 needs no endpoint override: %v", env)
+	}
+	if env["AWS_DEFAULT_REGION"] != "eu-west-1" {
+		t.Errorf("AWS_DEFAULT_REGION = %q, want eu-west-1", env["AWS_DEFAULT_REGION"])
+	}
+}
+
 // A pool whose model source is not in the store (a Hugging Face repo id Ray fetches itself)
 // and that has no LoRA registry gets no store credentials at all.
 func TestBuildRayService_NoStoreOmitsS3Env(t *testing.T) {
