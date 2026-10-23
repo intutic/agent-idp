@@ -287,7 +287,7 @@ var _ = Describe("API server", func() {
 		Expect(k8sClient.Create(ctx, crb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, crb) })
 
-		srv := newServer(&fakeStore{usage: map[string]metering.AgentUsage{"tenant-" + tenant.Name: {USDCost: 3.5}}})
+		srv := newServer(&fakeStore{usage: map[string]metering.AgentUsage{tenant.Name: {USDCost: 3.5}}})
 		DeferCleanup(srv.Close)
 		status, body := get(srv, "tok-"+auditor, "/api/v1/tenants")
 		Expect(status).To(Equal(http.StatusOK))

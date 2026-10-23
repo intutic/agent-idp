@@ -123,7 +123,8 @@ func MapSpan(resourceAttrs []*commonv1.KeyValue, span *tracev1.Span) []UsageEven
 			Meter: MeterA2ACalls, Value: 1, Source: SourceGateway, TraceID: traceID, SpanID: spanID,
 		}}
 	}
-	tenant := attrs.str(attrKeyTeamID)
+	// Every meter records the Tenant's own name; LiteLLM knows it only as its team id.
+	tenant := litellm.TenantFromTeamID(attrs.str(attrKeyTeamID))
 	// A per-session virtual key's alias names both (litellm.SessionKeyAlias — the kagent 1.0
 	// path, where nothing of ours is in the model call to carry a header); the guardian path
 	// still writes the session into spend_logs_metadata.

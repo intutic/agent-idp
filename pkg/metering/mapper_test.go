@@ -68,8 +68,8 @@ func TestMapSpan_FullLLMRequestSpan(t *testing.T) {
 		t.Fatalf("meters = %v, want %v", got, want)
 	}
 	for _, e := range events {
-		if e.Tenant != "tenant-acme" {
-			t.Errorf("event %s: Tenant = %q, want %q", e.Meter, e.Tenant, "tenant-acme")
+		if e.Tenant != "acme" {
+			t.Errorf("event %s: Tenant = %q, want the Tenant's own name %q, not LiteLLM's team id", e.Meter, e.Tenant, "acme")
 		}
 		if e.Agent != "ma-default-my-agent" {
 			t.Errorf("event %s: Agent = %q, want %q", e.Meter, e.Agent, "ma-default-my-agent")
@@ -199,7 +199,7 @@ func TestMapSpan_SessionFromKeyAlias(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("events = %d", len(events))
 	}
-	if events[0].Agent != "ma-team-a-planner" || events[0].Session != "planner-session-1" || events[0].Tenant != "tenant-acme" {
+	if events[0].Agent != "ma-team-a-planner" || events[0].Session != "planner-session-1" || events[0].Tenant != "acme" {
 		t.Errorf("a per-session key alias attributes agent and session: %+v", events[0])
 	}
 }

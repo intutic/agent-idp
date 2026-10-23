@@ -280,7 +280,7 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync check-gofmt ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync check-pin-sync check-gofmt ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd charts/agent-idp/crds || { \
 		echo "Generated files are out of date. Run 'make manifests generate helm-sync' and commit the diff."; \
 		exit 1; \
@@ -301,6 +301,10 @@ check-arc-check: ## Fail if docs/rfcs/followups/arc_check.go.txt (the flattened 
 .PHONY: check-crd-kustomization
 check-crd-kustomization: manifests ## Fail if config/crd/kustomization.yaml does not list exactly the CRDs under config/crd/bases (make install/deploy would install an incomplete API).
 	python3 hack/check-crd-kustomization.py
+
+.PHONY: check-pin-sync
+check-pin-sync: ## Fail if an image pinned in hack/versions.env is copied stale into the operator's defaults or the chart (hack/check-pin-sync.py).
+	python3 hack/check-pin-sync.py
 
 .PHONY: check-webhook-sync
 check-webhook-sync: manifests ## Fail if the chart's webhook registrations drifted from config/webhook/manifests.yaml (see hack/check-webhook-sync.py — a v1alpha1 leftover there would reject every create at failurePolicy=fail).

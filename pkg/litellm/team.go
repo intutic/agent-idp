@@ -19,12 +19,17 @@ package litellm
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // TeamID is the deterministic LiteLLM team_id routersync uses for tenant t — passed
 // explicitly on creation (see this package's doc comment: team_alias is not a safe
 // idempotency key, but team_id, when client-supplied, is).
 func TeamID(tenantName string) string { return "tenant-" + tenantName }
+
+// TenantFromTeamID is TeamID's inverse: the Tenant name a team id belongs to. An id without
+// TeamID's prefix is returned as is.
+func TenantFromTeamID(teamID string) string { return strings.TrimPrefix(teamID, "tenant-") }
 
 // Team is the subset of LiteLLM's team object routersync reads back.
 type Team struct {

@@ -287,3 +287,41 @@ func TestStore_BlockBuckets(t *testing.T) {
 		t.Errorf("BlockBuckets = %+v", got)
 	}
 }
+
+// The tenant-name migration strips LiteLLM's team-id prefix once, from LiteLLM rows only: a tenant
+// whose own name starts with tenant- keeps it on every later start.
+func TestStore_TenantNameMigrationRunsOnce(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM metering_migrations WHERE name = 'tenant-name'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []UsageEvent{
+		{IdempotencyKey: "mig-llm-" + suffix, Timestamp: time.Now(), Tenant: "tenant-tenant-x" + suffix, Agent: "a",
+			Meter: MeterTokensIn, Value: 1, Source: SourceLiteLLM},
+		{IdempotencyKey: "mig-gw-" + suffix, Timestamp: time.Now(), Tenant: "tenant-y" + suffix, Agent: "a", Meter: MeterA2ACalls, Value: 1, Source: SourceGateway},
+	} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tenantOf := func(key string) string {
+		var tenant string
+		if err := s.db.QueryRowContext(ctx, `SELECT tenant FROM usage_events WHERE idempotency_key = $1`, key).Scan(&tenant); err != nil {
+			t.Fatal(err)
+		}
+		return tenant
+	}
+	for range 2 { // the first start migrates; the second must change nothing
+		if _, err := s.db.ExecContext(ctx, schema); err != nil {
+			t.Fatalf("schema: %v", err)
+		}
+		if got := tenantOf("mig-llm-" + suffix); got != "tenant-x"+suffix {
+			t.Errorf("LiteLLM row tenant = %q, want the prefix stripped once", got)
+		}
+		if got := tenantOf("mig-gw-" + suffix); got != "tenant-y"+suffix {
+			t.Errorf("gateway row tenant = %q, want it untouched", got)
+		}
+	}
+}

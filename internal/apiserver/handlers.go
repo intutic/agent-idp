@@ -405,11 +405,11 @@ func (s *Server) tenants(ctx context.Context, c *caller) ([]TenantSummary, error
 		t := &list.Items[i]
 		sum := TenantSummary{Name: t.Name, Residency: t.Spec.Residency, Isolation: t.Spec.IsolationMode, Quotas: t.Spec.Quotas, Conditions: t.Status.Conditions, Agents: counts[t.Name]}
 		if s.Store != nil {
-			if u, err := s.Store.SumByTenantSince(ctx, litellm.TeamID(t.Name), now.Add(-windowDay)); err == nil {
+			if u, err := s.Store.SumByTenantSince(ctx, t.Name, now.Add(-windowDay)); err == nil {
 				day := usageOf(u)
 				sum.Usage24h = &day
 			}
-			if u, err := s.Store.SumByTenantSince(ctx, litellm.TeamID(t.Name), now.Add(-windowMonth)); err == nil {
+			if u, err := s.Store.SumByTenantSince(ctx, t.Name, now.Add(-windowMonth)); err == nil {
 				month := usageOf(u)
 				sum.Usage30d = &month
 			}

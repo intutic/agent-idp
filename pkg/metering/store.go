@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS usage_events (
 );
 CREATE INDEX IF NOT EXISTS usage_events_agent_meter_ts_idx ON usage_events (agent, meter, ts);
 ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS exported_at TIMESTAMPTZ;
+-- LiteLLM rows once recorded the tenant as its team id (tenant-<name>), every other meter as the
+-- Tenant's name, so per-tenant totals missed sandbox_seconds and a2a_calls. One form, the name.
+-- Run once (a tenant may itself be named tenant-...), and only on LiteLLM rows.
+CREATE TABLE IF NOT EXISTS metering_migrations (name TEXT PRIMARY KEY);
+WITH once AS (INSERT INTO metering_migrations VALUES ('tenant-name') ON CONFLICT DO NOTHING RETURNING name)
+UPDATE usage_events SET tenant = substr(tenant, 8)
+ WHERE EXISTS (SELECT 1 FROM once) AND source = 'litellm' AND tenant LIKE 'tenant-%';
 CREATE INDEX IF NOT EXISTS usage_events_unexported_idx ON usage_events (ts) WHERE exported_at IS NULL;
 CREATE TABLE IF NOT EXISTS agent_anomalies (
 	agent        TEXT NOT NULL,
