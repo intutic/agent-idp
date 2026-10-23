@@ -140,8 +140,11 @@ The OCM and Karmada lanes share spoke names, so run them one at a time: `make fl
 between. Then run the specs:
 
 ```bash
-E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -ginkgo.focus="M23[a-f]?:"
+make e2e-fleet
 ```
+
+`make e2e-fast` and `make e2e-full` leave the fleet specs out, so a fleet lane left up does not
+stretch them past their time budgets.
 
 The Karmada lanes run `karmadactl` in a container on the kind network, and reach karmada-apiserver
 from the host through a port-forward that `make fleet-down` stops. `hack/fleet/karmada-register.sh

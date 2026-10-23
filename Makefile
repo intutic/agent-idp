@@ -404,8 +404,11 @@ e2e-fast: ## Budget 105m: go test's own 10m default killed the lane mid-M14 once
 	# the whole spec text, and every nightly spec's text also contains its "M8:" prefix, so
 	# without the skip the fast lane ran the ~16m real-vLLM round-trip too (found 2026-09-22
 	# while parameterising that spec over serving engines; it had been silently running in CI).
+	# It also skips the fleet specs ($(E2E_FLEET_SPECS)): they skip themselves without a fleet
+	# lane, but with one up they add ~50 specs and overran the budget (2026-10-23). Run them with
+	# make e2e-fleet. M23a, single-cluster residency, stays in.
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
-		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]' -ginkgo.timeout=100m -timeout 105m
+		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]|$(E2E_FLEET_SPECS)' -ginkgo.timeout=100m -timeout 105m
 
 .PHONY: e2e-full
 e2e-full: ## Full nightly/local kind e2e lane: e2e-fast's scenarios plus the "[nightly]"-tagged
@@ -419,4 +422,12 @@ e2e-full: ## Budget ~2h: the suite has outgrown both of its old limits (see belo
 	# "Suite Timeout Elapsed", not a test failure. Measured serially on kind: M8's nightly
 	# vLLM spec ~16m and M24's soak ~13m, with everything else roughly 35m on top.
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
-		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.timeout=110m -timeout 120m
+		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=110m -timeout 120m
+
+# The fleet specs: M23 and M23b-M23f (M23a is single-cluster residency, not a fleet spec).
+E2E_FLEET_SPECS := M23[b-f]?:
+
+.PHONY: e2e-fleet
+e2e-fleet: ## The fleet specs (M23, M23b-M23f) against whichever fleet lane is up: fleet-up, fleet-up-karmada or fleet-up-mixed. The lanes' own kubeconfig and Karmada paths come from FLEET_KUBECONFIG and KARMADA_KUBECONFIG, as the bootstraps write them.
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
+		-ginkgo.focus='$(E2E_FLEET_SPECS)' -ginkgo.timeout=110m -timeout 115m
