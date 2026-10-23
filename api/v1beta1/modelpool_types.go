@@ -136,6 +136,29 @@ type ModelPoolServing struct {
 	// +kubebuilder:default=vllm
 	// +optional
 	Engine string `json:"engine,omitempty"`
+
+	// disaggregation splits the pool into prefill and decode replicas (llm-d's P/D): prefill
+	// replicas compute a prompt's KV cache and hand it to a decode replica over NIXL, which
+	// generates the reply; the endpoint picker sends each request to a pair. It pays off for
+	// prompt-heavy load on GPUs with RDMA or NVLink between them. Needs engine vllm,
+	// routing.mode InferencePool and an accelerated spec.hardware. Not yet run on GPUs: see
+	// docs/guides/inference-pool-routing.md.
+	// +optional
+	Disaggregation *ModelPoolDisaggregation `json:"disaggregation,omitempty"`
+}
+
+// ModelPoolDisaggregation sizes a prefill/decode pool. Each replica gets spec.hardware.
+type ModelPoolDisaggregation struct {
+	// prefillReplicas is how many replicas compute prompts.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=1
+	// +optional
+	PrefillReplicas int32 `json:"prefillReplicas,omitempty"`
+	// decodeReplicas is how many replicas generate replies.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=1
+	// +optional
+	DecodeReplicas int32 `json:"decodeReplicas,omitempty"`
 }
 
 // ModelPoolRouting.mode values.
@@ -266,6 +289,8 @@ type ModelPoolStorage struct {
 // registry backing many ManagedAgents, mapping to one RayService.
 // +kubebuilder:validation:XValidation:rule="!has(self.routing) || !has(self.routing.mode) || self.routing.mode != 'InferencePool' || (has(self.serving) && has(self.serving.mode) && self.serving.mode == 'Standalone' && (!has(self.serving.engine) || self.serving.engine in ['vllm', 'sglang']))",message="routing.mode InferencePool needs serving.mode Standalone with engine vllm or sglang: Ray Serve routes its own replicas, and Ollama exports no load metrics for the endpoint picker"
 // +kubebuilder:validation:XValidation:rule="!has(self.routing) || !has(self.routing.canaryOf) || !has(self.serving) || !has(self.serving.engine) || self.serving.engine == 'vllm'",message="routing.canaryOf needs engine vllm: a canary also answers to its primary's model name, which only vLLM's --served-model-name can do"
+// +kubebuilder:validation:XValidation:rule="!has(self.serving) || !has(self.serving.disaggregation) || ((!has(self.serving.engine) || self.serving.engine == 'vllm') && has(self.serving.mode) && self.serving.mode == 'Standalone' && has(self.routing) && has(self.routing.mode) && self.routing.mode == 'InferencePool' && has(self.hardware) && has(self.hardware.accelerator) && self.hardware.accelerator.startsWith('gpu-'))",message="serving.disaggregation needs serving.mode Standalone, engine vllm, routing.mode InferencePool and a GPU spec.hardware: prefill and decode replicas hand KV caches over NIXL, and the endpoint picker pairs them"
+// +kubebuilder:validation:XValidation:rule="!has(self.serving) || !has(self.serving.disaggregation) || !has(self.autoscaling) || !has(self.autoscaling.maxReplicas) || self.autoscaling.maxReplicas <= 1",message="serving.disaggregation sizes its replicas itself (prefillReplicas, decodeReplicas); leave autoscaling.maxReplicas unset"
 // +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || !has(self.autoscaling.metric) || self.autoscaling.metric != 'QueueDepth' || (has(self.serving) && has(self.serving.mode) && self.serving.mode == 'Standalone' && (!has(self.serving.engine) || self.serving.engine in ['vllm', 'sglang']))",message="autoscaling.metric QueueDepth needs serving.mode Standalone with engine vllm or sglang: Ray Serve scales on its own queue already, and Ollama exports no queue metric"
 type ModelPoolSpec struct {
 	// baseModel is the public model identifier agents/router use to address this pool.

@@ -183,3 +183,18 @@ func TestPoolAccepted(t *testing.T) {
 		t.Error("both True is accepted")
 	}
 }
+
+func TestBuildEPP_DisaggregatedProfile(t *testing.T) {
+	p := Pool{Namespace: "team-a", Name: "qwen", PodLabels: map[string]string{"platform.agentidp.io/model-pool": "qwen"}, TargetPort: 8000, Image: "epp"}
+	cm, _, _, _, _, _ := BuildEPP(p)
+	if strings.Contains(cm.Data["plugins.yaml"], "prefill-filter") {
+		t.Error("a pool that is not disaggregated gets the default profile")
+	}
+	p.Disaggregated = true
+	cm, _, _, _, _, _ = BuildEPP(p)
+	for _, want := range []string{"disagg-profile-handler", "prefill-filter", "decode-filter", "name: prefill", "name: decode", "metrics-data-source"} {
+		if !strings.Contains(cm.Data["plugins.yaml"], want) {
+			t.Errorf("the P/D profile lacks %q", want)
+		}
+	}
+}

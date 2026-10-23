@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/inference"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
@@ -78,7 +79,7 @@ func (r *ModelPoolReconciler) endpointPickerImage() string {
 // inferencePoolOf describes pool for pkg/inference.
 func (r *ModelPoolReconciler) inferencePoolOf(pool *platformv1beta1.ModelPool, port int32) inference.Pool {
 	p := inference.Pool{Namespace: pool.Namespace, Name: pool.Name, PodLabels: netpolicy.ModelPoolPodLabels(pool.Name),
-		TargetPort: port, Image: r.endpointPickerImage()}
+		TargetPort: port, Image: r.endpointPickerImage(), Disaggregated: vllmstandalone.Disaggregated(pool)}
 	if e := pool.Spec.Routing.EndpointPicker; e != nil {
 		p.FailureMode, p.Resources = e.FailureMode, e.Resources
 	}

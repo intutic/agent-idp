@@ -486,6 +486,7 @@ func main() {
 		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		EndpointPickerImage:   os.Getenv("ENDPOINT_PICKER_IMAGE"),
+		PDSidecarImage:        os.Getenv("PD_SIDECAR_IMAGE"),
 		PrometheusAddress:     os.Getenv("PROMETHEUS_ADDRESS"),
 		PrometheusNamespace:   os.Getenv("PROMETHEUS_NAMESPACE"),
 		APIServerEgress:       apiServerEgress,

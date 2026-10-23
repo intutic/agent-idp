@@ -75,6 +75,9 @@ type Pool struct {
 	Resources *corev1.ResourceRequirements
 	// Image is the endpoint picker image.
 	Image string
+	// Disaggregated picks a prefill and a decode replica per request (llm-d's P/D profile) over
+	// replicas labelled llm-d.ai/role prefill and decode.
+	Disaggregated bool
 }
 
 // Canary is the pool a primary's route sends a share of its requests to.
@@ -164,6 +167,53 @@ schedulingProfiles:
     weight: 3
 `
 
+// pdEPPConfig is llm-d's P/D profile (llm-d-router v1.0.0 deploy/config/pd-epp-config.yaml, with
+// the same metrics data source as eppConfig): a request whose prompt is not mostly cached already
+// goes to a prefill replica first, then to a decode replica, each chosen on prefix-cache hits and
+// queue depth among replicas of its role.
+const pdEPPConfig = `apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: approx-prefix-cache-producer
+  parameters:
+    maxPrefixTokensToMatch: 16384
+    lruCapacityPerServer: 31250
+- type: prefix-cache-scorer
+- type: queue-scorer
+- type: prefill-filter
+- type: decode-filter
+- type: max-score-picker
+- type: disagg-profile-handler
+  parameters:
+    deciders:
+      prefill: prefix-based-pd-decider
+- type: prefix-based-pd-decider
+  parameters:
+    nonCachedTokens: 16
+- type: metrics-data-source
+  parameters:
+    scheme: "http"
+    path: "/metrics"
+- type: core-metrics-extractor
+schedulingProfiles:
+- name: prefill
+  plugins:
+  - pluginRef: prefill-filter
+  - pluginRef: max-score-picker
+  - pluginRef: prefix-cache-scorer
+    weight: 2
+  - pluginRef: queue-scorer
+    weight: 1
+- name: decode
+  plugins:
+  - pluginRef: decode-filter
+  - pluginRef: max-score-picker
+  - pluginRef: prefix-cache-scorer
+    weight: 2
+  - pluginRef: queue-scorer
+    weight: 1
+`
+
 // BuildEPP renders the endpoint picker: its ConfigMap, ServiceAccount, Role and RoleBinding (read
 // the pool's pods and InferencePools, and the llm-d objectives it watches), Service and
 // Deployment. One active replica: the picker's prefix-cache state is in memory.
@@ -171,7 +221,7 @@ func BuildEPP(p Pool) (*corev1.ConfigMap, *corev1.ServiceAccount, *rbacv1.Role, 
 	name, ns, labels := EPPName(p.Name), p.Namespace, eppLabels(p.Name)
 	meta := func() metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels} }
 	cm := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: meta(),
-		Data: map[string]string{"plugins.yaml": eppConfig}}
+		Data: map[string]string{"plugins.yaml": eppConfigOf(p)}}
 	sa := &corev1.ServiceAccount{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}, ObjectMeta: meta()}
 	read := []string{"get", "list", "watch"}
 	role := &rbacv1.Role{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "Role"}, ObjectMeta: meta(),
@@ -358,4 +408,11 @@ func PoolAccepted(u *unstructured.Unstructured) (bool, string) {
 		}
 	}
 	return true, ""
+}
+
+func eppConfigOf(p Pool) string {
+	if p.Disaggregated {
+		return pdEPPConfig
+	}
+	return eppConfig
 }

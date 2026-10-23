@@ -166,6 +166,9 @@ type ModelPoolReconciler struct {
 	GatewayNamespace string
 	// EndpointPickerImage overrides llm-d's endpoint picker image (defaultEndpointPickerImage).
 	EndpointPickerImage string
+	// PDSidecarImage is llm-d's routing sidecar a disaggregated pool's decode replicas run;
+	// empty is the pinned llm-d-router release's.
+	PDSidecarImage string
 	// APIServerEgress lets a pool's endpoint picker reach the API server through its namespace's
 	// default-deny (the chart's networkPolicy.apiServerEgress).
 	APIServerEgress netpolicy.APIServerEgress
@@ -466,6 +469,9 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load, aliases...)
 		svc = vllmstandalone.BuildService(pool)
 		endpoint, port = vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort
+	}
+	if err := r.reconcilePrefill(ctx, pool, load, &dep); err != nil {
+		return ctrl.Result{}, err
 	}
 	if pool.Spec.Autoscaling.StandaloneHPA() {
 		if err := r.handOffReplicas(ctx, dep.Namespace, dep.Name); err != nil {

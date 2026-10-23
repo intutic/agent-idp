@@ -123,6 +123,41 @@ saturated:
 Verified by M36b (nightly) on the kind lane's vLLM CPU: both objectives serve; with one replica
 saturated by critical requests, batch requests are refused and critical ones still served.
 
+## Prefill/decode disaggregation (built, not yet run on GPUs)
+
+A pool can split its replicas into prefill and decode, llm-d's P/D:
+
+```yaml
+  hardware: {accelerator: gpu-l4, count: 1}
+  serving:
+    mode: Standalone
+    engine: vllm
+    disaggregation: {prefillReplicas: 1, decodeReplicas: 1}
+  routing: {mode: InferencePool}
+```
+
+- **What it renders.** A prefill Deployment (`<pool>-prefill`, vLLM on 8000) and the pool's usual
+  Deployment as the decode one: vLLM moves to 8200 behind llm-d's routing sidecar on 8000
+  (`ghcr.io/llm-d/llm-d-router-disagg-sidecar`, `PD_SIDECAR_IMAGE`). Both run vLLM with
+  `--kv-transfer-config {"kv_connector":"NixlConnector","kv_role":"kv_both"}` and carry
+  `llm-d.ai/role` (prefill, decode). One InferencePool selects both; its endpoint picker runs
+  llm-d's P/D profile (`disagg-profile-handler`, `prefix-based-pd-decider`): a request whose prompt
+  is not mostly cached already is prefilled on a prefill replica and decoded on a decode replica,
+  which pulls the KV cache over NIXL.
+- **Which pools.** Admission requires `serving.mode: Standalone`, engine `vllm`, `routing.mode:
+  InferencePool` and a GPU `hardware`, and refuses `autoscaling.maxReplicas` above one: the two
+  replica counts are the sizing. Each replica gets `hardware`'s GPUs, so the smallest pool needs two.
+  It pays off for prompt-heavy load on GPUs with RDMA or NVLink between them.
+- **Switching.** Dropping `disaggregation` deletes the prefill Deployment and returns the decode
+  one to a plain replica, in place.
+
+**Not yet run live.** Rendering, admission and the switch are tested (unit and envtest). The live
+check needs two GPUs (GPUS_ALL_REGIONS is 1 on the project). With two:
+`hack/serving/bootstrap-serving-gke.sh` with two L4 nodes; apply the pool above with a real model;
+wait for `Serving` and `InferencePoolRouted`; send a long prompt through the router and check, in
+the picker's logs, that the request ran the `prefill` and `decode` profiles, and in the decode
+sidecar's logs, that it fetched the KV cache over NIXL.
+
 ## Limits
 
 - `routing.mode: InferencePool` needs `serving.mode: Standalone` with engine `vllm` or `sglang`. Ray

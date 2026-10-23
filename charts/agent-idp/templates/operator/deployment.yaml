@@ -193,6 +193,9 @@ spec:
         {{- if .Values.operator.env.prometheusNamespace }}
         - {name: PROMETHEUS_NAMESPACE, value: {{ .Values.operator.env.prometheusNamespace | quote }}}
         {{- end }}
+        {{- if .Values.operator.env.pdSidecarImage }}
+        - {name: PD_SIDECAR_IMAGE, value: {{ .Values.operator.env.pdSidecarImage | quote }}}
+        {{- end }}
         {{- if .Values.operator.env.endpointPickerImage }}
         - {name: ENDPOINT_PICKER_IMAGE, value: {{ .Values.operator.env.endpointPickerImage | quote }}}
         {{- end }}

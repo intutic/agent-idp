@@ -89,6 +89,9 @@ operator:
     # runs (empty = the operator's pinned llm-d-router release, hack/versions.env
     # LLM_D_ROUTER_VERSION).
     endpointPickerImage: ""
+    # pdSidecarImage: llm-d's routing sidecar a ModelPool with serving.disaggregation runs on its
+    # decode replicas (empty = the pinned llm-d-router release's, PD_SIDECAR_IMAGE).
+    pdSidecarImage: ""
     # prometheusAddress/prometheusNamespace: the Prometheus a ModelPool with autoscaling.metric
     # QueueDepth scales from (its KEDA ScaledObject queries the address; its NetworkPolicy lets the
     # namespace scrape it). Empty = where hack/kind/bootstrap.sh installs it:

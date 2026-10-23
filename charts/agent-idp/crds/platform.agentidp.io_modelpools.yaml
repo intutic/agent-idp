@@ -337,6 +337,30 @@ spec:
                   serving selects the serving implementation (RayService in production; Standalone
                   for CPU-testable local/kind development).
                 properties:
+                  disaggregation:
+                    description: |-
+                      disaggregation splits the pool into prefill and decode replicas (llm-d's P/D): prefill
+                      replicas compute a prompt's KV cache and hand it to a decode replica over NIXL, which
+                      generates the reply; the endpoint picker sends each request to a pair. It pays off for
+                      prompt-heavy load on GPUs with RDMA or NVLink between them. Needs engine vllm,
+                      routing.mode InferencePool and an accelerated spec.hardware. Not yet run on GPUs: see
+                      docs/guides/inference-pool-routing.md.
+                    properties:
+                      decodeReplicas:
+                        default: 1
+                        description: decodeReplicas is how many replicas generate
+                          replies.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      prefillReplicas:
+                        default: 1
+                        description: prefillReplicas is how many replicas compute
+                          prompts.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    type: object
                   engine:
                     default: vllm
                     description: |-
@@ -416,6 +440,20 @@ spec:
                 can do'
               rule: '!has(self.routing) || !has(self.routing.canaryOf) || !has(self.serving)
                 || !has(self.serving.engine) || self.serving.engine == ''vllm'''
+            - message: 'serving.disaggregation needs serving.mode Standalone, engine
+                vllm, routing.mode InferencePool and a GPU spec.hardware: prefill
+                and decode replicas hand KV caches over NIXL, and the endpoint picker
+                pairs them'
+              rule: '!has(self.serving) || !has(self.serving.disaggregation) || ((!has(self.serving.engine)
+                || self.serving.engine == ''vllm'') && has(self.serving.mode) && self.serving.mode
+                == ''Standalone'' && has(self.routing) && has(self.routing.mode) &&
+                self.routing.mode == ''InferencePool'' && has(self.hardware) && has(self.hardware.accelerator)
+                && self.hardware.accelerator.startsWith(''gpu-''))'
+            - message: serving.disaggregation sizes its replicas itself (prefillReplicas,
+                decodeReplicas); leave autoscaling.maxReplicas unset
+              rule: '!has(self.serving) || !has(self.serving.disaggregation) || !has(self.autoscaling)
+                || !has(self.autoscaling.maxReplicas) || self.autoscaling.maxReplicas
+                <= 1'
             - message: 'autoscaling.metric QueueDepth needs serving.mode Standalone
                 with engine vllm or sglang: Ray Serve scales on its own queue already,
                 and Ollama exports no queue metric'

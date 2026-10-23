@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/inference"
 	"github.com/intutic/agent-idp/pkg/litellm"
@@ -554,6 +555,14 @@ var _ = Describe("ModelPoolReconciler", func() {
 			"routing.canaryOf needs routing.mode InferencePool": func(p *platformv1beta1.ModelPool) {
 				p.Spec.Routing = platformv1beta1.ModelPoolRouting{CanaryOf: &platformv1beta1.ModelPoolCanary{ModelPoolRef: "primary", WeightPercent: 10}}
 			},
+			"serving.disaggregation needs serving.mode Standalone, engine vllm, routing.mode InferencePool and a GPU": func(p *platformv1beta1.ModelPool) {
+				p.Spec.Serving.Disaggregation = &platformv1beta1.ModelPoolDisaggregation{PrefillReplicas: 1, DecodeReplicas: 1}
+			},
+			"serving.disaggregation sizes its replicas itself": func(p *platformv1beta1.ModelPool) {
+				p.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+				p.Spec.Serving.Disaggregation = &platformv1beta1.ModelPoolDisaggregation{PrefillReplicas: 1, DecodeReplicas: 1}
+				p.Spec.Autoscaling.MaxReplicas = 3
+			},
 			"routing.objectives needs routing.mode InferencePool": func(p *platformv1beta1.ModelPool) {
 				p.Spec.Routing = platformv1beta1.ModelPoolRouting{Objectives: []platformv1beta1.ModelPoolObjective{{Name: "batch", Priority: -1}}}
 			},
@@ -633,6 +642,56 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(*registered).NotTo(HaveKey(litellm.PoolObjectiveModelName(testDefaultNamespace, name, "batch")))
 		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
 		Expect(pool.Status.Objectives).To(Equal([]string{"critical"}))
+	})
+
+	It("runs a disaggregated pool as prefill and decode replicas behind one InferencePool with llm-d's P/D profile, and goes back to one Deployment", func() {
+		artifact := newVerifiedArtifact("pd-artifact-" + randSuffix())
+		name := "pd-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+		pool.Spec.Routing = platformv1beta1.ModelPoolRouting{Mode: platformv1beta1.RoutingModeInferencePool}
+		pool.Spec.Serving.Disaggregation = &platformv1beta1.ModelPoolDisaggregation{PrefillReplicas: 1, DecodeReplicas: 2}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier,
+			GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system",
+			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		prefill, decode := &appsv1.Deployment{}, &appsv1.Deployment{}
+		prefillKey := types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-prefill"}
+		Expect(k8sClient.Get(ctx, prefillKey, prefill)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, decode)).To(Succeed())
+		Expect(prefill.Spec.Template.Labels).To(HaveKeyWithValue(vllmstandalone.LabelRole, "prefill"))
+		Expect(decode.Spec.Template.Labels).To(HaveKeyWithValue(vllmstandalone.LabelRole, "decode"))
+		Expect(*prefill.Spec.Replicas).To(Equal(int32(1)))
+		Expect(*decode.Spec.Replicas).To(Equal(int32(2)))
+		Expect(decode.Spec.Template.Spec.InitContainers).To(ContainElement(HaveField("Image", defaultPDSidecarImage)))
+		ip := &unstructured.Unstructured{}
+		ip.SetGroupVersionKind(inference.InferencePoolGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name}, ip)).To(Succeed())
+		selector, _, _ := unstructured.NestedStringMap(ip.Object, "spec", "selector", "matchLabels")
+		Expect(prefill.Spec.Template.Labels).To(HaveKeyWithValue(platformv1beta1.LabelModelPool, selector[platformv1beta1.LabelModelPool]), "one InferencePool over both roles")
+		cm := &corev1.ConfigMap{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.EPPName(name)}, cm)).To(Succeed())
+		Expect(cm.Data["plugins.yaml"]).To(ContainSubstring("disagg-profile-handler"))
+
+		By("dropping disaggregation removes the prefill replicas and the decode role")
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		pool.Spec.Serving.Disaggregation = nil
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, prefillKey, prefill))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, decode)).To(Succeed())
+		Expect(decode.Spec.Template.Labels).NotTo(HaveKey(vllmstandalone.LabelRole))
+		Expect(decode.Spec.Template.Spec.InitContainers).NotTo(ContainElement(HaveField("Name", vllmstandalone.SidecarContainerName)))
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.EPPName(name)}, cm)).To(Succeed())
+		Expect(cm.Data["plugins.yaml"]).NotTo(ContainSubstring("disagg-profile-handler"))
 	})
 
 	It("splits a primary's route with its Serving canary by weight, and the canary also answers to the primary's model name", func() {

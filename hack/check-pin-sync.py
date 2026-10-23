@@ -20,6 +20,8 @@ COPIES = {
     "SGLANG_CPU_IMAGE": ["charts/agent-idp/dev-values.yaml"],
     "OLLAMA_IMAGE": ["internal/controller/modelpool_controller.go"],
     "RCLONE_IMAGE": ["internal/controller/modelpool_controller.go", "charts/agent-idp/values.yaml"],
+    "ENDPOINT_PICKER_IMAGE": ["internal/controller/modelpool_inference.go"],
+    "PD_SIDECAR_IMAGE": ["internal/controller/modelpool_disaggregation.go"],
 }
 
 
