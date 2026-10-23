@@ -6,22 +6,16 @@ import (
 	"testing"
 )
 
-func TestHandleMCP_RequiresTheBearerInBothEras(t *testing.T) {
-	srv := httptest.NewServer(handleMCP("tok", false))
+func TestHandleMCP_RequiresTheBearer(t *testing.T) {
+	srv := httptest.NewServer(handleMCP("tok"))
 	defer srv.Close()
-	legacy := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-	modern := modernCall("tools/list", nil)
-	modernHeaders := map[string]string{"MCP-Protocol-Version": mcpModernVersion, "Mcp-Method": "tools/list"}
-	for name, tc := range map[string]struct {
-		body    map[string]any
-		headers map[string]string
-	}{"legacy": {legacy, map[string]string{}}, "modern": {modern, modernHeaders}} {
-		if status, _, _ := post(t, srv.URL, tc.body, tc.headers); status != http.StatusUnauthorized {
-			t.Errorf("%s without the bearer = %d", name, status)
-		}
-		tc.headers["Authorization"] = "Bearer tok"
-		if status, body, _ := post(t, srv.URL, tc.body, tc.headers); status != http.StatusOK || body["result"] == nil {
-			t.Errorf("%s with the bearer = %d %v", name, status, body)
-		}
+	body := modernCall("tools/list", nil)
+	headers := map[string]string{"MCP-Protocol-Version": mcpModernVersion, "Mcp-Method": "tools/list"}
+	if status, _, _ := post(t, srv.URL, body, headers); status != http.StatusUnauthorized {
+		t.Errorf("without the bearer = %d", status)
+	}
+	headers["Authorization"] = "Bearer tok"
+	if status, reply, _ := post(t, srv.URL, body, headers); status != http.StatusOK || reply["result"] == nil {
+		t.Errorf("with the bearer = %d %v", status, reply)
 	}
 }

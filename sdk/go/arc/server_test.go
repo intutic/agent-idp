@@ -64,8 +64,8 @@ func (m *fakeModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": "echo: " + answer}}}})
 }
 
-// fakeMCP is an MCP server with one "echo" tool that requires a bearer.
-func fakeMCP(t *testing.T, token string) *httptest.Server {
+// fakeMCP is an MCP 2026-07-28 server with one "echo" tool that requires a bearer.
+func fakeMCP(token string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -77,32 +77,22 @@ func fakeMCP(t *testing.T, token string) *httptest.Server {
 			Params map[string]any `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		// A handshake-only (2025) server: anything but initialize needs the session it issued, so
-		// a modern request is refused with a plain 400 and the client falls back.
-		if req.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != "s-1" {
-			http.Error(w, "Bad Request: missing session", http.StatusBadRequest)
+		if meta, _ := req.Params["_meta"].(map[string]any); meta["io.modelcontextprotocol/protocolVersion"] != MCPProtocolVersion {
+			http.Error(w, "Bad Request: no 2026-07-28 _meta", http.StatusBadRequest)
 			return
 		}
-		var result any
+		var result map[string]any
 		switch req.Method {
-		case "initialize":
-			w.Header().Set("Mcp-Session-Id", "s-1")
-			result = map[string]any{"protocolVersion": MCPLegacyProtocolVersion, "capabilities": map[string]any{}}
-		case "notifications/initialized":
-			w.WriteHeader(http.StatusAccepted)
-			return
 		case "tools/list":
 			result = map[string]any{"tools": []any{
 				map[string]any{"name": "echo", "description": "Echoes text", "inputSchema": map[string]any{"type": "object"}},
 				map[string]any{"name": "reverse", "description": "Reverses text"},
 			}}
 		case "tools/call":
-			if r.Header.Get("Mcp-Session-Id") != "s-1" {
-				t.Errorf("tools/call without the session the server issued")
-			}
 			args, _ := req.Params["arguments"].(map[string]any)
 			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": "mcp-echo: " + args["text"].(string)}}}
 		}
+		result["resultType"] = "complete"
 		// Answer as server-sent events: Streamable HTTP servers may.
 		w.Header().Set("Content-Type", "text/event-stream")
 		frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
@@ -229,7 +219,7 @@ func TestStreamingInBothVersions(t *testing.T) {
 }
 
 func TestToolLoopOverMCP(t *testing.T) {
-	mcp := fakeMCP(t, "tok")
+	mcp := fakeMCP("tok")
 	defer mcp.Close()
 	rt := &Runtime{Tools: []Tool{{Name: "search", URL: mcp.URL, Token: "tok", Protocol: "mcp", Allowed: []string{"echo"}}}}
 	srv, model := newTestServer(t, rt)

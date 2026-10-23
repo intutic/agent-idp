@@ -28,12 +28,12 @@ Agent-IDP does not reimplement any of them. It is the Kubernetes control plane t
 | Memory as a tool | `MemoryBinding` provisions per-agent storage and exposes it through the `memory-mcp` MCP server (`memory_write`/`memory_read`/`memory_search`), with DLP on writes. |
 | Tool traffic | Through agentgateway on the SPIFFE path; the gateway's backend leg authenticates to the tool with mTLS. |
 
-**Version status:** both revisions. The MCP specification's **2026-07-28** release made the protocol stateless: no `initialize` handshake and no `Mcp-Session-Id`, the version and client info in each request's `_meta`, `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers that must match the body, `server/discover`, and a required `resultType`.
-- **Servers.** `memory-mcp` (and the `mock-mcp` test double) serve it alongside the handshake revisions (2025-11-25 back to 2025-03-26) on one endpoint.
-- **Clients.** The harness clients (the Go SDK, and the arc-shim under every built-in harness) try 2026-07-28 first and fall back to `initialize` as the revision's version negotiation specifies. So does kagent 1.0's go-sdk v1.8.0.
-- **Proof.** Both servers are tested against the official go-sdk client in both eras. Conformance check ARC-10c holds a harness to a server that speaks only 2026-07-28.
+**Version status:** 2026-07-28 only, since 2026-10-23. The MCP specification's **2026-07-28** release made the protocol stateless: no `initialize` handshake and no `Mcp-Session-Id`, the version and client info in each request's `_meta`, `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers that must match the body, `server/discover`, and a required `resultType`.
+- **Servers.** `memory-mcp` (and the `mock-mcp` test double) serve only 2026-07-28, and refuse the handshake revisions (2025-11-25 back to 2025-03-26) with 400 naming the one they speak.
+- **Clients.** The harness clients (the Go SDK, and the arc-shim under every built-in harness) speak only 2026-07-28. kagent 1.0's go-sdk v1.8.0 speaks it by default.
+- **Exception.** The arc-shim's local MCP server, which the coding-agent CLIs connect to inside a sandbox, still answers both eras: each CLI's revision is its own.
+- **Proof.** Both servers are tested against the official go-sdk client. Conformance check ARC-10 holds a harness to a server that speaks only 2026-07-28.
 
-The handshake path goes now that kagent 0.10 is retired ([docs/roadmap/deferred.md](../roadmap/deferred.md)).
 
 ### agentgateway — the traffic plane
 

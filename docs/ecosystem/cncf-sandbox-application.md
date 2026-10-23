@@ -48,7 +48,7 @@ If the TOC still sees it as an operator-shaped project, the fallback is to propo
 
 **Website / roadmap / roadmap context.** _To be published._ The roadmap context is the milestone plan. M0–M37 are complete, each gated by a live end-to-end spec on kind, including:
 - A2A v1.0 alongside v0.3;
-- MCP 2026-07-28 alongside the handshake revisions;
+- MCP 2026-07-28;
 - Gateway API Inference Extension routing;
 - the API at v1beta1.
 

@@ -35,7 +35,7 @@ type memoryOps interface {
 
 var _ memoryOps = (*memoryStore)(nil)
 
-// The MCP envelope (both protocol eras) is mcpwire.go, kept identical to images/mock-mcp's.
+// The MCP envelope (2026-07-28) is mcpwire.go, kept identical to images/mock-mcp's.
 
 const (
 	toolWrite  = "memory_write"

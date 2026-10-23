@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// TestMCPClientSpeaksTheStatelessRevisionFirst drives the client against a 2026-07-28-only
+// TestMCPClientSpeaksTheStatelessRevision drives the client against a 2026-07-28-only
 // server: every request carries its version in _meta and the mirrored headers, no handshake and
 // no session.
-func TestMCPClientSpeaksTheStatelessRevisionFirst(t *testing.T) {
+func TestMCPClientSpeaksTheStatelessRevision(t *testing.T) {
 	var methods []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -51,8 +51,8 @@ func TestMCPClientSpeaksTheStatelessRevisionFirst(t *testing.T) {
 	if out, err := tools[0].Call(context.Background(), map[string]any{}); err != nil || out != "ok" {
 		t.Fatalf("call = %q, %v", out, err)
 	}
-	if c.legacy || len(methods) != 2 || methods[0] != "tools/list" || methods[1] != "tools/call" {
-		t.Errorf("methods = %v (legacy %v): a modern server is never asked to initialize", methods, c.legacy)
+	if len(methods) != 2 || methods[0] != "tools/list" || methods[1] != "tools/call" {
+		t.Errorf("methods = %v: a modern server is never asked to initialize", methods)
 	}
 	if got := mcpHeaderValue("plain"); got != "plain" {
 		t.Errorf("mcpHeaderValue(plain) = %q", got)

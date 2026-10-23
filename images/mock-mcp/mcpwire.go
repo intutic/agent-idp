@@ -1,18 +1,15 @@
-// MCP over Streamable HTTP, dual-era: the stateless 2026-07-28 revision and the handshake-based
-// revisions before it (2025-11-25 back to 2025-03-26), served side by side on one endpoint.
+// MCP over Streamable HTTP at the stateless 2026-07-28 revision. The handshake revisions before it
+// (initialize; 2025-11-25 back to 2025-03-26) were served alongside until 2026-10-23, while kagent
+// 0.10's go-sdk v1.6.1 still needed them.
 //
 // This file is kept byte-identical in cmd/memory-mcp and images/mock-mcp, two Go modules that
 // share no code; hack/check-mcp-wire-sync.sh (make verify-generate) fails when they differ.
 //
-// The era is the client's choice, request by request:
-//   - a request whose params._meta carries io.modelcontextprotocol/protocolVersion is modern. It is
-//     served statelessly, its MCP-Protocol-Version, Mcp-Method and (tools/call) Mcp-Name headers
-//     must match the body (400, -32020 HeaderMismatch), an unsupported version is refused with
-//     its supported list (400, -32022), an unknown method gets 404 with -32601, and no
-//     Mcp-Session-Id is ever minted;
-//   - anything else is legacy: initialize negotiates one of the legacy versions, and tools/list
-//     and tools/call answer as they always have (these servers keep no session state, so
-//     neither era needs one).
+// A request's params._meta must carry io.modelcontextprotocol/protocolVersion. It is served
+// statelessly; its MCP-Protocol-Version, Mcp-Method and (tools/call) Mcp-Name headers must match
+// the body (400, -32020 HeaderMismatch); an unsupported version, or a request naming none (an
+// initialize handshake), is refused with the supported list (400, -32022); an unknown method gets
+// 404 with -32601; and no Mcp-Session-Id is ever minted.
 //
 // See https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning.
 
@@ -24,27 +21,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 )
 
 const (
-	mcpModernVersion = "2026-07-28"
-	// mcpLatestLegacyVersion is what initialize answers a client asking for a version this server
-	// does not know.
-	mcpLatestLegacyVersion = "2025-11-25"
-	mcpMetaVersion         = "io.modelcontextprotocol/protocolVersion"
-	mcpMetaServerInfo      = "io.modelcontextprotocol/serverInfo"
-	errHeaderMismatch      = -32020
-	errUnsupportedVersion  = -32022
+	mcpModernVersion      = "2026-07-28"
+	mcpMetaVersion        = "io.modelcontextprotocol/protocolVersion"
+	mcpMetaServerInfo     = "io.modelcontextprotocol/serverInfo"
+	errHeaderMismatch     = -32020
+	errUnsupportedVersion = -32022
 	// mcpListTTLMs is the caching hint (ttlMs) a modern server/discover and tools/list result MUST
 	// carry: this server's tools are fixed for its lifetime and the same for every caller
 	// (cacheScope "public"), so a client may reuse the list for five minutes.
 	mcpListTTLMs = 300000
 )
-
-// mcpLegacyVersions are the handshake revisions initialize accepts.
-var mcpLegacyVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26"}
 
 type jsonRPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -73,14 +63,10 @@ type mcpTools interface {
 	call(ctx context.Context, r *http.Request, name string, args map[string]any) (text string, isError bool, rpcErr *jsonRPCError)
 }
 
-// mcpServer serves tools on one Streamable HTTP endpoint, in both eras.
+// mcpServer serves tools on one Streamable HTTP endpoint.
 type mcpServer struct {
 	name, version string
 	tools         mcpTools
-	// modernOnly refuses the handshake revisions, as a server of the current revision only does
-	// (the conformance check ARC-10c binds a harness to one): a legacy request gets 400 naming
-	// the versions served.
-	modernOnly bool
 }
 
 func writeRPC(w http.ResponseWriter, status int, resp jsonRPCResponse) {
@@ -118,11 +104,7 @@ func (s mcpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Message: "Header mismatch: MCP-Protocol-Version is " + mcpModernVersion + " but the request carries no _meta protocol version"}})
 		return
 	}
-	if modern {
-		s.serveModern(w, r, req, version, params.Name, params.Arguments)
-		return
-	}
-	if s.modernOnly {
+	if !modern {
 		requested := params.Version
 		if requested == "" {
 			requested = r.Header.Get("MCP-Protocol-Version")
@@ -132,10 +114,10 @@ func (s mcpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Data:    map[string]any{"supported": []string{mcpModernVersion}, "requested": requested}}})
 		return
 	}
-	s.serveLegacy(w, r, req, params.Version, params.Name, params.Arguments)
+	s.serve(w, r, req, version, params.Name, params.Arguments)
 }
 
-func (s mcpServer) serveModern(w http.ResponseWriter, r *http.Request, req jsonRPCRequest, version, name string, args map[string]any) {
+func (s mcpServer) serve(w http.ResponseWriter, r *http.Request, req jsonRPCRequest, version, name string, args map[string]any) {
 	mismatch := func(msg string) {
 		writeRPC(w, http.StatusBadRequest, jsonRPCResponse{ID: req.ID, Error: &jsonRPCError{Code: errHeaderMismatch, Message: "Header mismatch: " + msg}})
 	}
@@ -146,7 +128,7 @@ func (s mcpServer) serveModern(w http.ResponseWriter, r *http.Request, req jsonR
 	if version != mcpModernVersion {
 		writeRPC(w, http.StatusBadRequest, jsonRPCResponse{ID: req.ID, Error: &jsonRPCError{Code: errUnsupportedVersion,
 			Message: "Unsupported protocol version", Data: map[string]any{
-				"supported": append([]string{mcpModernVersion}, mcpLegacyVersions...), "requested": version}}})
+				"supported": []string{mcpModernVersion}, "requested": version}}})
 		return
 	}
 	if h := r.Header.Get("Mcp-Method"); h != req.Method {
@@ -171,12 +153,8 @@ func (s mcpServer) serveModern(w http.ResponseWriter, r *http.Request, req jsonR
 	}
 	switch req.Method {
 	case "server/discover":
-		supported := []string{mcpModernVersion}
-		if !s.modernOnly {
-			supported = append(supported, mcpLegacyVersions...)
-		}
 		complete(cacheable(map[string]any{
-			"supportedVersions": supported,
+			"supportedVersions": []string{mcpModernVersion},
 			"capabilities":      map[string]any{"tools": map[string]any{}},
 			"_meta":             map[string]any{mcpMetaServerInfo: map[string]any{"name": s.name, "version": s.version}},
 		}))
@@ -191,36 +169,6 @@ func (s mcpServer) serveModern(w http.ResponseWriter, r *http.Request, req jsonR
 		complete(map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": isError})
 	default:
 		writeRPC(w, http.StatusNotFound, jsonRPCResponse{ID: req.ID, Error: &jsonRPCError{Code: -32601, Message: "Method not found: " + req.Method}})
-	}
-}
-
-func (s mcpServer) serveLegacy(w http.ResponseWriter, r *http.Request, req jsonRPCRequest, requested, name string, args map[string]any) {
-	switch req.Method {
-	case "initialize":
-		version := mcpLatestLegacyVersion
-		if slices.Contains(mcpLegacyVersions, requested) {
-			version = requested
-		}
-		writeRPC(w, http.StatusOK, jsonRPCResponse{ID: req.ID, Result: map[string]any{
-			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": s.name, "version": s.version},
-		}})
-	case "notifications/initialized":
-		// A notification carries no id and expects no body: 202 Accepted.
-		w.WriteHeader(http.StatusAccepted)
-	case "tools/list":
-		writeRPC(w, http.StatusOK, jsonRPCResponse{ID: req.ID, Result: map[string]any{"tools": s.tools.list()}})
-	case "tools/call":
-		text, isError, rpcErr := s.tools.call(r.Context(), r, name, args)
-		if rpcErr != nil {
-			writeRPC(w, http.StatusOK, jsonRPCResponse{ID: req.ID, Error: rpcErr})
-			return
-		}
-		writeRPC(w, http.StatusOK, jsonRPCResponse{ID: req.ID, Result: map[string]any{
-			"content": []map[string]any{{"type": "text", "text": text}}, "isError": isError}})
-	default:
-		writeRPC(w, http.StatusOK, jsonRPCResponse{ID: req.ID, Error: &jsonRPCError{Code: -32601, Message: "method not found: " + req.Method}})
 	}
 }
 

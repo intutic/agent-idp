@@ -58,7 +58,7 @@ func TestUTCPToolPresentsTheTokenAsTheManualSays(t *testing.T) {
 }
 
 func TestSameToolFromTwoBindingsIsPrefixed(t *testing.T) {
-	a, b := fakeMCP(t, "a"), fakeMCP(t, "b")
+	a, b := fakeMCP("a"), fakeMCP("b")
 	defer a.Close()
 	defer b.Close()
 	rt := &Runtime{Tools: []Tool{

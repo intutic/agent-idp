@@ -1,6 +1,6 @@
 // Tests of mcpwire.go, kept byte-identical in cmd/memory-mcp and images/mock-mcp with it
 // (hack/check-mcp-wire-sync.sh). The official Go SDK's client (modelcontextprotocol/go-sdk) is
-// the counterpart: it speaks 2026-07-28 by default and the handshake when asked to.
+// the counterpart: it speaks 2026-07-28 by default.
 
 package main
 
@@ -36,29 +36,26 @@ func wireServer() *httptest.Server {
 	return httptest.NewServer(mcpServer{name: "wire-test", version: "1", tools: wireTools{}})
 }
 
-func TestMCPWire_OfficialClientBothEras(t *testing.T) {
+func TestMCPWire_OfficialClient(t *testing.T) {
 	srv := wireServer()
 	defer srv.Close()
-	for _, version := range []string{"", "2025-11-25", "2025-06-18"} {
-		client := mcp.NewClient(&mcp.Implementation{Name: "go-sdk", Version: "test"}, nil)
-		session, err := client.Connect(context.Background(),
-			&mcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true, MaxRetries: -1},
-			&mcp.ClientSessionOptions{ProtocolVersion: version})
-		if err != nil {
-			t.Fatalf("version %q: connect: %v", version, err)
-		}
-		tools, err := session.ListTools(context.Background(), nil)
-		if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "shout" {
-			t.Fatalf("version %q: tools = %+v, %v", version, tools, err)
-		}
-		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "shout", Arguments: map[string]any{"text": "hi"}})
-		if err != nil {
-			t.Fatalf("version %q: call: %v", version, err)
-		}
-		if got := res.Content[0].(*mcp.TextContent).Text; got != "HI" || res.IsError {
-			t.Errorf("version %q: result = %q (isError %v)", version, got, res.IsError)
-		}
-		_ = session.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "go-sdk", Version: "test"}, nil)
+	session, err := client.Connect(context.Background(),
+		&mcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer func() { _ = session.Close() }()
+	tools, err := session.ListTools(context.Background(), nil)
+	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "shout" {
+		t.Fatalf("tools = %+v, %v", tools, err)
+	}
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "shout", Arguments: map[string]any{"text": "hi"}})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if got := res.Content[0].(*mcp.TextContent).Text; got != "HI" || res.IsError {
+		t.Errorf("result = %q (isError %v)", got, res.IsError)
 	}
 }
 
@@ -168,19 +165,6 @@ func TestMCPWire_ModernRules(t *testing.T) {
 	}
 }
 
-func TestMCPWire_LegacyInitialize(t *testing.T) {
-	srv := wireServer()
-	defer srv.Close()
-	for requested, want := range map[string]string{"2025-06-18": "2025-06-18", "2024-11-05": mcpLatestLegacyVersion, "": mcpLatestLegacyVersion} {
-		_, body, _ := post(t, srv.URL, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize",
-			"params": map[string]any{"protocolVersion": requested, "capabilities": map[string]any{}}}, nil)
-		result, _ := body["result"].(map[string]any)
-		if result["protocolVersion"] != want {
-			t.Errorf("initialize(%q) negotiated %v, want %s", requested, result["protocolVersion"], want)
-		}
-	}
-}
-
 func toStrings(v any) []string {
 	items, _ := v.([]any)
 	out := make([]string, 0, len(items))
@@ -192,21 +176,24 @@ func toStrings(v any) []string {
 	return out
 }
 
-func TestMCPWire_ModernOnly(t *testing.T) {
-	srv := httptest.NewServer(mcpServer{name: "wire-test", version: "1", tools: wireTools{}, modernOnly: true})
+// TestMCPWire_RefusesHandshake: a handshake-era request (initialize, or any call without the
+// _meta version) gets 400 naming the one version served.
+func TestMCPWire_RefusesHandshake(t *testing.T) {
+	srv := wireServer()
 	defer srv.Close()
-	status, body, _ := post(t, srv.URL, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize",
-		"params": map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}}, nil)
-	if status != 400 || errorCode(body) != errUnsupportedVersion {
-		t.Errorf("initialize on a modern-only server = %d %v, want 400 naming the versions served", status, body)
+	for _, method := range []string{"initialize", "tools/list"} {
+		status, body, _ := post(t, srv.URL, map[string]any{"jsonrpc": "2.0", "id": 1, "method": method,
+			"params": map[string]any{"protocolVersion": "2025-11-25", "capabilities": map[string]any{}}}, nil)
+		data, _ := body["error"].(map[string]any)["data"].(map[string]any)
+		supported := toStrings(data["supported"])
+		if status != 400 || errorCode(body) != errUnsupportedVersion || len(supported) != 1 || supported[0] != mcpModernVersion {
+			t.Errorf("%s without _meta = %d %v, want 400 naming only %s", method, status, body, mcpModernVersion)
+		}
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "go-sdk", Version: "test"}, nil)
-	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
-	if err != nil {
-		t.Fatalf("a modern client: %v", err)
-	}
-	defer func() { _ = session.Close() }()
-	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "shout", Arguments: map[string]any{"text": "x"}}); err != nil {
-		t.Errorf("a modern client's call: %v", err)
+	if _, err := client.Connect(context.Background(),
+		&mcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true, MaxRetries: -1},
+		&mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"}); err == nil {
+		t.Error("a client asking for the 2025-11-25 handshake connected; want a refusal")
 	}
 }

@@ -1,11 +1,9 @@
 // Command mock-mcp is a deterministic MCP (Model Context Protocol) server used only in
 // kind/CI e2e tests (M13), so ToolBinding/RemoteMCPServer wiring can be exercised
 // end-to-end without a real external MCP tool provider. It implements the Streamable HTTP
-// transport in both protocol eras (mcpwire.go): the stateless 2026-07-28 revision (server/discover,
-// per-request _meta, no session) and the handshake revisions before it (initialize,
-// notifications/initialized), with tools/list and tools/call for two deterministic tools — enough
-// for kagent's RemoteMCPServer controller (go-sdk v1.8.0 on kagent 1.0, which speaks the stateless
-// revision; v1.6.1 on 0.10, the handshake) and every harness's client to connect, discover tools
+// transport at the stateless 2026-07-28 revision (mcpwire.go: server/discover, per-request _meta,
+// no session), with tools/list and tools/call for two deterministic tools — enough for kagent's
+// RemoteMCPServer controller (go-sdk v1.8.0) and every harness's client to connect, discover tools
 // and call one. Optional bearer-token
 // enforcement (checked against MOCK_MCP_TOKEN, when set) lets the M13 e2e suite assert that
 // ToolBindingReconciler's brokered credential is the one actually presented on the wire —
@@ -58,11 +56,10 @@ func (mockTools) call(_ context.Context, _ *http.Request, name string, args map[
 	return "", false, &jsonRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", name)}
 }
 
-// handleMCP serves the tools in both MCP eras (mcpwire.go), or with modernOnly in 2026-07-28 only
-// (MOCK_MCP_STATELESS_ONLY=1: the conformance check ARC-10c). With requiredToken set, every
+// handleMCP serves the tools at MCP 2026-07-28 (mcpwire.go). With requiredToken set, every
 // request must present it as a bearer.
-func handleMCP(requiredToken string, modernOnly bool) http.HandlerFunc {
-	server := mcpServer{name: "mock-mcp", version: "0.2.0", tools: mockTools{}, modernOnly: modernOnly}
+func handleMCP(requiredToken string) http.HandlerFunc {
+	server := mcpServer{name: "mock-mcp", version: "0.3.0", tools: mockTools{}}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if requiredToken != "" && r.Header.Get("Authorization") != "Bearer "+requiredToken {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -78,9 +75,9 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/mcp", handleMCP(requiredToken, os.Getenv("MOCK_MCP_STATELESS_ONLY") == "1"))
+	mux.HandleFunc("/mcp", handleMCP(requiredToken))
 
-	log.Printf("mock-mcp listening on %s (token-required=%v, stateless-only=%v)", addr, requiredToken != "", os.Getenv("MOCK_MCP_STATELESS_ONLY") == "1")
+	log.Printf("mock-mcp listening on %s (token-required=%v)", addr, requiredToken != "")
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Fatal(err)
 	}

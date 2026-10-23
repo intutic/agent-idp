@@ -60,9 +60,23 @@ func (f *fakeMemoryOps) search(_ context.Context, _, _, _ string, _ int) ([]sear
 // itself is covered by TestServeMCP_PathScoping rather than by varying them here.
 func callMCP(t *testing.T, store memoryOps, method string, params any) map[string]any {
 	t.Helper()
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
+	// A 2026-07-28 request: params carry the _meta version, mirrored with the method (and a
+	// tool's name) into headers.
+	raw, _ := json.Marshal(params)
+	fields := map[string]any{}
+	_ = json.Unmarshal(raw, &fields)
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	fields["_meta"] = map[string]any{mcpMetaVersion: mcpModernVersion}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": fields})
 	const namespace, binding = "ns", "b"
 	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/mcp/%s/%s", namespace, binding), strings.NewReader(string(body)))
+	req.Header.Set("MCP-Protocol-Version", mcpModernVersion)
+	req.Header.Set("Mcp-Method", method)
+	if name, ok := fields["name"].(string); ok {
+		req.Header.Set("Mcp-Name", name)
+	}
 	req.SetPathValue("namespace", namespace)
 	req.SetPathValue("binding", binding)
 	rec := httptest.NewRecorder()
@@ -73,17 +87,6 @@ func callMCP(t *testing.T, store memoryOps, method string, params any) map[strin
 		t.Fatalf("decoding response: %v (body=%s)", err, rec.Body.String())
 	}
 	return resp
-}
-
-func TestHandleMCP_Initialize(t *testing.T) {
-	resp := callMCP(t, newFakeMemoryOps(), "initialize", nil)
-	result, ok := resp["result"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected a result, got %v", resp)
-	}
-	if result["protocolVersion"] != mcpLatestLegacyVersion {
-		t.Errorf("protocolVersion = %v, want %q (a client naming no version gets the latest legacy one)", result["protocolVersion"], mcpLatestLegacyVersion)
-	}
 }
 
 func TestHandleMCP_ToolsList(t *testing.T) {

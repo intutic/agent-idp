@@ -174,21 +174,19 @@ def openai_chat_with_tools(rt: Runtime, messages: list[dict], session_id: str = 
 
 # ---- Tools ------------------------------------------------------------------------------
 
-# MCP over Streamable HTTP in both eras: 2026-07-28 first (stateless: version, client identity and
-# capabilities in every request's _meta, mirrored into headers; no session), and the initialize
-# handshake (MCP_LEGACY_PROTOCOL_VERSION) for a server that refuses a modern request without a
-# modern protocol error. The local server below answers both.
+# MCP over Streamable HTTP. The client speaks 2026-07-28 only (stateless: version, client identity
+# and capabilities in every request's _meta, mirrored into headers; no session); until 2026-10-23
+# it fell back to the initialize handshake. The local server below still answers both eras: the
+# coding-agent CLIs that connect to it choose their own revision (MCP_LEGACY_PROTOCOL_VERSION and
+# _MCP_LEGACY_VERSIONS are for them).
 MCP_PROTOCOL_VERSION = "2026-07-28"
 MCP_LEGACY_PROTOCOL_VERSION = "2025-11-25"
 _MCP_LEGACY_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 _MCP_META_VERSION = "io.modelcontextprotocol/protocolVersion"
-# JSON-RPC codes only a 2026-07-28 server answers a modern request with.
-_MCP_MODERN_ERRORS = {-32020, -32022, -32601}
 
 
 class HTTPStatusError(RuntimeError):
-    """A non-2xx reply, kept whole so the MCP client can tell a modern server's protocol error
-    from a legacy server's refusal of a modern request."""
+    """A non-2xx reply, its body kept for the error message."""
 
     def __init__(self, url: str, status: int, body: str):
         super().__init__(f"{url} returned {status}: {body[:200]}")
@@ -257,13 +255,10 @@ def _http_json(url: str, token: str = "", body: Optional[dict] = None, method: s
 
 
 class _MCPClient:
-    """A minimal dual-era MCP client over Streamable HTTP: tools/list and tools/call, in the
-    server's era (see MCP_PROTOCOL_VERSION), which it learns on the first request."""
+    """A minimal MCP 2026-07-28 client over Streamable HTTP: tools/list and tools/call."""
 
     def __init__(self, binding: Tool):
         self.binding = binding
-        self.legacy = False
-        self.session = ""
         self.next_id = 0
         self.lock = threading.Lock()
 
@@ -272,17 +267,7 @@ class _MCPClient:
             self.next_id += 1
             return self.next_id
 
-    def _rpc(self, method: str, params: Optional[dict] = None) -> dict:
-        if not self.legacy:
-            try:
-                return self._modern(method, params or {})
-            except HTTPStatusError as e:
-                if not 400 <= e.status < 500 or _is_modern_error(e.body):
-                    raise
-            self._initialize()
-        return self._legacy(method, params)
-
-    def _modern(self, method: str, params: dict) -> dict:
+    def _rpc(self, method: str, params: dict) -> dict:
         params = dict(params, _meta={_MCP_META_VERSION: MCP_PROTOCOL_VERSION,
                                      "io.modelcontextprotocol/clientInfo": {"name": "arc-shim", "version": "0.2.0"},
                                      "io.modelcontextprotocol/clientCapabilities": {}})
@@ -292,27 +277,6 @@ class _MCPClient:
         reply, _ = _http_json(self.binding.url, self.binding.token,
                               {"jsonrpc": "2.0", "id": self._id(), "method": method, "params": params}, extra=extra)
         return self._result(method, reply)
-
-    def _initialize(self):
-        self._legacy("initialize", {"protocolVersion": MCP_LEGACY_PROTOCOL_VERSION, "capabilities": {},
-                                    "clientInfo": {"name": "arc-shim", "version": "0.2.0"}})
-        self._legacy("notifications/initialized", notify=True)
-        self.legacy = True
-
-    def _legacy(self, method: str, params: Optional[dict] = None, notify: bool = False) -> dict:
-        payload = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            payload["params"] = params
-        if not notify:
-            payload["id"] = self._id()
-        extra = {"MCP-Protocol-Version": MCP_LEGACY_PROTOCOL_VERSION}
-        with self.lock:
-            if self.session:
-                extra["Mcp-Session-Id"] = self.session
-        reply, headers = _http_json(self.binding.url, self.binding.token, payload, extra=extra)
-        if headers.get("mcp-session-id"):
-            self.session = headers["mcp-session-id"]
-        return {} if notify else self._result(method, reply)
 
     def _result(self, method: str, reply: dict) -> dict:
         if "error" in reply:
@@ -326,13 +290,6 @@ class _MCPClient:
         result = self._rpc("tools/call", {"name": name, "arguments": arguments})
         text = "".join(c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text")
         return ("error: " + text) if result.get("isError") else text
-
-
-def _is_modern_error(body: str) -> bool:
-    try:
-        return (json.loads(body).get("error") or {}).get("code") in _MCP_MODERN_ERRORS
-    except (ValueError, AttributeError):
-        return False
 
 
 def _mcp_tools(binding: Tool) -> list[BoundTool]:
