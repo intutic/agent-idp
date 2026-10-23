@@ -476,6 +476,7 @@ func main() {
 		ModelStoreRegion:      os.Getenv("OBJECT_STORE_REGION"),
 		ModelStoreSecret:      os.Getenv("OBJECT_STORE_SECRET"),
 		ModelStoreBucket:      os.Getenv("OBJECT_STORE_BUCKET"),
+		ModelStoreProvider:    os.Getenv("OBJECT_STORE_PROVIDER"),
 		VolcanoQueue:          os.Getenv("VOLCANO_QUEUE"),
 		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),

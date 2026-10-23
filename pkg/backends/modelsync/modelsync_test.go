@@ -70,6 +70,18 @@ func TestPlanSyncsAStoreArtifactIntoTheCache(t *testing.T) {
 	}
 }
 
+func TestPlanSignsAsTheNamedProvider(t *testing.T) {
+	load := Plan(pool(false), "a", "s3://b/ns/a", "org/model",
+		Options{ClientImage: "rclone", Endpoint: "https://storage.googleapis.com", Provider: "GCS"})
+	got := map[string]string{}
+	for _, e := range load.Init.Env {
+		got[e.Name] = e.Value
+	}
+	if got["RCLONE_CONFIG_STORE_PROVIDER"] != "GCS" || got["RCLONE_CONFIG_STORE_NO_CHECK_BUCKET"] != "true" {
+		t.Errorf("provider and bucket check: %v", got)
+	}
+}
+
 func TestPlanWithoutAnEndpointSyncsFromAWSS3(t *testing.T) {
 	load := Plan(pool(false), "a", "s3://my-bucket/ns/a", "org/model", Options{ClientImage: "rclone", Region: "eu-west-1"})
 	for _, e := range load.Init.Env {

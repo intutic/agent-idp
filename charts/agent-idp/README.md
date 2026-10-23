@@ -192,7 +192,10 @@ through its S3 interoperability, Ceph RGW, SeaweedFS, or anything else that spea
    ```
 3. Install with `--set objectStore.credentialsSecret=my-object-store`, plus
    `objectStore.endpoint` (for example `https://storage.googleapis.com`) for anything but AWS S3,
-   and `objectStore.region`.
+   and `objectStore.region`. Set `objectStore.provider` to the store's kind as rclone names it
+   (`Ceph`, `Cloudflare`, `Wasabi`, ...) when it is not AWS S3 or GCS, which are recognised from
+   the endpoint: S3-compatible stores differ in how they sign requests, and a mismatch shows as
+   `SignatureDoesNotMatch`. Verified against AWS-compatible MinIO and GCS (2026-10-23).
 
 The operator copies the Secret into each ModelPool's namespace. Model sync and the pipeline steps
 use rclone (MIT), `objectStore.clientImage`.

@@ -525,6 +525,10 @@ memory:
 #                     (the operator copies it to each ModelPool's namespace) and in
 #                     workflowTemplates.pipelinesNamespace (the onboarding and fine-tune
 #                     workflows read it there).
+#   provider          the kind of S3 store, as rclone names it (AWS, GCS, Ceph, Minio, Cloudflare,
+#                     Other, ...): S3-compatible stores differ in how they sign requests, and GCS
+#                     rejects rclone's generic signing. Empty: AWS without an endpoint, GCS for
+#                     storage.googleapis.com, Minio for the chart's MinIO, Other otherwise.
 #   clientImage       the S3 client the model sync and pipeline steps run: rclone (MIT).
 # With minio.enabled (dev-values.yaml) and endpoint and credentialsSecret left empty, the chart's
 # MinIO is the store and the chart writes its credentials Secret in both namespaces. With
@@ -535,6 +539,7 @@ objectStore:
   region: us-east-1
   bucket: models
   credentialsSecret: ""
+  provider: ""
   clientImage: docker.io/rclone/rclone:1.69.1
 
 # minio: a development object store, off by default. MinIO is AGPL-3.0, so this chart does not

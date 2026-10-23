@@ -146,6 +146,9 @@ type ModelPoolReconciler struct {
 	// ModelStoreBucket is the store's bucket (empty = "models"); a pool's LoRA registry lives
 	// under loras/ in it.
 	ModelStoreBucket string
+	// ModelStoreProvider is the kind of S3 store, as rclone names it (the chart's
+	// objectStore.provider, resolved); empty lets the sync infer it.
+	ModelStoreProvider string
 
 	// VolcanoQueue names the Volcano Queue every RayService this reconciler builds gets
 	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
@@ -226,7 +229,8 @@ func (r *ModelPoolReconciler) storeClientImage() string {
 
 // syncOptions are the platform-side inputs of a pool's model sync (pkg/backends/modelsync).
 func (r *ModelPoolReconciler) syncOptions() modelsync.Options {
-	return modelsync.Options{ClientImage: r.storeClientImage(), Endpoint: r.ModelStoreEndpoint, Region: r.modelStoreRegion()}
+	return modelsync.Options{ClientImage: r.storeClientImage(), Endpoint: r.ModelStoreEndpoint, Region: r.modelStoreRegion(),
+		Provider: r.ModelStoreProvider}
 }
 
 // ensureModelStoreSecret copies the model store's credentials into pool's namespace (owned by

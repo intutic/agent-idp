@@ -120,6 +120,21 @@ http://minio.{{ .Release.Namespace }}.svc.cluster.local:9000
 {{ .Values.objectStore.credentialsSecret | default "agentidp-object-store" }}
 {{- end }}
 
+{{- define "agent-idp.objectStore.provider" -}}
+{{- $endpoint := include "agent-idp.objectStore.endpoint" . -}}
+{{- if .Values.objectStore.provider -}}
+{{ .Values.objectStore.provider }}
+{{- else if not $endpoint -}}
+AWS
+{{- else if contains "storage.googleapis.com" $endpoint -}}
+GCS
+{{- else if and .Values.minio.enabled (not .Values.objectStore.endpoint) -}}
+Minio
+{{- else -}}
+Other
+{{- end -}}
+{{- end }}
+
 {{- define "agent-idp.objectStore.configured" -}}
 {{- if or .Values.objectStore.credentialsSecret .Values.minio.enabled -}}true{{- end -}}
 {{- end }}
@@ -156,11 +171,12 @@ The RCLONE_CONFIG_STORE_* environment that makes remote "store" the object store
 - name: RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY
   valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: secretAccessKey}}
 - {name: RCLONE_CONFIG_STORE_REGION, value: {{ .Values.objectStore.region | quote }}}
+- {name: RCLONE_CONFIG_STORE_PROVIDER, value: {{ include "agent-idp.objectStore.provider" . | quote }}}
+{{- /* The bucket exists (yours, or the dev MinIO's bucket job): never try to create it, which
+also needs a permission a bucket-scoped credential lacks. */}}
+- {name: RCLONE_CONFIG_STORE_NO_CHECK_BUCKET, value: "true"}
 {{- with include "agent-idp.objectStore.endpoint" . }}
-- {name: RCLONE_CONFIG_STORE_PROVIDER, value: Other}
 - {name: RCLONE_CONFIG_STORE_ENDPOINT, value: {{ . | quote }}}
 - {name: RCLONE_CONFIG_STORE_FORCE_PATH_STYLE, value: "true"}
-{{- else }}
-- {name: RCLONE_CONFIG_STORE_PROVIDER, value: AWS}
 {{- end }}
 {{- end }}

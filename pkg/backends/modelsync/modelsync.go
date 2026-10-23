@@ -60,6 +60,9 @@ type Options struct {
 	Endpoint string
 	// Region is the store's region (AWS S3 needs the bucket's).
 	Region string
+	// Provider is the kind of S3 store as rclone names it (AWS, GCS, Ceph, Minio, Other...):
+	// stores differ in how they sign requests. Empty: AWS without an endpoint, Other with one.
+	Provider string
 }
 
 // Load is what an engine builder needs: the reference to load, and the sync to run first.
@@ -102,7 +105,7 @@ func Plan(pool *platformv1beta1.ModelPool, artifactName, uri, sourceRef string, 
 // initContainer mirrors uri into dest with rclone, configured from the environment as remote
 // "store". `rclone copy` skips files already there unchanged, so a restarted pod on a persistent
 // cache only copies what changed. Any S3-compatible store works: AWS S3 when no endpoint is
-// set, otherwise the endpoint with path-style addressing.
+// set, otherwise the endpoint with path-style addressing, signed as opts.Provider expects.
 func initContainer(uri, dest string, opts Options) *corev1.Container {
 	bucketAndPrefix := strings.TrimPrefix(uri, "s3://")
 	script := fmt.Sprintf(`set -e
@@ -119,12 +122,21 @@ echo "synced s3://%[1]s -> %[2]s"`, bucketAndPrefix, dest)
 		{Name: "RCLONE_CONFIG_STORE_ACCESS_KEY_ID", ValueFrom: secret(CredentialsUserKey)},
 		{Name: "RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY", ValueFrom: secret(CredentialsPassword)},
 		{Name: "RCLONE_CONFIG_STORE_REGION", Value: opts.Region},
+		// The bucket exists; checking for it would try to create it, which a bucket-scoped
+		// credential may not do.
+		{Name: "RCLONE_CONFIG_STORE_NO_CHECK_BUCKET", Value: "true"},
 	}
-	if opts.Endpoint == "" {
-		env = append(env, corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_PROVIDER", Value: "AWS"})
-	} else {
+	provider := opts.Provider
+	switch {
+	case provider != "":
+	case opts.Endpoint == "":
+		provider = "AWS"
+	default:
+		provider = "Other"
+	}
+	env = append(env, corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_PROVIDER", Value: provider})
+	if opts.Endpoint != "" {
 		env = append(env,
-			corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_PROVIDER", Value: "Other"},
 			corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_ENDPOINT", Value: opts.Endpoint},
 			corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_FORCE_PATH_STYLE", Value: "true"})
 	}
