@@ -59,11 +59,17 @@ func TestSupervisorRestartsADeadHarnessAndHoldsTurnsMeanwhile(t *testing.T) {
 		t.Fatalf("the first start failed: %v", err)
 	}
 
-	// The harness dies (as a restored PAC-signed process does on arm64 gVisor hosts).
-	_, _ = http.Get(url + "die") //nolint:noctx // test
+	// The harness dies (as a restored PAC-signed process does on arm64 gVisor hosts). Wait for
+	// the harness that replaces it, not any ready one: until the supervisor sees the exit, the
+	// dying one still counts as ready (found on a loaded CI runner, 2026-10-23).
 	wait, cancelWait := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelWait()
-	if _, err := s.awaitReady(wait); err != nil {
+	first, err := s.awaitReady(wait)
+	if err != nil {
+		t.Fatalf("no first harness: %v", err)
+	}
+	_, _ = http.Get(url + "die") //nolint:noctx // test
+	if _, err := s.awaitNewer(wait, first); err != nil {
 		t.Fatalf("no harness after a restart: %v", err)
 	}
 	resp, err := http.Get(url + ".well-known/agent-card.json") //nolint:noctx // test
