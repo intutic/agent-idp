@@ -107,7 +107,11 @@ spec:
 	})
 
 	It("places nothing on a third-party cluster for a tenant that has not opted in, and says why", func() {
-		apply(agent("first"))
+		cmd := exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(agent("first"))
+		out, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(ContainSubstring("no FleetCluster currently qualifies for this placement"), "admission warns, and admits")
 		Eventually(func() string { return placement("first") }, 2*time.Minute, 5*time.Second).Should(And(
 			HavePrefix("NoMatchingClusters|||"), ContainSubstring("run by a third party, which the tenant does not allow")))
 	})

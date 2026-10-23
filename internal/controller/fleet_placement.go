@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -56,7 +57,6 @@ const placedRequeueInterval = 30 * time.Second
 // spoke's own work agent pulls and applies them, so the hub never holds spoke credentials.
 // Secrets are not propagated; a spoke provides credentials itself (e.g. through ESO, M17).
 func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platformv1beta1.ManagedAgent) (ctrl.Result, error) {
-	placement := ma.Spec.Placement
 	if ma.Status.Placement == nil {
 		ma.Status.Placement = &platformv1beta1.PlacementStatus{}
 	}
@@ -75,23 +75,15 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		return ctrl.Result{RequeueAfter: placedRequeueInterval}, nil
 	}
 
-	jurisdiction, err := providerrouter.AgentPlacementJurisdiction(ctx, r.Client, ma)
+	schedule, err := placementSchedule(ctx, r.Client, ma)
 	if err != nil {
-		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
+		reason := "ResidencyUnresolved"
+		if errors.Is(err, errInvalidPlacement) {
+			reason = "InvalidPlacement"
+		}
+		return finish(metav1.ConditionFalse, reason, err.Error(), platformv1beta1.PhaseFailed)
 	}
-	ma.Status.Placement.Jurisdiction = jurisdiction
-	denied, err := providerrouter.AgentDeniedJurisdictions(ctx, r.Client, ma)
-	if err != nil {
-		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
-	}
-	tenant, err := r.placementTenant(ctx, ma)
-	if err != nil {
-		return finish(metav1.ConditionFalse, "ResidencyUnresolved", err.Error(), platformv1beta1.PhaseFailed)
-	}
-	selector, err := placementSelector(placement)
-	if err != nil {
-		return finish(metav1.ConditionFalse, "InvalidPlacement", err.Error(), platformv1beta1.PhaseFailed)
-	}
+	ma.Status.Placement.Jurisdiction = schedule.jurisdiction
 
 	// Placements made before Fleet v2 were OCM Placements owned by the agent; the hub decides now.
 	legacy := &unstructured.Unstructured{}
@@ -128,20 +120,7 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		}
 	}
 
-	schedule := fleetSchedule{
-		agentUID:        string(ma.UID),
-		count:           max(int(placement.NumberOfClusters), 1),
-		selector:        selector,
-		jurisdiction:    jurisdiction,
-		denied:          denied,
-		currentlyPlaced: current,
-	}
-	if tenant != nil {
-		if tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster {
-			schedule.reservedFor = tenant.Name
-		}
-		schedule.allowThirdParty = tenant.Spec.Placement != nil && tenant.Spec.Placement.AllowThirdPartyClusters
-	}
+	schedule.currentlyPlaced = current
 	decision := scheduleFleet(schedule, members.Items)
 
 	statuses, err := r.deliverPlaced(ctx, ma, backends, members.Items, decision.chosen)
@@ -158,9 +137,13 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 		return finish(metav1.ConditionFalse, "NoMatchingClusters", msg, platformv1beta1.PhasePending)
 	}
 	allApplied, allReady := len(statuses) == len(decision.chosen), len(statuses) == len(decision.chosen)
+	var unheard []string
 	for _, s := range statuses {
 		allApplied = allApplied && s.Applied
 		allReady = allReady && s.Ready == string(metav1.ConditionTrue)
+		if s.Ready == string(metav1.ConditionUnknown) {
+			unheard = append(unheard, s.Cluster)
+		}
 	}
 	short := ""
 	if len(decision.chosen) < schedule.count {
@@ -169,6 +152,9 @@ func (r *ManagedAgentReconciler) reconcilePlaced(ctx context.Context, ma *platfo
 	switch {
 	case !allApplied:
 		return finish(metav1.ConditionUnknown, "Applying", "waiting for work agents to apply the agent"+short, platformv1beta1.PhaseProvisioning)
+	case len(unheard) > 0:
+		return finish(metav1.ConditionTrue, "Placed", fmt.Sprintf("placed; the hub cannot currently hear from %s, so it is not Ready",
+			strings.Join(unheard, ", "))+short, platformv1beta1.PhaseProvisioning)
 	case !allReady:
 		return finish(metav1.ConditionTrue, "Placed", "placed; waiting for every cluster to report Ready"+short, platformv1beta1.PhaseProvisioning)
 	default:
@@ -281,15 +267,61 @@ func placementWorkLabels(ma *platformv1beta1.ManagedAgent) map[string]string {
 }
 
 // placementTenant resolves a placed agent's Tenant; nil when the agent names none.
-func (r *ManagedAgentReconciler) placementTenant(ctx context.Context, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.Tenant, error) {
-	if ma.Spec.TenantRef == "" {
-		return nil, nil
+// errInvalidPlacement marks a placement whose selector does not parse.
+var errInvalidPlacement = errors.New("invalid placement")
+
+// placementSchedule is what the scheduler needs for ma, read from the hub: the jurisdiction its
+// residency requires, those its provider policy denies, its tenant's reservation and third-party
+// setting, and its selector. Shared by the placer and the admission webhook's preview.
+func placementSchedule(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (fleetSchedule, error) {
+	s := fleetSchedule{agentUID: string(ma.UID), count: max(int(ma.Spec.Placement.NumberOfClusters), 1)}
+	var err error
+	if s.jurisdiction, err = providerrouter.AgentPlacementJurisdiction(ctx, c, ma); err != nil {
+		return s, err
 	}
-	tenant := &platformv1beta1.Tenant{}
-	if err := r.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
-		return nil, fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
+	if s.denied, err = providerrouter.AgentDeniedJurisdictions(ctx, c, ma); err != nil {
+		return s, err
 	}
-	return tenant, nil
+	if ma.Spec.TenantRef != "" {
+		tenant := &platformv1beta1.Tenant{}
+		if err := c.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); err != nil {
+			return s, fmt.Errorf("resolving tenantRef %q: %w", ma.Spec.TenantRef, err)
+		}
+		if tenant.Spec.IsolationMode == platformv1beta1.IsolationModeCluster {
+			s.reservedFor = tenant.Name
+		}
+		s.allowThirdParty = tenant.Spec.Placement != nil && tenant.Spec.Placement.AllowThirdPartyClusters
+	}
+	if s.selector, err = placementSelector(ma.Spec.Placement); err != nil {
+		return s, fmt.Errorf("%w: %w", errInvalidPlacement, err)
+	}
+	return s, nil
+}
+
+// PlacementPreview says, for an agent being admitted, why no FleetCluster would take it now, or
+// "" when at least one would (or the hub cannot tell yet). Admission warns with it and never
+// denies: clusters come and go, and the placer keeps trying.
+func PlacementPreview(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) string {
+	if ma.Spec.Placement == nil {
+		return ""
+	}
+	schedule, err := placementSchedule(ctx, c, ma)
+	if err != nil {
+		return ""
+	}
+	var members platformv1beta1.FleetClusterList
+	if err := c.List(ctx, &members); err != nil {
+		return ""
+	}
+	decision := scheduleFleet(schedule, members.Items)
+	if len(decision.chosen) > 0 {
+		return ""
+	}
+	msg := fmt.Sprintf("no FleetCluster currently qualifies for this placement (of %d recorded)", len(members.Items))
+	if why := decision.message(); why != "" {
+		msg += ": " + why
+	}
+	return msg + "; the agent stays unplaced until one does"
 }
 
 // placementManifests is the object graph a placed agent needs on a cluster: its namespace, its

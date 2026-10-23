@@ -77,6 +77,18 @@ func TestFleetClusterConditions(t *testing.T) {
 		{"a tenant claim on an unreserved record disagrees", fleetClusterFor("eu", "EU", "", ""),
 			withClaims(healthy, map[string]string{fleet.TenantClaim: "acme"}),
 			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
+		{"a backend label contradicting the record's label disagrees; one the record does not set does not",
+			func() *platformv1beta1.FleetCluster {
+				fc := fleetClusterFor("eu", "EU", "", "")
+				fc.Spec.Labels = map[string]string{"tier": "gold"}
+				return fc
+			}(),
+			func() fleetClusterObservation {
+				o := healthy
+				o.labels = map[string]string{"tier": "silver", "team": "x"}
+				return o
+			}(),
+			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
 		{"no OCM on the hub", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonBackendNotInstalled, false),
 			"False", "True", "False", platformv1beta1.ReasonBackendNotInstalled, platformv1beta1.ReasonSpokeAgrees},
 		{"no such ManagedCluster", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonManagedClusterNotFound, false),

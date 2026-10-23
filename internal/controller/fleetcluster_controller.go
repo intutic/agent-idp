@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -89,6 +90,10 @@ type fleetClusterObservation struct {
 	// operatorVersion is what the cluster reports its operator to be; minVersion the hub's minimum.
 	operatorVersion string
 	minVersion      string
+	// observed is the backend record's identity; labels and zones what that record says.
+	observed platformv1beta1.FleetClusterObserved
+	labels   map[string]string
+	zones    []string
 }
 
 // Reconcile observes one FleetCluster and writes its status.
@@ -130,6 +135,10 @@ func (r *FleetClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	wasConsistent := meta.IsStatusConditionTrue(fc.Status.Conditions, platformv1beta1.ConditionConsistent)
 	reported, conditions := fleetClusterConditions(fc, obs)
 	fc.Status.Reported = reported
+	fc.Status.Observed = nil
+	if obs.found {
+		fc.Status.Observed = &obs.observed
+	}
 	fc.Status.ClusterSet = obs.clusterSet
 	fc.Status.ObservedGeneration = fc.Generation
 	for _, c := range conditions {
@@ -194,6 +203,8 @@ func (r *FleetClusterReconciler) observeOCM(ctx context.Context, name string) (f
 	}
 	obs := fleetClusterObservation{found: true, claims: fleet.ManagedClusterClaims(mc), clusterSet: mc.GetLabels()[fleet.ClusterSetLabel]}
 	obs.operatorVersion = obs.claims[fleet.OperatorVersionClaim]
+	obs.observed = platformv1beta1.FleetClusterObserved{UID: string(mc.GetUID())}
+	obs.labels = fleet.ReportedLabels(mc)
 	available, msg := fleet.ManagedClusterAvailable(mc)
 	obs.available = available
 	if available {
@@ -222,7 +233,9 @@ func (r *FleetClusterReconciler) observeKarmada(ctx context.Context, rec *platfo
 	case err != nil:
 		return fleetClusterObservation{}, fmt.Errorf("reading Karmada Cluster %s: %w", rec.Cluster, err)
 	}
-	obs := fleetClusterObservation{found: true, claims: fleet.KarmadaClusterReported(c)}
+	obs := fleetClusterObservation{found: true, claims: fleet.KarmadaClusterReported(c),
+		observed: platformv1beta1.FleetClusterObserved{UID: string(c.GetUID()), SyncMode: fleet.KarmadaClusterSyncMode(c)},
+		labels:   fleet.ReportedLabels(c), zones: fleet.KarmadaClusterZones(c)}
 	if obs.operatorVersion, err = karmadaOperatorVersion(ctx, karmada, rec.Cluster); err != nil {
 		return fleetClusterObservation{}, err
 	}
@@ -394,6 +407,8 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 			Tenant:       obs.claims[fleet.TenantClaim],
 
 			OperatorVersion: obs.operatorVersion,
+			Labels:          obs.labels,
+			Zones:           obs.zones,
 		}
 		// A claim the cluster does not make is no disagreement; one it makes must match. A tenant
 		// claim on a cluster this record does not reserve is a disagreement too.
@@ -410,6 +425,11 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 		differs("jurisdiction", fleet.JurisdictionClaim, fc.Spec.Jurisdiction, true)
 		differs("region", fleet.RegionClaim, fc.Spec.Region, true)
 		differs("tenant", fleet.TenantClaim, fc.Spec.Tenant, false)
+		for _, k := range slices.Sorted(maps.Keys(fc.Spec.Labels)) {
+			if got, ok := obs.labels[k]; ok && got != fc.Spec.Labels[k] {
+				diffs = append(diffs, fmt.Sprintf("label %s: the cluster says %q, this record says %q", k, got, fc.Spec.Labels[k]))
+			}
+		}
 		if len(diffs) > 0 {
 			consistent = cond(platformv1beta1.ConditionConsistent, false, platformv1beta1.ReasonSpokeDisagrees,
 				strings.Join(diffs, "; ")+" (placement follows this record)")

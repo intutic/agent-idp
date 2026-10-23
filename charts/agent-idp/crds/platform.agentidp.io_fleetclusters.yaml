@@ -227,6 +227,20 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              observed:
+                description: 'observed is the backend''s record of the cluster: its
+                  identity and, on Karmada, sync mode.'
+                properties:
+                  syncMode:
+                    description: 'syncMode is the Karmada Cluster''s spec.syncMode:
+                      Pull, or Push (refused).'
+                    type: string
+                  uid:
+                    description: |-
+                      uid is the backend record's metadata.uid: the ManagedCluster's (OCM) or the Cluster's
+                      (Karmada), which spec.backend.karmada.uid must match.
+                    type: string
+                type: object
               observedGeneration:
                 description: observedGeneration is the spec generation the conditions
                   describe.
@@ -237,6 +251,14 @@ spec:
                 properties:
                   jurisdiction:
                     type: string
+                  labels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      labels are the labels on the backend's record of the cluster (its ManagedCluster or Karmada
+                      Cluster), other than the backends' own (*open-cluster-management.io/, *karmada.io/), at most
+                      32. One that spec.labels sets differently makes the record inconsistent.
+                    type: object
                   operatorVersion:
                     description: operatorVersion is the version of the Agent-IDP operator
                       the cluster runs.
@@ -245,6 +267,13 @@ spec:
                     type: string
                   tenant:
                     type: string
+                  zones:
+                    description: |-
+                      zones are the zones a Karmada member registered with. Recorded only: this record asserts no
+                      zone to compare them with.
+                    items:
+                      type: string
+                    type: array
                 type: object
             type: object
         required:

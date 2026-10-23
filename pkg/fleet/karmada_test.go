@@ -17,6 +17,7 @@ limitations under the License.
 package fleet
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -94,5 +95,31 @@ func TestReadBindingStatusAndReported(t *testing.T) {
 	}
 	if ok, _ := KarmadaClusterReady(cluster); ok {
 		t.Error("a cluster with no Ready condition is not ready")
+	}
+}
+
+func TestReportedLabelsAndZones(t *testing.T) {
+	c := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"zone": "eu-west-1a"}}}
+	c.SetLabels(map[string]string{
+		"tier": "gold", "cluster.open-cluster-management.io/clusterset": "fleet",
+		"feature.open-cluster-management.io/addon-x": "available", "cluster.karmada.io/managed": "true",
+	})
+	if got := ReportedLabels(c); len(got) != 1 || got["tier"] != "gold" {
+		t.Errorf("ReportedLabels = %v, want only tier (backends' own labels left out)", got)
+	}
+	if got := KarmadaClusterZones(c); len(got) != 1 || got[0] != "eu-west-1a" {
+		t.Errorf("the older single zone is read: %v", got)
+	}
+	c.Object["spec"] = map[string]any{"zones": []any{"a", "b"}, "zone": "ignored"}
+	if got := KarmadaClusterZones(c); len(got) != 2 {
+		t.Errorf("spec.zones wins: %v", got)
+	}
+	many := map[string]string{}
+	for i := range 40 {
+		many[fmt.Sprintf("k%02d", i)] = "v"
+	}
+	c.SetLabels(many)
+	if got := ReportedLabels(c); len(got) != maxReportedLabels {
+		t.Errorf("capped at %d, got %d", maxReportedLabels, len(got))
 	}
 }

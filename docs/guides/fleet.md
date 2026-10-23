@@ -40,9 +40,15 @@ reserved for a tenant is refused unless that Tenant exists.
 | Condition | Means | When False, the reason says why |
 |---|---|---|
 | `Available` | The backend can reach the cluster | `ManagedClusterNotFound`, `ManagedClusterNotAvailable`, `KarmadaClusterNotFound`, `KarmadaClusterNotReady`, `BackendNotConfigured` (Karmada with no connection), `BackendNotInstalled` |
-| `Consistent` | What the cluster says about itself matches the record | `SpokeDisagrees`: its ClusterClaims (OCM) or registered region (Karmada) differ. It takes no new agents, and an event is raised |
+| `Consistent` | What the cluster says about itself matches the record | `SpokeDisagrees`: its ClusterClaims (OCM), its registered region (Karmada), or a label on its ManagedCluster or Karmada Cluster that `spec.labels` sets differently. It takes no new agents, and an event is raised |
 | `Compatible` | The cluster's operator is not older than the hub's minimum | `OperatorOutdated`: it takes no new agents; those there stay. `Unknown` (`OperatorVersionUnknown`) does not block |
 | `Ready` | The scheduler may choose it | `IdentityChanged` (Karmada uid; frozen), `PushModeRefused`, `TenantNotFound` (reserved for a tenant that does not exist), `DuplicateBackend` |
+
+Beside the conditions, the record's status shows:
+- `observed`: the backend record's `uid`, and on Karmada its `syncMode`;
+- `reported`: what the cluster says about itself, which is jurisdiction, region, tenant, operator
+  version, its backend record's labels (other than OCM's and Karmada's own) and, on Karmada, its
+  zones. The record asserts no zone, so zones are shown, not compared.
 
 ## Placing an agent
 
@@ -67,7 +73,10 @@ A cluster is eligible when its record is Ready and all of these hold:
 - it matches the selector.
 
 Clusters already running the agent keep it while they stay eligible. A cordoned, inconsistent,
-outdated or frozen cluster keeps its agents and takes no new ones. New clusters are taken in
+outdated or frozen cluster keeps its agents and takes no new ones.
+
+When no FleetCluster qualifies at admission, the agent is admitted with a warning that says why.
+It stays unplaced until one does. New clusters are taken in
 an order seeded by the agent's UID, so agents spread out. When fewer are eligible than asked for,
 the agent's `Placed` condition counts the rest by reason.
 
@@ -87,6 +96,9 @@ When the hub cannot currently hear from a cluster, it stops presenting what the 
 as current. Each condition turns `Unknown` with the last reported status in its message:
 - `ClusterUnavailable`: the cluster's FleetCluster is not Available;
 - `ReportStale` (OCM): no report for three minutes. The reporter re-reports every minute.
+
+Such a cluster's `ready` is `Unknown` too, so the agent is not Ready. Its `Placed` message names
+the clusters the hub cannot hear from.
 
 ## Operator versions
 

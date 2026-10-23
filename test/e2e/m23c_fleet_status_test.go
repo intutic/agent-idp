@@ -229,6 +229,11 @@ spec:
 				g.Expect(p).To(Equal("Unknown/ReportStale"))
 			}
 		}, 6*time.Minute, 10*time.Second).Should(Succeed(), "three missed reports, and the hub stops vouching for what the cluster said")
+		Eventually(func() string {
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agentName, "-o",
+				`jsonpath={.status.placement.clusters[0].ready}|{.status.conditions[?(@.type=="Ready")].status}|{.status.conditions[?(@.type=="Placed")].message}`))
+			return strings.TrimSpace(out)
+		}, time.Minute, 5*time.Second).Should(And(HavePrefix("Unknown|False|"), ContainSubstring("cannot currently hear from "+spokeEU)))
 
 		scale("1")
 		Eventually(reasons, 3*time.Minute, 5*time.Second).ShouldNot(ContainSubstring("ReportStale"))

@@ -175,6 +175,26 @@ type FleetClusterReported struct {
 	// operatorVersion is the version of the Agent-IDP operator the cluster runs.
 	// +optional
 	OperatorVersion string `json:"operatorVersion,omitempty"`
+	// labels are the labels on the backend's record of the cluster (its ManagedCluster or Karmada
+	// Cluster), other than the backends' own (*open-cluster-management.io/, *karmada.io/), at most
+	// 32. One that spec.labels sets differently makes the record inconsistent.
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+	// zones are the zones a Karmada member registered with. Recorded only: this record asserts no
+	// zone to compare them with.
+	// +optional
+	Zones []string `json:"zones,omitempty"`
+}
+
+// FleetClusterObserved is the backend's own record of the cluster, as last read.
+type FleetClusterObserved struct {
+	// uid is the backend record's metadata.uid: the ManagedCluster's (OCM) or the Cluster's
+	// (Karmada), which spec.backend.karmada.uid must match.
+	// +optional
+	UID string `json:"uid,omitempty"`
+	// syncMode is the Karmada Cluster's spec.syncMode: Pull, or Push (refused).
+	// +optional
+	SyncMode string `json:"syncMode,omitempty"`
 }
 
 // FleetClusterStatus is the observed state of a member cluster.
@@ -182,6 +202,10 @@ type FleetClusterStatus struct {
 	// observedGeneration is the spec generation the conditions describe.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// observed is the backend's record of the cluster: its identity and, on Karmada, sync mode.
+	// +optional
+	Observed *FleetClusterObserved `json:"observed,omitempty"`
 
 	// reported is what the cluster reports about itself.
 	// +optional

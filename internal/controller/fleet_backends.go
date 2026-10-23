@@ -360,9 +360,10 @@ const (
 	reasonReportStale        = "ReportStale"
 )
 
-// markUnheard turns each cluster's reported conditions to Unknown when the hub cannot currently
-// hear from that cluster: its FleetCluster is not Available, or (OCM) its last report is older
-// than reportStaleAfter. The last reported status and reason stay in the message.
+// markUnheard turns each cluster's reported conditions, and its ready, to Unknown when the hub
+// cannot currently hear from that cluster: its FleetCluster is not Available, or (OCM) its last
+// report is older than reportStaleAfter. The last reported status and reason stay in the message,
+// and the agent is not Ready while any of its clusters is unheard.
 func markUnheard(statuses []platformv1beta1.ClusterPlacementStatus, members []platformv1beta1.FleetCluster, now time.Time) {
 	for i := range statuses {
 		s := &statuses[i]
@@ -380,6 +381,7 @@ func markUnheard(statuses []platformv1beta1.ClusterPlacementStatus, members []pl
 		default:
 			continue
 		}
+		s.Ready = string(metav1.ConditionUnknown)
 		for j := range s.Conditions {
 			c := &s.Conditions[j]
 			if c.Status == metav1.ConditionUnknown && (c.Reason == reasonClusterUnavailable || c.Reason == reasonReportStale) {

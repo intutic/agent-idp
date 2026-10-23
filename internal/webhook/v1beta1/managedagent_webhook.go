@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/internal/controller"
 	"github.com/intutic/agent-idp/pkg/fleet"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/harness"
@@ -307,6 +308,9 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 			return nil, err
 		}
 		warnings = append(warnings, placementWarnings(ma.Spec.Placement)...)
+		if w := controller.PlacementPreview(ctx, v.Client, ma); w != "" {
+			warnings = append(warnings, w)
+		}
 	}
 	if err := v.validateClusterIsolation(ctx, ma, tenant); err != nil {
 		return nil, err

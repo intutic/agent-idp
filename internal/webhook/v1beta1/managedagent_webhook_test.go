@@ -862,6 +862,35 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(warnings).NotTo(ContainElement(ContainSubstring("deprecated")))
 		})
 
+		It("warns, without denying, while no FleetCluster qualifies, and stops once one does", func() {
+			ma := placedAgent("eu")
+			ma.Spec.Placement = &platformv1beta1.PlacementSpec{ClusterSelector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{"m23-preview": uniqueName("tier")},
+			}}
+			validator := &ManagedAgentCustomValidator{Client: k8sClient}
+			warnings, err := validator.ValidateCreate(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(ContainElement(ContainSubstring("no FleetCluster currently qualifies for this placement")))
+
+			fc := &platformv1beta1.FleetCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: uniqueName("preview-spoke")},
+				Spec: platformv1beta1.FleetClusterSpec{
+					Backend:      platformv1beta1.FleetClusterBackend{OCM: &platformv1beta1.FleetClusterOCM{ManagedCluster: "preview"}},
+					Jurisdiction: "EU",
+					Labels:       ma.Spec.Placement.ClusterSelector.MatchLabels,
+				},
+			}
+			Expect(k8sClient.Create(ctx, fc)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(fc) })
+			fc.Status.Conditions = []metav1.Condition{{Type: platformv1beta1.ConditionReady, Status: metav1.ConditionTrue,
+				Reason: "Test", LastTransitionTime: metav1.Now()}}
+			Expect(k8sClient.Status().Update(ctx, fc)).To(Succeed())
+
+			warnings, err = validator.ValidateCreate(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).NotTo(ContainElement(ContainSubstring("no FleetCluster currently qualifies")))
+		})
+
 		It("allows a matching jurisdiction claim, in any case", func() {
 			ma := placedAgent("EU", "eu")
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())

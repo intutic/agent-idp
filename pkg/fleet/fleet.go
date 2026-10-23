@@ -37,6 +37,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -360,4 +362,44 @@ func BuildReporterClusterAddon(managedCluster string) *unstructured.Unstructured
 	mca.SetNamespace(managedCluster)
 	mca.SetName(ReporterAddonName)
 	return mca
+}
+
+// maxReportedLabels bounds how many of a backend record's labels a FleetCluster copies.
+const maxReportedLabels = 32
+
+// ReportedLabels returns a backend record's labels other than the backends' own (keys whose
+// prefix ends in open-cluster-management.io or karmada.io), at most 32, by key.
+func ReportedLabels(obj *unstructured.Unstructured) map[string]string {
+	keys := make([]string, 0, len(obj.GetLabels()))
+	for k := range obj.GetLabels() {
+		prefix, _, hasPrefix := strings.Cut(k, "/")
+		if hasPrefix && (strings.HasSuffix(prefix, "open-cluster-management.io") || strings.HasSuffix(prefix, "karmada.io")) {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if len(keys) > maxReportedLabels {
+		keys = keys[:maxReportedLabels]
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		out[k] = obj.GetLabels()[k]
+	}
+	return out
+}
+
+// KarmadaClusterZones is the zones a Karmada member registered with: spec.zones, or the older
+// single spec.zone.
+func KarmadaClusterZones(c *unstructured.Unstructured) []string {
+	if zones, _, _ := unstructured.NestedStringSlice(c.Object, "spec", "zones"); len(zones) > 0 {
+		return zones
+	}
+	if zone, _, _ := unstructured.NestedString(c.Object, "spec", "zone"); zone != "" {
+		return []string{zone}
+	}
+	return nil
 }

@@ -97,6 +97,12 @@ var _ = Describe("M23d: FleetCluster (the hub's record of each spoke is checked 
 		} else {
 			Expect(field(spokeEU, "{.status.reported.region}")).To(Equal("eu-west"))
 		}
+		// The backend record's identity, and on Karmada its sync mode.
+		Expect(field(spokeEU, "{.status.observed.uid}")).NotTo(BeEmpty())
+		if fleetBackend() == "karmada" {
+			Expect(field(spokeEU, "{.status.observed.syncMode}")).To(Equal("Pull"))
+			Expect(field(spokeEU, "{.status.observed.uid}")).To(Equal(field(spokeEU, "{.spec.backend.karmada.uid}")))
+		}
 	})
 
 	It("keeps a spoke that contradicts its record Ready, marks it inconsistent, and recovers when the spoke agrees again", func() {
@@ -136,6 +142,37 @@ var _ = Describe("M23d: FleetCluster (the hub's record of each spoke is checked 
 	karmada := func(args ...string) (string, error) {
 		return utils.Run(exec.Command("kubectl", append([]string{"--kubeconfig", karmadaKubeconfig}, args...)...))
 	}
+
+	// A label is a property the backend's record of a cluster can carry and a cluster can set on
+	// it: one the FleetCluster also sets, differently, is a disagreement.
+	It("marks a record inconsistent when the backend's record of the cluster carries a label it contradicts", func() {
+		patchRecord := func(labels string) {
+			_, err := utils.Run(exec.Command("kubectl", "patch", "fleetcluster", spokeEU, "--type", "merge", "-p", `{"spec":{"labels":`+labels+`}}`))
+			Expect(err).NotTo(HaveOccurred())
+		}
+		label := func(value string) {
+			args := []string{"label", "--overwrite", "managedcluster", spokeEU, "m23d-tier" + value}
+			run := func() (string, error) { return utils.Run(exec.Command("kubectl", args...)) }
+			if fleetBackend() == "karmada" {
+				args[2] = "cluster"
+				run = func() (string, error) { return karmada(args...) }
+			}
+			_, err := run()
+			Expect(err).NotTo(HaveOccurred())
+		}
+		patchRecord(`{"m23d-tier":"gold"}`)
+		DeferCleanup(func() { patchRecord("null") })
+		label("=silver")
+		DeferCleanup(func() { label("-") })
+		Eventually(func(g Gomega) {
+			g.Expect(conditions(spokeEU)).To(Equal("True/False/SpokeDisagrees"))
+			g.Expect(field(spokeEU, `{.status.conditions[?(@.type=="Consistent")].message}`)).To(ContainSubstring("label m23d-tier"))
+			g.Expect(field(spokeEU, "{.status.reported.labels.m23d-tier}")).To(Equal("silver"))
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+
+		label("-")
+		Eventually(func() string { return conditions(spokeEU) }, 3*time.Minute, 5*time.Second).Should(Equal("True/True/SpokeAgrees"))
+	})
 
 	It("freezes a Karmada member whose identity no longer matches its record, keeps its agents, and readies it when the uid is recorded", func() {
 		if fleetBackend() != "karmada" {

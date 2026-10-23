@@ -200,14 +200,17 @@ func TestMarkUnheard(t *testing.T) {
 		return []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "AgentReady", Message: "all good"}}
 	}
 	statuses := []platformv1beta1.ClusterPlacementStatus{
-		{Cluster: "fresh", LastReportTime: at(time.Minute), Conditions: ready()},
-		{Cluster: "quiet", LastReportTime: at(reportStaleAfter + time.Second), Conditions: ready()},
-		{Cluster: "gone", Conditions: ready()}, // Karmada: no report time
+		{Cluster: "fresh", Ready: "True", LastReportTime: at(time.Minute), Conditions: ready()},
+		{Cluster: "quiet", Ready: "True", LastReportTime: at(reportStaleAfter + time.Second), Conditions: ready()},
+		{Cluster: "gone", Ready: "True", Conditions: ready()}, // Karmada: no report time
 	}
 	markUnheard(statuses, members, now)
 	got := func(i int) string {
 		c := statuses[i].Conditions[0]
 		return string(c.Status) + "/" + c.Reason
+	}
+	if statuses[0].Ready == string(metav1.ConditionUnknown) || statuses[1].Ready != string(metav1.ConditionUnknown) || statuses[2].Ready != string(metav1.ConditionUnknown) {
+		t.Errorf("an unheard cluster's ready is Unknown, a fresh one's untouched: %q %q %q", statuses[0].Ready, statuses[1].Ready, statuses[2].Ready)
 	}
 	if got(0) != "True/AgentReady" {
 		t.Errorf("a fresh report is shown as reported: %s", got(0))
