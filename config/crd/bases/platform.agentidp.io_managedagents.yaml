@@ -1066,10 +1066,49 @@ spec:
                 type: object
               replicas:
                 description: |-
-                  replicas mirrors the harness's current ready replica count (scale subresource): kagent
-                  0.10's agent Deployment's ready replicas, and 0 on every runtime spec.replicas does not scale.
+                  replicas mirrors the harness's current ready replica count (scale subresource): 0 on every
+                  runtime, since none scales on spec.replicas.
                 format: int32
                 type: integer
+              reportedUsage:
+                description: |-
+                  reportedUsage is this cluster's metered usage of an agent the hub placed here, by hour and
+                  meter, over the last 25 hours, for a hub that reads member status (Karmada) to account it.
+                  Set only on placed agents, and only where this cluster meters.
+                items:
+                  description: |-
+                    ReportedUsage is one hour of one billing-authoritative meter as a member cluster metered an
+                    agent's copy there. A member reports the current hour too, which grows until it closes.
+                  properties:
+                    bucketStart:
+                      description: bucketStart is the hour's start, on the hour, in
+                        UTC.
+                      format: date-time
+                      type: string
+                    meter:
+                      description: meter is the metered quantity.
+                      enum:
+                      - tokens_in
+                      - tokens_out
+                      - usd_cost
+                      - sandbox_seconds
+                      - a2a_calls
+                      type: string
+                    value:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: value is the hour's total.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                  required:
+                  - bucketStart
+                  - meter
+                  - value
+                  type: object
+                maxItems: 128
+                type: array
+                x-kubernetes-list-type: atomic
               sandboxTTLDeadline:
                 description: |-
                   sandboxTTLDeadline mirrors the bound SandboxClaim's spec.lifecycle.shutdownTime, when

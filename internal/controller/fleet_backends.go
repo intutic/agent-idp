@@ -44,11 +44,18 @@ type fleetBackend interface {
 	// current lists the clusters the agent is delivered to now.
 	current(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]string, error)
 	// deliver puts the agent's manifests on exactly clusters (none: withdraw it everywhere) and
-	// returns each one's status, Cluster and Backend left for the placer to fill in.
+	// returns what each one reports, its status's Cluster and Backend left for the placer.
 	deliver(ctx context.Context, ma *platformv1beta1.ManagedAgent, manifests []*unstructured.Unstructured,
-		clusters []string) (map[string]platformv1beta1.ClusterPlacementStatus, error)
+		clusters []string) (map[string]placedCopy, error)
 	// teardown withdraws the agent everywhere and reports whether it is gone.
 	teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) (bool, error)
+}
+
+// placedCopy is what one cluster reports of its copy of an agent: its status, and the usage it
+// metered there.
+type placedCopy struct {
+	status platformv1beta1.ClusterPlacementStatus
+	usage  []platformv1beta1.ReportedUsage
 }
 
 // backendCluster is a cluster as its backend names it.
@@ -84,7 +91,7 @@ func (o ocmDelivery) current(ctx context.Context, ma *platformv1beta1.ManagedAge
 }
 
 func (o ocmDelivery) deliver(ctx context.Context, ma *platformv1beta1.ManagedAgent, manifests []*unstructured.Unstructured,
-	clusters []string) (map[string]platformv1beta1.ClusterPlacementStatus, error) {
+	clusters []string) (map[string]placedCopy, error) {
 	agentRef := fleet.AgentRef{Namespace: ma.Namespace, Name: ma.Name}
 	workName := fleet.WorkName(ma.Namespace, ma.Name)
 	applier := NewApplier(o.r.Client, o.r.Scheme)
@@ -98,25 +105,25 @@ func (o ocmDelivery) deliver(ctx context.Context, ma *platformv1beta1.ManagedAge
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]platformv1beta1.ClusterPlacementStatus{}
+	out := map[string]placedCopy{}
 	for i := range works {
 		work := &works[i]
 		if !slices.Contains(clusters, work.GetNamespace()) {
-			if err := o.r.withdrawWork(ctx, work); err != nil {
+			if err := o.r.withdrawWork(ctx, ma, work); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		ws := fleet.ReadWorkStatus(work, agentRef)
-		status := platformv1beta1.ClusterPlacementStatus{Applied: ws.Applied, Phase: ws.Phase, Ready: ws.Ready, Endpoint: ws.Endpoint}
+		copy := placedCopy{status: platformv1beta1.ClusterPlacementStatus{Applied: ws.Applied, Phase: ws.Phase, Ready: ws.Ready, Endpoint: ws.Endpoint}}
 		report := &platformv1beta1.PlacedAgentReport{}
 		switch err := o.r.Get(ctx, client.ObjectKey{Namespace: work.GetNamespace(), Name: work.GetName()}, report); {
 		case err == nil:
-			foldReport(&status, report, ma)
+			copy.usage = foldReport(&copy.status, report, ma)
 		case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
 			return nil, fmt.Errorf("reading the PlacedAgentReport from cluster %q: %w", work.GetNamespace(), err)
 		}
-		out[work.GetNamespace()] = status
+		out[work.GetNamespace()] = copy
 	}
 	return out, nil
 }
@@ -127,7 +134,7 @@ func (o ocmDelivery) teardown(ctx context.Context, ma *platformv1beta1.ManagedAg
 		return false, err
 	}
 	for i := range works {
-		if err := o.r.withdrawWork(ctx, &works[i]); err != nil {
+		if err := o.r.withdrawWork(ctx, ma, &works[i]); err != nil {
 			return false, err
 		}
 	}
@@ -155,7 +162,7 @@ func (d karmadaDelivery) current(ctx context.Context, ma *platformv1beta1.Manage
 }
 
 func (d karmadaDelivery) deliver(ctx context.Context, ma *platformv1beta1.ManagedAgent, manifests []*unstructured.Unstructured,
-	clusters []string) (map[string]platformv1beta1.ClusterPlacementStatus, error) {
+	clusters []string) (map[string]placedCopy, error) {
 	if len(clusters) == 0 {
 		if _, err := d.teardown(ctx, ma); err != nil {
 			return nil, err
@@ -214,23 +221,23 @@ func (d karmadaDelivery) deliver(ctx context.Context, ma *platformv1beta1.Manage
 	case !apierrors.IsNotFound(err):
 		return nil, fmt.Errorf("reading the agent's ResourceBinding: %w", err)
 	}
-	out := make(map[string]platformv1beta1.ClusterPlacementStatus, len(clusters))
+	out := make(map[string]placedCopy, len(clusters))
 	for _, cluster := range clusters {
-		out[cluster] = memberPlacementStatus(members[cluster])
+		out[cluster] = memberPlacedCopy(members[cluster])
 	}
 	return out, nil
 }
 
-// memberPlacementStatus reads one member's copy of the agent, as Karmada reflected its whole
-// status. Like a PlacedAgentReport it is the member's word, bounded the same way.
-func memberPlacementStatus(member fleet.KarmadaMemberStatus) platformv1beta1.ClusterPlacementStatus {
+// memberPlacedCopy reads one member's copy of the agent, as Karmada reflected its whole status.
+// Like a PlacedAgentReport it is the member's word, bounded the same way.
+func memberPlacedCopy(member fleet.KarmadaMemberStatus) placedCopy {
 	status := platformv1beta1.ClusterPlacementStatus{Applied: member.Applied}
 	if member.Status == nil {
-		return status
+		return placedCopy{status: status}
 	}
 	var spoke platformv1beta1.ManagedAgentStatus
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(member.Status, &spoke); err != nil {
-		return status
+		return placedCopy{status: status}
 	}
 	status.Phase = string(spoke.Phase)
 	status.Endpoint = spoke.Endpoint
@@ -240,7 +247,7 @@ func memberPlacementStatus(member fleet.KarmadaMemberStatus) platformv1beta1.Clu
 	if ready := meta.FindStatusCondition(spoke.Conditions, platformv1beta1.ConditionReady); ready != nil {
 		status.Ready = string(ready.Status)
 	}
-	return status
+	return placedCopy{status: status, usage: boundUsage(spoke.ReportedUsage)}
 }
 
 // setTenantShare records this agent's clusters on its tenant's ClusterPropagationPolicy, so the

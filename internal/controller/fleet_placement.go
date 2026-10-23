@@ -187,10 +187,12 @@ func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platform
 		if err != nil {
 			return nil, err
 		}
-		for cluster, status := range got {
+		for cluster, copy := range got {
+			status := copy.status
 			status.Cluster, status.Backend = recordOf[backendCluster{backend.name(), cluster}], backend.name()
 			status.Operator = operatorOf[status.Cluster]
 			statuses = append(statuses, status)
+			r.storeMemberUsage(ctx, ma, status.Cluster, status.Operator, copy.usage)
 		}
 	}
 	slices.SortFunc(statuses, func(a, b platformv1beta1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
@@ -216,9 +218,19 @@ func (r *ManagedAgentReconciler) teardownPlaced(ctx context.Context, ma *platfor
 }
 
 // withdrawWork deletes a placed agent's ManifestWork and the cluster's report about it; both share
-// the cluster namespace and the work's name.
-func (r *ManagedAgentReconciler) withdrawWork(ctx context.Context, work *unstructured.Unstructured) error {
-	report := &platformv1beta1.PlacedAgentReport{ObjectMeta: metav1.ObjectMeta{Namespace: work.GetNamespace(), Name: work.GetName()}}
+// the cluster namespace and the work's name. The report's usage is stored first: it is the
+// cluster's last word on the agent.
+func (r *ManagedAgentReconciler) withdrawWork(ctx context.Context, ma *platformv1beta1.ManagedAgent, work *unstructured.Unstructured) error {
+	report := &platformv1beta1.PlacedAgentReport{}
+	switch err := r.Get(ctx, client.ObjectKey{Namespace: work.GetNamespace(), Name: work.GetName()}, report); {
+	case err == nil:
+		if err := r.flushReportUsage(ctx, ma, report); err != nil {
+			return err
+		}
+	case !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err):
+		return fmt.Errorf("reading the PlacedAgentReport from cluster %q: %w", work.GetNamespace(), err)
+	}
+	report = &platformv1beta1.PlacedAgentReport{ObjectMeta: metav1.ObjectMeta{Namespace: work.GetNamespace(), Name: work.GetName()}}
 	if err := r.Delete(ctx, report); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
 		return fmt.Errorf("deleting the PlacedAgentReport in cluster %q: %w", work.GetNamespace(), err)
 	}
@@ -232,17 +244,20 @@ func (r *ManagedAgentReconciler) withdrawWork(ctx context.Context, work *unstruc
 // is the member cluster's word, and the hub's status is not its megaphone.
 const reportMessageLimit = 1024
 
-// foldReport copies a cluster's PlacedAgentReport onto that cluster's placement status. A report
-// filed under the agent's name but naming another agent is ignored.
-func foldReport(status *platformv1beta1.ClusterPlacementStatus, report *platformv1beta1.PlacedAgentReport, ma *platformv1beta1.ManagedAgent) {
+// foldReport copies a cluster's PlacedAgentReport onto that cluster's placement status and
+// returns the usage it reports. A report filed under the agent's name but naming another agent is
+// ignored.
+func foldReport(status *platformv1beta1.ClusterPlacementStatus, report *platformv1beta1.PlacedAgentReport,
+	ma *platformv1beta1.ManagedAgent) []platformv1beta1.ReportedUsage {
 	if report.Spec.AgentNamespace != ma.Namespace || report.Spec.AgentName != ma.Name {
-		return
+		return nil
 	}
 	status.Conditions = boundConditions(report.Spec.Conditions)
 	status.ObservedGeneration = report.Spec.ObservedGeneration
 	status.OperatorVersion = report.Spec.OperatorVersion
 	t := report.Spec.ReportTime
 	status.LastReportTime = &t
+	return boundUsage(report.Spec.Usage)
 }
 
 func (r *ManagedAgentReconciler) placedWorks(ctx context.Context, ma *platformv1beta1.ManagedAgent) ([]unstructured.Unstructured, error) {

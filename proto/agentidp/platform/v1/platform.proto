@@ -67,6 +67,20 @@ message Usage {
   double usd_cost = 3;
   int64 sandbox_seconds = 4;
   int64 a2a_calls = 5;
+  // Usage member clusters reported of placed agents, by cluster: their word, apart from the
+  // usage above, which this cluster metered itself.
+  repeated ClusterUsage member_reported = 6;
+}
+
+message ClusterUsage {
+  // The FleetCluster that reported it, and who runs it (Platform, ThirdParty).
+  string cluster = 1;
+  string operator = 2;
+  int64 tokens_in = 3;
+  int64 tokens_out = 4;
+  double usd_cost = 5;
+  int64 sandbox_seconds = 6;
+  int64 a2a_calls = 7;
 }
 
 message Condition {

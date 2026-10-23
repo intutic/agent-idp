@@ -42,7 +42,15 @@ import (
 
 // fakeStore answers fixed usage so the join can be asserted; agents it never saw sum to zero.
 type fakeStore struct {
-	usage map[string]metering.AgentUsage
+	usage  map[string]metering.AgentUsage
+	member map[string][]metering.ClusterUsage
+}
+
+func (f *fakeStore) SumMemberReportedByAgentSince(_ context.Context, agent string, _ time.Time) ([]metering.ClusterUsage, error) {
+	return f.member[agent], nil
+}
+func (f *fakeStore) SumMemberReportedByTenantSince(_ context.Context, tenant string, _ time.Time) ([]metering.ClusterUsage, error) {
+	return f.member[tenant], nil
 }
 
 func (f *fakeStore) SumByAgent(_ context.Context, agent string) (metering.AgentUsage, error) {
@@ -162,7 +170,8 @@ var _ = Describe("API server", func() {
 		grant(nsA, viewer, []string{"managedagents", "agentcards", "agentsessions"}, []string{"get", "list"})
 
 		alias := "ma-" + nsA + "-alpha"
-		srv := newServer(&fakeStore{usage: map[string]metering.AgentUsage{alias: {TokensIn: 100, TokensOut: 50, USDCost: 0.25}}})
+		srv := newServer(&fakeStore{usage: map[string]metering.AgentUsage{alias: {TokensIn: 100, TokensOut: 50, USDCost: 0.25}},
+			member: map[string][]metering.ClusterUsage{alias: {{Cluster: "eu", Operator: "ThirdParty", AgentUsage: metering.AgentUsage{TokensIn: 9}}}}})
 		DeferCleanup(srv.Close)
 
 		By("/me is the authenticated identity")
@@ -184,6 +193,8 @@ var _ = Describe("API server", func() {
 		Expect(first["name"]).To(Equal("alpha"))
 		Expect(first["namespace"]).To(Equal(nsA))
 		Expect(first["usage24h"].(map[string]any)["usdCost"]).To(BeNumerically("==", 0.25))
+		reported := first["usage24h"].(map[string]any)["memberReported"].([]any)[0].(map[string]any)
+		Expect(reported).To(And(HaveKeyWithValue("cluster", "eu"), HaveKeyWithValue("operator", "ThirdParty"), HaveKeyWithValue("tokensIn", BeNumerically("==", 9))))
 		Expect(first["anomalies24h"]).To(BeNumerically("==", 2))
 
 		By("the other namespace's agent is a 403 from the caller's own RBAC, not a 404")

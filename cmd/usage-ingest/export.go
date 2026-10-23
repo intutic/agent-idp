@@ -123,7 +123,9 @@ func (e *billingExporter) exportOnce(ctx context.Context) (int, error) {
 	var order []billing.Options
 	for _, row := range rows {
 		b := settings[row.Agent].Billing
-		if b == nil || !metering.BillingAuthoritative(row.Meter, row.Source) || !b.Exports(row.Meter) {
+		// A member cluster's report bills as TelemetryPolicy billing.memberReported says.
+		member := row.Source == metering.SourceMember && b.ExportsMember(row.ClusterOperator)
+		if b == nil || (!metering.BillingAuthoritative(row.Meter, row.Source) && !member) || !b.Exports(row.Meter) {
 			skipped = append(skipped, row)
 			continue
 		}

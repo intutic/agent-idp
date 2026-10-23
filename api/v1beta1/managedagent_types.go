@@ -705,8 +705,16 @@ type ManagedAgentStatus struct {
 	// +optional
 	OperatorVersion string `json:"operatorVersion,omitempty"`
 
-	// replicas mirrors the harness's current ready replica count (scale subresource): kagent
-	// 0.10's agent Deployment's ready replicas, and 0 on every runtime spec.replicas does not scale.
+	// reportedUsage is this cluster's metered usage of an agent the hub placed here, by hour and
+	// meter, over the last 25 hours, for a hub that reads member status (Karmada) to account it.
+	// Set only on placed agents, and only where this cluster meters.
+	// +kubebuilder:validation:MaxItems=128
+	// +listType=atomic
+	// +optional
+	ReportedUsage []ReportedUsage `json:"reportedUsage,omitempty"`
+
+	// replicas mirrors the harness's current ready replica count (scale subresource): 0 on every
+	// runtime, since none scales on spec.replicas.
 	// +optional
 	Replicas int32 `json:"replicas,omitempty"`
 

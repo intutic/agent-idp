@@ -100,6 +100,22 @@ as current. Each condition turns `Unknown` with the last reported status in its 
 Such a cluster's `ready` is `Unknown` too, so the agent is not Ready. Its `Placed` message names
 the clusters the hub cannot hear from.
 
+## Usage
+
+A member that runs the metering pipeline (`metering.enabled`) reports each placed agent's usage
+there: the billing-authoritative meters (tokens and cost from its LiteLLM, sandbox seconds, A2A
+calls), summed by hour, for the last 25 hours including the current one. An OCM member puts it in
+its PlacedAgentReport, a Karmada member in the agent's `status.reportedUsage`. The hub stores
+each hour as one `member` row in `usage_events`, naming the FleetCluster and who runs it, and
+replaces it with each later report until billing exports it. Before withdrawing an OCM placement it
+stores the cluster's last report.
+
+The hub's own totals leave member rows out. The platform API and console show them apart, by
+cluster (`usage24h.memberReported`). Billing exports a member's hour once it has settled (ten
+minutes after it ends), for the operators `TelemetryPolicy.spec.billing.memberReported` includes:
+by default, clusters the platform runs and not third-party ones. Configure billing on the hub or on
+the member, not both, or the usage bills twice.
+
 ## Operator versions
 
 Each member reports the version of the Agent-IDP operator it runs:
@@ -132,9 +148,12 @@ All three lanes run on kind, on top of the dev cluster from `hack/kind/bootstrap
 
 | Lane | Make target | Members | Specs |
 |---|---|---|---|
-| OCM | `make fleet-up` | `agentidp-spoke-eu`, `-us`, `-acme` (reserved) | M23–M23f |
-| Karmada | `make fleet-up-karmada` | the same three names, registered with Karmada | M23–M23f |
-| Mixed | `make fleet-up-mixed` | the OCM lane, plus `agentidp-spoke-ch` on Karmada (jurisdiction CH, so no other spec places there) | M23–M23f, plus M23e |
+| OCM | `make fleet-up` | `agentidp-spoke-eu`, `-us` (metered), `-acme` (reserved) | M23–M23g |
+| Karmada | `make fleet-up-karmada` | the same three names, registered with Karmada | M23–M23g |
+| Mixed | `make fleet-up-mixed` | the OCM lane, plus `agentidp-spoke-ch` on Karmada (jurisdiction CH, so no other spec places there) | M23–M23g, plus M23e |
+
+The US spoke runs the metering pipeline (`METERED_SPOKES`, `hack/fleet/spoke-values-metered.yaml`)
+for M23g.
 
 The OCM and Karmada lanes share spoke names, so run them one at a time: `make fleet-down` in
 between. Then run the specs:

@@ -51,10 +51,29 @@ type Usage struct {
 	USDCost        float64 `json:"usdCost"`
 	SandboxSeconds int64   `json:"sandboxSeconds"`
 	A2ACalls       int64   `json:"a2aCalls"`
+	// MemberReported is what member clusters reported of placed agents, by cluster: their word,
+	// kept apart from the usage above, which this cluster metered.
+	MemberReported []ClusterUsage `json:"memberReported,omitempty"`
 }
 
-func usageOf(u metering.AgentUsage) Usage {
-	return Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, USDCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls}
+// ClusterUsage is one member cluster's reported usage.
+type ClusterUsage struct {
+	Cluster        string  `json:"cluster"`
+	Operator       string  `json:"operator"`
+	TokensIn       int64   `json:"tokensIn"`
+	TokensOut      int64   `json:"tokensOut"`
+	USDCost        float64 `json:"usdCost"`
+	SandboxSeconds int64   `json:"sandboxSeconds"`
+	A2ACalls       int64   `json:"a2aCalls"`
+}
+
+func usageOf(u metering.AgentUsage, member []metering.ClusterUsage) Usage {
+	out := Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, USDCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls}
+	for _, c := range member {
+		out.MemberReported = append(out.MemberReported, ClusterUsage{Cluster: c.Cluster, Operator: c.Operator, TokensIn: c.TokensIn,
+			TokensOut: c.TokensOut, USDCost: c.USDCost, SandboxSeconds: c.SandboxSeconds, A2ACalls: c.A2ACalls})
+	}
+	return out
 }
 
 // AgentSummary is one agent in the list: the object's identity and phase, its card's risk
@@ -280,11 +299,13 @@ func (s *Server) summarize(ctx context.Context, c *caller, ma *platformv1beta1.M
 		alias := litellm.KeyAlias(ma.Namespace, ma.Name)
 		now := s.now()
 		if u, err := s.Store.SumByAgentSince(ctx, alias, now.Add(-windowDay)); err == nil {
-			day := usageOf(u)
+			member, _ := s.Store.SumMemberReportedByAgentSince(ctx, alias, now.Add(-windowDay))
+			day := usageOf(u, member)
 			sum.Usage24h = &day
 		}
 		if u, err := s.Store.SumByAgentSince(ctx, alias, now.Add(-windowMonth)); err == nil {
-			month := usageOf(u)
+			member, _ := s.Store.SumMemberReportedByAgentSince(ctx, alias, now.Add(-windowMonth))
+			month := usageOf(u, member)
 			sum.Usage30d = &month
 		}
 		if n, err := s.Store.CountAnomaliesSince(ctx, alias, now.Add(-windowDay)); err == nil {
@@ -406,11 +427,13 @@ func (s *Server) tenants(ctx context.Context, c *caller) ([]TenantSummary, error
 		sum := TenantSummary{Name: t.Name, Residency: t.Spec.Residency, Isolation: t.Spec.IsolationMode, Quotas: t.Spec.Quotas, Conditions: t.Status.Conditions, Agents: counts[t.Name]}
 		if s.Store != nil {
 			if u, err := s.Store.SumByTenantSince(ctx, t.Name, now.Add(-windowDay)); err == nil {
-				day := usageOf(u)
+				member, _ := s.Store.SumMemberReportedByTenantSince(ctx, t.Name, now.Add(-windowDay))
+				day := usageOf(u, member)
 				sum.Usage24h = &day
 			}
 			if u, err := s.Store.SumByTenantSince(ctx, t.Name, now.Add(-windowMonth)); err == nil {
-				month := usageOf(u)
+				member, _ := s.Store.SumMemberReportedByTenantSince(ctx, t.Name, now.Add(-windowMonth))
+				month := usageOf(u, member)
 				sum.Usage30d = &month
 			}
 		}

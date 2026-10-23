@@ -56,6 +56,9 @@ WITH once AS (INSERT INTO metering_migrations VALUES ('tenant-name') ON CONFLICT
 UPDATE usage_events SET tenant = substr(tenant, 8)
  WHERE EXISTS (SELECT 1 FROM once) AND source = 'litellm' AND tenant LIKE 'tenant-%';
 CREATE INDEX IF NOT EXISTS usage_events_unexported_idx ON usage_events (ts) WHERE exported_at IS NULL;
+-- A member-reported row (source member) names the FleetCluster that reported it and who runs it.
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS cluster TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS cluster_operator TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS agent_anomalies (
 	agent        TEXT NOT NULL,
 	metric       TEXT NOT NULL,
@@ -246,10 +249,14 @@ func (s *Store) DeleteExportedOlderThan(ctx context.Context, agent string, befor
 // ExportRow is one usage_events row awaiting export, with the primary key needed to mark it.
 type ExportRow struct {
 	UsageEvent
+	// ClusterOperator is who runs the cluster that reported a member row (Platform, ThirdParty);
+	// empty for every other source.
+	ClusterOperator string
 }
 
 // ListUnexported returns up to limit rows of the given agents that no billing export has
-// accepted yet, oldest first — the outbox the billing exporter drains (cmd/usage-ingest).
+// accepted yet, oldest first — the outbox the billing exporter drains (cmd/usage-ingest). A
+// member-reported hour joins it only once settled (memberSettleSQL).
 // Scoped to agents deliberately: rows of agents whose policy has no billing are not an
 // outbox at all and must not crowd out the ones that are.
 func (s *Store) ListUnexported(ctx context.Context, agents []string, limit int) ([]ExportRow, error) {
@@ -257,9 +264,10 @@ func (s *Store) ListUnexported(ctx context.Context, agents []string, limit int) 
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT idempotency_key, ts, tenant, agent, session, meter, value, source, trace_id, span_id
+		SELECT idempotency_key, ts, tenant, agent, session, meter, value, source, trace_id, span_id, cluster_operator
 		FROM usage_events
 		WHERE exported_at IS NULL AND agent = ANY($1)
+			AND NOT (source = '`+string(SourceMember)+`' AND ts > now() - interval '`+memberSettleSQL+`')
 		ORDER BY ts
 		LIMIT $2`, agents, limit)
 	if err != nil {
@@ -270,7 +278,8 @@ func (s *Store) ListUnexported(ctx context.Context, agents []string, limit int) 
 	for rows.Next() {
 		var r ExportRow
 		var meter, source string
-		if err := rows.Scan(&r.IdempotencyKey, &r.Timestamp, &r.Tenant, &r.Agent, &r.Session, &meter, &r.Value, &source, &r.TraceID, &r.SpanID); err != nil {
+		if err := rows.Scan(&r.IdempotencyKey, &r.Timestamp, &r.Tenant, &r.Agent, &r.Session, &meter, &r.Value, &source, &r.TraceID, &r.SpanID,
+			&r.ClusterOperator); err != nil {
 			return nil, fmt.Errorf("scanning unexported usage_events: %w", err)
 		}
 		r.Meter, r.Source = Meter(meter), Source(source)

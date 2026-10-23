@@ -93,6 +93,9 @@ type ManagedAgentReconciler struct {
 	// Karmada reaches the Karmada control plane, the second fleet backend (Fleet v2 F4); nil when
 	// the hub has none.
 	Karmada *KarmadaConnection
+	// MemberUsage stores what member clusters report of placed agents' usage; nil where the hub
+	// runs no metering, which then keeps none.
+	MemberUsage MemberUsageSink
 
 	// SubReconcilers maps each facet name in reconcileOrder/teardownOrder to its
 	// implementation. Populated by SetupWithManager (defaultSubReconcilers); tests swap

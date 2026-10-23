@@ -1,0 +1,6 @@
+# Layered over spoke-values.yaml on the spokes named in METERED_SPOKES (hack/fleet/lib-spoke.sh):
+# the metering pipeline (usage-postgres, usage-ingest, the collector), so the spoke meters the
+# agents the hub places there and reports their usage by hour (Fleet v2 member-reported usage,
+# M23g). LiteLLM stays off: M23g writes the spoke's usage rows itself.
+metering:
+  enabled: true

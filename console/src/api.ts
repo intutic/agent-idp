@@ -2,7 +2,10 @@
 // API impersonates that identity for every Kubernetes read and write, so what the console
 // shows is exactly what the token's RBAC allows.
 
-export type Usage = { tokensIn: number; tokensOut: number; usdCost: number; sandboxSeconds: number; a2aCalls: number };
+export type Counts = { tokensIn: number; tokensOut: number; usdCost: number; sandboxSeconds: number; a2aCalls: number };
+// memberReported is what member clusters reported of a placed agent: their word, kept apart.
+export type ClusterUsage = Counts & { cluster: string; operator: string };
+export type Usage = Counts & { memberReported?: ClusterUsage[] };
 export type Condition = { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string };
 export type Agent = {
   namespace: string; name: string; phase: string; ready: boolean; harness: string; model: string; sandboxed: boolean;

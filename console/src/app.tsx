@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, ApiError, getToken, setToken, type Agent, type AgentDetail, type Approval, type Me, type Tenant, type Usage } from "./api";
+import { api, ApiError, getToken, setToken, type Agent, type AgentDetail, type Approval, type Me, type Tenant, type Counts } from "./api";
 import { authConfig, completeSignIn, signIn, type AuthConfig } from "./auth";
 
 type Route = { page: "agents" } | { page: "agent"; namespace: string; name: string } | { page: "approvals" } | { page: "tenants" };
@@ -23,7 +23,7 @@ function useRoute(): Route {
 }
 
 function usd(v: number | undefined) { return v === undefined ? "–" : `$${v.toFixed(4)}`; }
-function tokens(u: Usage | undefined) { return u ? (u.tokensIn + u.tokensOut).toLocaleString() : "–"; }
+function tokens(u: Counts | undefined) { return u ? (u.tokensIn + u.tokensOut).toLocaleString() : "–"; }
 function when(s: string | undefined) { return s ? new Date(s).toLocaleString() : "–"; }
 
 export function App() {
@@ -165,6 +165,12 @@ function AgentPage({ namespace, name }: { namespace: string; name: string }) {
         <dt>Risk</dt><dd><Risk score={a.riskScore} factors={a.riskFactors} /> {(a.riskFactors ?? []).join("; ")}</dd>
         <dt>Usage 24h</dt><dd>{tokens(a.usage24h)} tokens · {usd(a.usage24h?.usdCost)}</dd>
         <dt>Usage 30d</dt><dd>{tokens(a.usage30d)} tokens · {usd(a.usage30d?.usdCost)}</dd>
+        {(a.usage30d?.memberReported ?? []).map((c) => (
+          <>
+            <dt>Reported by {c.cluster} ({c.operator}), 30d</dt>
+            <dd>{tokens(c)} tokens · {usd(c.usdCost)} · {c.sandboxSeconds.toLocaleString()} sandbox s · {c.a2aCalls.toLocaleString()} calls</dd>
+          </>
+        ))}
       </dl>
       <h3>Conditions</h3>
       <table>

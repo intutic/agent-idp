@@ -142,6 +142,44 @@ spec:
                 description: reportTime is when the spoke wrote this report.
                 format: date-time
                 type: string
+              usage:
+                description: |-
+                  usage is the spoke's metered usage of the agent, by hour and meter, over the last 25 hours.
+                  Empty where the spoke runs no metering.
+                items:
+                  description: |-
+                    ReportedUsage is one hour of one billing-authoritative meter as a member cluster metered an
+                    agent's copy there. A member reports the current hour too, which grows until it closes.
+                  properties:
+                    bucketStart:
+                      description: bucketStart is the hour's start, on the hour, in
+                        UTC.
+                      format: date-time
+                      type: string
+                    meter:
+                      description: meter is the metered quantity.
+                      enum:
+                      - tokens_in
+                      - tokens_out
+                      - usd_cost
+                      - sandbox_seconds
+                      - a2a_calls
+                      type: string
+                    value:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: value is the hour's total.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                  required:
+                  - bucketStart
+                  - meter
+                  - value
+                  type: object
+                maxItems: 128
+                type: array
+                x-kubernetes-list-type: atomic
             required:
             - agentName
             - agentNamespace

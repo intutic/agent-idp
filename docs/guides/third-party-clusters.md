@@ -62,10 +62,17 @@ technical claim beyond that.
   - Karmada: delete its Cluster. The member's agent loses the access `karmadactl register` granted
     it, and cannot work again until it is registered anew.
 
+## Metering
+
+A placed agent's model calls go through the member cluster's own model gateway, not the hub's
+LiteLLM, so the hub meters nothing of them itself. A member that runs the metering pipeline
+reports what it metered instead, by hour and meter (see [fleet.md](fleet.md#usage)). That is the
+cluster's word, which the hub cannot check. It bounds each hour (a known meter, a finite value
+within a per-meter cap, an hour within the last 25) and keeps it apart from what it metered
+itself. Billing exports a third-party cluster's reports only when the TelemetryPolicy says so:
+`billing.memberReported.thirdParty: Include` (the default is `Exclude`).
+
 ## Not covered
 
-- **Metering.** The hub does not collect the usage a third-party cluster's model calls generate:
-  they go through whatever model gateway that cluster runs, not the hub's LiteLLM. Recorded in
-  `docs/roadmap/deferred.md`.
 - **Attestation.** Nothing proves where a cluster runs or what code it runs. A confidential-
   computing attestation would be the place to start.

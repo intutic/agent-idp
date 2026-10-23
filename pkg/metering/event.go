@@ -55,6 +55,10 @@ const (
 	SourceOperator Source = "operator"
 	// SourceGateway is the gateway ext-proc, the one place every call into an agent crosses.
 	SourceGateway Source = "gateway"
+	// SourceMember is a member cluster's own report of a placed agent's usage there, written by
+	// the hub's operator (pkg/metering/member.go). Never billing-authoritative: the hub cannot
+	// check it, so it is summed apart and exported only as TelemetryPolicy's memberReported says.
+	SourceMember Source = "member"
 )
 
 // UsageEvent is one metered observation — the row shape persisted into Postgres'

@@ -54,6 +54,20 @@ type BillingSettings struct {
 	Subject       string   `json:"subject"`
 	CredentialKey string   `json:"credentialKey"`
 	Meters        []string `json:"meters,omitempty"`
+	// MemberReported says which clusters' member-reported rows are exported, by cluster operator
+	// (Platform, ThirdParty). Nil exports Platform clusters' rows only.
+	MemberReported map[string]bool `json:"memberReported,omitempty"`
+}
+
+// ExportsMember reports whether member-reported rows from a cluster run by operator are exported.
+func (b *BillingSettings) ExportsMember(operator string) bool {
+	if b == nil {
+		return false
+	}
+	if b.MemberReported == nil {
+		return operator == "Platform"
+	}
+	return b.MemberReported[operator]
 }
 
 // Exports reports whether meter is among the meters this agent's billing exports (empty

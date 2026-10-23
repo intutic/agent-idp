@@ -317,7 +317,19 @@ func (r *TelemetryRenderReconciler) billingFor(ctx context.Context, agent *platf
 		}
 	}
 	return &metering.BillingSettings{Exporter: spec.Exporter, Endpoint: spec.Endpoint, Subject: subject,
-		CredentialKey: billingCredentialKey(tp), Meters: spec.Meters}, nil
+		CredentialKey: billingCredentialKey(tp), Meters: spec.Meters, MemberReported: memberReportedBilling(spec.MemberReported)}, nil
+}
+
+// memberReportedBilling resolves memberReported into the operators whose clusters' reports are
+// exported; nil (the block omitted) is metering's default, Platform clusters only.
+func memberReportedBilling(m *platformv1beta1.MemberReportedBilling) map[string]bool {
+	if m == nil {
+		return nil
+	}
+	return map[string]bool{
+		platformv1beta1.FleetClusterOperatorPlatform:   m.Platform != "Exclude",
+		platformv1beta1.FleetClusterOperatorThirdParty: m.ThirdParty == "Include",
+	}
 }
 
 // billingState returns (creating on first sight) the state for tp, reading its credential

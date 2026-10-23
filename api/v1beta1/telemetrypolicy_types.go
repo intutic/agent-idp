@@ -79,6 +79,27 @@ type TelemetryBillingSpec struct {
 	// +kubebuilder:validation:items:Enum=tokens_in;tokens_out;usd_cost;sandbox_seconds;a2a_calls
 	// +optional
 	Meters []string `json:"meters,omitempty"`
+
+	// memberReported says which member clusters' own word about a placed agent's usage is
+	// exported, by who runs the cluster (FleetCluster spec.operator). A member reports the usage
+	// it metered; the hub cannot check it. Default: clusters the platform runs, not third-party
+	// ones. Configure billing on the hub or on the member, not both, or the usage bills twice.
+	// +optional
+	MemberReported *MemberReportedBilling `json:"memberReported,omitempty"`
+}
+
+// MemberReportedBilling picks, per cluster operator, whether member-reported usage is exported.
+type MemberReportedBilling struct {
+	// platform is for clusters the platform team runs.
+	// +kubebuilder:validation:Enum=Include;Exclude
+	// +kubebuilder:default=Include
+	// +optional
+	Platform string `json:"platform,omitempty"`
+	// thirdParty is for clusters someone else runs.
+	// +kubebuilder:validation:Enum=Include;Exclude
+	// +kubebuilder:default=Exclude
+	// +optional
+	ThirdParty string `json:"thirdParty,omitempty"`
 }
 
 // TelemetryAnalyticsSpec configures M24 behavioral anomaly detection. Detection only informs

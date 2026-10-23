@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -24,6 +25,25 @@ import (
 // LabelPlacedByHub marks a spoke's copy of an agent the hub placed there; the spoke's reporter
 // reports only these.
 const LabelPlacedByHub = "platform.agentidp.io/placed-by-hub"
+
+// MaxReportedUsage bounds a member's usage report: 25 hours (24 closed and the current one) of
+// five meters.
+const MaxReportedUsage = 128
+
+// ReportedUsage is one hour of one billing-authoritative meter as a member cluster metered an
+// agent's copy there. A member reports the current hour too, which grows until it closes.
+type ReportedUsage struct {
+	// bucketStart is the hour's start, on the hour, in UTC.
+	// +required
+	BucketStart metav1.Time `json:"bucketStart"`
+	// meter is the metered quantity.
+	// +kubebuilder:validation:Enum=tokens_in;tokens_out;usd_cost;sandbox_seconds;a2a_calls
+	// +required
+	Meter string `json:"meter"`
+	// value is the hour's total.
+	// +required
+	Value resource.Quantity `json:"value"`
+}
 
 // PlacedAgentReportSpec is a member cluster's account of its copy of one placed agent.
 type PlacedAgentReportSpec struct {
@@ -60,6 +80,13 @@ type PlacedAgentReportSpec struct {
 	// reportTime is when the spoke wrote this report.
 	// +required
 	ReportTime metav1.Time `json:"reportTime"`
+
+	// usage is the spoke's metered usage of the agent, by hour and meter, over the last 25 hours.
+	// Empty where the spoke runs no metering.
+	// +kubebuilder:validation:MaxItems=128
+	// +listType=atomic
+	// +optional
+	Usage []ReportedUsage `json:"usage,omitempty"`
 }
 
 // +kubebuilder:object:root=true

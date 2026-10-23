@@ -429,7 +429,7 @@ e2e-full: ## Budget ~2h: the suite has outgrown both of its old limits (see belo
 		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=110m -timeout 120m
 
 # The fleet specs: M23 and M23b-M23f (M23a is single-cluster residency, not a fleet spec).
-E2E_FLEET_SPECS := M23[b-f]?:
+E2E_FLEET_SPECS := M23[b-g]?:
 
 .PHONY: e2e-fleet
 e2e-fleet: ## The fleet specs (M23, M23b-M23f) against whichever fleet lane is up: fleet-up, fleet-up-karmada or fleet-up-mixed. The lanes' own kubeconfig and Karmada paths come from FLEET_KUBECONFIG and KARMADA_KUBECONFIG, as the bootstraps write them.

@@ -414,10 +414,18 @@ func main() {
 	// operatorVersion is this build's release (the chart version), recorded on agents and, on a
 	// member cluster, reported to the hub.
 	operatorVersion := cmp.Or(os.Getenv("OPERATOR_VERSION"), "dev")
+	// Fleet usage, both ways: a hub stores what members report of placed agents, a member reports
+	// what it metered. Same nil-interface care as usageStoreIface below.
+	var memberUsage controller.MemberUsageSink
+	var hourlyUsage controller.HourlyUsageSource
+	if usageStore != nil {
+		memberUsage, hourlyUsage = usageStore, usageStore
+	}
 	if err := (&controller.ManagedAgentReconciler{
 		Client:                   mgr.GetClient(),
 		Scheme:                   mgr.GetScheme(),
 		Karmada:                  karmada,
+		MemberUsage:              memberUsage,
 		OperatorVersion:          operatorVersion,
 		RuntimeClassNames:        parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
 		SnapshotStorageConfig:    os.Getenv("SANDBOX_SNAPSHOT_STORAGE_CONFIG"),
@@ -633,6 +641,7 @@ func main() {
 			Scheme:    mgr.GetScheme(),
 			Namespace: operatorNamespace,
 			Version:   operatorVersion,
+			Usage:     hourlyUsage,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "fleetreporter")
 			os.Exit(1)

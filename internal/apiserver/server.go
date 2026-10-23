@@ -79,6 +79,8 @@ type Store interface {
 	SumByAgent(ctx context.Context, agent string) (metering.AgentUsage, error)
 	SumByAgentSince(ctx context.Context, agent string, since time.Time) (metering.AgentUsage, error)
 	SumByTenantSince(ctx context.Context, tenant string, since time.Time) (metering.AgentUsage, error)
+	SumMemberReportedByAgentSince(ctx context.Context, agent string, since time.Time) ([]metering.ClusterUsage, error)
+	SumMemberReportedByTenantSince(ctx context.Context, tenant string, since time.Time) ([]metering.ClusterUsage, error)
 	CountAnomaliesSince(ctx context.Context, agent string, since time.Time) (int, error)
 	ListAnomaliesSince(ctx context.Context, agent string, since time.Time, limit int) ([]metering.Anomaly, error)
 }

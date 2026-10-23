@@ -1,10 +1,13 @@
 # Shared by the fleet bootstraps (bootstrap-fleet.sh for OCM, bootstrap-fleet-karmada.sh): stands
-# up one spoke kind cluster with the operator in its spoke profile, and on the spokes named in
-# SUBSTRATE_SPOKES also Agent Substrate and kagent 1.0. The caller sets ROOT_DIR, CHART_DIR,
-# FLEET_KUBECONFIG, AGENTIDP_NAMESPACE, SUBSTRATE_SPOKES and log(), and sources versions.env.
+# up one spoke kind cluster with the operator in its spoke profile, on the spokes named in
+# SUBSTRATE_SPOKES also Agent Substrate and kagent 1.0, and on those in METERED_SPOKES (default the
+# US spoke) the metering pipeline. The caller sets ROOT_DIR, CHART_DIR, FLEET_KUBECONFIG,
+# AGENTIDP_NAMESPACE, SUBSTRATE_SPOKES and log(), and sources versions.env.
 # shellcheck shell=bash
 
 is_substrate_spoke() { [[ " ${SUBSTRATE_SPOKES} " == *" $1 "* ]]; }
+METERED_SPOKES="${METERED_SPOKES-agentidp-spoke-us}"
+is_metered_spoke() { [[ " ${METERED_SPOKES} " == *" $1 "* ]]; }
 
 # prepare_spoke NAME creates (or reuses) kind cluster NAME and installs the operator there.
 prepare_spoke() {
@@ -34,6 +37,11 @@ prepare_spoke() {
       | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
     [[ -n "${adk_image}" ]] || { echo "${name}: install-kagent-v1.sh printed no KAGENT_ADK_IMAGE" >&2; exit 1; }
     substrate_values=(-f "${ROOT_DIR}/hack/fleet/spoke-values-substrate.yaml" --set-string "kagent.adkImage=${adk_image}")
+  fi
+
+  if is_metered_spoke "${name}"; then
+    substrate_values+=(-f "${ROOT_DIR}/hack/fleet/spoke-values-metered.yaml")
+    kind load docker-image ghcr.io/intutic/usage-ingest:dev --name "${name}"
   fi
 
   log "${name}: operator (spoke profile)"

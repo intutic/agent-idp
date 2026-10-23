@@ -116,6 +116,28 @@ spec:
                     - openmeter
                     - lago
                     type: string
+                  memberReported:
+                    description: |-
+                      memberReported says which member clusters' own word about a placed agent's usage is
+                      exported, by who runs the cluster (FleetCluster spec.operator). A member reports the usage
+                      it metered; the hub cannot check it. Default: clusters the platform runs, not third-party
+                      ones. Configure billing on the hub or on the member, not both, or the usage bills twice.
+                    properties:
+                      platform:
+                        default: Include
+                        description: platform is for clusters the platform team runs.
+                        enum:
+                        - Include
+                        - Exclude
+                        type: string
+                      thirdParty:
+                        default: Exclude
+                        description: thirdParty is for clusters someone else runs.
+                        enum:
+                        - Include
+                        - Exclude
+                        type: string
+                    type: object
                   meters:
                     description: meters restricts what is exported; empty exports
                       every billing-authoritative meter.

@@ -163,11 +163,11 @@ func (recordingBackend) current(context.Context, *platformv1beta1.ManagedAgent) 
 	return nil, nil
 }
 func (b recordingBackend) deliver(_ context.Context, _ *platformv1beta1.ManagedAgent, _ []*unstructured.Unstructured,
-	clusters []string) (map[string]platformv1beta1.ClusterPlacementStatus, error) {
+	clusters []string) (map[string]placedCopy, error) {
 	*b.got = clusters
-	out := map[string]platformv1beta1.ClusterPlacementStatus{}
+	out := map[string]placedCopy{}
 	for _, c := range clusters {
-		out[c] = platformv1beta1.ClusterPlacementStatus{Applied: true}
+		out[c] = placedCopy{status: platformv1beta1.ClusterPlacementStatus{Applied: true}}
 	}
 	return out, nil
 }

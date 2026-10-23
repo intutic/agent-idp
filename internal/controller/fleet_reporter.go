@@ -19,12 +19,15 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -39,6 +42,8 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
+	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/metering"
 )
 
 // reportInterval is how often a spoke re-reports an unchanged agent, so the hub's lastReportTime
@@ -47,7 +52,9 @@ const reportInterval = time.Minute
 
 // FleetReporterReconciler runs on a member cluster (Fleet v2 F3). For every agent the hub placed
 // here it keeps a PlacedAgentReport with the agent's full status in this cluster's namespace on
-// the hub, and deletes it when the agent goes. It reaches the hub with the kubeconfig OCM's add-on
+// the hub, and deletes it when the agent goes. Where this cluster meters (Usage set), it also
+// reports the agent's usage here, by hour: in the report, and in the agent's own
+// status.reportedUsage, which a Karmada hub reads instead. It reaches the hub with the kubeconfig OCM's add-on
 // registration issued for the reporter add-on, whose permissions stop at that one namespace;
 // until the add-on is registered there is nothing to report to, and it waits.
 type FleetReporterReconciler struct {
@@ -57,6 +64,9 @@ type FleetReporterReconciler struct {
 	Namespace string
 	// Version is this operator's version, reported to the hub.
 	Version string
+	// Usage is this cluster's usage store; nil where it runs no metering (the light spoke
+	// profile), which reports none.
+	Usage HourlyUsageSource
 
 	mu        sync.Mutex
 	hub       client.Client
@@ -67,32 +77,49 @@ type FleetReporterReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=clusterclaims,verbs=get;create;update
 
+// HourlyUsageSource is the part of the usage store the reporter reads.
+type HourlyUsageSource interface {
+	HourlyTotals(ctx context.Context, agent string, from, to time.Time) ([]metering.HourlyTotal, error)
+}
+
 // Reconcile reports one placed agent, or withdraws its report.
 func (r *FleetReporterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ma := &platformv1beta1.ManagedAgent{}
+	err := r.Get(ctx, req.NamespacedName, ma)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	placed := err == nil && ma.DeletionTimestamp.IsZero() && ma.Labels[platformv1beta1.LabelPlacedByHub] == "true"
+	var usage []platformv1beta1.ReportedUsage
+	if placed {
+		if usage, err = r.reportedUsage(ctx, ma, time.Now()); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.recordUsage(ctx, ma, usage); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	hub, cluster, err := r.hubClient(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if hub == nil {
-		logf.FromContext(ctx).V(1).Info("reporter add-on not registered yet; waiting", "namespace", r.Namespace)
+		// No OCM registration (yet, or ever on a Karmada member, whose hub reads the status above).
+		logf.FromContext(ctx).V(1).Info("reporter add-on not registered; no report to write", "namespace", r.Namespace)
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	key := client.ObjectKey{Namespace: cluster, Name: fleet.WorkName(req.Namespace, req.Name)}
-
-	ma := &platformv1beta1.ManagedAgent{}
-	err = r.Get(ctx, req.NamespacedName, ma)
-	if apierrors.IsNotFound(err) || (err == nil && (!ma.DeletionTimestamp.IsZero() || ma.Labels[platformv1beta1.LabelPlacedByHub] != "true")) {
+	if !placed {
 		report := &platformv1beta1.PlacedAgentReport{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}
 		if err := hub.Delete(ctx, report); err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("withdrawing the report from the hub: %w", err)
 		}
 		return ctrl.Result{}, nil
 	}
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 
 	spec := placedAgentReportSpec(ma, r.Version, time.Now())
+	spec.Usage = usage
 	report := &platformv1beta1.PlacedAgentReport{}
 	switch err := hub.Get(ctx, key, report); {
 	case apierrors.IsNotFound(err):
@@ -109,6 +136,49 @@ func (r *FleetReporterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 	return ctrl.Result{RequeueAfter: reportInterval}, nil
+}
+
+// reportedUsage is ma's usage here over the last 25 hours (the current one included), by hour and
+// meter; nil where this cluster runs no metering.
+func (r *FleetReporterReconciler) reportedUsage(ctx context.Context, ma *platformv1beta1.ManagedAgent, now time.Time) ([]platformv1beta1.ReportedUsage, error) {
+	if r.Usage == nil {
+		return nil, nil
+	}
+	to := now.UTC().Truncate(time.Hour).Add(time.Hour)
+	hours, err := r.Usage.HourlyTotals(ctx, litellm.KeyAlias(ma.Namespace, ma.Name), to.Add(-25*time.Hour), to)
+	if err != nil {
+		return nil, fmt.Errorf("reading the agent's usage: %w", err)
+	}
+	return reportedUsageOf(hours), nil
+}
+
+// reportedUsageOf converts hourly totals to their reported form, newest MaxReportedUsage kept.
+func reportedUsageOf(hours []metering.HourlyTotal) []platformv1beta1.ReportedUsage {
+	if len(hours) > platformv1beta1.MaxReportedUsage {
+		hours = hours[len(hours)-platformv1beta1.MaxReportedUsage:]
+	}
+	var out []platformv1beta1.ReportedUsage
+	for _, h := range hours {
+		value, err := resource.ParseQuantity(strconv.FormatFloat(h.Value, 'f', -1, 64))
+		if err != nil {
+			continue // not a finite number
+		}
+		out = append(out, platformv1beta1.ReportedUsage{BucketStart: metav1.NewTime(h.Start.UTC()), Meter: string(h.Meter), Value: value})
+	}
+	return out
+}
+
+// recordUsage keeps ma's status.reportedUsage at usage.
+func (r *FleetReporterReconciler) recordUsage(ctx context.Context, ma *platformv1beta1.ManagedAgent, usage []platformv1beta1.ReportedUsage) error {
+	if equality.Semantic.DeepEqual(ma.Status.ReportedUsage, usage) {
+		return nil
+	}
+	patch := client.MergeFrom(ma.DeepCopy())
+	ma.Status.ReportedUsage = usage
+	if err := r.Status().Patch(ctx, ma, patch); err != nil {
+		return fmt.Errorf("recording the agent's reported usage: %w", err)
+	}
+	return nil
 }
 
 // placedAgentReportSpec is the report for ma at now.

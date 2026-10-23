@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -174,5 +175,46 @@ func TestBillingExporterWaitsForTheCredential(t *testing.T) {
 	}
 	if len(sink.batches) != 0 || store.exported["k"] {
 		t.Errorf("nothing may be sent or marked without a credential: batches=%d exported=%v", len(sink.batches), store.exported)
+	}
+}
+
+func TestBillingExporterSendsMemberRowsPerClusterOperator(t *testing.T) {
+	member := func(key, operator string) metering.ExportRow {
+		r := row(key, "ma-ns-placed", metering.MeterTokensIn, metering.SourceMember, 7)
+		r.ClusterOperator = operator
+		return r
+	}
+	for name, tc := range map[string]struct {
+		setting map[string]bool
+		sent    []string
+	}{
+		"default: Platform clusters only": {nil, []string{"m-platform"}},
+		"both included":                   {map[string]bool{"Platform": true, "ThirdParty": true}, []string{"m-platform", "m-third"}},
+		"both excluded":                   {map[string]bool{"Platform": false, "ThirdParty": false}, nil},
+	} {
+		store := &fakeExportStore{exported: map[string]bool{}, rows: []metering.ExportRow{member("m-platform", "Platform"), member("m-third", "ThirdParty")}}
+		cfg := newTelemetryConfig()
+		billed := metering.BuiltInTelemetrySettings
+		billed.Billing = &metering.BillingSettings{Exporter: billing.ExporterOpenMeter, Endpoint: "http://billing", Subject: "acct-1",
+			CredentialKey: "ns--policy", MemberReported: tc.setting}
+		cfg.settings = map[string]metering.TelemetrySettings{"ma-ns-placed": billed}
+		sink := &fakeSink{answer: func(events []billing.Event) (billing.Result, error) { return billing.Result{Accepted: events}, nil }}
+		e := newBillingExporter(store, cfg, func(string) (string, bool) { return "tok", true })
+		e.newSink = func(billing.Options) (billing.Sink, error) { return sink, nil }
+		if _, err := e.exportOnce(context.Background()); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var sent []string
+		for _, batch := range sink.batches {
+			for _, ev := range batch {
+				sent = append(sent, ev.ID)
+			}
+		}
+		if !slices.Equal(sent, tc.sent) {
+			t.Errorf("%s: sent %v, want %v", name, sent, tc.sent)
+		}
+		if !store.exported["m-platform"] || !store.exported["m-third"] {
+			t.Errorf("%s: every decided row leaves the outbox, sent or not: %v", name, store.exported)
+		}
 	}
 }

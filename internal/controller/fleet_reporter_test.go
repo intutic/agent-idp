@@ -17,7 +17,9 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -35,7 +38,15 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
+	"github.com/intutic/agent-idp/pkg/metering"
 )
+
+// fixedHourly is a usage store holding the same hours for every agent.
+type fixedHourly []metering.HourlyTotal
+
+func (f fixedHourly) HourlyTotals(context.Context, string, time.Time, time.Time) ([]metering.HourlyTotal, error) {
+	return f, nil
+}
 
 func TestFoldReport(t *testing.T) {
 	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "planner"}}
@@ -46,9 +57,12 @@ func TestFoldReport(t *testing.T) {
 			{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Waiting", Message: strings.Repeat("x", 5000)},
 			{Type: "HarnessReady", Status: metav1.ConditionTrue, Reason: "Ok"},
 		},
+		Usage: []platformv1beta1.ReportedUsage{{BucketStart: now, Meter: "tokens_in", Value: resource.MustParse("42")}},
 	}}
 	var status platformv1beta1.ClusterPlacementStatus
-	foldReport(&status, report, ma)
+	if usage := foldReport(&status, report, ma); len(usage) != 1 || usage[0].Value.Value() != 42 {
+		t.Errorf("folded usage = %+v, want the report's one hour", usage)
+	}
 	if len(status.Conditions) != 2 || status.Conditions[0].Type != "HarnessReady" || status.Conditions[1].Type != "Ready" {
 		t.Fatalf("conditions = %+v, want both, sorted by type", status.Conditions)
 	}
@@ -65,9 +79,27 @@ func TestFoldReport(t *testing.T) {
 	misfiled := report.DeepCopy()
 	misfiled.Spec.AgentName = "someone-else"
 	var other platformv1beta1.ClusterPlacementStatus
-	foldReport(&other, misfiled, ma)
-	if other.Conditions != nil || other.LastReportTime != nil {
+	if usage := foldReport(&other, misfiled, ma); usage != nil || other.Conditions != nil || other.LastReportTime != nil {
 		t.Errorf("a report naming another agent must be ignored, got %+v", other)
+	}
+}
+
+func TestReportedUsageOf(t *testing.T) {
+	hour := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
+	got := reportedUsageOf([]metering.HourlyTotal{
+		{Start: hour, Meter: metering.MeterUSDCost, Value: 0.000123},
+		{Start: hour, Meter: metering.MeterTokensIn, Value: 1e9},
+		{Start: hour, Meter: metering.MeterA2ACalls, Value: math.Inf(1)}, // dropped: not a number a Quantity holds
+	})
+	if len(got) != 2 || got[0].Value.String() != "123u" || got[1].Value.Value() != 1e9 || !got[0].BucketStart.Equal(&metav1.Time{Time: hour}) {
+		t.Errorf("reported = %+v", got)
+	}
+	many := make([]metering.HourlyTotal, platformv1beta1.MaxReportedUsage+10)
+	for i := range many {
+		many[i] = metering.HourlyTotal{Start: hour, Meter: metering.MeterTokensIn, Value: float64(i)}
+	}
+	if got := reportedUsageOf(many); len(got) != platformv1beta1.MaxReportedUsage || got[0].Value.Value() != 10 {
+		t.Errorf("kept %d, first %v; want the newest %d", len(got), got[0].Value, platformv1beta1.MaxReportedUsage)
 	}
 }
 
@@ -127,14 +159,19 @@ var _ = Describe("Fleet status reporter (Fleet v2 F3)", func() {
 		meta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: "HarnessReady", Status: metav1.ConditionFalse, Reason: "KagentNotInstalled", Message: "kagent is not installed here"})
 		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
 
-		r := &FleetReporterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Namespace: operatorNS, Version: "test"}
+		hour := time.Now().UTC().Truncate(time.Hour)
+		usage := fixedHourly{{Start: hour, Meter: metering.MeterTokensIn, Value: 12}, {Start: hour, Meter: metering.MeterUSDCost, Value: 0.25}}
+		r := &FleetReporterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Namespace: operatorNS, Version: "test", Usage: usage}
 		req := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ma)}
 		reportKey := client.ObjectKey{Namespace: clusterNS, Name: fleet.WorkName(agentNS, ma.Name)}
 
-		By("no registration yet: nothing is reported, and it checks again")
+		By("no registration yet: nothing is reported, and it checks again; the agent's own status carries its usage")
 		res, err := r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(Equal(30 * time.Second))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), ma)).To(Succeed())
+		Expect(ma.Status.ReportedUsage).To(HaveLen(2))
+		Expect(ma.Status.ReportedUsage[1].Value.String()).To(Equal("250m"))
 
 		By("OCM writes the add-on's ConfigMap and hub kubeconfig: the agent is reported")
 		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
@@ -151,6 +188,8 @@ var _ = Describe("Fleet status reporter (Fleet v2 F3)", func() {
 		Expect(report.Spec.Phase).To(Equal("Provisioning"))
 		Expect(report.Spec.OperatorVersion).To(Equal("test"))
 		Expect(report.Spec.Conditions).To(ContainElement(HaveField("Reason", "KagentNotInstalled")))
+		Expect(report.Spec.Usage).To(HaveLen(2))
+		Expect(report.Spec.Usage[0].Value.Value()).To(Equal(int64(12)))
 
 		By("a status change is reported on the next reconcile")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), ma)).To(Succeed())
