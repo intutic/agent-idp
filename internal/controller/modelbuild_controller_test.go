@@ -127,7 +127,8 @@ var _ = Describe("ModelBuildReconciler", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
 
 		runner := newFakePipelineRunner()
-		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		// A bring-your-own bucket: the exports are published there, so their artifacts point there.
+		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner, Bucket: "team-weights"}
 		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
 		_, err := r.Reconcile(ctx, req) // finalizer
 		Expect(err).NotTo(HaveOccurred())
@@ -149,6 +150,7 @@ var _ = Describe("ModelBuildReconciler", func() {
 		Expect(lora.Spec.Format).To(Equal("lora"))
 		Expect(lora.Spec.Quantization).To(Equal("none"))
 		Expect(lora.Spec.Source.Type).To(Equal("s3"))
+		Expect(lora.Spec.Source.Ref).To(HavePrefix("s3://team-weights/"))
 		Expect(lora.Spec.Provenance.SHA256).To(BeEmpty(), "must be unset so onboarding trust-on-first-use applies, not a checksum check against nothing")
 		Expect(lora.OwnerReferences).To(HaveLen(1))
 		Expect(lora.OwnerReferences[0].Name).To(Equal(name))

@@ -124,7 +124,7 @@ spec:
 		By("the artifact now lives in the platform's model store")
 		uri, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelartifact", name, "-o", "jsonpath={.status.uri}"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(uri).To(Equal("s3://models/" + testNamespace + "/" + name))
+		Expect(uri).To(Equal("s3://" + objectStoreBucket() + "/" + testNamespace + "/" + name))
 	})
 
 	It("verifies an Ollama library model against its registry without copying it", func() {

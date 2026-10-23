@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -97,6 +98,8 @@ const (
 	// The object store credentials Secret the chart renders for its development MinIO
 	// (templates/minio/minio.yaml); a bring-your-own store names its own (objectStore.credentialsSecret).
 	defaultModelStoreSecret = "agentidp-object-store"
+	// The chart's default objectStore.bucket.
+	defaultObjectStoreBucket = "models"
 )
 
 // ModelPoolReconciler reconciles a ModelPool object: gates on its referenced
@@ -140,6 +143,9 @@ type ModelPoolReconciler struct {
 	ModelStoreEndpoint string
 	ModelStoreRegion   string
 	ModelStoreSecret   string
+	// ModelStoreBucket is the store's bucket (empty = "models"); a pool's LoRA registry lives
+	// under loras/ in it.
+	ModelStoreBucket string
 
 	// VolcanoQueue names the Volcano Queue every RayService this reconciler builds gets
 	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
@@ -529,7 +535,7 @@ func (r *ModelPoolReconciler) reconcileRayService(
 ) (ctrl.Result, error) {
 	loraPrefix := ""
 	if len(pool.Spec.Adapters) > 0 {
-		loraPrefix = fmt.Sprintf("s3://models/loras/%s/%s/", pool.Namespace, pool.Name)
+		loraPrefix = fmt.Sprintf("s3://%s/loras/%s/%s/", cmp.Or(r.ModelStoreBucket, defaultObjectStoreBucket), pool.Namespace, pool.Name)
 	}
 	// Ray Serve LLM loads an s3:// model source itself (no init container): the onboarded
 	// artifact's store URI when there is one, the source reference otherwise.

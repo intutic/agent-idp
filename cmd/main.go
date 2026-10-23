@@ -475,6 +475,7 @@ func main() {
 		ModelStoreEndpoint:    os.Getenv("OBJECT_STORE_ENDPOINT"),
 		ModelStoreRegion:      os.Getenv("OBJECT_STORE_REGION"),
 		ModelStoreSecret:      os.Getenv("OBJECT_STORE_SECRET"),
+		ModelStoreBucket:      os.Getenv("OBJECT_STORE_BUCKET"),
 		VolcanoQueue:          os.Getenv("VOLCANO_QUEUE"),
 		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),
@@ -505,6 +506,7 @@ func main() {
 		Runner:            pipelineRunner,
 		KueueEnabled:      os.Getenv("KUEUE_ENABLED") == "true",
 		DefaultKueueQueue: os.Getenv("DEFAULT_KUEUE_QUEUE"),
+		Bucket:            os.Getenv("OBJECT_STORE_BUCKET"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelbuild")
 		os.Exit(1)

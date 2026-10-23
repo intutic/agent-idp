@@ -190,7 +190,7 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			// Ray Serve LLM loads the onboarded artifact from the platform's model store, not
 			// from Hugging Face: the model source is the artifact's status.uri (Slice F).
-			g.Expect(out).To(ContainSubstring("model_source: s3://models/" + testNamespace + "/" + artifactName))
+			g.Expect(out).To(ContainSubstring("model_source: s3://" + objectStoreBucket() + "/" + testNamespace + "/" + artifactName))
 			g.Expect(out).To(ContainSubstring("ray.serve.llm:build_openai_app"))
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 

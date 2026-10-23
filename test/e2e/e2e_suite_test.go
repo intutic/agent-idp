@@ -48,6 +48,15 @@ const envTrue = "true"
 // To enable kubectl kuberc (use custom kubectl configurations), set: KUBECTL_KUBERC=true
 // By default, kuberc is disabled to ensure consistent test behavior across different environments.
 // To skip CertManager installation, set: CERT_MANAGER_INSTALL_SKIP=true
+// objectStoreBucket is the bucket the chart's objectStore uses on the lane under test: "models"
+// (the development MinIO's) unless E2E_OBJECT_STORE_BUCKET names a bring-your-own one.
+func objectStoreBucket() string {
+	if b := os.Getenv("E2E_OBJECT_STORE_BUCKET"); b != "" {
+		return b
+	}
+	return "models"
+}
+
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting agent-idp e2e test suite\n")

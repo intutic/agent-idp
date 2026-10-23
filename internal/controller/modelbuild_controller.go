@@ -52,6 +52,17 @@ type ModelBuildReconciler struct {
 	// same optional-facet posture (KueueEnabled=false is a no-op, not an error).
 	KueueEnabled      bool
 	DefaultKueueQueue string
+
+	// Bucket is the object store bucket the export pipeline publishes to (the chart's
+	// objectStore.bucket); empty means "models".
+	Bucket string
+}
+
+func (r *ModelBuildReconciler) bucket() string {
+	if r.Bucket != "" {
+		return r.Bucket
+	}
+	return defaultObjectStoreBucket
 }
 
 // ownerKindModelBuild is the pipelinerunner.OwnerRef.Kind this reconciler stamps on every
@@ -158,7 +169,7 @@ func (r *ModelBuildReconciler) publishExports(ctx context.Context, mb *platformv
 			Spec: platformv1beta1.ModelArtifactSpec{
 				Source: platformv1beta1.SourceRef{
 					Type: "s3",
-					Ref:  fmt.Sprintf("s3://models/%s/export-%d", exportPrefix(mb), i),
+					Ref:  fmt.Sprintf("s3://%s/%s/export-%d", r.bucket(), exportPrefix(mb), i),
 				},
 				Format:       export.Format,
 				Quantization: quantizationForExportFormat(export.Format),

@@ -205,6 +205,7 @@ spec:
         - {name: OBJECT_STORE_SECRET, value: {{ include "agent-idp.objectStore.secret" . | quote }}}
         - {name: OBJECT_STORE_ENDPOINT, value: {{ include "agent-idp.objectStore.endpoint" . | quote }}}
         - {name: OBJECT_STORE_REGION, value: {{ .Values.objectStore.region | quote }}}
+        - {name: OBJECT_STORE_BUCKET, value: {{ .Values.objectStore.bucket | quote }}}
         - {name: OBJECT_STORE_CLIENT_IMAGE, value: {{ .Values.objectStore.clientImage | quote }}}
         {{- if .Values.operator.env.rayServeImage }}
         - {name: RAY_SERVE_IMAGE, value: {{ .Values.operator.env.rayServeImage | quote }}}
