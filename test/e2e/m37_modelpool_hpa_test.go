@@ -22,6 +22,7 @@ package e2e
 import (
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,11 +120,18 @@ spec:
 			g.Expect(field("modelpool", pool, `{.status.conditions[?(@.type=="Serving")].status}`)).To(Equal("True"))
 		}, 20*time.Minute, 15*time.Second).Should(Succeed())
 		Expect(field("hpa", deployment, "{.spec.scaleTargetRef.name}/{.spec.minReplicas}/{.spec.maxReplicas}")).To(Equal(deployment + "/1/2"))
-		By("the HPA reads the replica's CPU before any load")
+		By("the HPA reads the replica's CPU, and the pool is one quiet replica before any load")
+		// vLLM's CPU engine can stay above the 50% target for a while after it reports Serving
+		// (measured 61% with no load, 2026-10-23), and the HPA may add a replica for it; that
+		// scale-up settles back after the HPA's stabilization window. Load starts from the floor.
 		Eventually(func(g Gomega) {
-			g.Expect(field("hpa", deployment, "{.status.currentMetrics[0].resource.current.averageUtilization}")).NotTo(BeEmpty())
-		}, 5*time.Minute, 15*time.Second).Should(Succeed())
-		Expect(field("deployment", deployment, "{.spec.replicas}")).To(Equal("1"))
+			util := field("hpa", deployment, "{.status.currentMetrics[0].resource.current.averageUtilization}")
+			g.Expect(util).NotTo(BeEmpty())
+			n, err := strconv.Atoi(util)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(n).To(BeNumerically("<", 50), "the replica is quiet")
+			g.Expect(field("deployment", deployment, "{.spec.replicas}")).To(Equal("1"))
+		}, 12*time.Minute, 15*time.Second).Should(Succeed())
 
 		By("sustained completions from four clients push the replica past 50% CPU")
 		url := fmt.Sprintf("http://%s.%s.svc.cluster.local:8000/v1/chat/completions", deployment, testNamespace)
