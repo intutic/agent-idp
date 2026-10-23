@@ -64,10 +64,11 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	// The M4+ scenario suites (e.g. m4_kagent_test.go) target a cluster already stood up by
-	// hack/kind/bootstrap.sh — operator, kagent, mockllm, CRDs all live — and must not rebuild
-	// or reload the manager image, which would race the image the bootstrap script deployed.
-	// make e2e-fast sets this; the from-scratch "Manager" suite below leaves it unset.
+	// The milestone scenario suites (M4b onward) do NOT deploy the operator themselves: they
+	// target a cluster already stood up by hack/kind/bootstrap.sh — operator, kagent, mockllm,
+	// CRDs all live — and must not rebuild or reload the manager image, which would race the
+	// image the bootstrap script deployed. Run them with make e2e-fast after the bootstrap, which
+	// sets this; the from-scratch "Manager" suite (make test-e2e) leaves it unset.
 	if os.Getenv("E2E_SKIP_MANAGER_BUILD") == envTrue {
 		_, _ = fmt.Fprintf(GinkgoWriter,
 			"Skipping manager image build/load (E2E_SKIP_MANAGER_BUILD=true); "+

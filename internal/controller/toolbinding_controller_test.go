@@ -58,7 +58,7 @@ func newTestManagedAgent(name string) *platformv1beta1.ManagedAgent {
 // real cluster would have one created by an admin or a future MCP-catalog milestone.
 func newTestRemoteMCPServer(ns, name string) {
 	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(kagent.RemoteMCPServerGVK)
+	u.SetGroupVersionKind(kagent.V1alpha3.RemoteMCPServerGVK())
 	u.SetName(name)
 	u.SetNamespace(ns)
 	Expect(unstructured.SetNestedMap(u.Object, map[string]any{
@@ -96,7 +96,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 
 		// First pass adds the finalizer and requeues; second pass does the real work —
@@ -122,7 +122,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(projected.OwnerReferences[0].Name).To(Equal(bindingName))
 
 		liveTool := &unstructured.Unstructured{}
-		liveTool.SetGroupVersionKind(kagent.RemoteMCPServerGVK)
+		liveTool.SetGroupVersionKind(kagent.V1alpha3.RemoteMCPServerGVK())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: toolName}, liveTool)).To(Succeed())
 		headersFrom, found, err := unstructured.NestedSlice(liveTool.Object, "spec", "headersFrom")
 		Expect(err).NotTo(HaveOccurred())
@@ -184,7 +184,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme(), HTTPClient: srv.Client()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Scheme: k8sClient.Scheme(), HTTPClient: srv.Client()}
 		key := types.NamespacedName{Namespace: "default", Name: tb.Name}
 		for range 2 {
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -240,7 +240,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -278,7 +278,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -334,7 +334,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme(),
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Scheme: k8sClient.Scheme(),
 			GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system"}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		reconcileOnce := func() {
@@ -394,7 +394,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		// The RemoteMCPServer now points at the gateway; headersFrom (this binding's old
 		// field) is gone; description (the creator's field) survives.
 		liveTool := &unstructured.Unstructured{}
-		liveTool.SetGroupVersionKind(kagent.RemoteMCPServerGVK)
+		liveTool.SetGroupVersionKind(kagent.V1alpha3.RemoteMCPServerGVK())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: toolName}, liveTool)).To(Succeed())
 		liveURL, _, _ := unstructured.NestedString(liveTool.Object, "spec", "url")
 		Expect(liveURL).To(Equal(wantEndpoint))
@@ -456,7 +456,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
@@ -485,7 +485,7 @@ var _ = Describe("ToolBindingReconciler", func() {
 		Expect(k8sClient.Create(ctx, tb)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, tb) })
 
-		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ToolBindingReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Scheme: k8sClient.Scheme()}
 		key := types.NamespacedName{Namespace: "default", Name: bindingName}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())

@@ -199,9 +199,6 @@ spec:
 
 		By("confirming the kagent object actually carries our RemoteMCPServer in its tools")
 		kind, jsonPath := "agenttemplates.api.kagent.dev", "jsonpath={.spec.tools[0].mcp.server.name}"
-		if kagentIsV1alpha2() {
-			kind, jsonPath = "agents.kagent.dev", "jsonpath={.spec.declarative.tools[0].mcpServer.name}"
-		}
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kind, agentName, "-o", jsonPath))
 			g.Expect(err).NotTo(HaveOccurred())

@@ -157,31 +157,3 @@ func BuildRemoteMCPServerURLPatch(api API, ns, name, url string) (*unstructured.
 func RemoteMCPServerAccepted(u *unstructured.Unstructured) (bool, string) {
 	return conditionStatus(u, conditionAccepted)
 }
-
-// BuildMCPServerToolEntry renders one kagent Agent declarative.tools[] entry of type
-// McpServer, referencing toolServerName (a RemoteMCPServer or, once M13's scope widens,
-// kmcp MCPServer object — kagent's tools[] schema does not distinguish the two at this
-// field). toolNames, when non-empty, restricts which tools that server contributes;
-// omitted (nil/empty) means all tools the server exposes.
-//
-// GOTCHA (found live, kind, Aug 2026): the field is "name" (a standard Kubernetes
-// object-reference shape — this package's vendored test/crds/external/kagent-agents.yaml,
-// last fetched for M4, documents an older "toolServer: string" shape that no longer matches
-// the live v0.9.12 kagent install's actual CRD; server-side apply's typed-patch validation
-// rejects unknown fields outright ("field not declared in schema"), which is how this was
-// caught rather than silently accepted). Only "name" is set here — apiGroup/namespace/kind
-// stay unset (same-namespace RemoteMCPServer is this milestone's only case).
-func BuildMCPServerToolEntry(toolServerName string, toolNames []string) map[string]any {
-	mcpServer := map[string]any{"name": toolServerName}
-	if len(toolNames) > 0 {
-		names := make([]any, len(toolNames))
-		for i, n := range toolNames {
-			names[i] = n
-		}
-		mcpServer["toolNames"] = names
-	}
-	return map[string]any{
-		"type":      "McpServer",
-		"mcpServer": mcpServer,
-	}
-}

@@ -39,12 +39,12 @@ var _ = Describe("resolveAgentTools", func() {
 		}
 		Expect(k8sClient.Create(ctx, header)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, header) })
-		server, err := kagent.BuildRemoteMCPServer(kagent.V1alpha2, testDefaultNamespace, "notes-"+suffix, "notes",
+		server, err := kagent.BuildRemoteMCPServer(kagent.V1alpha3, testDefaultNamespace, "notes-"+suffix, "notes",
 			"http://memory-mcp.agentidp-system.svc.cluster.local/mcp/"+testDefaultNamespace+"/notes", header.Name)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, server)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, server) })
-		bare, err := kagent.BuildRemoteMCPServer(kagent.V1alpha2, testDefaultNamespace, "open-"+suffix, "open", "http://open.tools.svc/mcp", "")
+		bare, err := kagent.BuildRemoteMCPServer(kagent.V1alpha3, testDefaultNamespace, "open-"+suffix, "open", "http://open.tools.svc/mcp", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Create(ctx, bare)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, bare) })
@@ -59,7 +59,7 @@ var _ = Describe("resolveAgentTools", func() {
 		ma.Spec.Tools[0].Name = server.GetName()
 		ma.Spec.Tools[1].Name = bare.GetName()
 
-		resolved, err := resolveAgentTools(ctx, k8sClient, kagent.V1alpha2, ma)
+		resolved, err := resolveAgentTools(ctx, k8sClient, kagent.V1alpha3, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resolved).To(HaveLen(4))
 		byName := map[string]harness.ResolvedTool{}

@@ -273,7 +273,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		Expect(np.Spec.Egress[len(np.Spec.Egress)-1].To[0].IPBlock).NotTo(BeNil(), "the gateway pod is the one door to the internet")
 
 		By("the sandbox facet gives the harness HTTPS_PROXY pointing at the gateway")
-		sb := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+		sb := &SandboxReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
 			LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL}
 		_, err = sb.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -345,7 +345,7 @@ var _ = Describe("GuardrailReconciler", func() {
 		By("the sandbox facet renders the template with the guardian container")
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		sb := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+		sb := &SandboxReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
 			LiteLLM: r.LiteLLM, LiteLLMBaseURL: r.LiteLLMBaseURL}
 		_, err = sb.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())

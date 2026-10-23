@@ -151,7 +151,7 @@ type SandboxReconciler struct {
 	SystemIngressPodSelectors []map[string]string
 
 	// KagentAPI is the kagent API version RemoteMCPServer tool objects are read at when
-	// resolving tools for the sandbox template's env (zero = v1alpha2).
+	// resolving tools for the sandbox template's env.
 	KagentAPI kagent.API
 
 	// SessionRouterAddr is the host:port of the gateway's session router (M5b) — the HTTP

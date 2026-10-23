@@ -107,8 +107,8 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.Outcome{Status: metav1.ConditionUnknown, Reason: "WaitingForHarnessEndpoint"}, nil
 	}
 
-	// An agent-scoped upstream that speaks one A2A version (kagent 0.10's own server, a class
-	// that declares a2aVersions) goes through the session router, which translates the other.
+	// An agent-scoped upstream that speaks one A2A version (a class that declares a2aVersions)
+	// goes through the session router, which translates the other.
 	versions, err := a2aUpstreamVersions(ctx, r.Client, r.Kagent.API, ma)
 	if err != nil {
 		return subreconcilers.Outcome{}, err
@@ -241,11 +241,11 @@ func (r *GatewayReconciler) viaSessionRouter(ma *platformv1beta1.ManagedAgent) b
 	return ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(r.Kagent.API, ma)
 }
 
-// servedByKagentInstance reports whether ma's sessions are kagent 1.0 Sessions: every
-// agent kagent runs itself on that API. The gateway routes those through the session router's
-// gRPC bridge, and the session broker creates one instance per session.
-func servedByKagentInstance(api kagent.API, ma *platformv1beta1.ManagedAgent) bool {
-	return api.IsV1alpha3() && harness.RuntimeOf(ma) == harness.RuntimeKagent
+// servedByKagentInstance reports whether ma's sessions are kagent 1.0 Sessions: every agent
+// kagent runs itself. The gateway routes those through the session router's gRPC bridge, and the
+// session broker creates one instance per session.
+func servedByKagentInstance(_ kagent.API, ma *platformv1beta1.ManagedAgent) bool {
+	return harness.RuntimeOf(ma) == harness.RuntimeKagent
 }
 
 func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent, translated bool) (string, int32, error) {

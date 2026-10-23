@@ -23,12 +23,12 @@ import (
 )
 
 func TestBuildRemoteMCPServerCredentialPatch(t *testing.T) {
-	u, err := BuildRemoteMCPServerCredentialPatch(V1alpha2, "default", "mock-mcp-tool", "tb-binding-cred")
+	u, err := BuildRemoteMCPServerCredentialPatch(V1alpha3, "default", "mock-mcp-tool", "tb-binding-cred")
 	if err != nil {
 		t.Fatalf("BuildRemoteMCPServerCredentialPatch: %v", err)
 	}
-	if got := u.GroupVersionKind(); got != RemoteMCPServerGVK {
-		t.Errorf("GVK = %v, want %v", got, RemoteMCPServerGVK)
+	if got := u.GroupVersionKind(); got != V1alpha3.RemoteMCPServerGVK() {
+		t.Errorf("GVK = %v, want %v", got, V1alpha3.RemoteMCPServerGVK())
 	}
 	if got := u.GetName(); got != "mock-mcp-tool" {
 		t.Errorf("name = %q, want mock-mcp-tool", got)
@@ -58,50 +58,17 @@ func TestBuildRemoteMCPServerCredentialPatch(t *testing.T) {
 }
 
 func TestBuildRemoteMCPServerCredentialPatch_RequiresArgs(t *testing.T) {
-	if _, err := BuildRemoteMCPServerCredentialPatch(V1alpha2, "default", "", "cred"); err == nil {
+	if _, err := BuildRemoteMCPServerCredentialPatch(V1alpha3, "default", "", "cred"); err == nil {
 		t.Error("expected an error for an empty name")
 	}
-	if _, err := BuildRemoteMCPServerCredentialPatch(V1alpha2, "default", "tool", ""); err == nil {
+	if _, err := BuildRemoteMCPServerCredentialPatch(V1alpha3, "default", "tool", ""); err == nil {
 		t.Error("expected an error for an empty credentialSecretName")
-	}
-}
-
-func TestBuildMCPServerToolEntry(t *testing.T) {
-	// GOTCHA regression guard (found live, kind, Aug 2026): kagent's real Agent CRD schema
-	// uses mcpServer.name — a plain "toolServer" field was rejected outright by server-side
-	// apply's typed-patch schema validation ("field not declared in schema"). This test
-	// pins the shape so a future edit can't silently reintroduce the wrong field name.
-	entry := BuildMCPServerToolEntry("mock-mcp-tool", nil)
-	if entry["type"] != "McpServer" {
-		t.Errorf("type = %v, want McpServer", entry["type"])
-	}
-	mcpServer, ok := entry["mcpServer"].(map[string]any)
-	if !ok {
-		t.Fatalf("mcpServer field missing or wrong type: %#v", entry)
-	}
-	if mcpServer["name"] != "mock-mcp-tool" {
-		t.Errorf(`mcpServer["name"] = %v, want "mock-mcp-tool" (NOT "toolServer" — see GOTCHA comment)`, mcpServer["name"])
-	}
-	if _, present := mcpServer["toolServer"]; present {
-		t.Error(`mcpServer["toolServer"] must not be set — the real kagent CRD has no such field`)
-	}
-	if _, present := mcpServer["toolNames"]; present {
-		t.Error("toolNames must be omitted when the caller passes nil/empty")
-	}
-}
-
-func TestBuildMCPServerToolEntry_WithToolNames(t *testing.T) {
-	entry := BuildMCPServerToolEntry("mock-mcp-tool", []string{"echo", "search"})
-	mcpServer := entry["mcpServer"].(map[string]any)
-	names, ok := mcpServer["toolNames"].([]any)
-	if !ok || len(names) != 2 || names[0] != "echo" || names[1] != "search" {
-		t.Errorf("toolNames = %#v, want [echo search]", mcpServer["toolNames"])
 	}
 }
 
 func TestBuildRemoteMCPServerURLPatch(t *testing.T) {
 	const url = "http://agentidp-gateway.agentidp-system.svc.cluster.local/tools/default/b"
-	u, err := BuildRemoteMCPServerURLPatch(V1alpha2, "default", "tool", url)
+	u, err := BuildRemoteMCPServerURLPatch(V1alpha3, "default", "tool", url)
 	if err != nil {
 		t.Fatalf("BuildRemoteMCPServerURLPatch: %v", err)
 	}
@@ -109,7 +76,7 @@ func TestBuildRemoteMCPServerURLPatch(t *testing.T) {
 	if len(spec) != 1 || spec["url"] != url {
 		t.Errorf("spec = %v, want exactly {url: %s}", spec, url)
 	}
-	if _, err := BuildRemoteMCPServerURLPatch(V1alpha2, "default", "tool", ""); err == nil {
+	if _, err := BuildRemoteMCPServerURLPatch(V1alpha3, "default", "tool", ""); err == nil {
 		t.Error("expected an error for an empty url")
 	}
 }
@@ -122,7 +89,7 @@ func TestBearerHeaderSecretData(t *testing.T) {
 }
 
 func TestBuildRemoteMCPServer_HeaderSecret(t *testing.T) {
-	u, err := BuildRemoteMCPServer(V1alpha2, "team-a", "notes-memory-mcp", "memory", "http://memory-mcp/mcp/team-a/notes", "notes-memory-mcp-token")
+	u, err := BuildRemoteMCPServer(V1alpha3, "team-a", "notes-memory-mcp", "memory", "http://memory-mcp/mcp/team-a/notes", "notes-memory-mcp-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +101,7 @@ func TestBuildRemoteMCPServer_HeaderSecret(t *testing.T) {
 	if vf["name"] != "notes-memory-mcp-token" || vf["key"] != RemoteMCPServerAuthorizationKey {
 		t.Errorf("valueFrom = %v", vf)
 	}
-	u, _ = BuildRemoteMCPServer(V1alpha2, "team-a", "plain", "d", "http://x", "")
+	u, _ = BuildRemoteMCPServer(V1alpha3, "team-a", "plain", "d", "http://x", "")
 	if _, found, _ := unstructured.NestedSlice(u.Object, "spec", "headersFrom"); found {
 		t.Error("no header Secret must mean no headersFrom")
 	}

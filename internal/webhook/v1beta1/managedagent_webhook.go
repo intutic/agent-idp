@@ -37,7 +37,6 @@ import (
 	"github.com/intutic/agent-idp/pkg/fleet"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/harness"
-	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
@@ -67,14 +66,12 @@ const sandboxRuntimeRunc = "runc"
 
 // SetupManagedAgentWebhookWithManager registers the webhook for ManagedAgent in the manager.
 func SetupManagedAgentWebhookWithManager(mgr ctrl.Manager) error {
-	return SetupManagedAgentWebhookWithManagerFor(mgr, ManagedAgentWebhookOptions{KagentAPI: kagent.Default})
+	return SetupManagedAgentWebhookWithManagerFor(mgr, ManagedAgentWebhookOptions{})
 }
 
 // ManagedAgentWebhookOptions is what the ManagedAgent webhooks need to know about the operator
 // they run in.
 type ManagedAgentWebhookOptions struct {
-	// KagentAPI is the kagent API the operator renders (KAGENT_API_VERSION).
-	KagentAPI kagent.API
 	// GatewayEnabled says the operator fronts agents with agentgateway (AGENTGATEWAY_NAME set):
 	// an External agent is admitted only then, since the gateway is its only path and guard.
 	GatewayEnabled bool
@@ -83,8 +80,8 @@ type ManagedAgentWebhookOptions struct {
 // SetupManagedAgentWebhookWithManagerFor registers the webhooks for an operator configured as o.
 func SetupManagedAgentWebhookWithManagerFor(mgr ctrl.Manager, o ManagedAgentWebhookOptions) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.ManagedAgent{}).
-		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader(), Cache: mgr.GetClient(), KagentAPI: o.KagentAPI, GatewayEnabled: o.GatewayEnabled}).
-		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader(), KagentAPI: o.KagentAPI}).
+		WithValidator(&ManagedAgentCustomValidator{Client: mgr.GetAPIReader(), Cache: mgr.GetClient(), GatewayEnabled: o.GatewayEnabled}).
+		WithDefaulter(&ManagedAgentCustomDefaulter{Client: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -105,11 +102,6 @@ type ManagedAgentCustomDefaulter struct {
 	// locally, where the cache syncs faster than the next request arrives. Validators only Get
 	// and List, so the extra API round trip per admission is the whole cost.
 	Client client.Reader
-	// KagentAPI selects the kagent API the operator renders. On kagent 1.0 (v1alpha3) a harness of
-	// the platform's own runs in agent-sandbox unless its author asks otherwise, so Default turns
-	// sandbox.enabled on; an explicit false runs it as a kagent byo Harness behind
-	// arc-kagent-bridge, which the validator holds to what that needs. The zero value is kagent.Default.
-	KagentAPI kagent.API
 }
 
 // Default implements webhook.CustomDefaulter so a webhook will be registered for the Kind ManagedAgent.
@@ -120,9 +112,9 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
-	if d.KagentAPI.IsV1alpha3() && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative &&
+	if obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative &&
 		obj.Spec.Harness.Type != platformv1beta1.HarnessTypeExternal && obj.Spec.Sandbox.Enabled == nil {
-		// On kagent 1.0, Custom and catalog harnesses run in agent-sandbox by default
+		// Custom and catalog harnesses run in agent-sandbox by default
 		// (docs/spec/agent-runtime-contract.md §4). Only an unset field is defaulted: an explicit
 		// false is the author's choice of a kagent byo Harness, which validateKagentBYO checks.
 		obj.Spec.Sandbox.Enabled = ptr.To(true)
@@ -205,9 +197,6 @@ type ManagedAgentCustomValidator struct {
 	// by one object only ever admits one agent too many for one reconcile — the Workspace
 	// reconciler's ResourceQuota (count/managedagents…) is the hard stop per namespace.
 	Cache client.Reader
-	// KagentAPI selects the kagent API the operator renders; on kagent 1.0 only Declarative
-	// harnesses may run outside agent-sandbox.
-	KagentAPI kagent.API
 	// GatewayEnabled: see ManagedAgentWebhookOptions.GatewayEnabled.
 	GatewayEnabled bool
 }
@@ -609,7 +598,7 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 }
 
 // replicasWarnings says when spec.replicas (and an autoscaler driving it through the scale
-// subresource) changes nothing: only kagent 0.10 runs an agent as a Deployment of replicas.
+// subresource) changes nothing, which is always: no runtime runs an agent as replicas.
 func (v *ManagedAgentCustomValidator) replicasWarnings(ma *platformv1beta1.ManagedAgent) admission.Warnings {
 	r := ma.Spec.Replicas
 	if r == nil || *r == 1 {
@@ -621,10 +610,8 @@ func (v *ManagedAgentCustomValidator) replicasWarnings(ma *platformv1beta1.Manag
 		why = "an External agent runs off the platform"
 	case ma.Spec.Sandbox.IsEnabled():
 		why = "a sandboxed agent runs one sandbox per agent, or one per session with sandbox.scope session"
-	case v.KagentAPI.IsV1alpha3():
-		why = "kagent 1.0 runs one instance per session, and its capacity is the Substrate WorkerPool's"
 	default:
-		return nil
+		why = "kagent runs one instance per session, and its capacity is the Substrate WorkerPool's"
 	}
 	return admission.Warnings{fmt.Sprintf("spec.replicas=%d has no effect: %s; it reports no replicas for an autoscaler to scale", *r, why)}
 }
@@ -657,7 +644,7 @@ var digestPinned = regexp.MustCompile(`^[^[:space:]@]+@sha256:[a-f0-9]{64}$`)
 // credential per tool.
 func (v *ManagedAgentCustomValidator) validateKagentBYO(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
 	h := ma.Spec.Harness
-	if !v.KagentAPI.IsV1alpha3() || h.Type == platformv1beta1.HarnessTypeDeclarative || h.Type == platformv1beta1.HarnessTypeExternal || ma.Spec.Sandbox.IsEnabled() {
+	if h.Type == platformv1beta1.HarnessTypeDeclarative || h.Type == platformv1beta1.HarnessTypeExternal || ma.Spec.Sandbox.IsEnabled() {
 		return nil
 	}
 	var class *platformv1beta1.HarnessClass

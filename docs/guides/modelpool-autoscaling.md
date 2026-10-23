@@ -49,15 +49,15 @@ An HPA you write yourself against that metric works on the same Deployment, as l
 
 ## ManagedAgent `spec.replicas`
 
-The ManagedAgent scale subresource works only on kagent 0.10, which runs an unsandboxed agent as a
-Deployment. There, `status.replicas` and `status.selector` report that Deployment, so an HPA on the
-ManagedAgent drives it. Every other runtime scales per session or runs off the platform:
+The ManagedAgent scale subresource drives nothing today. It worked on kagent 0.10, which ran an
+unsandboxed agent as a Deployment; support for 0.10 was removed on 2026-10-23. Every runtime now
+scales per session or runs off the platform:
 
 - an agent sandbox, or one sandbox per session with `sandbox.scope: session`;
 - a kagent 1.0 instance per session, sized by the Substrate WorkerPool;
 - an External agent.
 
-On those, `status.replicas` is 0, `status.selector` is empty, and admission warns when
+So `status.replicas` is 0, `status.selector` is empty, and admission warns when
 `spec.replicas` is not 1.
 
 Verified by M37 (nightly): vLLM CPU replicas scale 1 → 2 under load, keep that count through the

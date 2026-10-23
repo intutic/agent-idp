@@ -25,7 +25,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -158,7 +157,7 @@ var _ = Describe("KagentModelReconciler", func() {
 	}
 
 	It("reports why a self-hosted agent's pool cannot serve it yet: missing, wrong engine, not Serving, not registered", func() {
-		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ollamaAgent("model-nopool-"+randSuffix(), "no-such-pool"))
 		Expect(err).NotTo(HaveOccurred())
@@ -178,7 +177,7 @@ var _ = Describe("KagentModelReconciler", func() {
 
 		srv, _ := fakeLiteLLMKeyServer()
 		defer srv.Close()
-		routed := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+		routed := &KagentModelReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1"}
 		unregistered := newServingPool("unreg-pool-"+randSuffix(), platformv1beta1.ServingEngineOllama, true, false)
 		outcome, err = routed.Reconcile(ctx, ollamaAgent("model-unreg-"+randSuffix(), unregistered.Name))
@@ -193,12 +192,12 @@ var _ = Describe("KagentModelReconciler", func() {
 		ma := ollamaAgent("model-direct-"+randSuffix(), pool.Name)
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: applier}
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(outcome.Reason).To(Equal("ModelConfigNotAccepted"), "kagent has not accepted it yet in envtest")
 		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(kagent.ModelConfigGVK)
+		live.SetGroupVersionKind(kagent.V1alpha3.ModelConfigGVK())
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
 		model, _, _ := unstructured.NestedString(live.Object, "spec", "model")
 		Expect(model).To(Equal("qwen-0.5b"))
@@ -210,7 +209,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		By("with a router: the key is scoped to the pool's router name and the ModelConfig requests it through LiteLLM")
 		srv, keys := fakeLiteLLMKeyServer()
 		defer srv.Close()
-		routed := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+		routed := &KagentModelReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1"}
 		_, err = routed.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -228,7 +227,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier}
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: applier}
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -236,7 +235,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(outcome.Reason).To(Equal("ModelConfigNotAccepted"))
 
 		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(kagent.ModelConfigGVK)
+		live.SetGroupVersionKind(kagent.V1alpha3.ModelConfigGVK())
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
 		provider, _, _ := unstructured.NestedString(live.Object, "spec", "provider")
 		Expect(provider).To(Equal("Anthropic"))
@@ -266,7 +265,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2,
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha3,
 			Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
 		}
@@ -281,10 +280,14 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(string(secret.Data[kagent.APIKeySecretKey])).To(Equal((*keys)[secretName]))
 
 		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(kagent.ModelConfigGVK)
+		live.SetGroupVersionKind(kagent.V1alpha3.ModelConfigGVK())
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
-		apiKeySecret, _, _ := unstructured.NestedString(live.Object, "spec", "apiKeySecret")
-		Expect(apiKeySecret).To(Equal(secretName))
+		// The model call carries the session's key, passed through from the A2A bearer; the agent's
+		// own key stays in its Secret for the guardian and the router.
+		passthrough, _, _ := unstructured.NestedBool(live.Object, "spec", "tokenPassthrough")
+		Expect(passthrough).To(BeTrue())
+		_, hasSecret, _ := unstructured.NestedString(live.Object, "spec", "apiKeySecret")
+		Expect(hasSecret).To(BeFalse(), "tokenPassthrough and apiKeySecret are exclusive")
 		baseURL, _, _ := unstructured.NestedString(live.Object, "spec", "anthropic", "baseUrl")
 		Expect(baseURL).To(Equal(srv.URL + "/v1"))
 
@@ -313,20 +316,20 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1"}
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
 
 		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(kagent.ModelConfigGVK)
+		live.SetGroupVersionKind(kagent.V1alpha3.ModelConfigGVK())
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.ModelConfigName(ma)}, live)).To(Succeed())
-		apiKeySecret, _, _ := unstructured.NestedString(live.Object, "spec", "apiKeySecret")
-		Expect(apiKeySecret).To(Equal(ma.Name+"-guardian-placeholder"), "kagent's pod never holds the real key")
+		passthrough, _, _ := unstructured.NestedBool(live.Object, "spec", "tokenPassthrough")
+		Expect(passthrough).To(BeTrue(), "the session's key passes through the guardian; no key sits in kagent's actor")
 		baseURL, _, _ := unstructured.NestedString(live.Object, "spec", "anthropic", "baseUrl")
 		Expect(baseURL).To(Equal(GuardianProxyURL(ma)))
 		placeholder := &corev1.Secret{}
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: apiKeySecret}, placeholder)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: guardianPlaceholderSecretName(ma)}, placeholder)).To(Succeed())
 		Expect(string(placeholder.Data[kagent.APIKeySecretKey])).To(Equal(guardianPlaceholderValue))
 	})
 
@@ -342,7 +345,7 @@ var _ = Describe("KagentModelReconciler", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
-		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha2,
+		r := &KagentModelReconciler{KagentAPI: kagent.V1alpha3,
 			Client: k8sClient, Applier: applier,
 			LiteLLM: litellm.NewClient(srv.URL, "sk-test", nil), LiteLLMBaseURL: srv.URL + "/v1",
 		}
@@ -377,141 +380,6 @@ var _ = Describe("KagentModelReconciler", func() {
 	})
 })
 
-var _ = Describe("KagentHarnessReconciler", func() {
-	applier := &Applier{Client: nil, Scheme: nil}
-
-	BeforeEach(func() {
-		applier.Client = k8sClient
-		applier.Scheme = k8sClient.Scheme()
-	})
-
-	It("runs a HarnessClass type as a BYO Agent on the class's image and defaults, and reports HarnessClassNotFound without the class", func() {
-		ma := newKagentTestAgent("harness-class-" + randSuffix())
-		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "OpenHands",
-			Env: []platformv1beta1.HarnessEnvVar{{Name: "LOG_LEVEL", Value: "debug"}}}
-		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
-
-		outcome, err := r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal(reasonHarnessClassNotFound))
-
-		class := &platformv1beta1.HarnessClass{
-			ObjectMeta: metav1.ObjectMeta{Name: "openhands"},
-			Spec: platformv1beta1.HarnessClassSpec{
-				Image: platformv1beta1.HarnessClassImage{Repository: "ghcr.io/intutic/harness-openhands", Tag: "dev"},
-				Defaults: platformv1beta1.HarnessClassDefaults{Command: []string{"python", "main.py"},
-					Env: []platformv1beta1.HarnessEnvVar{{Name: "LOG_LEVEL", Value: "info"}, {Name: "MODE", Value: "coding"}}},
-			},
-		}
-		Expect(k8sClient.Create(ctx, class)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
-		_, err = r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(kagent.AgentGVK)
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, live)).To(Succeed())
-		image, _, _ := unstructured.NestedString(live.Object, "spec", "byo", "deployment", "image")
-		Expect(image).To(Equal("ghcr.io/intutic/harness-openhands:dev"))
-		cmd, _, _ := unstructured.NestedString(live.Object, "spec", "byo", "deployment", "cmd")
-		Expect(cmd).To(Equal("python"), "the class's default command")
-		env, _, _ := unstructured.NestedSlice(live.Object, "spec", "byo", "deployment", "env")
-		values := map[string]any{}
-		for _, e := range env {
-			m := e.(map[string]any)
-			values[m["name"].(string)] = m["value"]
-		}
-		Expect(values).To(HaveKeyWithValue("LOG_LEVEL", "debug"), "the agent's env wins over the class's")
-		Expect(values).To(HaveKeyWithValue("MODE", "coding"), "the class's other defaults stay")
-	})
-
-	It("defers to the sandbox sub-reconciler entirely when sandbox.enabled is true", func() {
-		ma := newKagentTestAgent("harness-sandboxed-" + randSuffix())
-		ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
-		ma.Spec.Harness.Image = testHarnessEchoImage
-		ma.Spec.Sandbox.Enabled = ptr.To(true)
-		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
-
-		outcome, err := r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
-		Expect(outcome.Reason).To(Equal("SandboxOwnsHarness"))
-
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(kagent.AgentGVK)
-		err = k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, live)
-		Expect(err).To(HaveOccurred(), "no kagent Agent should be created for a sandboxed harness")
-	})
-
-	It("applies a Declarative Agent, sets the endpoint, and reports not-ready until kagent sets Ready", func() {
-		ma := newKagentTestAgent("harness-ready-" + randSuffix())
-		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-
-		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
-
-		outcome, err := r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
-		Expect(outcome.Reason).To(Equal("AgentNotReady"))
-		Expect(ma.Status.Endpoint).To(Equal(fmt.Sprintf(
-			"http://kagent-controller.kagent.svc.cluster.local:8083/api/a2a/%s/%s", ma.Namespace, kagent.AgentName(ma))))
-
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(kagent.AgentGVK)
-		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, live)).To(Succeed())
-
-		By("simulating kagent's controller setting Ready=True")
-		setUnstructuredCondition(live, "Ready")
-
-		outcome, err = r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
-		Expect(outcome.Reason).To(Equal("AgentReady"))
-
-		By("tearing down deletes the Agent")
-		Expect(r.Teardown(ctx, ma)).To(Succeed())
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(live), live)).NotTo(Succeed())
-	})
-
-	It("reports kagent 0.10's Agent Deployment through the scale subresource's status, and no replicas for a sandboxed agent", func() {
-		ma := newKagentTestAgent("harness-scale-" + randSuffix())
-		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		ma.Status.Replicas, ma.Status.Selector = 3, "stale"
-		r := &KagentHarnessReconciler{Kagent: KagentOptions{API: kagent.V1alpha2}, Client: k8sClient, Applier: applier}
-		_, err := r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(ma.Status.Replicas).To(BeZero(), "no Deployment yet: no replicas")
-		Expect(ma.Status.Selector).To(Equal(platformv1beta1.LabelAgent + "=" + ma.Name))
-
-		dep := &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: kagent.AgentName(ma), Namespace: ma.Namespace},
-			Spec: appsv1.DeploymentSpec{
-				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": ma.Name}},
-				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": ma.Name}},
-					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "agent", Image: "agent"}}}},
-			},
-		}
-		Expect(k8sClient.Create(ctx, dep)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, dep) })
-		dep.Status.Replicas, dep.Status.ReadyReplicas = 2, 2
-		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
-		_, err = r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(ma.Status.Replicas).To(Equal(int32(2)))
-
-		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessEchoImage}
-		ma.Spec.Sandbox.Enabled = ptr.To(true)
-		_, err = r.Reconcile(ctx, ma)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(ma.Status.Replicas).To(BeZero())
-		Expect(ma.Status.Selector).To(BeEmpty(), "one sandbox per agent or per session: nothing for an autoscaler to scale")
-	})
-})
-
 var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harness)", func() {
 	const adkImage = "ghcr.io/kagent-dev/kagent/golang-adk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	v1Options := func() KagentOptions {
@@ -538,6 +406,31 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		if err := k8sClient.Create(ctx, workerPool()); err != nil && !apierrors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
+	})
+
+	It("defers to the sandbox sub-reconciler entirely when sandbox.enabled is true", func() {
+		ma := newKagentTestAgent("harness-sandboxed-" + randSuffix())
+		ma.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
+		ma.Spec.Harness.Image = testHarnessEchoImage
+		ma.Spec.Sandbox.Enabled = ptr.To(true)
+		outcome, err := newReconciler(v1Options()).Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionTrue))
+		Expect(outcome.Reason).To(Equal("SandboxOwnsHarness"))
+		_, err = get(kagent.V1alpha3.AgentGVK(), ma.Namespace, kagent.AgentName(ma))
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no kagent Agent for a sandboxed harness")
+	})
+
+	It("reports HarnessClassNotFound for a class-type byo harness whose HarnessClass does not exist", func() {
+		ma := newKagentTestAgent("harness-class-" + randSuffix())
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "NoSuchClass"}
+		ma.Spec.Sandbox.Enabled = ptr.To(false)
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		outcome, err := newReconciler(v1Options()).Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Status).To(Equal(metav1.ConditionFalse))
+		Expect(outcome.Reason).To(Equal(reasonHarnessClassNotFound))
 	})
 
 	It("reports WorkerPoolMissing, not a kagent error, when the namespace has no Substrate pool", func() {
@@ -574,8 +467,6 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 		Expect(template.GetLabels()).To(HaveKeyWithValue(kagent.AgentLabelKey, ma.Name))
 		model, _, _ := unstructured.NestedString(template.Object, "spec", "modelConfig", "name")
 		Expect(model).To(Equal(kagent.ModelConfigName(ma)))
-		_, agentErr := get(kagent.V1alpha2.AgentGVK(), ma.Namespace, kagent.AgentName(ma))
-		Expect(apierrors.IsNotFound(agentErr)).To(BeTrue(), "no v1alpha2 Agent on the v1alpha3 path")
 		agent, err := get(kagent.V1alpha3.AgentGVK(), ma.Namespace, kagent.AgentName(ma))
 		Expect(err).NotTo(HaveOccurred())
 		harnessRef, _, _ := unstructured.NestedString(agent.Object, "spec", "harnessRef", "name")

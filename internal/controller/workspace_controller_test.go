@@ -166,16 +166,4 @@ var _ = Describe("WorkspaceReconciler", func() {
 		reconcile()
 	})
 
-	It("skips the Substrate steps on kagent 0.10.x", func() {
-		r.Kagent = KagentOptions{API: kagent.V1alpha2}
-		reconcile()
-		reconcile()
-		Expect(condition(conditionWorkspaceWorkerPoolReady).Reason).To(Equal("NotRequired"))
-		Expect(condition(conditionWorkspaceReady).Status).To(Equal(metav1.ConditionTrue))
-		pool := &unstructured.Unstructured{}
-		pool.SetGroupVersionKind(substrate.WorkerPoolGVK)
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "kagent-default", Namespace: agentNS}, pool)).NotTo(Succeed())
-		_ = k8sClient.Delete(ctx, workspace)
-		reconcile()
-	})
 })

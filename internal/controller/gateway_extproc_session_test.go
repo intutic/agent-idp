@@ -218,15 +218,15 @@ var _ = Describe("GatewayExtProcSessionEndpointResolver", func() {
 })
 
 var _ = Describe("GatewayExtProcSessionEndpointResolver A2A upstreams", func() {
-	It("resolves a kagent 0.10 agent to its own Service, speaking A2A 0.3, and a missing agent to none", func() {
-		ma := newTestManagedAgent("upstream-v010-" + randSuffix())
+	It("gives a kagent agent no agent-level upstream (its sessions are kagent instances, both A2A versions), and a missing agent none", func() {
+		ma := newTestManagedAgent("upstream-kagent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient, Kagent: kagent.V1alpha2}
+		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient, Kagent: kagent.V1alpha3}
 		target, err := r.ResolveAgent(ctx, ma.Namespace, ma.Name)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(target.Agent).To(Equal(ma.Name))
-		Expect(target.Endpoint).To(Equal("http://" + ma.Name + "." + ma.Namespace + ".svc.cluster.local:8080/"))
-		Expect(target.Versions).To(Equal([]string{"0.3"}))
+		Expect(target.Endpoint).To(BeEmpty())
+		Expect(target.Versions).To(ConsistOf("1.0", "0.3"))
 
 		target, err = r.ResolveAgent(ctx, ma.Namespace, "nobody-"+randSuffix())
 		Expect(err).NotTo(HaveOccurred())

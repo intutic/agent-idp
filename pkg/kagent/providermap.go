@@ -16,7 +16,7 @@ limitations under the License.
 
 package kagent
 
-// kagent's ModelConfig.spec.provider enum (v1alpha2, verified against the live CRD).
+// kagent's ModelConfig.spec.provider enum (verified against the live CRD).
 const (
 	ProviderAnthropic = "Anthropic"
 	ProviderOpenAI    = "OpenAI"

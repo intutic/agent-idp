@@ -61,12 +61,8 @@ spec:
     - {name: M30_LEVEL, value: %q}
 `, className, repo, tag, defaultLevel)
 	}
-	// On kagent 1.0 the agent runs in agent-sandbox, whose facet reports the class; on kagent
-	// 0.10.x, with sandbox.enabled unset, it is a kagent BYO Agent, and the harness facet does.
+	// The agent runs in agent-sandbox, whose facet reports the class.
 	harnessHost, harnessCondition := agentName+"-sandbox", "SandboxReady"
-	if kagentIsV1alpha2() {
-		harnessHost, harnessCondition = agentName, "HarnessReady"
-	}
 	debugEnv := func(g Gomega) map[string]string {
 		url := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080/debug/env", harnessHost, testNamespace)
 		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPod, "--", "curl", "-sS", "-m", "10", url))

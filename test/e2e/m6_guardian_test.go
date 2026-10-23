@@ -63,7 +63,7 @@ import (
 //
 // Assumes hack/kind/bootstrap.sh already stood up the cluster (agent-sandbox, LiteLLM +
 // its Postgres, our operator with LITELLM_BASE_URL/LITELLM_MASTER_KEY/GUARDIAN_IMAGE set,
-// harness-echo and guardian images loaded) — see m4_kagent_test.go's doc for why this suite
+// harness-echo and guardian images loaded) — see e2e_suite_test.go's BeforeSuite for why this suite
 // skips the shared BeforeSuite's manager rebuild/reload.
 var _ = Describe("M6: guardian shim (ManagedAgent -> sandboxed pod -> injected guardian sidecar)", Ordered, func() {
 	const (

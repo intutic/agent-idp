@@ -23,7 +23,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"time"
 
 	. "github.com/onsi/gomega"
@@ -31,49 +30,17 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// kagentAPIVersion reports which kagent API the cluster serves — "v1alpha3" (kagent 1.0 on
-// Agent Substrate, the default since 2026-09-24) or "v1alpha2" (kagent 0.10.x, the gated
-// fallback). Read once: kagent 0.10.x serves remotemcpservers.kagent.dev at v1alpha2, kagent 1.0
-// serves api.kagent.dev (the group since 1.0.0-alpha5), so specs can render the right apiVersion
-// and read the right objects.
-var kagentAPIVersion = sync.OnceValue(func() string {
-	out, err := utils.Run(exec.Command("kubectl", "get", "crd", "remotemcpservers.kagent.dev", "-o",
-		`jsonpath={.spec.versions[?(@.storage==true)].name}`))
-	if err != nil || strings.TrimSpace(out) == "" {
-		return "v1alpha3"
-	}
-	return strings.TrimSpace(out)
-})
+// kagentGroupVersion is the apiVersion of kagent 1.0's objects.
+func kagentGroupVersion() string { return "api.kagent.dev/v1alpha3" }
 
-// kagentIsV1alpha2 is true on the kagent 0.10.x lane.
-func kagentIsV1alpha2() bool { return kagentAPIVersion() == "v1alpha2" }
-
-// kagentGroup is the CRD group of the kagent release on the cluster: kagent.dev for 0.10.x,
-// api.kagent.dev for 1.0.
-func kagentGroup() string {
-	if kagentIsV1alpha2() {
-		return "kagent.dev"
-	}
-	return "api.kagent.dev"
-}
-
-// kagentGroupVersion is the apiVersion of the kagent release on the cluster, e.g.
-// api.kagent.dev/v1alpha3 on kagent 1.0.
-func kagentGroupVersion() string { return kagentGroup() + "/" + kagentAPIVersion() }
-
-// kagentKind is a kagent resource's kubectl name on this cluster's release, e.g.
-// kagentKind("remotemcpservers") = "remotemcpservers.api.kagent.dev" on kagent 1.0.
-func kagentKind(plural string) string { return plural + "." + kagentGroup() }
+// kagentKind is a kagent resource's kubectl name, e.g. kagentKind("remotemcpservers") =
+// "remotemcpservers.api.kagent.dev".
+func kagentKind(plural string) string { return plural + ".api.kagent.dev" }
 
 // kagentCallerNamespace is the namespace an agent's model/tool traffic really leaves from: kagent
-// 0.10.x calls out of its per-agent pod in "kagent"; kagent 1.0 actors call through Substrate's
-// egress gateway in ate-system. Probe pods that stand in for "the real caller" belong there.
-func kagentCallerNamespace() string {
-	if kagentIsV1alpha2() {
-		return "kagent"
-	}
-	return "ate-system"
-}
+// actors call through Substrate's egress gateway in ate-system. Probe pods that stand in for "the
+// real caller" belong there.
+func kagentCallerNamespace() string { return "ate-system" }
 
 // sharedKagentTenant is the Tenant every suite without a tenant of its own binds its namespace
 // to, so the ManagedAgent webhook infers spec.tenantRef from the one Workspace in the namespace.

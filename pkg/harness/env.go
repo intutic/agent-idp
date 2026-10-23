@@ -99,8 +99,7 @@ const A2AURLEnvVar = "AGENTIDP_A2A_URL"
 // corev1.EnvVar's JSON shape without importing the typed corev1 package, per the
 // SSA-discipline unstructured convention — see pkg/kagent's and pkg/sandbox's package
 // docs). tools (M13) is nil for the Declarative-via-kagent path, whose MCP tools flow
-// through kagent's own declarative.tools[] field instead (see
-// pkg/kagent.BuildMCPServerToolEntry) — env-var tool wiring is only for harnesses that run
+// through the AgentTemplate's tools[] instead (see pkg/kagent.BuildMCPToolBinding) — env-var tool wiring is only for harnesses that run
 // their own process and must speak the tool protocol themselves: sandboxed harnesses of any
 // kind, and BYO kagent agents. a2aURL (M15) is the gateway-fronted address this specific
 // agent will be reachable at once GatewayReconciler provisions its route — a pure function

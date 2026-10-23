@@ -140,9 +140,7 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 > tools only (kagent hands a runtime no other kind), and room in the actor's 32 variables. With
 > `sandbox.enabled` unset a Custom or class harness runs in agent-sandbox, as everywhere else.
 > Declarative agents conform through the platform's session-router bridge, which is what the gateway
-> exposes, in both JSON-RPC versions. On kagent 0.10 a Declarative agent is answered by kagent's own A2A
-> server, which speaks v0.3 only; the gateway routes it through the session router, which translates
-> v1.0 clients' calls, so it too is offered in both versions.
+> exposes, in both JSON-RPC versions.
 
 ## 5. Sessions and attribution
 

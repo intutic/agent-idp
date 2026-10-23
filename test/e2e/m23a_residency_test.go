@@ -184,11 +184,7 @@ spec:
 		Eventually(func(g Gomega) {
 			reply := invoke("m23a-after")
 			g.Expect(reply).NotTo(ContainSubstring("mockllm-echo"))
-			if kagentIsV1alpha2() {
-				g.Expect(reply).To(ContainSubstring("Invalid proxy server token"))
-			} else {
-				g.Expect(reply).To(ContainSubstring("ProviderPolicyDenied"))
-			}
+			g.Expect(reply).To(ContainSubstring("ProviderPolicyDenied"))
 		}, 90*time.Second, 5*time.Second).Should(Succeed())
 	})
 

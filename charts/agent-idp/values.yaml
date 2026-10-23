@@ -242,20 +242,15 @@ spiffe:
 # third-party upstream (hack/kind/bootstrap.sh step 6/14), not a Helm dependency of this
 # chart (D7) — so a CRD upgrade there can't silently break under `helm upgrade` here. This
 # stanza only gates the objects THIS chart/operator creates against an already-installed
-# kagent: which kagent API the operator renders kagent-routed agents against, and where kagent
-# runs. kagent itself is a prerequisite this chart does not install: hack/kind/bootstrap.sh
-# installs kagent 1.0 with Substrate (KAGENT_V1_VERSION, via hack/kind/install-kagent-v1.sh), or
-# kagent 0.10.x (KAGENT_VERSION) when run with KAGENT_API_VERSION=v1alpha2.
-#   apiVersion: v1alpha3 — kagent 1.0: AgentTemplate + Harness running as Substrate actors (the
-#                          default). The three v1alpha3-only values below are required, and
-#                          docs/roadmap/kagent-v1-mapping.md explains what is and is not wired;
-#               v1alpha2 — kagent 0.10.x, one Agent per ManagedAgent.
+# kagent: where kagent runs, and what the operator's Harnesses need. kagent itself is a
+# prerequisite this chart does not install: hack/kind/bootstrap.sh installs kagent 1.0 with
+# Substrate (KAGENT_V1_VERSION, via hack/kind/install-kagent-v1.sh). Agents render as an
+# AgentTemplate and a Harness running as Substrate actors; docs/roadmap/kagent-v1-mapping.md
+# explains what is and is not wired. kagent 0.10.x was supported until 2026-10-23: setting
+# kagent.apiVersion to anything but v1alpha3 fails the install.
 kagent:
-  # v1alpha3 (kagent 1.0 on Agent Substrate) is the default since 2026-09-24; v1alpha2 (kagent
-  # 0.10.x) stays selectable until kagent 1.0.0 GA and is removed no later than 2027-01-31.
-  apiVersion: v1alpha3
   namespace: kagent
-  # v1alpha3 only: the Substrate WorkerPool every Harness runs its actors in (resolved in the
+  # The Substrate WorkerPool every Harness runs its actors in (resolved in the
   # agent's namespace), the snapshot location Substrate stores golden snapshots at, and
   # kagent's golang-adk image, which the Harness CRD requires digest-pinned (<repo>@sha256:...).
   workerPool: kagent-default
@@ -265,10 +260,10 @@ kagent:
   # Must be digest-pinned; hack/kind/bootstrap.sh resolves it at install time. Empty makes the
   # operator report HarnessReady=False/KagentV1alpha3Misconfigured for Declarative agents.
   adkImage: ""
-  # v1alpha3 only: the namespace of Substrate's egress gateway, which is what actually carries
+  # The namespace of Substrate's egress gateway, which is what actually carries
   # an actor's model and tool traffic — NetworkPolicies that admit "kagent" must admit it too.
   substrateNamespace: ate-system
-  # v1alpha3 only: the identity (kagent's x-user-id, unsecure auth mode) the operator creates
+  # The identity (kagent's x-user-id, unsecure auth mode) the operator creates
   # AgentInstances under and the session router invokes them as. Instances are creator-scoped.
   principal: agentidp-operator
 

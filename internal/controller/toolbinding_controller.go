@@ -107,8 +107,7 @@ type ToolBindingReconciler struct {
 	GatewayName      string
 	GatewayNamespace string
 
-	// KagentAPI is the kagent API version RemoteMCPServer objects are read and patched at
-	// (zero = v1alpha2; the headersFrom and url fields are identical in v1alpha3).
+	// KagentAPI is the kagent API version RemoteMCPServer objects are read and patched at.
 	KagentAPI kagent.API
 
 	// HTTPClient fetches UTCP manuals (toolRef.kind UTCP); nil uses a 15 s-timeout client.

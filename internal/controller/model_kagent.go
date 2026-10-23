@@ -78,7 +78,7 @@ type KagentModelReconciler struct {
 	GatewayName      string
 	GatewayNamespace string
 
-	// KagentAPI is the kagent API version the ModelConfig is rendered at (zero = v1alpha2).
+	// KagentAPI is the kagent API version the ModelConfig is rendered at.
 	// The spec fields this adapter sets are identical across both, so only the apiVersion moves.
 	KagentAPI kagent.API
 }
@@ -147,10 +147,10 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 			apiKeySecretOverride = guardianPlaceholderSecretName(ma)
 		}
 	}
-	// kagent 1.0: the model call carries the SESSION's key, not the agent's — the router sends
-	// it as the A2A bearer and the ADK passes it through (see ModelConfigOptions.APIKeyPassthrough
-	// and AgentSessionReconciler.LiteLLM). The agent key minted above stays the guardian's.
-	passthrough := routed && r.KagentAPI.IsV1alpha3()
+	// The model call carries the SESSION's key, not the agent's — the router sends it as the A2A
+	// bearer and the ADK passes it through (see ModelConfigOptions.APIKeyPassthrough and
+	// AgentSessionReconciler.LiteLLM). The agent key minted above stays the guardian's.
+	passthrough := routed
 
 	desired, err := kagent.BuildModelConfigWithOptions(r.KagentAPI, ma, kagent.ModelConfigOptions{
 		BaseURL: baseURL, APIKeySecret: apiKeySecretOverride, APIKeyPassthrough: passthrough, Model: target.name(routed)})

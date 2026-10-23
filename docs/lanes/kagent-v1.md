@@ -24,10 +24,11 @@ below are from alpha4. Found live on the move (2026-10-21):
   store over gRPC and refuses to start without `ControlPlaneURL`, which kagent compiles into
   `KAGENT_CONFIG_JSON`'s `runtime.control_plane_url`. arc-kagent-bridge passes it on; before that,
   every byo golden actor crashed (`GoldenActorCrashed`).
-The gate is `make e2e-fast` (M4b) (`test/e2e/m4b_kagent_v1_test.go`). The kagent 0.10.x lane is
-now the opt-in one (`KAGENT_API_VERSION=v1alpha2`); it used to be the other way round: the dev cluster stayed on
-kagent 0.10.x; the two kagent versions cannot share a cluster (single served CRD version, no
-conversion), which is why this is a lane of its own.
+The gate is `make e2e-fast` (M4b) (`test/e2e/m4b_kagent_v1_test.go`). Until 2026-10-23 the
+operator could also render for kagent 0.10.x (`KAGENT_API_VERSION=v1alpha2`, M4); that path is
+removed, and the operator now refuses to start with any `KAGENT_API_VERSION` but `v1alpha3` or
+unset. The two kagent versions could never share a cluster (single served CRD version, no
+conversion), which is why this began as a lane of its own.
 
 ## What the gate proves
 
@@ -43,8 +44,7 @@ conversion), which is why this is a lane of its own.
 1. **Substrate needs beta certificate APIs on the control plane.** Its pods crash-looped on a
    plain kind cluster. `hack/kind/kind-kagent-v1.yaml` enables `ClusterTrustBundle`,
    `ClusterTrustBundleProjection` and `PodCertificateRequest` plus the
-   `certificates.k8s.io/v1beta1` runtime config; `bootstrap.sh` selects it automatically under
-   `KAGENT_API_VERSION=v1alpha3`.
+   `certificates.k8s.io/v1beta1` runtime config; `bootstrap.sh` always uses it.
 2. **A WorkerPool per agent namespace.** kagent resolves a Harness's `substrate.workerPoolRef` in
    the *AgentTemplate's* namespace: `WorkerPool "e2e-m4b/kagent-default" not found` while
    kagent's own pool sat in `kagent/`. Every namespace that hosts kagent-1.0 agents needs its own
@@ -108,8 +108,7 @@ of the agent's sessions (the bridge adds the bearer kagent passes through). Pass
 (`message/stream` was one of these until 2026-09-24: the session router now relays the
 instance's A2A gRPC stream as server-sent events, one JSON-RPC response per event. Since
 2026-09-28 it carries A2A v1.0 as well as v0.3, and the task calls: `GetTask`, `CancelTask`,
-`SubscribeToTask` and their v0.3 names. On kagent 0.10 the router also fronts Declarative agents,
-translating v1.0 to the v0.3 kagent's own server speaks.)
+`SubscribeToTask` and their v0.3 names.)
 
 - Per-session metering attribution (M9): the model call leaves the actor through kagent's egress
   gateway, not our guardian, so LiteLLM sees the ModelConfig's key, never a session header.

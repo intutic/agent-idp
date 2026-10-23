@@ -279,7 +279,8 @@ The original plan for the spike, kept for the record:
 Reading the alpha2 controller (not just its CRDs) changed the premise: kagent 1.0 has no per-agent
 Deployment or Service at all — agents are Agent Substrate actors in a gVisor worker pool, and a
 client invokes one over A2A **gRPC** on the kagent controller after creating an `AgentInstance`
-that *is* the conversation. So the migration was never a builder rewrite. What shipped:
+that *is* the conversation. So the migration was never a builder rewrite. What shipped (the
+v1alpha2 half was removed on 2026-10-23):
 
 - `KAGENT_API_VERSION=v1alpha2|v1alpha3` (chart `kagent.apiVersion`); every kagent GVK and builder
   is version-parameterised and v1alpha2 stays byte-identical. Also wires `KAGENT_NAMESPACE`, a

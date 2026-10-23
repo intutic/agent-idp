@@ -1,3 +1,6 @@
+{{- if and .Values.kagent.apiVersion (ne .Values.kagent.apiVersion "v1alpha3") }}
+{{- fail (printf "kagent.apiVersion=%s: kagent 0.10.x (v1alpha2) is no longer supported; install kagent 1.0 and remove kagent.apiVersion" .Values.kagent.apiVersion) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -130,21 +133,16 @@ spec:
         - {name: NEMO_SHIM_ENABLED, value: "true"}
         - {name: NEMO_SHIM_URL, value: "http://nemo-shim.{{ .Release.Namespace }}.svc.cluster.local:8090"}
         {{- end }}
-        - {name: KAGENT_API_VERSION, value: {{ .Values.kagent.apiVersion | quote }}}
-        {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
         # Workspace onboarding on kagent 1.0: the per-namespace Substrate WorkerPool size and where
         # Substrate's credential-provider policy lives (internal/controller/workspace_controller.go).
         - {name: KAGENT_WORKER_REPLICAS, value: {{ .Values.kagent.workerReplicas | quote }}}
         - {name: SUBSTRATE_NAMESPACE, value: {{ .Values.kagent.substrateNamespace | quote }}}
-        {{- end }}
         - {name: KAGENT_NAMESPACE, value: {{ .Values.kagent.namespace | quote }}}
-        {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
         - {name: KAGENT_WORKER_POOL, value: {{ .Values.kagent.workerPool | quote }}}
         - {name: KAGENT_SNAPSHOT_LOCATION, value: {{ .Values.kagent.snapshotLocation | quote }}}
         - {name: KAGENT_ADK_IMAGE, value: {{ .Values.kagent.adkImage | quote }}}
         - {name: KAGENT_GRPC_ENDPOINT, value: "grpc://kagent-controller.{{ .Values.kagent.namespace }}.svc.cluster.local:8083"}
         - {name: KAGENT_PRINCIPAL, value: {{ .Values.kagent.principal | quote }}}
-        {{- end }}
         {{- if .Values.agentgateway.enabled }}
         - {name: AGENTGATEWAY_NAME, value: {{ .Values.agentgateway.gatewayName | quote }}}
         - {name: AGENTGATEWAY_NAMESPACE, value: {{ .Release.Namespace | quote }}}

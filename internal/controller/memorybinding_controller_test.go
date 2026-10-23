@@ -110,7 +110,7 @@ func init() {
 }
 
 var _ = Describe("MemoryBindingReconciler", func() {
-	reconciler := &MemoryBindingReconciler{KagentAPI: kagent.V1alpha2}
+	reconciler := &MemoryBindingReconciler{KagentAPI: kagent.V1alpha3}
 
 	BeforeEach(func() {
 		reconciler.Client = k8sClient
@@ -203,7 +203,7 @@ var _ = Describe("MemoryBindingReconciler", func() {
 		reconcileTwice(testDefaultNamespace, mb.Name)
 
 		server := &unstructured.Unstructured{}
-		server.SetGroupVersionKind(kagent.RemoteMCPServerGVK)
+		server.SetGroupVersionKind(kagent.V1alpha3.RemoteMCPServerGVK())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: mb.Name + memoryMCPServerSuffix}, server)).To(Succeed())
 		url, _, _ := unstructured.NestedString(server.Object, "spec", "url")
 		Expect(url).To(Equal("http://memory-mcp.agentidp-system.svc.cluster.local/mcp/" + testDefaultNamespace + "/" + mb.Name))

@@ -113,8 +113,7 @@ type AgentSessionReconciler struct {
 
 	// Instances brokers kagent 1.0 Sessions for sessions of agents rendered at
 	// api.kagent.dev/v1alpha3: one kagent Session per AgentSession, created once the agent's
-	// kagent Agent is Ready, deleted when the session ends or is deleted. Nil (the default, and
-	// always on the v1alpha2 path) disables it.
+	// kagent Agent is Ready, deleted when the session ends or is deleted. Nil disables it.
 	Instances instance.Broker
 	// Kagent carries the API selection and kagent's namespace; only read when Instances is set.
 	Kagent KagentOptions

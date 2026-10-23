@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Installs kagent 1.0 (KAGENT_V1_VERSION) and the Agent Substrate it requires on the kind cluster
-# the ambient kubeconfig points at, in place of hack/kind/bootstrap.sh's kagent 0.10.x step:
-# bootstrap.sh calls this when KAGENT_API_VERSION=v1alpha3.
+# the ambient kubeconfig points at: hack/kind/bootstrap.sh's kagent step.
 #
 # From kagent 1.0.0-alpha16 (Substrate 0.6), installing is kagent's own CLI: `kagent install`
 # creates every CA and JWT pool, the actor-identity CA certs and the ate-api authentication config,

@@ -163,10 +163,10 @@ func (g guardianRenderer) config(ma *platformv1beta1.ManagedAgent, gp *platformv
 		return cfg, fmt.Errorf("mapping GuardrailPolicy %q: %w", gp.Name, err)
 	}
 	cfg = cfg.ApplyAgentOverrides(ma.Spec.Guardrails)
-	// Both facets render this ConfigMap, so the rule is a pure function of the agent and the
-	// kagent API: a kagent-routed agent on kagent 1.0 talks to its guardian with its session's
-	// key as bearer (ModelConfig.tokenPassthrough), which the guardian must let through.
-	cfg.PassthroughBearer = g.KagentAPI.IsV1alpha3() && !ma.Spec.Sandbox.IsEnabled()
+	// Both facets render this ConfigMap, so the rule is a pure function of the agent: a
+	// kagent-routed agent talks to its guardian with its session's key as bearer
+	// (ModelConfig.tokenPassthrough), which the guardian must let through.
+	cfg.PassthroughBearer = !ma.Spec.Sandbox.IsEnabled()
 	cfg.PlaceholderBearer = guardianPlaceholderValue
 	return cfg, nil
 }

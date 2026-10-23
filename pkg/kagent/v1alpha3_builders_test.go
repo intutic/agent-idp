@@ -36,20 +36,18 @@ func testInputs() HarnessInputs {
 }
 
 func TestParseAPIVersion(t *testing.T) {
-	for in, want := range map[string]API{"": V1alpha3, "v1alpha2": V1alpha2, "v1alpha3": V1alpha3} {
-		got, err := ParseAPIVersion(in)
-		if err != nil || got != want {
-			t.Errorf("ParseAPIVersion(%q) = %v, %v; want %v", in, got, err, want)
+	for _, in := range []string{"", "v1alpha3"} {
+		if got, err := ParseAPIVersion(in); err != nil || got != V1alpha3 {
+			t.Errorf("ParseAPIVersion(%q) = %v, %v; want kagent 1.0", in, got, err)
 		}
 	}
-	if _, err := ParseAPIVersion("v1beta1"); err == nil {
-		t.Error("an unknown version must be an error, not a silent default")
+	for _, in := range []string{"v1alpha2", "v1beta1"} {
+		if _, err := ParseAPIVersion(in); err == nil {
+			t.Errorf("ParseAPIVersion(%q) must be an error: kagent 0.10's v1alpha2 is no longer supported, and an unknown version is never a silent default", in)
+		}
 	}
-	if !(API{}).IsV1alpha3() || !V1alpha3.IsV1alpha3() || (API{}).ModelConfigGVK() != V1alpha3.ModelConfigGVK() {
-		t.Error("the zero API must be the v1alpha3 default (kagent 1.0 is the default path since 2026-09-24)")
-	}
-	if V1alpha2.IsV1alpha3() || V1alpha2.ModelConfigGVK() != ModelConfigGVK {
-		t.Error("v1alpha2 must still resolve to the package-level v1alpha2 GVK aliases")
+	if (API{}).ModelConfigGVK() != V1alpha3.ModelConfigGVK() || V1alpha3.ModelConfigGVK().Group != GroupV1 {
+		t.Error("the zero API must be kagent 1.0's, in group api.kagent.dev")
 	}
 	if got := V1alpha3.AgentTemplateGVK().String(); got != "api.kagent.dev/v1alpha3, Kind=AgentTemplate" {
 		t.Errorf("AgentTemplateGVK = %s", got)

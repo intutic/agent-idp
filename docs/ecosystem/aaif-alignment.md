@@ -30,10 +30,10 @@ Agent-IDP does not reimplement any of them. It is the Kubernetes control plane t
 
 **Version status:** both revisions. The MCP specification's **2026-07-28** release made the protocol stateless: no `initialize` handshake and no `Mcp-Session-Id`, the version and client info in each request's `_meta`, `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers that must match the body, `server/discover`, and a required `resultType`.
 - **Servers.** `memory-mcp` (and the `mock-mcp` test double) serve it alongside the handshake revisions (2025-11-25 back to 2025-03-26) on one endpoint.
-- **Clients.** The harness clients (the Go SDK, and the arc-shim under every built-in harness) try 2026-07-28 first and fall back to `initialize` as the revision's version negotiation specifies. So does kagent 1.0's go-sdk v1.8.0; kagent 0.10's go-sdk v1.6.1 speaks the handshake only, which the servers still answer.
+- **Clients.** The harness clients (the Go SDK, and the arc-shim under every built-in harness) try 2026-07-28 first and fall back to `initialize` as the revision's version negotiation specifies. So does kagent 1.0's go-sdk v1.8.0.
 - **Proof.** Both servers are tested against the official go-sdk client in both eras. Conformance check ARC-10c holds a harness to a server that speaks only 2026-07-28.
 
-The handshake path goes when the specification's deprecation window closes and kagent 0.10 is retired ([docs/roadmap/deferred.md](../roadmap/deferred.md)).
+The handshake path goes now that kagent 0.10 is retired ([docs/roadmap/deferred.md](../roadmap/deferred.md)).
 
 ### agentgateway — the traffic plane
 

@@ -48,7 +48,7 @@ import (
 // pins the fix (SandboxOwnsHarness, no kagent Agent at all).
 //
 // Assumes hack/kind/bootstrap.sh already stood up the cluster (agent-sandbox CRDs +
-// controller, our operator, harness-echo image loaded) — see m4_kagent_test.go's doc for
+// controller, our operator, harness-echo image loaded) — see e2e_suite_test.go's BeforeSuite for
 // why this suite skips the shared BeforeSuite's manager rebuild/reload.
 var _ = Describe("M5: sandbox adapter (ManagedAgent -> agent-sandbox SandboxClaim -> harness pod)", Ordered, func() {
 	const (
@@ -115,9 +115,6 @@ spec:
 			g.Expect(out).To(Equal("SandboxOwnsHarness"))
 		}, 30*time.Second, time.Second).Should(Succeed())
 		kagentKind := "agenttemplates.api.kagent.dev"
-		if kagentIsV1alpha2() {
-			kagentKind = "agents.kagent.dev"
-		}
 		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kagentKind,
 			"--no-headers", "--ignore-not-found"))
 		Expect(err).NotTo(HaveOccurred())

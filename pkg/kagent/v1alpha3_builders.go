@@ -52,8 +52,8 @@ var digestPinned = regexp.MustCompile(`^[^[:space:]@]+@sha256:[a-f0-9]{64}$`)
 // maxLabelValue is Kubernetes' label value length limit.
 const maxLabelValue = 63
 
-// AgentTemplateName and HarnessName are deterministic, derived from the ManagedAgent. The
-// v1alpha3 Agent is named AgentName(ma), like v1alpha2's.
+// AgentTemplateName and HarnessName are deterministic, derived from the ManagedAgent, as is the
+// Agent's own name (AgentName).
 func AgentTemplateName(ma *platformv1beta1.ManagedAgent) string { return ma.Name }
 func HarnessName(ma *platformv1beta1.ManagedAgent) string       { return ma.Name + "-harness" }
 

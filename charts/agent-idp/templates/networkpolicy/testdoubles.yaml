@@ -1,7 +1,7 @@
 {{- if and .Values.networkPolicy.enabled .Values.testDoubles.enabled }}
 # Two cross-namespace source baseline.yaml's same-namespace allow rule doesn't already
-# cover: kagent (namespace "kagent") calls mockllm directly for the M4 adapter suite's
-# ExternalAPI ModelConfigs — TEST_MODEL_BASE_URL_OVERRIDE bypasses LiteLLM there (see
+# cover: kagent's ExternalAPI ModelConfigs call mockllm directly, from the kagent namespace or
+# Substrate's egress gateway — TEST_MODEL_BASE_URL_OVERRIDE bypasses LiteLLM there (see
 # cmd/main.go's doc on that env var); LiteLLM's own same-namespace calls to mockllm are
 # already covered. The second rule below is M19's own real finding (live kind, Aug 2026):
 # a sandboxed Custom-harness agent's own outbound model call to mockllm (any tenant
@@ -28,24 +28,13 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.namespace }}}
-    {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
     # kagent v1 actors call out through Substrate's egress gateway, not from the kagent namespace.
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.substrateNamespace }}}
-    {{- end }}
     - namespaceSelector: {}
       podSelector:
         matchLabels:
           platform.agentidp.io/inject-guardian: "true"
-    {{- if eq .Values.kagent.apiVersion "v1alpha2" }}
-    # A kagent 0.10.x BYO harness (Custom or a HarnessClass type with sandbox.enabled false) runs
-    # in its agent's namespace and calls the model directly; in dev that model is this double
-    # (found running M30 on the 0.10 lane: its first call timed out here).
-    - namespaceSelector: {}
-      podSelector:
-        matchExpressions:
-        - {key: platform.agentidp.io/agent, operator: Exists}
-    {{- end }}
     ports:
     - {protocol: TCP, port: 8000}
 ---
@@ -71,11 +60,9 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.namespace }}}
-    {{- if eq .Values.kagent.apiVersion "v1alpha3" }}
     # kagent v1 actors call out through Substrate's egress gateway, not from the kagent namespace.
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.substrateNamespace }}}
-    {{- end }}
     ports:
     - {protocol: TCP, port: 8080}
 ---

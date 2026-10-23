@@ -153,8 +153,8 @@ type ManagedAgentReconciler struct {
 	// PRESIDIO_ANONYMIZER_URL, NEMO_SHIM_URL) a GuardrailPolicy may leave implicit.
 	GuardianDefaults intuticshim.Defaults
 
-	// Kagent selects and configures the kagent API the model/harness facets render against.
-	// The zero value is kagent 0.10.x (v1alpha2) in namespace "kagent".
+	// Kagent configures the kagent API the model/harness facets render against. The zero value
+	// is kagent 1.0 in namespace "kagent".
 	Kagent KagentOptions
 	// MaxConcurrentReconciles overrides defaultMaxConcurrentReconciles (0 = use the
 	// default). Found live during M12 load-test prep: the hardcoded value of 4 this field
@@ -349,7 +349,7 @@ func sandboxTTLDeadline(ma *platformv1beta1.ManagedAgent) *metav1.Time {
 // API to render (item 3 of docs/roadmap/trigger-gated-evaluation.md), where kagent lives, and
 // — for v1alpha3 only — the platform-level Harness inputs a ManagedAgent cannot supply.
 type KagentOptions struct {
-	// API is kagent.V1alpha2 (default) or kagent.V1alpha3; see kagent.API.
+	// API is the kagent API rendered against (kagent 1.0, v1alpha3); see kagent.API.
 	API kagent.API
 	// Namespace is where kagent-controller runs. Empty means kagent.DefaultNamespace. Before
 	// this struct existed KagentHarnessReconciler.KagentNamespace was declared but never set.
@@ -484,7 +484,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 		},
 		facetHarness: &KagentHarnessReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
-			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent, LiteLLMConfigured: o.LiteLLM != nil},
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace, Kagent: o.Kagent},
 		facetSandbox: &SandboxReconciler{
 			Client: c, Applier: applier, BaseURLOverride: o.BaseURLOverride,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, GuardianDefaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
@@ -500,7 +500,7 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent, InboundAuth: o.InboundAuth,
 		},
-		facetNetwork:   &NetworkReconciler{Client: c, Applier: applier, Kagent: o.Kagent, SystemIngressPodSelectors: o.sandboxIngressPodSelectors()},
+		facetNetwork:   &NetworkReconciler{Client: c, Kagent: o.Kagent},
 		facetTelemetry: &TelemetryReconciler{Client: c},
 	}
 }

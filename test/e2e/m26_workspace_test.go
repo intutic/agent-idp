@@ -104,21 +104,19 @@ spec:
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hard).To(ContainSubstring(`"count/managedagents.platform.agentidp.io":"2"`))
 
-		if !kagentIsV1alpha2() {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "workerpool.ate.dev", "kagent-default", "-o",
-				`jsonpath={.spec.replicas}|{.status.readyReplicas}|{.spec.workerImage}`))
-			Expect(err).NotTo(HaveOccurred())
-			Expect(out).To(HavePrefix("1|1|ghcr.io/kagent-dev/substrate/ateworker-gvisor"), "pool: %s", out)
-			policy, err := utils.Run(exec.Command("kubectl", "-n", "ate-system", "get", "configmap", "k8s-credential-provider-namespace-policy", "-o",
-				`jsonpath={.data.namespace-policy\.yaml}`))
-			Expect(err).NotTo(HaveOccurred())
-			Expect(policy).To(ContainSubstring(`"atespace":"` + testNamespace + `"`))
-			Expect(policy).To(ContainSubstring(`"atespace":"kagent"`), "the chart's own entry must survive the operator's merge")
-			sel, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "networkpolicy", "agentidp-workerpool-kagent-default", "-o",
-				`jsonpath={.spec.podSelector.matchLabels.ate\.dev/worker-pool}`))
-			Expect(err).NotTo(HaveOccurred())
-			Expect(strings.TrimSpace(sel)).To(Equal("kagent-default"), "the pool's workers are covered by an owned NetworkPolicy")
-		}
+		out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "workerpool.ate.dev", "kagent-default", "-o",
+			`jsonpath={.spec.replicas}|{.status.readyReplicas}|{.spec.workerImage}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(HavePrefix("1|1|ghcr.io/kagent-dev/substrate/ateworker-gvisor"), "pool: %s", out)
+		policy, err := utils.Run(exec.Command("kubectl", "-n", "ate-system", "get", "configmap", "k8s-credential-provider-namespace-policy", "-o",
+			`jsonpath={.data.namespace-policy\.yaml}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(policy).To(ContainSubstring(`"atespace":"` + testNamespace + `"`))
+		Expect(policy).To(ContainSubstring(`"atespace":"kagent"`), "the chart's own entry must survive the operator's merge")
+		sel, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "networkpolicy", "agentidp-workerpool-kagent-default", "-o",
+			`jsonpath={.spec.podSelector.matchLabels.ate\.dev/worker-pool}`))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(sel)).To(Equal("kagent-default"), "the pool's workers are covered by an owned NetworkPolicy")
 	})
 
 	It("a Declarative agent in the onboarded namespace becomes Ready with no hand-made pool", func() {
@@ -132,9 +130,6 @@ spec:
 	})
 
 	It("enforces the pool's NetworkPolicy: a pod outside the namespace cannot reach a Substrate worker", func() {
-		if kagentIsV1alpha2() {
-			Skip("no Substrate WorkerPool on the kagent 0.10.x lane")
-		}
 		workerIP, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pods", "-l", "ate.dev/worker-pool=kagent-default",
 			"-o", "jsonpath={.items[0].status.podIP}"))
 		Expect(err).NotTo(HaveOccurred())

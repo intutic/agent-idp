@@ -43,7 +43,7 @@ import (
 //
 // Assumes hack/kind/bootstrap.sh already stood up the cluster (LiteLLM + its Postgres,
 // kagent, mockllm, our operator with LITELLM_BASE_URL/LITELLM_MASTER_KEY set) — see
-// m4_kagent_test.go's doc for why this suite skips the shared BeforeSuite's manager
+// e2e_suite_test.go's BeforeSuite for why this suite skips the shared BeforeSuite's manager
 // rebuild/reload.
 var _ = Describe("M7: provider router (Tenant -> LiteLLM team, ManagedAgent -> LiteLLM virtual key)", Ordered, func() {
 	const (

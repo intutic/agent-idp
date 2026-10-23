@@ -36,15 +36,12 @@ import (
 // translates the other (pkg/sessionrouter's translate.go).
 
 // a2aUpstreamVersions are the versions ma's upstream answers: both for a harness written to the
-// Agent Runtime Contract and for a kagent 1.0 instance (the router's bridge serves both), 0.3
-// for kagent 0.10's own A2A server (a Declarative agent there), and what the class declares for
-// a class-run harness, wherever it runs.
+// Agent Runtime Contract and for a kagent instance (the router's bridge serves both), and what
+// the class declares for a sandboxed class-run harness.
 func a2aUpstreamVersions(ctx context.Context, c client.Reader, api kagent.API, ma *platformv1beta1.ManagedAgent) ([]string, error) {
 	switch {
 	case servedByKagentInstance(api, ma):
 		return harness.A2AVersions(nil), nil
-	case harness.RuntimeOf(ma) == harness.RuntimeKagent && ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative:
-		return []string{harness.A2AVersion03}, nil
 	case !harness.UsesClass(ma.Spec.Harness.Type):
 		return harness.A2AVersions(nil), nil
 	}
@@ -68,15 +65,12 @@ func speaksBoth(versions []string) bool {
 	return has[harness.A2AVersion10] && has[harness.A2AVersion03]
 }
 
-// agentUpstreamURL is the base URL of an agent-scoped upstream: kagent 0.10's per-agent Service,
-// or the agent's own sandbox. "" while the sandbox is not up yet. Session-scoped agents and
-// kagent 1.0 instances have no agent-level upstream: their sessions do.
+// agentUpstreamURL is the base URL of an agent-scoped upstream: the agent's own sandbox. "" while
+// the sandbox is not up yet. Session-scoped agents and kagent instances have no agent-level
+// upstream: their sessions do.
 func agentUpstreamURL(ctx context.Context, c client.Reader, api kagent.API, ma *platformv1beta1.ManagedAgent) (string, error) {
 	if ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(api, ma) || isExternal(ma) {
 		return "", nil
-	}
-	if harness.RuntimeOf(ma) == harness.RuntimeKagent {
-		return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/", kagent.AgentName(ma), ma.Namespace, harness.Port), nil
 	}
 	claim := &unstructured.Unstructured{}
 	claim.SetGroupVersionKind(sandbox.SandboxClaimGVK)

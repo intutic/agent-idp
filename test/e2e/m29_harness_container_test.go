@@ -210,30 +210,9 @@ spec:
 			To(ContainSubstring("may not set a name the platform sets itself"))
 		Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1", env: [{name: NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}]}`))).
 			To(ContainSubstring("fieldRef"), "a harness reads no pod field: the env type has no fieldRef at all")
-		if !kagentIsV1alpha2() {
-			// Out of agent-sandbox on kagent 1.0 is a kagent byo Harness, which runs images by digest (M33).
-			Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1"}`) + "  sandbox: {enabled: false}\n")).
-				To(ContainSubstring("a kagent byo Harness runs a digest-pinned image"))
-		}
+		// Out of agent-sandbox is a kagent byo Harness, which runs images by digest (M33).
+		Expect(dryRun(base(`{type: Custom, image: "ghcr.io/example/mine:1"}`) + "  sandbox: {enabled: false}\n")).
+			To(ContainSubstring("a kagent byo Harness runs a digest-pinned image"))
 	})
 
-	It("on kagent 0.10.x, splits the command into the BYO deployment's cmd and args", func() {
-		if !kagentIsV1alpha2() {
-			Skip("kagent 1.0 runs Custom harnesses in agent-sandbox only")
-		}
-		const byoAgent = "configured-byo"
-		manifest := strings.Replace(agentYAML(byoAgent, "byo", "agent"), "sandbox: {enabled: true, scope: agent, ttlSeconds: 600}", "sandbox: {enabled: false}", 1)
-		applyManifestM15(manifest)
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agents.kagent.dev", byoAgent,
-				"-o", `jsonpath={.spec.byo.deployment.cmd}|{.spec.byo.deployment.args}`))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal(`/harness-echo|["--m29"]`))
-		}, 2*time.Minute, 3*time.Second).Should(Succeed())
-		Eventually(func(g Gomega) {
-			args, env := debugEnv(g, fmt.Sprintf("http://%s.%s.svc.cluster.local:8080/debug/env", byoAgent, testNamespace))
-			g.Expect(args).To(Equal([]string{"/harness-echo", "--m29"}))
-			g.Expect(env).To(HaveKeyWithValue("M29_SECRET", "from-a-secret"))
-		}, 4*time.Minute, 3*time.Second).Should(Succeed())
-	})
 })

@@ -171,9 +171,7 @@ and the worker pool's NetworkPolicy take their place.
   (`sdk/go/arc`), as harness-echo does.
 - Through the gateway, clients use A2A JSON-RPC, v1.0 or v0.3, whatever the harness speaks: an existing image that
   answers only one version runs under a class that says so (`capabilities.a2aVersions`), and the session router
-  translates the other. Check such an image with `make harness-conformance IMAGE=<ref> ARC_A2A_VERSIONS=0.3`. On
-  kagent 0.10, kagent's own server answers Declarative agents in v0.3, and the router translates v1.0 for them the
-  same way. A harness's own gRPC port is not routed through the gateway.
+  translates the other. Check such an image with `make harness-conformance IMAGE=<ref> ARC_A2A_VERSIONS=0.3`. A harness's own gRPC port is not routed through the gateway.
 - A kagent 1.0 byo Harness (2c) reaches only RemoteMCPServer tools, so UTCP manuals and Service tools need
   agent-sandbox; and its model must be OpenAI-compatible or Anthropic, the providers the bridge proxies.
 - An agent you run yourself, elsewhere, needs no harness image at all: register it as `type: External`

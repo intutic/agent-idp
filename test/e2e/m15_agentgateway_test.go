@@ -62,9 +62,8 @@ var _ = Describe("M15: agentgateway (kagent-routed, sandboxed, and BYO agents al
 		apiKeySecret  = "gateway-key"
 		policyName    = "gateway-guardrails"
 		// gatewayEndpoint matches pkg/gateway.Endpoint's shape for the chart's default
-		// gatewayName ("agentidp-gateway") in the operator's own release namespace — see
-		// m4_kagent_test.go's identical constant/doc for why this is no longer
-		// kagent-controller's own direct address.
+		// gatewayName ("agentidp-gateway") in the operator's own release namespace (every agent's
+		// endpoint is the gateway's, whatever runs it).
 		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	)
 
@@ -330,8 +329,7 @@ func applyManifestM15(manifest string) {
 // HarnessReady+SandboxReady together correctly capture "the real backing pod is ready" for
 // BOTH harness shapes this suite exercises: exactly one of the two is trivially True
 // immediately (SandboxDisabled for kagent-routed; SandboxOwnsHarness for sandboxed/BYO),
-// while the other reflects genuine pod health — mirrors m4_kagent_test.go's own
-// ModelReady+HarnessReady wait, generalized to also cover the sandboxed case this suite adds.
+// while the other reflects genuine pod health.
 func waitForGatewayEndpointM15(namespace, agentName, gatewayEndpoint string) string {
 	By("waiting for the backing pod (HarnessReady+SandboxReady) and GatewayReady on " + agentName)
 	jsonPath := `jsonpath={.status.conditions[?(@.type=="HarnessReady")].status}` +

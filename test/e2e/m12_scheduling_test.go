@@ -52,7 +52,7 @@ import (
 //
 // Assumes hack/kind/bootstrap.sh already stood up the cluster (Kueue, Volcano, KubeRay
 // with the volcano batch scheduler, Argo Workflows, our operator with
-// KUEUE_ENABLED/VOLCANO_QUEUE wired via dev-values.yaml) — see m4_kagent_test.go's doc for
+// KUEUE_ENABLED/VOLCANO_QUEUE wired via dev-values.yaml) — see e2e_suite_test.go's BeforeSuite for
 // why this suite skips the shared BeforeSuite's manager rebuild/reload.
 var _ = Describe("M12e: Kueue + Volcano scheduling (ModelBuild->Workflow queue label, ModelPool->RayService gang scheduling)", Ordered, func() {
 	const (

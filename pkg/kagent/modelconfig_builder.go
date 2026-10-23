@@ -35,8 +35,7 @@ func ModelConfigName(ma *platformv1beta1.ManagedAgent) string {
 // kagent requirement.
 const APIKeySecretKey = "api-key"
 
-// BuildModelConfig renders a kagent ModelConfig (at api's version — the spec fields this
-// adapter sets are identical in v1alpha2 and v1alpha3) for ma's
+// BuildModelConfig renders a kagent ModelConfig for ma's
 // ExternalAPI backend, as a minimal unstructured object — only the fields this adapter
 // manages (see the package doc's SSA-discipline note).
 //
@@ -103,13 +102,8 @@ func BuildModelConfigWithOptions(api API, ma *platformv1beta1.ManagedAgent, opts
 	}
 	switch {
 	case opts.APIKeyPassthrough:
-		// The caller's A2A bearer is the model key. kagent 1.0 renamed the field in alpha5
-		// (tokenPassthrough); both are mutually exclusive with apiKeySecret.
-		field := "apiKeyPassthrough"
-		if api.IsV1alpha3() {
-			field = "tokenPassthrough"
-		}
-		spec[field] = true
+		// The caller's A2A bearer is the model key (tokenPassthrough, exclusive with apiKeySecret).
+		spec["tokenPassthrough"] = true
 	case apiKeySecret != "":
 		spec["apiKeySecret"] = apiKeySecret
 		spec["apiKeySecretKey"] = APIKeySecretKey

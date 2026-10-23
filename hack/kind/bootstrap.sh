@@ -45,14 +45,14 @@ CLUSTER_NAME="${CLUSTER_NAME:-agentidp}"
 LOCAL_REGISTRY_NAME="${LOCAL_REGISTRY_NAME:-kind-registry}"
 LOCAL_REGISTRY_PORT="${LOCAL_REGISTRY_PORT:-5001}"
 KAGENT_NAMESPACE="kagent"
-# The default (since 2026-09-24) is kagent 1.0: Agent Substrate + kagent ${KAGENT_V1_VERSION}
-# (hack/kind/install-kagent-v1.sh) and the chart on its v1alpha3 path. KAGENT_API_VERSION=v1alpha2
-# builds the kagent 0.10.x (${KAGENT_VERSION}) lane instead, kept until kagent 1.0.0 GA. The two
-# kagent releases cannot share a cluster (one CRD group, no conversion): switching versions means
-# `kind delete cluster --name ${CLUSTER_NAME}` first, and the guard below refuses to continue on a
-# cluster that already serves the other one. hack/kind/kind-{dev,ci}.yaml carry the control-plane
-# feature gates Substrate needs.
-KAGENT_API_VERSION="${KAGENT_API_VERSION:-v1alpha3}"
+# kagent is kagent 1.0: Agent Substrate + kagent ${KAGENT_V1_VERSION} (hack/kind/install-kagent-v1.sh)
+# and the chart's v1alpha3 path. kagent 0.10.x was supported until 2026-10-23; a cluster that still
+# serves it is refused below and must be rebuilt. hack/kind/kind-{dev,ci}.yaml carry the
+# control-plane feature gates Substrate needs.
+if [[ -n "${KAGENT_API_VERSION:-}" && "${KAGENT_API_VERSION}" != "v1alpha3" ]]; then
+  echo "KAGENT_API_VERSION=${KAGENT_API_VERSION}: kagent 0.10.x (v1alpha2) is no longer supported; unset it" >&2
+  exit 1
+fi
 # KAGENT_ADK_IMAGE: a digest-pinned golang-adk image the caller already knows skips resolving it
 # through the Docker CLI (found on the snapshot lane: one transient registry failure there stops
 # the whole bootstrap at step 4).
@@ -189,50 +189,26 @@ log "3/15: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)
 kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
 kubectl -n cert-manager wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
-# Refuse to mix kagent releases on one cluster: kagent 0.10.x serves agents.kagent.dev, 1.0 does not.
-if kubectl get crd agents.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
-  echo "cluster ${CLUSTER_NAME} already runs kagent 0.10.x (agents.kagent.dev is served); kagent 1.0 cannot be installed next to it." >&2
-  echo "  kind delete cluster --name ${CLUSTER_NAME} && hack/kind/bootstrap.sh   # or KAGENT_API_VERSION=v1alpha2 to keep the 0.10.x lane" >&2
-  exit 1
-fi
-if [[ "${KAGENT_API_VERSION}" == "v1alpha2" ]] && { kubectl get crd agenttemplates.api.kagent.dev >/dev/null 2>&1 || kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1; }; then
-  echo "cluster ${CLUSTER_NAME} already runs kagent 1.0 (AgentTemplate is served); kagent 0.10.x cannot be installed next to it." >&2
-  echo "  kind delete cluster --name ${CLUSTER_NAME} && KAGENT_API_VERSION=v1alpha2 hack/kind/bootstrap.sh" >&2
+# A cluster that still runs kagent 0.10.x (agents.kagent.dev) cannot take kagent 1.0: one CRD group,
+# no conversion.
+if kubectl get crd agents.kagent.dev >/dev/null 2>&1; then
+  echo "cluster ${CLUSTER_NAME} runs kagent 0.10.x (agents.kagent.dev is served), which is no longer supported; rebuild it:" >&2
+  echo "  kind delete cluster --name ${CLUSTER_NAME} && hack/kind/bootstrap.sh" >&2
   exit 1
 fi
 # kagent 1.0 before 1.0.0-alpha5 served kagent.dev/v1alpha3. alpha5 renamed the group to
 # api.kagent.dev and needs a clean database, so such a cluster is rebuilt rather than upgraded.
-if kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1 && [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
+if kubectl get crd agenttemplates.kagent.dev >/dev/null 2>&1; then
   echo "cluster ${CLUSTER_NAME} runs kagent 1.0 from before 1.0.0-alpha5 (agenttemplates.kagent.dev); ${KAGENT_V1_VERSION} uses api.kagent.dev and a clean database." >&2
   echo "  kind delete cluster --name ${CLUSTER_NAME} && hack/kind/bootstrap.sh" >&2
   exit 1
 fi
-if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
-  log "4/15: kagent ${KAGENT_V1_VERSION} + Agent Substrate ${SUBSTRATE_VERSION} (hack/kind/install-kagent-v1.sh)"
-  atelet_registry=""
-  [[ "${TARGET}" == "gke" ]] || atelet_registry="${LOCAL_REGISTRY_NAME}:5000"
-  KAGENT_ADK_IMAGE="$(KAGENT_ADK_IMAGE="${KAGENT_ADK_IMAGE}" KAGENT_NAMESPACE="${KAGENT_NAMESPACE}" READY_TIMEOUT="${READY_TIMEOUT}" \
-    ATELET_LOCAL_REGISTRY="${atelet_registry}" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
-  [[ -n "${KAGENT_ADK_IMAGE}" ]] || { echo "install-kagent-v1.sh did not print KAGENT_ADK_IMAGE" >&2; exit 1; }
-else
-log "4/15: kagent ${KAGENT_VERSION} CRDs + operator (bundled dev Postgres; demo agents disabled)"
-helm upgrade --install kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds" \
-  -n "${KAGENT_NAMESPACE}" --create-namespace --version "${KAGENT_VERSION}"
-helm upgrade --install kagent "oci://ghcr.io/kagent-dev/kagent/helm/kagent" \
-  -n "${KAGENT_NAMESPACE}" --version "${KAGENT_VERSION}" \
-  --set providers.openAI.apiKey=dummy-not-used-mockllm-only \
-  --set k8s-agent.enabled=false \
-  --set kgateway-agent.enabled=false \
-  --set istio-agent.enabled=false \
-  --set promql-agent.enabled=false \
-  --set observability-agent.enabled=false \
-  --set argo-rollouts-agent.enabled=false \
-  --set helm-agent.enabled=false \
-  --set cilium-policy-agent.enabled=false \
-  --set cilium-manager-agent.enabled=false \
-  --set cilium-debug-agent.enabled=false \
-  --wait --timeout 5m
-fi
+log "4/15: kagent ${KAGENT_V1_VERSION} + Agent Substrate ${SUBSTRATE_VERSION} (hack/kind/install-kagent-v1.sh)"
+atelet_registry=""
+[[ "${TARGET}" == "gke" ]] || atelet_registry="${LOCAL_REGISTRY_NAME}:5000"
+KAGENT_ADK_IMAGE="$(KAGENT_ADK_IMAGE="${KAGENT_ADK_IMAGE}" KAGENT_NAMESPACE="${KAGENT_NAMESPACE}" READY_TIMEOUT="${READY_TIMEOUT}" \
+  ATELET_LOCAL_REGISTRY="${atelet_registry}" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
+[[ -n "${KAGENT_ADK_IMAGE}" ]] || { echo "install-kagent-v1.sh did not print KAGENT_ADK_IMAGE" >&2; exit 1; }
 
 log "5/15: agent-sandbox ${AGENT_SANDBOX_VERSION} (CRDs + controller; v1.0 serves only v1beta1, with no conversion webhook)"
 # agent-sandbox v1.0 removed v1alpha1. The API server refuses the new CRDs while a CRD still lists
@@ -460,7 +436,7 @@ else
 fi
 # The byo-capable harness images kagent 1.0 runs as byo Harnesses go to kind-registry too
 # (atelet pulls them by digest; M33 resolves each tag's digest from the registry).
-if [[ "${TARGET}" != "gke" && "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
+if [[ "${TARGET}" != "gke" ]]; then
   for name in ${LOCAL_REGISTRY_IMAGES:-harness-echo harness-langgraph}; do
     docker tag "${IMG_PREFIX}/${name}:${IMG_TAG}" "localhost:${LOCAL_REGISTRY_PORT}/${name}:${IMG_TAG}"
     docker push "localhost:${LOCAL_REGISTRY_PORT}/${name}:${IMG_TAG}"
@@ -475,9 +451,8 @@ log "15/15: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering
 # limitation, not a bug) — this keeps every rerun picking up CRD schema changes made this
 # session, matching the old `make install`'s always-apply behavior.
 kubectl apply -f "${CHART_DIR}/crds/"
-# The chart's defaults are the kagent 1.0 path; only the digest-pinned ADK image is resolved at
-# install time (install-kagent-v1.sh prints it). The 0.10.x lane flips the one value.
-chart_extra=(--set-string "kagent.apiVersion=${KAGENT_API_VERSION}")
+# Only the digest-pinned ADK image is resolved at install time (install-kagent-v1.sh prints it).
+chart_extra=(--set-string "kagent.adkImage=${KAGENT_ADK_IMAGE}")
 if [[ "${TARGET}" == "gke" ]]; then
   for key in operator.image guardian.image agentWorkflow.image guardrails.nemo.image agentgateway.extProc.image \
     metering.usageIngest.image memory.mcp.image sandboxPool.harnessEcho.image testDoubles.mockllm.image \
@@ -517,9 +492,6 @@ else
 fi
 # shellcheck disable=SC2206
 chart_extra+=(${CHART_EXTRA_ARGS:-})
-if [[ "${KAGENT_API_VERSION}" == "v1alpha3" ]]; then
-  chart_extra+=(--set-string "kagent.adkImage=${KAGENT_ADK_IMAGE}")
-fi
 helm upgrade --install agentidp "${CHART_DIR}" \
   -n "${AGENTIDP_NAMESPACE}" --create-namespace \
   -f "${CHART_DIR}/dev-values.yaml" "${chart_extra[@]}" \

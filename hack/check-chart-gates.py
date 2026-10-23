@@ -85,20 +85,17 @@ def main():
             "gate is not working, the range over providerKeys alone is not sufficient"
         )
 
-    # kagent.apiVersion gate: v1alpha3 (kagent 1.0 on Substrate, the default) renders the session
-    # router's gRPC bridge wiring and the Substrate-namespace pinholes; v1alpha2 (kagent 0.10.x,
-    # gated) renders none of it. Both must keep rendering — the fallback stays supported until GA.
+    # kagent 1.0 is the only kagent: the session router's gRPC bridge wiring and the
+    # Substrate-namespace pinholes always render, and asking for kagent 0.10.x's v1alpha2 fails.
     gw = ("--set", "networkPolicy.enabled=true", "--set", "agentgateway.enabled=true", "--set", "agentgateway.extProc.enabled=true")
-    v3 = helm_template("--set", "kagent.apiVersion=v1alpha3", *gw)
-    v2 = helm_template("--set", "kagent.apiVersion=v1alpha2", *gw)
-    for marker in ("KAGENT_GRPC_ENDPOINT", "KAGENT_API_VERSION", "port: 8083"):
-        if marker not in v3:
-            problems.append(f"kagent.apiVersion=v1alpha3: expected {marker!r} in the render")
+    rendered = helm_template(*gw)
     for marker in ("KAGENT_GRPC_ENDPOINT", "port: 8083"):
-        if marker in v2:
-            problems.append(f"kagent.apiVersion=v1alpha2: {marker!r} must not render on the 0.10.x path")
-    if 'value: "v1alpha2"' not in v2:
-        problems.append("kagent.apiVersion=v1alpha2: the operator must still receive KAGENT_API_VERSION=v1alpha2")
+        if marker not in rendered:
+            problems.append(f"expected {marker!r} in the render: kagent 1.0's wiring is unconditional")
+    old = subprocess.run(["helm", "template", "agentidp", str(CHART_DIR), "--set", "kagent.apiVersion=v1alpha2"],
+                         capture_output=True, text=True)
+    if old.returncode == 0 or "no longer supported" not in old.stderr:
+        problems.append("kagent.apiVersion=v1alpha2 must fail the render, naming its removal")
 
     if problems:
         print("DRIFT: charts/agent-idp's gates are not behaving as documented")
@@ -107,7 +104,7 @@ def main():
             print(f"  - {p}")
         return 1
 
-    print("OK: charts/agent-idp's externalSecrets.enabled and kagent.apiVersion gates render as documented")
+    print("OK: charts/agent-idp's externalSecrets.enabled gate and kagent 1.0 wiring render as documented")
     return 0
 
 

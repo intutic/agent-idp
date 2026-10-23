@@ -56,7 +56,7 @@ import (
 // Assumes hack/kind/bootstrap.sh already stood up the cluster (Argo Workflows + the
 // agentidp-pipelines namespace + its executor RBAC, MinIO + the "models" bucket, the
 // aidp-model-onboarding ClusterWorkflowTemplate, our operator with a pipelineRunner wired
-// in) — see m4_kagent_test.go's doc for why this suite skips the shared BeforeSuite's
+// in) — see e2e_suite_test.go's BeforeSuite for why this suite skips the shared BeforeSuite's
 // manager rebuild/reload.
 var _ = Describe("M10a: pipelines core (ModelArtifact -> Argo Workflow -> Verified/LicenseApproved)", Ordered, func() {
 	const testNamespace = "e2e-m10a"

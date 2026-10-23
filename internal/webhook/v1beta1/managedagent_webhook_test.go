@@ -31,7 +31,6 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
-	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
@@ -90,7 +89,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma := minimalAgent(uniqueName("utcp-on-langgraph"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
 			ma.Spec.Tools = utcp
-			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.Default}
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient}
 			_, err := v.validateHarnessClass(ctx, ma)
 			Expect(err).To(MatchError(ContainSubstring("does not list utcp")))
 
@@ -122,18 +121,16 @@ var _ = Describe("ManagedAgent Webhook", func() {
 	})
 
 	Context("spec.replicas", func() {
-		It("warns where replicas change nothing, and stays quiet on kagent 0.10's Deployment", func() {
+		It("warns where replicas change nothing: no runtime runs an agent as replicas", func() {
 			ma := minimalAgent(uniqueName("replicas"), testNamespace)
 			ma.Spec.Replicas = ptr.To(int32(3))
-			v1 := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.V1alpha3}
-			Expect(v1.replicasWarnings(ma)).To(ContainElement(ContainSubstring("kagent 1.0 runs one instance per session")))
-			v010 := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.V1alpha2}
-			Expect(v010.replicasWarnings(ma)).To(BeEmpty(), "kagent 0.10 scales the agent's Deployment")
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient}
+			Expect(v.replicasWarnings(ma)).To(ContainElement(ContainSubstring("kagent runs one instance per session")))
 
 			ma.Spec.Sandbox.Enabled = ptr.To(true)
-			Expect(v010.replicasWarnings(ma)).To(ContainElement(ContainSubstring("a sandboxed agent runs one sandbox per agent")))
+			Expect(v.replicasWarnings(ma)).To(ContainElement(ContainSubstring("a sandboxed agent runs one sandbox per agent")))
 			ma.Spec.Replicas = ptr.To(int32(1))
-			Expect(v010.replicasWarnings(ma)).To(BeEmpty(), "one replica is what every runtime runs")
+			Expect(v.replicasWarnings(ma)).To(BeEmpty(), "one replica is what every runtime runs")
 		})
 	})
 
@@ -154,11 +151,11 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 
 		It("admits one with a gateway, says what the platform does not do for it, and holds it to its tenant's residency", func() {
-			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, KagentAPI: kagent.V1alpha3, GatewayEnabled: true}
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, GatewayEnabled: true}
 			ma := external(uniqueName("external"))
 			ceiling := resource.MustParse("5")
 			ma.Spec.Guardrails.CostCeilingUSD = &ceiling
-			Expect((&ManagedAgentCustomDefaulter{Client: k8sClient, KagentAPI: kagent.V1alpha3}).Default(ctx, ma)).To(Succeed())
+			Expect((&ManagedAgentCustomDefaulter{Client: k8sClient}).Default(ctx, ma)).To(Succeed())
 			Expect(ma.Spec.Sandbox.Enabled).To(BeNil(), "an External agent is never defaulted into a sandbox")
 			warnings, err := v.validate(ctx, ma)
 			Expect(err).NotTo(HaveOccurred())
@@ -492,11 +489,6 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(catalog), live)).To(Succeed())
 			Expect(live.Spec.Sandbox.IsEnabled()).To(BeTrue(), "catalog harnesses run in agent-sandbox on kagent 1.0 too")
 
-			old := minimalAgent(uniqueName("custom-v0"), testNamespace)
-			old.Spec.Harness.Type = platformv1beta1.HarnessTypeCustom
-			old.Spec.Harness.Image = "ghcr.io/intutic/harness-echo:dev"
-			Expect((&ManagedAgentCustomDefaulter{Client: k8sClient, KagentAPI: kagent.V1alpha2}).Default(ctx, old)).To(Succeed())
-			Expect(old.Spec.Sandbox.IsEnabled()).To(BeFalse(), "kagent 0.10.x runs Custom harnesses as byo Agents")
 		})
 
 		It("infers tenantRef from the Workspace bound to the object's namespace", func() {

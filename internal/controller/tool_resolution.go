@@ -150,20 +150,7 @@ func headerCredentialSecret(ctx context.Context, c client.Client, namespace stri
 	return ""
 }
 
-// mcpTools filters resolved to RemoteMCPServer/MCPServer-kind entries and renders each as a
-// kagent declarative.tools[] entry — the shape BuildDeclarativeAgent expects.
-func mcpTools(resolved []resolvedAgentTool) []map[string]any {
-	var out []map[string]any
-	for _, rt := range resolved {
-		if rt.Kind != toolRefKindRemoteMCPServer && rt.Kind != toolRefKindMCPServer {
-			continue
-		}
-		out = append(out, kagent.BuildMCPServerToolEntry(rt.Name, rt.ToolNames))
-	}
-	return out
-}
-
-// mcpToolsV1alpha3 is mcpTools for an AgentTemplate: only RemoteMCPServer-kind tools are
+// mcpToolsV1alpha3 renders resolved's tools for an AgentTemplate: only RemoteMCPServer-kind tools are
 // admissible there (the CRD refuses any other kind), and kagent hands a runtime -- its own or a
 // byo one -- no other, so every other tool is dropped and its name returned for the condition
 // message.

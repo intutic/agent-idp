@@ -52,9 +52,6 @@ func TestA2AUpstreamVersions(t *testing.T) {
 	}{
 		{"kagent 1.0 Declarative: the router's bridge", kagent.V1alpha3, agent("Declarative", false), both},
 		{"kagent 1.0 byo Harness: the router's bridge", kagent.V1alpha3, agent("legacy", false), both},
-		{"kagent 0.10 Declarative: kagent's own server", kagent.V1alpha2, agent("Declarative", false), []string{"0.3"}},
-		{"kagent 0.10 BYO Custom image: the contract's both", kagent.V1alpha2, agent("Custom", false), both},
-		{"kagent 0.10 BYO class harness: what its class says", kagent.V1alpha2, agent("legacy", false), []string{"0.3"}},
 		{"sandboxed class harness: what its class says", kagent.V1alpha3, agent("legacy", true), []string{"0.3"}},
 		{"a class not yet there: nothing to translate for", kagent.V1alpha3, agent("missing", true), both},
 	} {

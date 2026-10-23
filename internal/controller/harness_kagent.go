@@ -23,11 +23,9 @@ import (
 	"net/url"
 	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -82,9 +80,8 @@ type KagentHarnessReconciler struct {
 	// exists and its production lifetime (until M7's router).
 	BaseURLOverride string
 
-	// Kagent selects the kagent API (v1alpha2 Agent, or v1alpha3 AgentTemplate + Harness) and
-	// carries the namespace kagent-controller runs in plus the v1alpha3 Harness inputs. It
-	// replaces a KagentNamespace field that was declared for two milestones and never set.
+	// Kagent carries the kagent API, the namespace kagent-controller runs in, and the Harness
+	// inputs.
 	Kagent KagentOptions
 
 	// GatewayName/GatewayNamespace, when both set, are threaded into BuildBYOAgent as the
@@ -94,30 +91,9 @@ type KagentHarnessReconciler struct {
 	// gateway configured for this install), matching GatewayReconciler's own gate.
 	GatewayName      string
 	GatewayNamespace string
-
-	// LiteLLMConfigured says whether guardians exist in this install at all (see guardian.go:
-	// no LiteLLM, no guardian); with it, a kagent 0.10.x Custom harness whose policy asks for
-	// tool-call egress gets HTTP(S)_PROXY pointing at its guardian egress gateway.
-	LiteLLMConfigured bool
 }
 
 var _ subreconcilers.SubReconciler = (*KagentHarnessReconciler)(nil)
-
-// egressProxyURL is the guardian egress gateway ma's harness must use, or "" when its policy
-// asks for no egress (or resolves to none).
-func (r *KagentHarnessReconciler) egressProxyURL(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, error) {
-	if !r.LiteLLMConfigured {
-		return "", nil
-	}
-	gp, err := resolveGuardianPolicy(ctx, r.Client, ma)
-	if err != nil {
-		return "", err
-	}
-	if !egressRequestedFor(ma, gp) {
-		return "", nil
-	}
-	return GuardianEgressURL(ma), nil
-}
 
 func (r *KagentHarnessReconciler) Name() string { return facetHarness }
 
@@ -127,9 +103,9 @@ func (r *KagentHarnessReconciler) ConditionType() string {
 
 func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	// The scale subresource (status.replicas, status.selector) reflects a runtime that has
-	// replicas: kagent 0.10's Agent Deployment, set below. Every other runtime scales per session
-	// (kagent 1.0 instances, session sandboxes), is one pod by design (an agent sandbox), or runs
-	// elsewhere (External), so it reports none and an autoscaler pointed at it has nothing to act on.
+	// replicas, and none here does: kagent runs one instance per session, an agent sandbox is one
+	// pod by design, and an External agent runs elsewhere. An autoscaler pointed at it has nothing
+	// to act on.
 	ma.Status.Replicas, ma.Status.Selector = 0, ""
 	if isExternal(ma) {
 		// Nothing runs: the agent's own URL is its upstream, which the gateway facet fronts.
@@ -150,72 +126,7 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("resolving tools: %w", err)
 	}
-	if r.Kagent.API.IsV1alpha3() {
-		return r.reconcileV1alpha3(ctx, ma, resolvedTools)
-	}
-
-	var desired *unstructured.Unstructured
-
-	switch ma.Spec.Harness.Type {
-	case platformv1beta1.HarnessTypeDeclarative:
-		desired, err = kagent.BuildDeclarativeAgent(ma, mcpTools(resolvedTools))
-	default:
-		// Custom or a HarnessClass type: a BYO Agent on the harness's image (the class's for a
-		// class type). Every class image speaks the Agent Runtime Contract, which is what
-		// kagent 0.10.x's BYO Agent runs.
-		hc, missing, herr := resolveHarnessContainer(ctx, r.Client, ma)
-		if herr != nil {
-			return subreconcilers.Outcome{}, herr
-		}
-		if missing != nil {
-			return *missing, nil
-		}
-		proxyURL, perr := r.egressProxyURL(ctx, ma)
-		if perr != nil {
-			return subreconcilers.Outcome{}, perr
-		}
-		// A BYO agent's env carries the upstream directly (kagent 0.10.x has no guardian for it).
-		target, terr := resolveModelTarget(ctx, r.Client, false, ma, r.BaseURLOverride)
-		if o, ok := modelTargetOutcome(terr); ok {
-			return o, nil
-		} else if terr != nil {
-			return subreconcilers.Outcome{}, terr
-		}
-		desired, err = kagent.BuildBYOAgent(ma, hc, target.DirectBaseURL, target.DirectModelName, envTools(resolvedTools), r.a2aURL(ma), proxyURL)
-	}
-	if err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("building Agent: %w", err)
-	}
-
-	if err := r.Applier.Apply(ctx, desired, ma); err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("applying Agent: %w", err)
-	}
-
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(r.Kagent.API.AgentGVK())
-	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), live); err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("reading back Agent: %w", err)
-	}
-
-	// Set regardless of readiness: it becomes a valid, invokable URL exactly once the
-	// Ready condition below goes true, and callers should not have to re-derive it.
-	ma.Status.Endpoint = kagent.AgentEndpoint(ma, r.namespace())
-
-	// kagent 0.10 runs the agent as a Deployment named after it, its pods labelled with the
-	// operator's agent label: what the scale subresource reports, so an HPA can drive spec.replicas.
-	dep := &appsv1.Deployment{}
-	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: kagent.AgentName(ma)}, dep); err == nil {
-		ma.Status.Replicas = dep.Status.ReadyReplicas
-	} else if !apierrors.IsNotFound(err) {
-		return subreconcilers.Outcome{}, fmt.Errorf("reading the agent's Deployment: %w", err)
-	}
-	ma.Status.Selector = labels.SelectorFromSet(labels.Set{platformv1beta1.LabelAgent: ma.Name}).String()
-
-	ready, msg := kagent.AgentReady(live)
-	if ready {
-		return subreconcilers.Reconciled("AgentReady"), nil
-	}
-	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "AgentNotReady", Message: msg}, nil
+	return r.reconcileV1alpha3(ctx, ma, resolvedTools)
 }
 
 // reconcileV1alpha3 is the harness facet against kagent 1.0's API: one Harness (kagent's own
@@ -327,32 +238,22 @@ func shortToolHosts(resolved []resolvedAgentTool) []string {
 }
 
 // Teardown removes what this facet rendered for ma, whatever its harness type: a class-type agent
-// runs through kagent too (a BYO Agent on 0.10.x, a byo Harness on 1.0) and leaves those behind
-// when it moves into agent-sandbox otherwise.
+// runs through kagent too (a byo Harness) and leaves those behind when it moves into agent-sandbox.
 func (r *KagentHarnessReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
-	if r.Kagent.API.IsV1alpha3() {
-		for _, obj := range []struct {
-			gvk  schema.GroupVersionKind
-			name string
-		}{{r.Kagent.API.AgentGVK(), kagent.AgentName(ma)}, {r.Kagent.API.AgentTemplateGVK(), kagent.AgentTemplateName(ma)}, {r.Kagent.API.HarnessGVK(), kagent.HarnessName(ma)}} {
-			u := &unstructured.Unstructured{}
-			u.SetGroupVersionKind(obj.gvk)
-			u.SetName(obj.name)
-			u.SetNamespace(ma.Namespace)
-			if err := client.IgnoreNotFound(r.Client.Delete(ctx, u)); err != nil {
-				return err
-			}
+	for _, obj := range []struct {
+		gvk  schema.GroupVersionKind
+		name string
+	}{{r.Kagent.API.AgentGVK(), kagent.AgentName(ma)}, {r.Kagent.API.AgentTemplateGVK(), kagent.AgentTemplateName(ma)}, {r.Kagent.API.HarnessGVK(), kagent.HarnessName(ma)}} {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(obj.gvk)
+		u.SetName(obj.name)
+		u.SetNamespace(ma.Namespace)
+		if err := client.IgnoreNotFound(r.Client.Delete(ctx, u)); err != nil {
+			return err
 		}
-		return nil
 	}
-	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(r.Kagent.API.AgentGVK())
-	obj.SetName(kagent.AgentName(ma))
-	obj.SetNamespace(ma.Namespace)
-	return client.IgnoreNotFound(r.Client.Delete(ctx, obj))
+	return nil
 }
-
-func (r *KagentHarnessReconciler) namespace() string { return r.Kagent.namespace() }
 
 // a2aURL returns the AGENTIDP_A2A_URL value to inject into ma's harness container — see
 // this type's GatewayName field doc.

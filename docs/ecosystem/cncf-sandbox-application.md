@@ -52,7 +52,7 @@ If the TOC still sees it as an operator-shaped project, the fallback is to propo
 - Gateway API Inference Extension routing;
 - the API at v1beta1.
 
-What remains is trigger-gated, each item with a checkable condition ([docs/roadmap/deferred.md](../roadmap/deferred.md)): removing the kagent 0.10 path at kagent 1.0 GA, and the MCP handshake path when its deprecation window closes, are examples.
+What remains is trigger-gated, each item with a checkable condition ([docs/roadmap/deferred.md](../roadmap/deferred.md)): KAITO's embedder widening, which waits on a KAITO release, is an example.
 
 **Contributing guide / Code of Conduct / MAINTAINERS / security policy.** All four are in the repository root: [CONTRIBUTING.md](../../CONTRIBUTING.md), [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md) (CNCF v1.3), [MAINTAINERS.md](../../MAINTAINERS.md), [SECURITY.md](../../SECURITY.md). The governance gap that remains is the maintainer count, not the files.
 

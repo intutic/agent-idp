@@ -43,18 +43,9 @@ import (
 //     Workspace reconciler owns one policy over the pool's workers (pkg/netpolicy). Isolation
 //     is per pool and namespace, and the condition says so: WorkerPoolNetworkPolicy /
 //     WorkerPoolNetworkPolicyMissing.
-//   - kagent 0.10.x (v1alpha2): kagent runs a pod per agent, labelled platform.agentidp.io/agent
-//     by pkg/kagent's builders; this reconciler owns pkg/netpolicy.BuildAgentNetworkPolicy over
-//     it. NetworkPolicyApplied.
 type NetworkReconciler struct {
-	Client  client.Client
-	Applier *Applier
-	Kagent  KagentOptions
-	// SystemNamespace is the release namespace (gateway, LiteLLM, tools); empty means the
-	// platform default. SystemIngressPodSelectors are the gateway callers in it — see
-	// SandboxReconciler.SystemIngressPodSelectors.
-	SystemNamespace           string
-	SystemIngressPodSelectors []map[string]string
+	Client client.Client
+	Kagent KagentOptions
 }
 
 var _ subreconcilers.SubReconciler = (*NetworkReconciler)(nil)
@@ -70,56 +61,26 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.NotRequested(reasonExternalHarness), nil
 	}
 	if ma.Spec.Sandbox.IsEnabled() {
-		if r.Client != nil {
-			// A sandboxed agent has no kagent pod of its own; drop a policy left from before.
-			if err := r.Teardown(ctx, ma); err != nil {
-				return subreconcilers.Outcome{}, err
-			}
-		}
 		return subreconcilers.Reconciled("EmbeddedInSandboxTemplate"), nil
 	}
-	if r.Kagent.API.IsV1alpha3() && r.Client != nil {
-		// A Substrate actor runs in the namespace's shared WorkerPool; the Workspace reconciler
-		// owns one NetworkPolicy over that pool's workers (pkg/netpolicy). Isolation is per pool
-		// and namespace — every actor on the pool shares it — which is what this condition says.
-		np := &networkingv1.NetworkPolicy{}
-		key := client.ObjectKey{Namespace: ma.Namespace, Name: netpolicy.WorkerPoolPolicyName(r.Kagent.workerPool())}
-		if err := r.Client.Get(ctx, key, np); err != nil {
-			if apierrors.IsNotFound(err) {
-				return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "WorkerPoolNetworkPolicyMissing",
-					Message: "no NetworkPolicy over this namespace's Substrate WorkerPool: create a Workspace (spec.tenantRef) for the namespace so the operator provisions it"}, nil
-			}
-			return subreconcilers.Outcome{}, fmt.Errorf("reading %s: %w", key, err)
+	// A Substrate actor runs in the namespace's shared WorkerPool; the Workspace reconciler owns
+	// one NetworkPolicy over that pool's workers (pkg/netpolicy). Isolation is per pool and
+	// namespace — every actor on the pool shares it — which is what this condition says.
+	np := &networkingv1.NetworkPolicy{}
+	key := client.ObjectKey{Namespace: ma.Namespace, Name: netpolicy.WorkerPoolPolicyName(r.Kagent.workerPool())}
+	if err := r.Client.Get(ctx, key, np); err != nil {
+		if apierrors.IsNotFound(err) {
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "WorkerPoolNetworkPolicyMissing",
+				Message: "no NetworkPolicy over this namespace's Substrate WorkerPool: create a Workspace (spec.tenantRef) for the namespace so the operator provisions it"}, nil
 		}
-		return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "WorkerPoolNetworkPolicy",
-			Message: "shared with every agent on WorkerPool " + r.Kagent.workerPool() + " in this namespace"}, nil
+		return subreconcilers.Outcome{}, fmt.Errorf("reading %s: %w", key, err)
 	}
-	if r.Applier == nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("NetworkReconciler: Applier is required for a kagent 0.10.x agent's NetworkPolicy")
-	}
-	np := r.agentPolicy(ma)
-	if err := r.Applier.Apply(ctx, np, ma); err != nil {
-		return subreconcilers.Outcome{}, fmt.Errorf("applying %s: %w", np.Name, err)
-	}
-	return subreconcilers.Reconciled("NetworkPolicyApplied"), nil
+	return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "WorkerPoolNetworkPolicy",
+		Message: "shared with every agent on WorkerPool " + r.Kagent.workerPool() + " in this namespace"}, nil
 }
 
-func (r *NetworkReconciler) agentPolicy(ma *platformv1beta1.ManagedAgent) *networkingv1.NetworkPolicy {
-	systemNamespace := r.SystemNamespace
-	if systemNamespace == "" {
-		systemNamespace = defaultSystemNamespace
-	}
-	return netpolicy.BuildAgentNetworkPolicy(ma.Namespace, ma.Name, r.Kagent.namespace(), systemNamespace, r.SystemIngressPodSelectors)
-}
-
-// Teardown removes the kagent 0.10.x agent policy; the owner reference covers agent deletion,
-// this covers an agent that became sandboxed while it lives on.
-func (r *NetworkReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
-	if r.Client == nil {
-		return nil
-	}
-	if err := r.Client.Delete(ctx, r.agentPolicy(ma)); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("deleting agent NetworkPolicy: %w", err)
-	}
+// Teardown has nothing to remove: the policies an agent runs under are its sandbox template's or
+// its namespace's WorkerPool policy, which their own owners manage.
+func (r *NetworkReconciler) Teardown(context.Context, *platformv1beta1.ManagedAgent) error {
 	return nil
 }

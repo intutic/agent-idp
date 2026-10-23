@@ -52,7 +52,7 @@ The sections below describe alpha1–alpha4 and are kept as the record of what w
 alpha5 to alpha16 the 1.0 API changed shape again, and the adapter follows it:
 
 - **Group rename.** Every 1.0 kind moved from `kagent.dev/v1alpha3` to `api.kagent.dev/v1alpha3`
-  (`pkg/kagent.GroupV1`); kagent 0.10.x keeps `kagent.dev/v1alpha2`.
+  (`pkg/kagent.GroupV1`); kagent 0.10.x kept `kagent.dev/v1alpha2`.
 - **An `Agent` kind binds the pair.** `Agent.spec{harnessRef, template.{ref|inline},
   egressPolicyRefs}`. The operator renders Harness, AgentTemplate, then Agent per ManagedAgent;
   `allowedAgentTemplates` is gone from the Harness. Readiness is `Agent.status.conditions[Ready]`
@@ -80,8 +80,8 @@ alpha5 to alpha16 the 1.0 API changed shape again, and the adapter follows it:
 ## What we built on it (item 3, 2026-09-23)
 
 The adapter is **version-aware; since 2026-09-24 the default is v1alpha3** (kagent 1.0 on Agent
-Substrate). `KAGENT_API_VERSION=v1alpha2` (chart `kagent.apiVersion`) keeps the kagent 0.10.x
-rendering for installs that need it, until kagent 1.0.0 GA and no later than 2027-01-31.
+Substrate). The kagent 0.10.x (`v1alpha2`) rendering was removed on 2026-10-23, ahead of kagent 1.0 GA, by
+the user's decision; `KAGENT_API_VERSION=v1alpha2` now stops the operator at startup.
 
 | ManagedAgent | kagent v1alpha3 objects and behaviour |
 |---|---|
@@ -204,9 +204,8 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
 - **At each alpha/RC:** re-run the two schema dumps that produced the tables above (they are
   four `curl` + `yaml` calls) and update the *nowhere* rows. The asks change if they land.
 - **Default since 2026-09-24 (by the user's decision):** (a) is implemented and is the default
-  path — `BuildAgentTemplate`/`BuildKagentHarness`; the v1alpha2 builders stay behind
-  `KAGENT_API_VERSION=v1alpha2` until kagent 1.0.0 GA (removal dated no later than 2027-01-31).
-  `hack/vendor-kagent-crds.sh` re-vendors both pins; the dev kind cluster, the fleet's Substrate
+  path — `BuildAgentTemplate`/`BuildKagentHarness`; the v1alpha2 builders were removed on 2026-10-23.
+  `hack/vendor-kagent-crds.sh` re-vendors the v1 CRDs; the dev kind cluster, the fleet's Substrate
   spoke and the GKE lanes all run Substrate; the M4b gate is part of `make e2e-fast`.
 - **Item 2 of the trigger-gated plan (per-session claims):** does *not* wait on kagent — see the
   corrected overlap row; `isolateSessions` is a different layer.

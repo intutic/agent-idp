@@ -35,7 +35,7 @@ var _ = Describe("GatewayReconciler", func() {
 	var r *GatewayReconciler
 
 	BeforeEach(func() {
-		r = &GatewayReconciler{Kagent: KagentOptions{API: kagent.V1alpha2},
+		r = &GatewayReconciler{Kagent: KagentOptions{API: kagent.V1alpha3},
 			Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()),
 			GatewayName: "agentidp-gateway", GatewayNamespace: testDefaultNamespace,
 		}
@@ -52,9 +52,11 @@ var _ = Describe("GatewayReconciler", func() {
 		Expect(outcome.Reason).To(Equal("GatewayDisabled"))
 	})
 
-	It("reports Unknown/WaitingForHarnessEndpoint before the harness/sandbox facet has resolved an endpoint", func() {
+	It("reports Unknown/WaitingForHarnessEndpoint before the sandbox facet has resolved an endpoint", func() {
 		ma := newTestManagedAgent("gateway-waiting-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessEchoImage}
+		ma.Spec.Sandbox.Enabled = ptr.To(true)
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
@@ -62,14 +64,13 @@ var _ = Describe("GatewayReconciler", func() {
 		Expect(outcome.Reason).To(Equal("WaitingForHarnessEndpoint"))
 	})
 
-	It("provisions AgentgatewayBackend+HTTPRoute for a kagent 0.10 agent through the session router, which translates for its v0.3-only server", func() {
+	It("provisions AgentgatewayBackend+HTTPRoute for a kagent agent through the session router, which bridges to its sessions", func() {
 		ma := newTestManagedAgent("gateway-kagent-" + randSuffix())
-		ma.Status.Endpoint = "http://kagent-controller.kagent.svc.cluster.local:8083/api/a2a/default/" + ma.Name
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 
 		outcome, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outcome.Reason).To(Equal("SessionRouterNotConfigured"), "kagent 0.10 speaks A2A 0.3 only: 1.0 clients need the router")
+		Expect(outcome.Reason).To(Equal("SessionRouterNotConfigured"), "a kagent agent is reached only through the router's bridge")
 
 		r.SessionRouterHost, r.SessionRouterPort = "agentidp-gateway-extproc.agentidp-system.svc.cluster.local", 8080
 		outcome, err = r.Reconcile(ctx, ma)
@@ -83,8 +84,7 @@ var _ = Describe("GatewayReconciler", func() {
 		// The gateway URL is set regardless — see GatewayReconciler.Reconcile's doc.
 		Expect(ma.Status.Endpoint).To(Equal(gateway.Endpoint("agentidp-gateway", testDefaultNamespace, ma.Namespace, ma.Name)))
 		Expect(backendHost(ma)).To(Equal("agentidp-gateway-extproc.agentidp-system.svc.cluster.local"))
-		Expect(routeRewrite(ma)).To(Equal(sessionrouter.AgentPath(ma.Namespace, ma.Name)),
-			"the router finds the agent by its path, and the agent's own Service answers behind it")
+		Expect(routeRewrite(ma)).To(Equal("/"), "the router bridges a kagent agent's sessions; only a translated upstream gets the agent path")
 	})
 
 	It("routes a sandboxed agent whose class declares one A2A version through the router, and one whose class declares both straight to its sandbox", func() {

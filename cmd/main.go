@@ -337,9 +337,9 @@ func main() {
 		}
 	}
 
-	// KAGENT_API_VERSION selects kagent 0.10.x (v1alpha2, default) or kagent 1.0's v1alpha3
-	// (item 3 of docs/roadmap/trigger-gated-evaluation.md). Unknown values are fatal: rendering
-	// against an API that does not exist is worse than not starting.
+	// KAGENT_API_VERSION may only name kagent 1.0's v1alpha3 (or be unset); anything else, kagent
+	// 0.10's v1alpha2 included, is fatal: rendering against an API this operator no longer speaks
+	// is worse than not starting.
 	kagentAPI, err := kagent.ParseAPIVersion(os.Getenv("KAGENT_API_VERSION"))
 	if err != nil {
 		setupLog.Error(err, "invalid KAGENT_API_VERSION")
@@ -354,12 +354,9 @@ func main() {
 		GRPCEndpoint:     os.Getenv("KAGENT_GRPC_ENDPOINT"),
 		Principal:        os.Getenv("KAGENT_PRINCIPAL"),
 	}
-	// The Session broker exists only on the v1alpha3 path; it dials lazily, so an
-	// operator configured for kagent v1 without a reachable controller still starts.
-	var instanceBroker instance.Broker
-	if kagentAPI.IsV1alpha3() {
-		instanceBroker = &instance.GRPCBroker{Endpoint: kagentOptions.GRPCTarget(), Principal: kagentOptions.Principal}
-	}
+	// The Session broker dials lazily, so an operator without a reachable kagent controller (a
+	// cluster without kagent) still starts.
+	var instanceBroker instance.Broker = &instance.GRPCBroker{Endpoint: kagentOptions.GRPCTarget(), Principal: kagentOptions.Principal}
 	setupLog.Info("kagent adapter", "apiVersion", kagentAPI.Version, "namespace", kagentOptions.Namespace)
 
 	// D17 collector-level sampling: set by the chart whenever metering is enabled. Unset
@@ -697,7 +694,7 @@ func main() {
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		if err := webhookv1beta1.SetupManagedAgentWebhookWithManagerFor(mgr, webhookv1beta1.ManagedAgentWebhookOptions{
-			KagentAPI: kagentAPI, GatewayEnabled: os.Getenv("AGENTGATEWAY_NAME") != ""}); err != nil {
+			GatewayEnabled: os.Getenv("AGENTGATEWAY_NAME") != ""}); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ManagedAgent")
 			os.Exit(1)
 		}

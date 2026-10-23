@@ -40,7 +40,7 @@ import (
 //
 // Assumes hack/kind/bootstrap.sh already stood up the cluster (Argo Workflows, MinIO, both
 // ClusterWorkflowTemplates, our operator with a pipelineRunner wired in) — see
-// m4_kagent_test.go's doc for why this suite skips the shared BeforeSuite's manager
+// e2e_suite_test.go's BeforeSuite for why this suite skips the shared BeforeSuite's manager
 // rebuild/reload.
 var _ = Describe("M10b: fine-tune pipeline (ModelBuild -> aidp-finetune-export-publish -> ModelArtifact)", Ordered, func() {
 	const testNamespace = "e2e-m10b"

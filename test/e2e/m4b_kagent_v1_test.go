@@ -35,9 +35,8 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M4b: the kagent 1.0 (api.kagent.dev/v1alpha3) lane — hack/kind/bootstrap.sh with
-// KAGENT_API_VERSION=v1alpha3 on its own kind cluster: Substrate + kagent 1.0.0-alpha4, the
-// operator on its v1alpha3 path. What M4 proves for kagent 0.10.x this proves for kagent 1.0:
+// M4b: kagent 1.0 (api.kagent.dev/v1alpha3), the only kagent this operator supports —
+// hack/kind/bootstrap.sh installs Substrate and kagent 1.0 (hack/versions.env). It proves:
 //
 //   - a Declarative ManagedAgent renders one AgentTemplate + one Harness (no Agent), the
 //     ModelConfig at v1alpha3, and HarnessReady follows the template's status entry for it;
@@ -86,7 +85,7 @@ var _ = Describe("M4b: kagent v1alpha3 (AgentTemplate + Harness rendered; instan
 
 	BeforeAll(func() {
 		if _, err := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev")); err != nil {
-			Skip("kagent v1alpha3 lane not present (bootstrap with KAGENT_API_VERSION=v1alpha3): " + err.Error())
+			Skip("kagent 1.0 not installed (hack/kind/bootstrap.sh installs it): " + err.Error())
 		}
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
@@ -140,11 +139,6 @@ spec:
 				_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", kind))
 				g.Expect(err).NotTo(HaveOccurred())
 			}, 60*time.Second, 2*time.Second).Should(Succeed(), kind)
-		}
-		// kagent 1.0 does not serve agents.kagent.dev at all, so kubectl errors on the kind
-		// itself; the assertion only bites where the old CRD is somehow still installed.
-		if out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agents.kagent.dev", "--ignore-not-found")); err == nil {
-			Expect(strings.TrimSpace(out)).To(BeEmpty(), "no v1alpha2 Agent on the v1alpha3 path")
 		}
 		version, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelconfigs.api.kagent.dev/"+agentName+"-model", "-o", "jsonpath={.apiVersion}"))
 		Expect(err).NotTo(HaveOccurred())

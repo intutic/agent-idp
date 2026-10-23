@@ -582,17 +582,20 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 Sessions (item 3)", func() {
 		Expect(got.Status.Endpoint).NotTo(BeEmpty())
 	})
 
-	It("does nothing on the v1alpha2 path or for sandboxed agents", func() {
-		ma := newTestManagedAgent("v2-session-agent-" + randSuffix())
+	It("does nothing for a sandboxed agent, whose sessions run in its sandbox", func() {
+		ma := newTestManagedAgent("sandboxed-session-agent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessEchoImage}
+		ma.Spec.Sandbox.Enabled = ptr.To(true)
+		Expect(k8sClient.Update(ctx, ma)).To(Succeed())
 		s := &platformv1beta1.AgentSession{
-			ObjectMeta: metav1.ObjectMeta{Name: "v2-sess-" + randSuffix(), Namespace: testDefaultNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: "sandboxed-sess-" + randSuffix(), Namespace: testDefaultNamespace},
 			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name},
 		}
 		Expect(k8sClient.Create(ctx, s)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, s) })
 		broker := &fakeInstanceBroker{ready: true, instances: map[string]instance.Instance{}}
-		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker, Kagent: KagentOptions{API: kagent.V1alpha2}}
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Instances: broker, Kagent: KagentOptions{API: kagent.V1alpha3}}
 		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())

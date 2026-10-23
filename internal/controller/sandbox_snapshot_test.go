@@ -60,7 +60,7 @@ var _ = Describe("SandboxReconciler hibernation=Snapshot", func() {
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		clock := time.Now()
-		r := &SandboxReconciler{KagentAPI: kagent.V1alpha2, Client: k8sClient, Applier: applier,
+		r := &SandboxReconciler{KagentAPI: kagent.V1alpha3, Client: k8sClient, Applier: applier,
 			SnapshotStorageConfig: storageConfig, Now: func() time.Time { return clock }}
 		_, err := r.Reconcile(ctx, ma)
 		Expect(err).NotTo(HaveOccurred())

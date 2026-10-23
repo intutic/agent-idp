@@ -159,27 +159,22 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceQuotaReady, metav1.ConditionTrue, "QuotaApplied", "")
 
 	ready := true
-	if r.Kagent.API.IsV1alpha3() {
-		poolReady, msg, err := r.applyWorkerPool(ctx, ws)
-		if err != nil {
-			setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceWorkerPoolReady, metav1.ConditionFalse, "WorkerPoolApplyFailed", err.Error())
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.Status().Update(ctx, ws)
-		}
-		if poolReady {
-			setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceWorkerPoolReady, metav1.ConditionTrue, "WorkerPoolReady", msg)
-		} else {
-			ready = false
-			setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceWorkerPoolReady, metav1.ConditionFalse, "WorkerPoolNotReady", msg)
-		}
-		if err := r.ensureCredentialPolicy(ctx, ws.Namespace, true); err != nil {
-			setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceCredentialPolicy, metav1.ConditionFalse, "CredentialPolicyFailed", err.Error())
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.Status().Update(ctx, ws)
-		}
-		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceCredentialPolicy, metav1.ConditionTrue, "CredentialPolicyMerged", "")
-	} else {
-		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceWorkerPoolReady, metav1.ConditionTrue, "NotRequired", "kagent 0.10.x runs agents in its own pods; no Substrate pool")
-		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceCredentialPolicy, metav1.ConditionTrue, "NotRequired", "")
+	poolReady, msg, err := r.applyWorkerPool(ctx, ws)
+	if err != nil {
+		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceWorkerPoolReady, metav1.ConditionFalse, "WorkerPoolApplyFailed", err.Error())
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, r.Status().Update(ctx, ws)
 	}
+	if poolReady {
+		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceWorkerPoolReady, metav1.ConditionTrue, "WorkerPoolReady", msg)
+	} else {
+		ready = false
+		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceWorkerPoolReady, metav1.ConditionFalse, "WorkerPoolNotReady", msg)
+	}
+	if err := r.ensureCredentialPolicy(ctx, ws.Namespace, true); err != nil {
+		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceCredentialPolicy, metav1.ConditionFalse, "CredentialPolicyFailed", err.Error())
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, r.Status().Update(ctx, ws)
+	}
+	setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceCredentialPolicy, metav1.ConditionTrue, "CredentialPolicyMerged", "")
 
 	if ready {
 		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceReady, metav1.ConditionTrue, "Onboarded", "")
@@ -319,10 +314,8 @@ func (r *WorkspaceReconciler) reconcileDelete(ctx context.Context, ws *platformv
 	if !controllerutil.ContainsFinalizer(ws, workspaceFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	if r.Kagent.API.IsV1alpha3() {
-		if err := r.ensureCredentialPolicy(ctx, ws.Namespace, false); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := r.ensureCredentialPolicy(ctx, ws.Namespace, false); err != nil {
+		return ctrl.Result{}, err
 	}
 	// Drop the tenant label by applying an empty label set under our manager: SSA removes the
 	// fields this manager owned and now omits.
