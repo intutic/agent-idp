@@ -1,10 +1,11 @@
 module github.com/intutic/agent-idp/sdk/go/arc/cmd/arc-kagent-bridge
 
-go 1.27.0
+go 1.27.3
 
 require (
 	github.com/a2aproject/a2a-go/v2 v2.6.0
-	github.com/kagent-dev/kagent/go v0.0.0-20261019151157-1f7dd92d3002
+	github.com/kagent-dev/kagent/go v0.0.0-20261021161150-8392184232e9
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -18,7 +19,6 @@ require (
 	github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.0 // indirect
 	github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 // indirect
 	github.com/agent-substrate/env v0.0.11-0.20260911201957-ab40c7bfb204 // indirect
-	github.com/agent-substrate/substrate v0.2.0 // indirect
 	github.com/anthropics/anthropic-sdk-go v1.82.0 // indirect
 	github.com/aws/aws-sdk-go-v2 v1.47.3 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.22 // indirect
@@ -120,7 +120,6 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20261005182115-fad411399dd8 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261005182115-fad411399dd8 // indirect
 	google.golang.org/grpc v1.84.0 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	rsc.io/omap v1.2.0 // indirect
 	rsc.io/ordered v1.1.1 // indirect

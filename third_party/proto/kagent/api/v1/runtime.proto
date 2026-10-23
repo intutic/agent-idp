@@ -1,4 +1,4 @@
-// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1/runtime.proto at v1.0.0-alpha16
+// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1/runtime.proto at v1.0.0-alpha17
 // (Apache-2.0), with the protovalidate annotations stripped by hack/strip-protovalidate.py so it
 // compiles with plain protoc; messages, field numbers and enums are untouched, so the wire format is
 // identical. Regenerate pkg/kagent/sessionpb from these with hack/gen-kagent-proto.sh.

@@ -8,7 +8,7 @@ CLUSTER_NAME=agentidp-kagent-v1 KAGENT_API_VERSION=v1alpha3 hack/kind/bootstrap.
 ```
 
 ran Agent Substrate 0.2.0-beta5, kagent 1.0.0-alpha4 and this operator on its `v1alpha3` path.
-Since 2026-10-20 the lane runs kagent 1.0.0-alpha16 with Substrate 0.6.0-alpha3, installed by
+Since 2026-10-20 the lane runs kagent 1.0.0-alpha16 (alpha17 since 2026-10-23) with Substrate 0.6.0-alpha3, installed by
 kagent's own CLI (`hack/kind/install-kagent-v1.sh` fetches it checksum-verified and passes this
 platform's values). The 1.0 kinds are now `api.kagent.dev/v1alpha3`, readiness is the `Agent`'s,
 and a conversation is a kagent Session; see the top of

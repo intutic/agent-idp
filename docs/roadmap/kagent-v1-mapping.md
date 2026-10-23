@@ -235,3 +235,11 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
   `Agent` kind, Sessions in place of AgentInstances, `tokenPassthrough`, and the CLI install, as
   summarised at the top. The schema needs a clean database, so the dev cluster is rebuilt rather
   than upgraded. The per-agent BYO configuration and replica count are still *nowhere*.
+- **v1.0.0-alpha17 (adopted 2026-10-23, Substrate unchanged at 0.6.0-alpha3):** no CRD or
+  SessionService change. Actors now authenticate to the control plane with Substrate-issued
+  JWTs: the runtime sends a placeholder bearer and Substrate's egress swaps in the actor's
+  token, so arc-kagent-bridge moved to the alpha17 kagent Go module (which does this itself), and
+  controller and runtime must upgrade together, with old snapshots recreated (the dev cluster is
+  rebuilt). The ADK runtime turns its built-in bash and file-search tools on by default;
+  `install-kagent-v1.sh` turns both off (`config.runtimeDefaults.builtinTools`), so a Declarative
+  agent has only the tools its ToolBindings grant.

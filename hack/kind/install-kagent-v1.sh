@@ -11,8 +11,9 @@
 # values:
 #   - Substrate: a credential-provider policy entry per atespace that may host agents, the kind
 #     registry rewrite for byo images, and a fast ActorTemplate resync;
-#   - kagent: the UI and bundled tool servers off, the WorkerPool's replicas, and gRPC
-#     reflection on.
+#   - kagent: the UI and bundled tool servers off, the WorkerPool's replicas, gRPC reflection
+#     on, and the runtime's built-in bash and file-search tools off (on by default from
+#     1.0.0-alpha17): a Declarative agent gets the tools its ToolBindings grant, nothing else.
 #
 # Prints the digest-pinned golang-adk image (KAGENT_ADK_IMAGE) as its last line; bootstrap.sh
 # feeds it to the chart. Idempotent: `kagent install` upgrades the releases in place.
@@ -79,6 +80,8 @@ grafana-mcp: {enabled: false}
 substrateWorkerPool: {replicas: ${KAGENT_WORKER_REPLICAS:-1}}
 config:
   server: {grpcReflection: true}
+  runtimeDefaults:
+    builtinTools: {disableBash: true, disableFileSearch: true}
 EOF
 cat >"${WORK}/config.yaml" <<EOF
 connection:
