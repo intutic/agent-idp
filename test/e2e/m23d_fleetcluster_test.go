@@ -424,13 +424,14 @@ spec:
 
 		By("deleting the member's Karmada Cluster takes its agents off it")
 		// Karmada finishes deleting a member only after its agent has withdrawn every Work there,
-		// which takes minutes with several agents placed (the lane's other specs leave some).
+		// and each member copy goes through its own finalizer and namespace teardown first:
+		// measured at about nine and a half minutes on kind (2026-10-23).
 		_, err = karmada("delete", "cluster", spokeU, "--wait=false")
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func() error {
 			_, err := karmada("get", "cluster", spokeU)
 			return err
-		}, 8*time.Minute, 10*time.Second).Should(HaveOccurred(), "Karmada removes the Cluster")
+		}, 15*time.Minute, 10*time.Second).Should(HaveOccurred(), "Karmada removes the Cluster")
 		Eventually(ready, 2*time.Minute, 5*time.Second).Should(Equal("False/KarmadaClusterNotFound"))
 		Eventually(placedOn, 2*time.Minute, 5*time.Second).Should(BeEmpty())
 
