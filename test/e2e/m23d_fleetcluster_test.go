@@ -410,9 +410,12 @@ spec:
 		}
 		Eventually(placedOn, 3*time.Minute, 5*time.Second).Should(Equal(spokeU))
 		oldUID := field(spokeU, "{.spec.backend.karmada.uid}")
-		// Whatever happens below, leave the record matching the member Karmada has now, so the lane
-		// stays usable.
+		// Whatever happens below, leave the lane usable: the member registered (again, if the spec
+		// stopped between deleting and registering it), and its record matching that registration.
 		DeferCleanup(func() {
+			if _, err := karmada("get", "cluster", spokeU); err != nil {
+				_, _ = utils.Run(exec.Command("hack/fleet/karmada-register.sh", spokeU, "us-east"))
+			}
 			if uid, err := karmada("get", "cluster", spokeU, "-o", "jsonpath={.metadata.uid}"); err == nil && strings.TrimSpace(uid) != "" {
 				_, _ = utils.Run(exec.Command("kubectl", "patch", "fleetcluster", spokeU, "--type", "merge",
 					"-p", fmt.Sprintf(`{"spec":{"backend":{"karmada":{"uid":%q}}}}`, strings.TrimSpace(uid))))
@@ -420,8 +423,14 @@ spec:
 		})
 
 		By("deleting the member's Karmada Cluster takes its agents off it")
-		_, err = karmada("delete", "cluster", spokeU, "--wait=true", "--timeout=180s")
+		// Karmada finishes deleting a member only after its agent has withdrawn every Work there,
+		// which takes minutes with several agents placed (the lane's other specs leave some).
+		_, err = karmada("delete", "cluster", spokeU, "--wait=false")
 		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() error {
+			_, err := karmada("get", "cluster", spokeU)
+			return err
+		}, 8*time.Minute, 10*time.Second).Should(HaveOccurred(), "Karmada removes the Cluster")
 		Eventually(ready, 2*time.Minute, 5*time.Second).Should(Equal("False/KarmadaClusterNotFound"))
 		Eventually(placedOn, 2*time.Minute, 5*time.Second).Should(BeEmpty())
 

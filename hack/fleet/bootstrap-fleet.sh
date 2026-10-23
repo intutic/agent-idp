@@ -89,6 +89,10 @@ for spoke in "${SPOKES[@]}"; do
   joined=""
   if ! spokectl get ns open-cluster-management-agent >/dev/null 2>&1; then
     joined=1
+    # A request a previous klusterlet of this name left pending (the spoke was recreated before
+    # it was approved) would sit beside the new agent's, and accept refuses to choose between
+    # requesters. Nothing of this name is joined now, so any request for it is stale.
+    hubctl delete csr -l "open-cluster-management.io/cluster-name=${name}" --ignore-not-found >/dev/null
     # --force-internal-endpoint-lookup: the klusterlet reaches the hub at the address in the
     # hub's kube-public/cluster-info (https://<hub>-control-plane:6443), resolvable across kind
     # clusters on the shared "kind" Docker network; HUB_APISERVER is only the CLI's own address.
