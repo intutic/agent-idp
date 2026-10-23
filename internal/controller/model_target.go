@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -28,6 +29,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
+	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
 // modelTarget is where a ManagedAgent's model calls go, resolved from spec.model once for
@@ -140,8 +142,20 @@ func resolveModelTarget(
 		return modelTarget{}, &modelTargetError{Reason: "ModelPoolNotRegistered",
 			Message: "ModelPool " + pool.Name + " is Serving but not yet registered in the model router (see its RouterRegistered condition)"}
 	}
+	routerModel := pool.Status.LiteLLMModelName
+	if objective := ma.Spec.Model.Objective; objective != "" {
+		if _, ok := pool.Spec.Routing.Objective(objective); !ok {
+			return modelTarget{}, &modelTargetError{Reason: "ModelPoolObjectiveNotFound",
+				Message: fmt.Sprintf("ModelPool %s declares no routing.objectives entry %q", pool.Name, objective)}
+		}
+		if routed && !slices.Contains(pool.Status.Objectives, objective) {
+			return modelTarget{}, &modelTargetError{Reason: "ModelPoolNotRegistered",
+				Message: fmt.Sprintf("ModelPool %s's objective %q is not yet registered in the model router", pool.Name, objective)}
+		}
+		routerModel = litellm.PoolObjectiveModelName(pool.Namespace, pool.Name, objective)
+	}
 	return modelTarget{
-		RouterModelName: pool.Status.LiteLLMModelName,
+		RouterModelName: routerModel,
 		DirectModelName: pool.Spec.BaseModel,
 		DirectBaseURL:   pool.Status.ServingEndpoint,
 		Pool:            pool,

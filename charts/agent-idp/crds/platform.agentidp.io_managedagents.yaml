@@ -448,6 +448,14 @@ spec:
                       modelRouteRef optionally names a ModelRoute providing preference order, budget,
                       and failover configuration for this agent's requests.
                     type: string
+                  objective:
+                    description: |-
+                      objective names one of the ModelPool's routing.objectives: this agent's requests carry it,
+                      and the pool's endpoint picker orders them by its priority when the pool is saturated.
+                      Self-hosted backends only. The agent waits (ModelReady False, ModelPoolObjectiveNotFound)
+                      until its pool declares the objective.
+                    maxLength: 40
+                    type: string
                   provider:
                     description: |-
                       provider identifies the model provider for ExternalAPI backends (e.g. "anthropic",
@@ -487,6 +495,9 @@ spec:
                 - message: 'modelPoolRef required for self-hosted backends: name the
                     ModelPool that serves this agent'
                   rule: '!(self.backend in [''VLLM'',''SGLang'',''Ollama'']) || has(self.modelPoolRef)'
+                - message: model.objective names one of the ModelPool's routing.objectives,
+                    so it needs modelPoolRef
+                  rule: '!has(self.objective) || has(self.modelPoolRef)'
               pipelineBindingRef:
                 description: |-
                   pipelineBindingRef optionally names a PipelineBinding used to onboard/build the

@@ -250,6 +250,11 @@ kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/downlo
 # spec.routing.mode InferencePool routes its model traffic through the Gateway to an endpoint
 # picker. Before agentgateway, whose controller watches InferencePools when the extension is on.
 kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/${GATEWAY_API_INFERENCE_EXTENSION_VERSION}/v1-manifests.yaml"
+# llm-d's InferenceObjective (a ModelPool's routing.objectives; the endpoint picker reads them) and
+# InferenceModelRewrite, at the router release the endpoint picker runs.
+for crd in inferenceobjectives inferencemodelrewrites; do
+  kubectl apply --server-side -f "https://raw.githubusercontent.com/llm-d/llm-d-router/${LLM_D_ROUTER_VERSION}/config/crd/bases/llm-d.ai_${crd}.yaml"
+done
 # CRD chart before control plane — verified live (kind, Aug 2026): installing the
 # "agentgateway" control-plane chart before agentgateway-crds' CRDs exist crash-loops the
 # controller (it watches AgentgatewayBackend/AgentgatewayModel/AgentgatewayParameters/

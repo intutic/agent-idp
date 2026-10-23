@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 
@@ -553,6 +554,9 @@ var _ = Describe("ModelPoolReconciler", func() {
 			"routing.canaryOf needs routing.mode InferencePool": func(p *platformv1beta1.ModelPool) {
 				p.Spec.Routing = platformv1beta1.ModelPoolRouting{CanaryOf: &platformv1beta1.ModelPoolCanary{ModelPoolRef: "primary", WeightPercent: 10}}
 			},
+			"routing.objectives needs routing.mode InferencePool": func(p *platformv1beta1.ModelPool) {
+				p.Spec.Routing = platformv1beta1.ModelPoolRouting{Objectives: []platformv1beta1.ModelPoolObjective{{Name: "batch", Priority: -1}}}
+			},
 			"routing.canaryOf needs engine vllm": func(p *platformv1beta1.ModelPool) {
 				p.Spec.Serving.Engine = platformv1beta1.ServingEngineSGLang
 				p.Spec.Routing.CanaryOf = &platformv1beta1.ModelPoolCanary{ModelPoolRef: "primary", WeightPercent: 10}
@@ -565,6 +569,70 @@ var _ = Describe("ModelPoolReconciler", func() {
 			Expect(err).To(HaveOccurred(), msg)
 			Expect(err.Error()).To(ContainSubstring(msg))
 		}
+	})
+
+	It("renders each routing objective as an InferenceObjective on the pool's InferencePool, registers it as a model that names it, and removes one it drops", func() {
+		artifact := newVerifiedArtifact("obj-artifact-" + randSuffix())
+		name := "obj-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Routing = platformv1beta1.ModelPoolRouting{Mode: platformv1beta1.RoutingModeInferencePool,
+			Objectives: []platformv1beta1.ModelPoolObjective{{Name: "critical", Priority: 10}, {Name: "batch", Priority: -1}}}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		router, registered := fakeLiteLLMModelServer()
+		defer router.Close()
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier,
+			LiteLLM: litellm.NewClient(router.URL, "sk-test", nil), GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system",
+			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		objective := func(o string) (*unstructured.Unstructured, error) {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(inference.InferenceObjectiveGVK)
+			return u, k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.ObjectiveName(name, o)}, u)
+		}
+		batch, err := objective("batch")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(batch.Object["spec"]).To(And(HaveKeyWithValue("priority", BeNumerically("==", -1)),
+			HaveKeyWithValue("poolRefs", ConsistOf(HaveKeyWithValue("name", name)))))
+		Expect(batch.GetOwnerReferences()).To(HaveLen(1))
+
+		By("Serving: each objective is a router model of its own, the pool's upstream with the objective's header")
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		dep.Status.ReadyReplicas, dep.Status.Replicas = 1, 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		Expect(pool.Status.Objectives).To(Equal([]string{"critical", "batch"}))
+		alias := litellm.PoolObjectiveModelName(testDefaultNamespace, name, "critical")
+		Expect((*registered)[alias]["extra_headers"]).To(MatchJSON(fmt.Sprintf(`{%q: %q}`, inference.ObjectiveHeader, inference.ObjectiveName(name, "critical"))))
+		Expect((*registered)[alias]["api_base"]).To(Equal((*registered)[litellm.PoolModelName(testDefaultNamespace, name)]["api_base"]))
+
+		By("an agent that names an objective calls its model; one naming an objective the pool lacks waits")
+		ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: testDefaultNamespace, Name: "obj-agent"},
+			Spec: platformv1beta1.ManagedAgentSpec{Model: platformv1beta1.ModelSpec{Backend: "VLLM", ModelPoolRef: name, Objective: "critical"}}}
+		target, err := resolveModelTarget(ctx, k8sClient, true, ma, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(target.RouterModelName).To(Equal(alias))
+		ma.Spec.Model.Objective = "interactive"
+		_, err = resolveModelTarget(ctx, k8sClient, true, ma, "")
+		Expect(err).To(MatchError(ContainSubstring("declares no routing.objectives entry \"interactive\"")))
+
+		By("dropping an objective deletes its InferenceObjective and deregisters its model")
+		pool.Spec.Routing.Objectives = pool.Spec.Routing.Objectives[:1]
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = objective("batch")
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		Expect(*registered).NotTo(HaveKey(litellm.PoolObjectiveModelName(testDefaultNamespace, name, "batch")))
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		Expect(pool.Status.Objectives).To(Equal([]string{"critical"}))
 	})
 
 	It("splits a primary's route with its Serving canary by weight, and the canary also answers to the primary's model name", func() {
@@ -699,11 +767,21 @@ func fakeLiteLLMModelServer() (*httptest.Server, *map[string]map[string]string) 
 	})
 	upsert := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Params map[string]string `json:"litellm_params"`
-			Info   map[string]any    `json:"model_info"`
+			Params map[string]any `json:"litellm_params"`
+			Info   map[string]any `json:"model_info"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		registry[req.Info["id"].(string)] = req.Params
+		// Every param as a string; an object (extra_headers) as its JSON.
+		params := map[string]string{}
+		for k, v := range req.Params {
+			if s, ok := v.(string); ok {
+				params[k] = s
+				continue
+			}
+			raw, _ := json.Marshal(v)
+			params[k] = string(raw)
+		}
+		registry[req.Info["id"].(string)] = params
 		_, _ = w.Write([]byte(`{}`))
 	}
 	mux.HandleFunc("/model/new", upsert)

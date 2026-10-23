@@ -355,10 +355,21 @@ rules:
   - llm-d.ai
   resources:
   - inferencemodelrewrites
-  - inferenceobjectives
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - llm-d.ai
+  resources:
+  - inferenceobjectives
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - networking.k8s.io

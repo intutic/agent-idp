@@ -284,11 +284,48 @@ spec:
                     - Service
                     - InferencePool
                     type: string
+                  objectives:
+                    description: |-
+                      objectives are the request priorities the pool's endpoint picker enforces (llm-d
+                      InferenceObjectives). An agent opts in with spec.model.objective; its requests then carry
+                      the objective's name, and when the pool is saturated the picker serves higher priorities
+                      first and refuses requests of negative priority (sheddable). A request naming no objective
+                      has priority 0.
+                    items:
+                      description: ModelPoolObjective is one request priority of a
+                        pool.
+                      properties:
+                        name:
+                          description: name identifies the objective; agents name
+                            it in spec.model.objective.
+                          maxLength: 40
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        priority:
+                          description: |-
+                            priority orders requests when the pool is saturated: higher first. Negative is sheddable,
+                            refused while the pool is saturated.
+                          format: int32
+                          type: integer
+                      required:
+                      - name
+                      - priority
+                      type: object
+                    maxItems: 8
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                 type: object
                 x-kubernetes-validations:
                 - message: 'routing.canaryOf needs routing.mode InferencePool: the
                     primary''s route splits traffic between two InferencePools'
                   rule: '!has(self.canaryOf) || (has(self.mode) && self.mode == ''InferencePool'')'
+                - message: 'routing.objectives needs routing.mode InferencePool: the
+                    endpoint picker enforces them'
+                  rule: '!has(self.objectives) || (has(self.mode) && self.mode ==
+                    ''InferencePool'')'
               scaleToZero:
                 default: true
                 description: |-
@@ -471,6 +508,13 @@ spec:
               loadedAdapters:
                 description: loadedAdapters lists the adapter names currently loaded
                   and routable.
+                items:
+                  type: string
+                type: array
+              objectives:
+                description: |-
+                  objectives are the routing.objectives registered in the model router, each under its own
+                  model name (litellm.PoolObjectiveModelName).
                 items:
                   type: string
                 type: array

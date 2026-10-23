@@ -215,6 +215,7 @@ func (e HarnessEnvVar) EnvVar() corev1.EnvVar {
 // +kubebuilder:validation:XValidation:rule="self.backend != 'ExternalAPI' || has(self.provider)",message="provider required when backend is ExternalAPI"
 // +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang']) || has(self.hardware)",message="hardware required for self-hosted GPU backends"
 // +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang','Ollama']) || has(self.modelPoolRef)",message="modelPoolRef required for self-hosted backends: name the ModelPool that serves this agent"
+// +kubebuilder:validation:XValidation:rule="!has(self.objective) || has(self.modelPoolRef)",message="model.objective names one of the ModelPool's routing.objectives, so it needs modelPoolRef"
 type ModelSpec struct {
 	// backend selects how this agent's model requests are served.
 	// +kubebuilder:validation:Enum=ExternalAPI;VLLM;SGLang;Ollama
@@ -244,6 +245,14 @@ type ModelSpec struct {
 	// be Serving. Unused by ExternalAPI.
 	// +optional
 	ModelPoolRef string `json:"modelPoolRef,omitempty"`
+
+	// objective names one of the ModelPool's routing.objectives: this agent's requests carry it,
+	// and the pool's endpoint picker orders them by its priority when the pool is saturated.
+	// Self-hosted backends only. The agent waits (ModelReady False, ModelPoolObjectiveNotFound)
+	// until its pool declares the objective.
+	// +kubebuilder:validation:MaxLength=40
+	// +optional
+	Objective string `json:"objective,omitempty"`
 
 	// hardware configures the accelerator profile for self-hosted (VLLM/SGLang) backends.
 	// +optional

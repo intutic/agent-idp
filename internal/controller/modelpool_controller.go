@@ -327,13 +327,17 @@ func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platform
 		return nil
 	}
 	name := litellm.PoolModelName(pool.Namespace, pool.Name)
-	err := r.LiteLLM.EnsureModel(ctx, litellm.ModelSpec{
+	spec := litellm.ModelSpec{
 		Name: name, ID: name,
 		UpstreamModel: "openai/" + pool.Spec.BaseModel,
 		APIBase:       endpoint,
 		APIKey:        apiKey,
 		Info:          map[string]string{"agentidp_pool": pool.Namespace + "/" + pool.Name, "agentidp_engine": poolEngine(pool)},
-	})
+	}
+	err := r.LiteLLM.EnsureModel(ctx, spec)
+	if err == nil {
+		err = r.registerObjectives(ctx, pool, spec)
+	}
 	if err != nil {
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionRouterRegistered,
 			metav1.ConditionFalse, "RegistrationFailed", err.Error())
@@ -487,6 +491,9 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	routeKey, requeue := poolUpstreamAPIKey, time.Duration(0)
 	if usesInferencePool(pool) {
 		gwEndpoint, key, routed, msg, err := r.reconcileInferencePool(ctx, pool, port)
+		if err == nil {
+			err = r.reconcileObjectives(ctx, pool)
+		}
 		switch {
 		case err != nil:
 			return ctrl.Result{}, err
@@ -677,6 +684,11 @@ func (r *ModelPoolReconciler) reconcileDelete(
 	if r.LiteLLM != nil {
 		if err := r.LiteLLM.DeleteModel(ctx, litellm.PoolModelName(pool.Namespace, pool.Name)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("deregistering pool from the model router: %w", err)
+		}
+		for _, o := range pool.Status.Objectives {
+			if err := r.LiteLLM.DeleteModel(ctx, litellm.PoolObjectiveModelName(pool.Namespace, pool.Name, o)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("deregistering objective %q from the model router: %w", o, err)
+			}
 		}
 	}
 	controllerutil.RemoveFinalizer(pool, platformv1beta1.Finalizer)

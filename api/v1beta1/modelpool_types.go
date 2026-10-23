@@ -151,6 +151,7 @@ const (
 
 // ModelPoolRouting selects how the model router reaches the pool's replicas.
 // +kubebuilder:validation:XValidation:rule="!has(self.canaryOf) || (has(self.mode) && self.mode == 'InferencePool')",message="routing.canaryOf needs routing.mode InferencePool: the primary's route splits traffic between two InferencePools"
+// +kubebuilder:validation:XValidation:rule="!has(self.objectives) || (has(self.mode) && self.mode == 'InferencePool')",message="routing.objectives needs routing.mode InferencePool: the endpoint picker enforces them"
 type ModelPoolRouting struct {
 	// mode is Service (the default: the pool's Service balances round-robin) or InferencePool
 	// (an endpoint picker on the shared Gateway chooses the replica per request). InferencePool
@@ -169,6 +170,42 @@ type ModelPoolRouting struct {
 	// primary's model name (vLLM only: a canary serves both names). One canary per primary.
 	// +optional
 	CanaryOf *ModelPoolCanary `json:"canaryOf,omitempty"`
+
+	// objectives are the request priorities the pool's endpoint picker enforces (llm-d
+	// InferenceObjectives). An agent opts in with spec.model.objective; its requests then carry
+	// the objective's name, and when the pool is saturated the picker serves higher priorities
+	// first and refuses requests of negative priority (sheddable). A request naming no objective
+	// has priority 0.
+	// +kubebuilder:validation:MaxItems=8
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Objectives []ModelPoolObjective `json:"objectives,omitempty"`
+}
+
+// ModelPoolObjective is one request priority of a pool.
+type ModelPoolObjective struct {
+	// name identifies the objective; agents name it in spec.model.objective.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +required
+	Name string `json:"name"`
+
+	// priority orders requests when the pool is saturated: higher first. Negative is sheddable,
+	// refused while the pool is saturated.
+	// +required
+	Priority int32 `json:"priority"`
+}
+
+// Objective returns the pool's objective named name, if it declares one.
+func (r ModelPoolRouting) Objective(name string) (ModelPoolObjective, bool) {
+	for _, o := range r.Objectives {
+		if o.Name == name {
+			return o, true
+		}
+	}
+	return ModelPoolObjective{}, false
 }
 
 // ModelPoolEndpointPicker sizes a pool's endpoint picker.
@@ -299,6 +336,11 @@ type ModelPoolStatus struct {
 	// replicas mirrors the current Ray Serve replica count.
 	// +optional
 	Replicas int32 `json:"replicas,omitempty"`
+
+	// objectives are the routing.objectives registered in the model router, each under its own
+	// model name (litellm.PoolObjectiveModelName).
+	// +optional
+	Objectives []string `json:"objectives,omitempty"`
 
 	// inferencePool names the pool's InferencePool (routing.mode InferencePool).
 	// +optional

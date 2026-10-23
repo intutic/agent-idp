@@ -94,11 +94,41 @@ reports and does not route.
 
 Promote the canary by giving the primary the canary's artifact and removing `canaryOf`.
 
+## Request priorities
+
+A pool can declare request priorities that the endpoint picker enforces when the pool is
+saturated:
+
+```yaml
+  routing:
+    mode: InferencePool
+    objectives:
+    - {name: critical, priority: 10}
+    - {name: batch, priority: -1}
+```
+
+- **What it renders.** One llm-d `InferenceObjective` per entry on the pool's InferencePool
+  (`<pool>-<name>`), and one model in the router per entry (`pool-<ns>-<pool>-<name>`, listed in
+  `status.objectives`). Each model is the pool's upstream with every request naming the objective
+  in llm-d's `x-llm-d-inference-objective` header.
+- **Using one.** An agent sets `spec.model.objective: critical` with its `modelPoolRef`; its model
+  calls then go to that objective's model. An objective the pool does not declare leaves the agent
+  waiting with `ModelPoolObjectiveNotFound`. A request that names none has priority 0.
+- **What the picker does with them.** When the pool is saturated it serves higher priorities
+  first and refuses negative ones (sheddable) with 429 or 503. Unsaturated, every request is served.
+- **What it needs.** llm-d's InferenceObjective CRD, which the bootstraps install with the router
+  release (`LLM_D_ROUTER_VERSION`). Without it, a pool that declares objectives fails its reconcile
+  and says so.
+
+Verified by M36b (nightly) on the kind lane's vLLM CPU: both objectives serve; with one replica
+saturated by critical requests, batch requests are refused and critical ones still served.
+
 ## Limits
 
 - `routing.mode: InferencePool` needs `serving.mode: Standalone` with engine `vllm` or `sglang`. Ray
   Serve routes its own replicas, and Ollama exports no metrics for the picker to read.
 - The Gateway must be enabled (`agentgateway.enabled`). Without it the pool reports
   `GatewayNotConfigured` and stays on its Service.
+- `routing.objectives` needs `routing.mode: InferencePool`: the picker is what enforces them.
 - Versions: Gateway API Inference Extension v1.6.2 (`inference.networking.k8s.io/v1`), agentgateway
   1.6.0, llm-d-router v1.0.0 (`hack/versions.env`).

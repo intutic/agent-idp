@@ -30,6 +30,12 @@ import (
 // base model, and addressable by an agent that only knows the pool's namespace and name.
 func PoolModelName(namespace, pool string) string { return fmt.Sprintf("pool-%s-%s", namespace, pool) }
 
+// PoolObjectiveModelName is the router model name of one of a pool's request objectives: the
+// pool's own, with every request tagged with the objective.
+func PoolObjectiveModelName(namespace, pool, objective string) string {
+	return PoolModelName(namespace, pool) + "-" + objective
+}
+
 // ModelSpec is one model-router deployment: a public name agents request, routed to an
 // OpenAI-compatible upstream. Shapes verified against LiteLLM v1.97.0 (kind, 2026-09-25):
 // POST /model/new honours a client-chosen model_info.id, GET /model/info?litellm_model_id=<id>
@@ -49,6 +55,8 @@ type ModelSpec struct {
 	APIBase, APIKey string
 	// Info is stamped into model_info for operators reading LiteLLM's own UI/API.
 	Info map[string]string
+	// ExtraHeaders are sent with every upstream request (litellm_params.extra_headers).
+	ExtraHeaders map[string]string
 }
 
 // Model is a registered model as LiteLLM reports it.
@@ -60,9 +68,10 @@ type Model struct {
 }
 
 type modelParams struct {
-	Model   string `json:"model"`
-	APIBase string `json:"api_base,omitempty"`
-	APIKey  string `json:"api_key,omitempty"`
+	Model        string            `json:"model"`
+	APIBase      string            `json:"api_base,omitempty"`
+	APIKey       string            `json:"api_key,omitempty"`
+	ExtraHeaders map[string]string `json:"extra_headers,omitempty"`
 }
 
 type modelRequest struct {
@@ -73,9 +82,14 @@ type modelRequest struct {
 
 type modelInfoResponse struct {
 	Data []struct {
-		ModelName string      `json:"model_name"`
-		Params    modelParams `json:"litellm_params"`
-		Info      struct {
+		ModelName string `json:"model_name"`
+		// Only what Model reports: LiteLLM echoes other params (extra_headers among them) in
+		// shapes of its own choosing.
+		Params struct {
+			Model   string `json:"model"`
+			APIBase string `json:"api_base"`
+		} `json:"litellm_params"`
+		Info struct {
 			ID string `json:"id"`
 		} `json:"model_info"`
 	} `json:"data"`
@@ -113,7 +127,7 @@ func (c *Client) EnsureModel(ctx context.Context, spec ModelSpec) error {
 	}
 	req := modelRequest{
 		ModelName: spec.Name,
-		Params:    modelParams{Model: spec.UpstreamModel, APIBase: spec.APIBase, APIKey: spec.APIKey},
+		Params:    modelParams{Model: spec.UpstreamModel, APIBase: spec.APIBase, APIKey: spec.APIKey, ExtraHeaders: spec.ExtraHeaders},
 		Info:      info,
 	}
 	existing, err := c.GetModel(ctx, spec.ID)

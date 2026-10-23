@@ -286,6 +286,9 @@ func (r *ModelPoolReconciler) cleanupInferencePool(ctx context.Context, pool *pl
 			return fmt.Errorf("removing %s %s: %w", o.GetObjectKind().GroupVersionKind().Kind, o.GetName(), err)
 		}
 	}
+	if err := r.deleteObjectives(ctx, pool, nil); err != nil {
+		return err
+	}
 	pool.Status.InferencePool = ""
 	meta.RemoveStatusCondition(&pool.Status.Conditions, conditionEndpointPickerReady)
 	meta.RemoveStatusCondition(&pool.Status.Conditions, "CanaryRouted")
