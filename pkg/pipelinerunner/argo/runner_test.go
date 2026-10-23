@@ -67,6 +67,25 @@ func TestRunner_SubmitThenFindByOwner(t *testing.T) {
 	}
 }
 
+// An owner deleted and created again under the same name gets a new UID, and must not adopt
+// its predecessor's run (and so its results).
+func TestRunner_FindByOwnerIgnoresAPredecessorsRun(t *testing.T) {
+	ctx := context.Background()
+	r := &Runner{Client: newFakeClient(t), Namespace: DefaultNamespace}
+	before := pipelinerunner.OwnerRef{Kind: testOwnerKind, Namespace: testOwnerNamespace, Name: testOwnerName, UID: "uid-before"}
+	if _, err := r.Submit(ctx, "aidp-model-onboarding", nil, before, pipelinerunner.SubmitOptions{}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	after := before
+	after.UID = "uid-after"
+	if _, found, err := r.FindByOwner(ctx, after); err != nil || found {
+		t.Fatalf("a recreated owner found its predecessor's run: found=%v err=%v", found, err)
+	}
+	if _, found, err := r.FindByOwner(ctx, before); err != nil || !found {
+		t.Fatalf("the owner that submitted the run finds it: found=%v err=%v", found, err)
+	}
+}
+
 func TestRunner_Status(t *testing.T) {
 	ctx := context.Background()
 	wf := &unstructured.Unstructured{Object: map[string]any{}}

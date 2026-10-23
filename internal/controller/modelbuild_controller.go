@@ -203,7 +203,7 @@ func quantizationForExportFormat(format string) string {
 }
 
 func (r *ModelBuildReconciler) owner(mb *platformv1beta1.ModelBuild) pipelinerunner.OwnerRef {
-	return pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: mb.Namespace, Name: mb.Name}
+	return pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: mb.Namespace, Name: mb.Name, UID: string(mb.UID)}
 }
 
 // submitQueueName resolves which Kueue queue (if any) mb's fine-tune Workflow pods should

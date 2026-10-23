@@ -51,12 +51,16 @@ func buildWorkflow(
 	wf.SetGroupVersionKind(WorkflowGVK)
 	wf.SetGenerateName(templateRef + "-")
 	wf.SetNamespace(namespace)
-	wf.SetLabels(map[string]string{
+	labels := map[string]string{
 		platformv1beta1.LabelManaged:        "true",
 		platformv1beta1.LabelOwnerKind:      owner.Kind,
 		platformv1beta1.LabelOwnerNamespace: owner.Namespace,
 		platformv1beta1.LabelOwnerName:      owner.Name,
-	})
+	}
+	if owner.UID != "" {
+		labels[platformv1beta1.LabelOwnerUID] = owner.UID
+	}
+	wf.SetLabels(labels)
 
 	spec := map[string]any{
 		"workflowTemplateRef": map[string]any{

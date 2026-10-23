@@ -209,7 +209,7 @@ func (r *PipelineBindingReconciler) reconcileOnboarding(ctx context.Context, pb 
 		setCondition(&pb.Status.Conditions, pb.Generation, conditionPipelineBindingOnboardingSubmitted, metav1.ConditionFalse, "TemplateNotFound", "waiting for the onboarding template")
 		return
 	}
-	owner := pipelinerunner.OwnerRef{Kind: ownerKindPipelineBinding, Namespace: pb.Namespace, Name: pb.Name}
+	owner := pipelinerunner.OwnerRef{Kind: ownerKindPipelineBinding, Namespace: pb.Namespace, Name: pb.Name, UID: string(pb.UID)}
 	if ref, found, err := r.Runner.FindByOwner(ctx, owner); err == nil && found {
 		pb.Status.OnboardingRun = ref.Name
 		setCondition(&pb.Status.Conditions, pb.Generation, conditionPipelineBindingOnboardingSubmitted, metav1.ConditionTrue, "Submitted", "run "+ref.Name)

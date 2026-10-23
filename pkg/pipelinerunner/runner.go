@@ -50,6 +50,11 @@ type OwnerRef struct {
 	Kind      string
 	Namespace string
 	Name      string
+	// UID pins the run to this exact owner object (platform.agentidp.io/owner-uid): an owner
+	// deleted and created again under the same name must not adopt its predecessor's run, and
+	// with it that run's results (a ModelArtifact would inherit another source's checksum and
+	// licence verdict). Empty matches by kind, namespace and name alone.
+	UID string
 }
 
 // SubmitOptions carries submission-time concerns that aren't run parameters or ownership

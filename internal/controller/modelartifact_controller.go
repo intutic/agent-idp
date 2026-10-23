@@ -140,7 +140,7 @@ func (r *ModelArtifactReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 }
 
 func (r *ModelArtifactReconciler) owner(ma *platformv1beta1.ModelArtifact) pipelinerunner.OwnerRef {
-	return pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: ma.Namespace, Name: ma.Name}
+	return pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: ma.Namespace, Name: ma.Name, UID: string(ma.UID)}
 }
 
 func (r *ModelArtifactReconciler) submit(

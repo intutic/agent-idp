@@ -117,21 +117,22 @@ func (r *Runner) Resume(ctx context.Context, ref pipelinerunner.RunRef, nodeName
 }
 
 // FindByOwner lists Workflows in this Runner's namespace carrying owner's labels (see
-// buildWorkflow) and returns the most recently created one. Multiple matches are only
+// buildWorkflow), its UID's too when set, and returns the most recently created one. Multiple matches are only
 // possible after a crash/retry race between a reconciler's own FindByOwner and Submit
 // calls; picking the newest is a deterministic, safe tie-break — the older run(s) are
 // abandoned but harmless (Argo's own TTL/retention GCs them).
 func (r *Runner) FindByOwner(ctx context.Context, owner pipelinerunner.OwnerRef) (pipelinerunner.RunRef, bool, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(WorkflowListGVK)
-	err := r.Client.List(ctx, list,
-		client.InNamespace(r.namespace()),
-		client.MatchingLabels{
-			platformv1beta1.LabelOwnerKind:      owner.Kind,
-			platformv1beta1.LabelOwnerNamespace: owner.Namespace,
-			platformv1beta1.LabelOwnerName:      owner.Name,
-		},
-	)
+	match := client.MatchingLabels{
+		platformv1beta1.LabelOwnerKind:      owner.Kind,
+		platformv1beta1.LabelOwnerNamespace: owner.Namespace,
+		platformv1beta1.LabelOwnerName:      owner.Name,
+	}
+	if owner.UID != "" {
+		match[platformv1beta1.LabelOwnerUID] = owner.UID
+	}
+	err := r.Client.List(ctx, list, client.InNamespace(r.namespace()), match)
 	if err != nil {
 		return pipelinerunner.RunRef{}, false, fmt.Errorf("listing Workflows for owner %+v: %w", owner, err)
 	}

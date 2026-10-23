@@ -174,7 +174,7 @@ func (r *AgentWorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 }
 
 func (r *AgentWorkflowReconciler) owner(aw *platformv1beta1.AgentWorkflow) pipelinerunner.OwnerRef {
-	return pipelinerunner.OwnerRef{Kind: ownerKindAgentWorkflow, Namespace: aw.Namespace, Name: aw.Name}
+	return pipelinerunner.OwnerRef{Kind: ownerKindAgentWorkflow, Namespace: aw.Namespace, Name: aw.Name, UID: string(aw.UID)}
 }
 
 // findOwnedWorkflow wraps Runner.FindByOwner with an extra check FindByOwner's own
