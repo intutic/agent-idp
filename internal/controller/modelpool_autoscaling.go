@@ -17,16 +17,20 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,6 +38,21 @@ import (
 )
 
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=keda.sh,resources=scaledobjects,verbs=get;list;watch;create;update;patch;delete
+
+// scaledObjectGVK is KEDA's ScaledObject, a QueueDepth pool's autoscaler.
+var scaledObjectGVK = schema.GroupVersionKind{Group: "keda.sh", Version: "v1alpha1", Kind: "ScaledObject"}
+
+// defaultPrometheusNamespace and defaultPrometheusAddress are where hack/kind/bootstrap.sh installs
+// Prometheus (the prometheus-community chart, release "prometheus").
+const (
+	defaultPrometheusNamespace = "monitoring"
+	defaultPrometheusAddress   = "http://prometheus-server.monitoring.svc.cluster.local"
+)
+
+func (r *ModelPoolReconciler) prometheusNamespace() string {
+	return cmp.Or(r.PrometheusNamespace, defaultPrometheusNamespace)
+}
 
 // replicasHandoffFieldManager holds a Standalone Deployment's spec.replicas for the moment the
 // pool's own apply lets go of it, when the pool gains an HPA (see handOffReplicas).
@@ -66,18 +85,73 @@ func buildPoolHPA(pool *platformv1beta1.ModelPool, deployment string) *autoscali
 	}
 }
 
-// reconcilePoolHPA applies a Standalone pool's HPA when it scales, and removes one left from before
-// when it no longer does.
+// queueQuery is the PromQL a QueueDepth pool scales on: the requests waiting and running across
+// deployment's pods, which KEDA divides by the replica count and holds at targetQueueDepth.
+func queueQuery(pool *platformv1beta1.ModelPool, deployment string) string {
+	metrics := `vllm:num_requests_(waiting|running)`
+	if pool.Spec.Serving.Engine == platformv1beta1.ServingEngineSGLang {
+		metrics = `sglang:num_(queue|running)_reqs`
+	}
+	return fmt.Sprintf(`sum({__name__=~%q, namespace=%q, pod=~%q})`, metrics, pool.Namespace, deployment+"-[a-z0-9]+-[a-z0-9]+")
+}
+
+// buildPoolScaledObject renders the KEDA ScaledObject of a Standalone pool that scales on its
+// engine's queue: deployment's replicas between the floor and maxReplicas, toward targetQueueDepth
+// requests per replica, as prometheus reports them. KEDA runs an HPA of its own for it.
+func buildPoolScaledObject(pool *platformv1beta1.ModelPool, deployment, prometheus string) *unstructured.Unstructured {
+	target := max(pool.Spec.Autoscaling.TargetQueueDepth, 1)
+	so := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"name": deployment, "namespace": pool.Namespace,
+			"labels": map[string]any{platformv1beta1.LabelModelPool: pool.Name}},
+		"spec": map[string]any{
+			"scaleTargetRef":  map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": deployment},
+			"minReplicaCount": int64(pool.Spec.Autoscaling.StandaloneReplicas()),
+			"maxReplicaCount": int64(pool.Spec.Autoscaling.MaxReplicas),
+			"pollingInterval": int64(15),
+			"triggers": []any{map[string]any{
+				"type": "prometheus",
+				"metadata": map[string]any{
+					"serverAddress": cmp.Or(prometheus, defaultPrometheusAddress),
+					"query":         queueQuery(pool, deployment),
+					"threshold":     strconv.Itoa(int(target)),
+				},
+			}},
+		},
+	}}
+	so.SetGroupVersionKind(scaledObjectGVK)
+	return so
+}
+
+// reconcilePoolHPA applies a Standalone pool's autoscaler when it scales (an HPA on CPU, or a KEDA
+// ScaledObject on the engine's queue) and removes whichever is left from before.
 func (r *ModelPoolReconciler) reconcilePoolHPA(ctx context.Context, pool *platformv1beta1.ModelPool, deployment string) error {
-	if pool.Spec.Autoscaling.StandaloneHPA() {
+	scales := pool.Spec.Autoscaling.StandaloneHPA()
+	queue := scales && pool.Spec.Autoscaling.ScalesOnQueueDepth()
+	if scales && !queue {
 		if err := r.Applier.Apply(ctx, buildPoolHPA(pool, deployment), pool); err != nil {
 			return fmt.Errorf("applying the pool's HorizontalPodAutoscaler: %w", err)
 		}
+	} else {
+		stale := &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: deployment, Namespace: pool.Namespace}}
+		if err := r.Delete(ctx, stale); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("removing the pool's HorizontalPodAutoscaler: %w", err)
+		}
+	}
+	if queue {
+		if err := r.Applier.Apply(ctx, buildPoolScaledObject(pool, deployment, r.PrometheusAddress), pool); err != nil {
+			if meta.IsNoMatchError(err) {
+				return fmt.Errorf("autoscaling.metric QueueDepth needs KEDA, which this cluster does not serve (no ScaledObject kind): %w", err)
+			}
+			return fmt.Errorf("applying the pool's ScaledObject: %w", err)
+		}
 		return nil
 	}
-	stale := &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: deployment, Namespace: pool.Namespace}}
-	if err := r.Delete(ctx, stale); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("removing the pool's HorizontalPodAutoscaler: %w", err)
+	stale := &unstructured.Unstructured{}
+	stale.SetGroupVersionKind(scaledObjectGVK)
+	stale.SetNamespace(pool.Namespace)
+	stale.SetName(deployment)
+	if err := r.Delete(ctx, stale); client.IgnoreNotFound(err) != nil && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("removing the pool's ScaledObject: %w", err)
 	}
 	return nil
 }

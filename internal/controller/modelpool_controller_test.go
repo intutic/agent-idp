@@ -224,6 +224,61 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(*dep.Spec.Replicas).To(Equal(int32(2)), "and the pool's floor is applied again")
 	})
 
+	It("scales a QueueDepth pool with a KEDA ScaledObject on its engine's queue in place of the HPA, scrapeable and scraped, and switches back", func() {
+		artifact := newVerifiedArtifact("queue-artifact-" + randSuffix())
+		name := "queue-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Autoscaling = platformv1beta1.ModelPoolAutoscaling{MinReplicas: 1, MaxReplicas: 3, TargetQueueDepth: 2, Metric: platformv1beta1.AutoscalingMetricQueueDepth}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		key := types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}
+		scaledObject := func() (*unstructured.Unstructured, error) {
+			so := &unstructured.Unstructured{}
+			so.SetGroupVersionKind(scaledObjectGVK)
+			return so, k8sClient.Get(ctx, key, so)
+		}
+
+		reconcileTwice(name)
+		so, err := scaledObject()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(so.Object["spec"]).To(And(
+			HaveKeyWithValue("minReplicaCount", BeNumerically("==", 1)),
+			HaveKeyWithValue("maxReplicaCount", BeNumerically("==", 3)),
+			HaveKeyWithValue("scaleTargetRef", HaveKeyWithValue("name", key.Name))))
+		trigger := so.Object["spec"].(map[string]any)["triggers"].([]any)[0].(map[string]any)
+		Expect(trigger["type"]).To(Equal("prometheus"))
+		Expect(trigger["metadata"]).To(And(
+			HaveKeyWithValue("serverAddress", defaultPrometheusAddress),
+			HaveKeyWithValue("threshold", "2"),
+			HaveKeyWithValue("query", ContainSubstring(`vllm:num_requests_(waiting|running)`))))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &autoscalingv2.HorizontalPodAutoscaler{}))).To(BeTrue(), "KEDA runs the HPA, not the pool")
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Annotations).To(HaveKeyWithValue("prometheus.io/scrape", "true"))
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: netpolicy.ModelPoolPolicyName(name)}, np)).To(Succeed())
+		Expect(np.Spec.Ingress[0].From).To(ContainElement(HaveField("NamespaceSelector.MatchLabels", HaveKeyWithValue("kubernetes.io/metadata.name", defaultPrometheusNamespace))))
+
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name}, pool)).To(Succeed())
+		pool.Spec.Autoscaling.Metric = platformv1beta1.AutoscalingMetricCPU
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		reconcileTwice(name)
+		_, err = scaledObject()
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "back to CPU: the ScaledObject goes")
+		Expect(k8sClient.Get(ctx, key, &autoscalingv2.HorizontalPodAutoscaler{})).To(Succeed())
+		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Annotations).NotTo(HaveKey("prometheus.io/scrape"))
+	})
+
+	It("refuses QueueDepth for an engine that exports no queue metric", func() {
+		pool := newPool("queue-ollama-"+randSuffix(), "any-artifact", "Standalone")
+		pool.Spec.Serving.Engine = platformv1beta1.ServingEngineOllama
+		pool.Spec.Autoscaling = platformv1beta1.ModelPoolAutoscaling{MaxReplicas: 2, Metric: platformv1beta1.AutoscalingMetricQueueDepth}
+		err := k8sClient.Create(ctx, pool)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("autoscaling.metric QueueDepth needs serving.mode Standalone with engine vllm or sglang"))
+	})
+
 	It("builds an Ollama Standalone Deployment that pulls the artifact's model, and registers the pool in the router once Serving", func() {
 		artifact := newVerifiedArtifact("ollama-artifact-" + randSuffix())
 		name := "ollama-pool-" + randSuffix()

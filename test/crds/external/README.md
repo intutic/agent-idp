@@ -14,6 +14,7 @@ with no adapter code exercising it can't be verified as complete or correct.
 |---|---|---|
 | M5 | agent-sandbox (`agents.x-k8s.io/v1beta1`: Sandbox; `extensions.agents.x-k8s.io/v1beta1`: SandboxTemplate, SandboxWarmPool, SandboxClaim) | v1.0.5 (`hack/vendor-agent-sandbox-crds.sh`) |
 | M8 | KubeRay (`ray.io/v1`: RayService) — vendored as `kuberay-rayservices.yaml` | v1.6.2 |
+| Queue-depth autoscaling | KEDA (`keda.sh/v1alpha1`: ScaledObject) — vendored as `keda-scaledobjects.yaml` from the release's CRD bundle | v2.21.0 (`KEDA_VERSION`) |
 | M10a | Argo Workflows (`argoproj.io/v1alpha1`: Workflow, WorkflowTemplate, ClusterWorkflowTemplate) | v4.1.1 |
 | M12e | Kueue (`kueue.x-k8s.io/v1beta2`: ClusterQueue, LocalQueue, ResourceFlavor) — TenantReconciler builds/applies ClusterQueue and LocalQueue; no Volcano CRDs vendored here since the operator never creates Volcano objects itself (a Helm-created Queue only, see charts/agent-idp/templates/volcano/) | v0.19.1 |
 | M15 | agentgateway (`agentgateway.dev/v1alpha1`: AgentgatewayBackend) — vendored as `agentgateway-agentgatewaybackends.yaml`; AgentgatewayModel/Parameters/Policy deliberately NOT vendored yet, no adapter code builds them. Gateway API (`gateway.networking.k8s.io/v1`: HTTPRoute) — vendored as `gatewayapi-httproutes.yaml`; Gateway/GatewayClass NOT vendored since GatewayReconciler never creates those itself (a chart-created Gateway only, see charts/agent-idp/templates/agentgateway/) | agentgateway 1.4.1, Gateway API v1.6.1 |

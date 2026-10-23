@@ -55,7 +55,8 @@ type ModelPoolAutoscaling struct {
 	MaxReplicas int32 `json:"maxReplicas,omitempty"`
 
 	// targetQueueDepth is the target number of ongoing (queued + in-flight) requests per
-	// replica the Ray Serve autoscaler scales toward.
+	// replica the Ray Serve autoscaler scales toward, and a Standalone pool with metric
+	// QueueDepth too.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=4
 	// +optional
@@ -68,6 +69,29 @@ type ModelPoolAutoscaling struct {
 	// +kubebuilder:validation:Maximum=100
 	// +optional
 	TargetCPUUtilizationPercentage *int32 `json:"targetCPUUtilizationPercentage,omitempty"`
+
+	// metric is what a Standalone pool scales on. CPU (the default) is a HorizontalPodAutoscaler
+	// on each replica's CPU utilization. QueueDepth is a KEDA ScaledObject on the engine's own
+	// queue: the requests waiting and running per replica (vLLM's vllm:num_requests_waiting and
+	// vllm:num_requests_running, SGLang's sglang:num_queue_reqs and sglang:num_running_reqs, as
+	// Prometheus scrapes them), toward targetQueueDepth. QueueDepth needs KEDA and Prometheus
+	// (docs/guides/modelpool-autoscaling.md) and engine vllm or sglang.
+	// +kubebuilder:validation:Enum=CPU;QueueDepth
+	// +kubebuilder:default=CPU
+	// +optional
+	Metric string `json:"metric,omitempty"`
+}
+
+// ModelPoolAutoscaling.metric values.
+const (
+	AutoscalingMetricCPU        = "CPU"
+	AutoscalingMetricQueueDepth = "QueueDepth"
+)
+
+// ScalesOnQueueDepth reports whether a Standalone pool's autoscaler is a KEDA ScaledObject on its
+// engine's queue.
+func (a ModelPoolAutoscaling) ScalesOnQueueDepth() bool {
+	return a.Metric == AutoscalingMetricQueueDepth
 }
 
 // StandaloneReplicas is the replica count a Standalone pool runs without an autoscaler, and the
@@ -205,6 +229,7 @@ type ModelPoolStorage struct {
 // registry backing many ManagedAgents, mapping to one RayService.
 // +kubebuilder:validation:XValidation:rule="!has(self.routing) || !has(self.routing.mode) || self.routing.mode != 'InferencePool' || (has(self.serving) && has(self.serving.mode) && self.serving.mode == 'Standalone' && (!has(self.serving.engine) || self.serving.engine in ['vllm', 'sglang']))",message="routing.mode InferencePool needs serving.mode Standalone with engine vllm or sglang: Ray Serve routes its own replicas, and Ollama exports no load metrics for the endpoint picker"
 // +kubebuilder:validation:XValidation:rule="!has(self.routing) || !has(self.routing.canaryOf) || !has(self.serving) || !has(self.serving.engine) || self.serving.engine == 'vllm'",message="routing.canaryOf needs engine vllm: a canary also answers to its primary's model name, which only vLLM's --served-model-name can do"
+// +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || !has(self.autoscaling.metric) || self.autoscaling.metric != 'QueueDepth' || (has(self.serving) && has(self.serving.mode) && self.serving.mode == 'Standalone' && (!has(self.serving.engine) || self.serving.engine in ['vllm', 'sglang']))",message="autoscaling.metric QueueDepth needs serving.mode Standalone with engine vllm or sglang: Ray Serve scales on its own queue already, and Ollama exports no queue metric"
 type ModelPoolSpec struct {
 	// baseModel is the public model identifier agents/router use to address this pool.
 	// +required

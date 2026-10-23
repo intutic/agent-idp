@@ -172,7 +172,10 @@ func ModelPoolPodLabels(pool string) map[string]string {
 // 80/443 for an engine-side pull (an Ollama library model) — never to the rest of the cluster.
 // gatewayProxy, when set, is the shared Gateway's proxy pods' labels in systemNamespace: a pool in
 // routing mode InferencePool is called by the proxy, on the replica its endpoint picker chose.
-func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servingPort int32, gatewayProxy map[string]string) *networkingv1.NetworkPolicy {
+// scraper, when set, is the namespace Prometheus runs in: a pool that scales on its queue is
+// scraped there, on servingPort's /metrics.
+func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servingPort int32, gatewayProxy map[string]string,
+	scraper string) *networkingv1.NetworkPolicy {
 	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
 	dns, serving := intstr.FromInt32(dnsPort), intstr.FromInt32(servingPort)
 	https, http, store := intstr.FromInt32(443), intstr.FromInt32(80), intstr.FromInt32(modelStorePort)
@@ -187,6 +190,9 @@ func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servin
 			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceMetadataNameLabel: systemNamespace}},
 			PodSelector:       &metav1.LabelSelector{MatchLabels: gatewayProxy},
 		})
+	}
+	if scraper != "" {
+		callers = append(callers, namespacePeer(scraper))
 	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1"},

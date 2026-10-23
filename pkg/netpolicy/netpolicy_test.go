@@ -100,7 +100,7 @@ func TestBuildAgentNetworkPolicy(t *testing.T) {
 }
 
 func TestBuildModelPoolNetworkPolicy(t *testing.T) {
-	np := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 11434, nil)
+	np := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 11434, nil, "")
 	if np.Name != "agentidp-modelpool-qwen" || np.Namespace != "team-a" {
 		t.Fatalf("identity = %s/%s", np.Namespace, np.Name)
 	}
@@ -119,5 +119,17 @@ func TestBuildModelPoolNetworkPolicy(t *testing.T) {
 	}
 	if store := np.Spec.Egress[2]; store.To[0].PodSelector.MatchLabels["app"] != "minio" || store.Ports[0].Port.IntValue() != 9000 {
 		t.Fatalf("third egress rule must be the model store on 9000: %+v", store)
+	}
+}
+
+func TestBuildModelPoolNetworkPolicy_Scraper(t *testing.T) {
+	scraped := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 8000, nil, "monitoring")
+	from := scraped.Spec.Ingress[0].From
+	last := from[len(from)-1]
+	if last.NamespaceSelector == nil || last.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "monitoring" || last.PodSelector != nil {
+		t.Errorf("serving-port callers end with %+v, want the whole monitoring namespace", last)
+	}
+	if plain := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 8000, nil, ""); len(plain.Spec.Ingress[0].From) != len(from)-1 {
+		t.Error("without a scraper, no namespace beyond the router and the pool's own is admitted")
 	}
 }

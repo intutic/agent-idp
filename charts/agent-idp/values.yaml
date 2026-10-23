@@ -89,6 +89,12 @@ operator:
     # runs (empty = the operator's pinned llm-d-router release, hack/versions.env
     # LLM_D_ROUTER_VERSION).
     endpointPickerImage: ""
+    # prometheusAddress/prometheusNamespace: the Prometheus a ModelPool with autoscaling.metric
+    # QueueDepth scales from (its KEDA ScaledObject queries the address; its NetworkPolicy lets the
+    # namespace scrape it). Empty = where hack/kind/bootstrap.sh installs it:
+    # http://prometheus-server.monitoring.svc.cluster.local, namespace monitoring.
+    prometheusAddress: ""
+    prometheusNamespace: ""
     pipelinesNamespace: ""
     volcanoQueue: ""
     kueueEnabled: false

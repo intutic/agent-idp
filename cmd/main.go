@@ -486,6 +486,8 @@ func main() {
 		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		EndpointPickerImage:   os.Getenv("ENDPOINT_PICKER_IMAGE"),
+		PrometheusAddress:     os.Getenv("PROMETHEUS_ADDRESS"),
+		PrometheusNamespace:   os.Getenv("PROMETHEUS_NAMESPACE"),
 		APIServerEgress:       apiServerEgress,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelpool")

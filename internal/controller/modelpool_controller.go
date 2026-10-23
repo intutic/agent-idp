@@ -128,6 +128,11 @@ type ModelPoolReconciler struct {
 	SGLangStandaloneImage string
 	OllamaStandaloneImage string
 
+	// PrometheusAddress is the Prometheus a QueueDepth pool's KEDA ScaledObject queries, and
+	// PrometheusNamespace where it runs, which the pool's NetworkPolicy lets scrape the engine.
+	PrometheusAddress   string
+	PrometheusNamespace string
+
 	// SystemNamespace is where the model router (LiteLLM) and, in development, the model store
 	// (MinIO) run —
 	// the one caller each pool's NetworkPolicy admits on its serving port, and where the store
@@ -292,7 +297,11 @@ func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *
 	if usesInferencePool(pool) && r.GatewayName != "" {
 		gatewayProxy = r.gatewayPodLabels()
 	}
-	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort, gatewayProxy)
+	scraper := ""
+	if pool.Spec.Autoscaling.ScalesOnQueueDepth() {
+		scraper = r.prometheusNamespace()
+	}
+	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort, gatewayProxy, scraper)
 	if err := r.Applier.Apply(ctx, np, pool); err != nil {
 		return fmt.Errorf("applying ModelPool NetworkPolicy: %w", err)
 	}

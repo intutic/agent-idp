@@ -6,7 +6,8 @@ depends on its `serving.mode`:
 | `serving.mode` | What scales it | On what |
 |---|---|---|
 | `RayService` | Ray Serve's own autoscaler (rendered into `serveConfigV2`) | queued requests per replica (`targetQueueDepth`) |
-| `Standalone` | a HorizontalPodAutoscaler the operator renders on the serving Deployment | average CPU utilization (`targetCPUUtilizationPercentage`, default 80) |
+| `Standalone`, `autoscaling.metric: CPU` (the default) | a HorizontalPodAutoscaler the operator renders on the serving Deployment | average CPU utilization (`targetCPUUtilizationPercentage`, default 80) |
+| `Standalone`, `autoscaling.metric: QueueDepth` | a KEDA ScaledObject the operator renders on the serving Deployment | the engine's waiting and running requests per replica (`targetQueueDepth`) |
 
 ## Standalone
 
@@ -39,13 +40,37 @@ spec:
 - **Routing.** Scaling works with `routing.mode: InferencePool` too. The endpoint picker sees new
   replicas through the InferencePool's selector as soon as they are ready.
 
-## Why CPU and not queue depth
+## Queue depth
 
-On CPU (the kind lane's vLLM) the engine's utilization follows its load closely. On GPUs, queue
-depth or KV-cache use would track load better. That needs a custom-metrics adapter (Prometheus
-Adapter or KEDA) serving vLLM's `vllm:num_requests_waiting`, which the platform doesn't install.
-An HPA you write yourself against that metric works on the same Deployment, as long as the pool's
-`maxReplicas` equals its floor so the operator renders none of its own.
+On CPU (the kind lane's vLLM) the engine's utilization follows its load closely. On GPUs it does
+not: a GPU replica is saturated long before its CPU is, and the queue tells. `autoscaling.metric:
+QueueDepth` scales on the engine's own queue instead:
+
+```yaml
+  autoscaling: {minReplicas: 1, maxReplicas: 4, targetQueueDepth: 4, metric: QueueDepth}
+  serving: {mode: Standalone, engine: vllm}
+```
+
+- **What it renders.** A KEDA `ScaledObject` named after the Deployment, in place of the HPA. Its
+  Prometheus trigger sums the pool's waiting and running requests (vLLM's
+  `vllm:num_requests_waiting` and `vllm:num_requests_running`; SGLang's `sglang:num_queue_reqs`
+  and `sglang:num_running_reqs`, with `--enable-metrics` added), and KEDA holds that at
+  `targetQueueDepth` per replica. KEDA runs an HPA of its own for it (`keda-hpa-<pool>-standalone`),
+  with the same five-minute scale-down window. Replicas are handed over as with the CPU HPA.
+- **What it needs.** KEDA and Prometheus, which are upstream prerequisites, not part of the chart.
+  The kind and GKE bootstraps install both (`KEDA_VERSION`, `PROMETHEUS_CHART_VERSION`: the
+  prometheus-community chart, server only, in `monitoring`). Prometheus finds the engine's pods by
+  their `prometheus.io/scrape` annotations, which the operator stamps on a QueueDepth pool's pods,
+  and the pool's NetworkPolicy admits Prometheus's namespace to the serving port. Elsewhere, point
+  the operator at yours: chart `operator.env.prometheusAddress` and `prometheusNamespace`.
+- **Which pools.** Admission accepts it only for `serving.mode: Standalone` with engine `vllm` or
+  `sglang`: Ray Serve scales on its own queue already, and Ollama exports no queue metric. Without
+  KEDA installed, the pool's reconcile fails and says so.
+- **Switching.** Changing `metric` swaps the ScaledObject and the HPA, each deleted when the other
+  takes over.
+
+Verified by M37b (nightly) on the kind lane's vLLM CPU: six clients hold the queue above two per
+replica, KEDA adds the second replica, and the pool returns to one once the load stops.
 
 ## ManagedAgent `spec.replicas`
 

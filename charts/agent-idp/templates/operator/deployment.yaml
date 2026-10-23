@@ -187,6 +187,12 @@ spec:
         {{- if .Values.operator.env.ollamaStandaloneImage }}
         - {name: OLLAMA_STANDALONE_IMAGE, value: {{ .Values.operator.env.ollamaStandaloneImage | quote }}}
         {{- end }}
+        {{- if .Values.operator.env.prometheusAddress }}
+        - {name: PROMETHEUS_ADDRESS, value: {{ .Values.operator.env.prometheusAddress | quote }}}
+        {{- end }}
+        {{- if .Values.operator.env.prometheusNamespace }}
+        - {name: PROMETHEUS_NAMESPACE, value: {{ .Values.operator.env.prometheusNamespace | quote }}}
+        {{- end }}
         {{- if .Values.operator.env.endpointPickerImage }}
         - {name: ENDPOINT_PICKER_IMAGE, value: {{ .Values.operator.env.endpointPickerImage | quote }}}
         {{- end }}
