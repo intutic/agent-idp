@@ -138,6 +138,10 @@ in the pipelines namespace.
 - {name: AWS_ENDPOINT_URL, value: {{ . | quote }}}
 {{- end }}
 - {name: AWS_DEFAULT_REGION, value: {{ .Values.objectStore.region | quote }}}
+{{- /* boto3 1.36+ sends a checksum trailer by default, which S3-compatible stores such as GCS
+reject (SignatureDoesNotMatch): checksum only where an operation requires it, as before. */}}
+- {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+- {name: AWS_RESPONSE_CHECKSUM_VALIDATION, value: when_required}
 {{- end }}
 
 {{/*

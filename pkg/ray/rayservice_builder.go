@@ -202,9 +202,14 @@ func s3Env(endpoint, region string) []any {
 			map[string]any{"name": "AWS_ENDPOINT_URL", "value": endpoint},
 			map[string]any{"name": "AWS_ENDPOINT_URL_S3", "value": endpoint})
 	}
+	// boto3 1.36+ sends a checksum trailer by default, which S3-compatible stores such as GCS
+	// reject (SignatureDoesNotMatch, found against GCS 2026-10-23): checksum only where an
+	// operation requires it.
 	return append(env,
 		map[string]any{"name": "AWS_DEFAULT_REGION", "value": region},
-		map[string]any{"name": "AWS_EC2_METADATA_DISABLED", "value": "true"})
+		map[string]any{"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
+		map[string]any{"name": "AWS_REQUEST_CHECKSUM_CALCULATION", "value": "when_required"},
+		map[string]any{"name": "AWS_RESPONSE_CHECKSUM_VALIDATION", "value": "when_required"})
 }
 
 // workerGroupSpec carries the LLM deployment's actual replicas and, when the pool
