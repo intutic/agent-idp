@@ -137,7 +137,7 @@ if [[ "$(docker inspect -f '{{json .NetworkSettings.Networks.kind}}' "${LOCAL_RE
   docker network connect kind "${LOCAL_REGISTRY_NAME}"
 fi
 
-log "1b/15: gVisor ${GVISOR_RELEASE} on every node (runsc + its containerd shim; RuntimeClass \"gvisor\" runs sandboxed agents in it, created in step 15)"
+log "1b/15: gVisor ${GVISOR_RELEASE} on every node (runsc, its containerd shim and its gvisor-bin helpers; RuntimeClass \"gvisor\" runs sandboxed agents in it, created in step 15)"
 # The release tarball, fetched once per architecture and checked against the pinned digest.
 for node in $(kind get nodes --name "${CLUSTER_NAME}"); do
   arch="$(docker exec "${node}" uname -m)"
@@ -147,7 +147,8 @@ for node in $(kind get nodes --name "${CLUSTER_NAME}"); do
     *) echo "no gVisor release for node architecture ${arch}" >&2; exit 1 ;;
   esac
   dir="${ROOT_DIR}/bin/gvisor/${GVISOR_RELEASE}/${arch}"
-  if [[ ! -x "${dir}/runsc" ]]; then
+  # .extracted marks a whole extraction (an older bootstrap kept only runsc and the shim).
+  if [[ ! -e "${dir}/.extracted" ]]; then
     mkdir -p "${dir}"
     curl -fsSL -o "${dir}/gvisor.tar.bz2" "https://storage.googleapis.com/gvisor/releases/release/${GVISOR_RELEASE}/${arch}/gvisor.tar.bz2"
     got="$(shasum -a 512 "${dir}/gvisor.tar.bz2" | cut -d' ' -f1)"
@@ -156,15 +157,23 @@ for node in $(kind get nodes --name "${CLUSTER_NAME}"); do
       echo "gVisor ${GVISOR_RELEASE} ${arch}: sha512 ${got}, want ${want}" >&2
       exit 1
     fi
-    tar -xjf "${dir}/gvisor.tar.bz2" -C "${dir}" runsc containerd-shim-runsc-v1
+    # Everything the release ships: from 20261005.0 that includes gvisor-bin/, the separate sentry
+    # binary (and helpers) runsc refuses to start a sandbox without (its sidecar policy is STRICT).
+    tar -xjf "${dir}/gvisor.tar.bz2" -C "${dir}"
     rm -f "${dir}/gvisor.tar.bz2"
+    touch "${dir}/.extracted"
   fi
   # containerd's CRI plugin learns the runsc handler once; a rerun with the binaries and the stanza
   # in place restarts nothing.
   if ! docker exec "${node}" grep -q 'runtimes.runsc\]' /etc/containerd/config.toml ||
-    ! docker exec "${node}" cmp -s /usr/local/bin/runsc - <"${dir}/runsc"; then
+    ! docker exec "${node}" cmp -s /usr/local/bin/runsc - <"${dir}/runsc" ||
+    { [[ -d "${dir}/gvisor-bin" ]] && ! docker exec "${node}" test -x /usr/local/bin/gvisor-bin/gvisor_sentry; }; then
     docker cp "${dir}/runsc" "${node}:/usr/local/bin/runsc"
     docker cp "${dir}/containerd-shim-runsc-v1" "${node}:/usr/local/bin/containerd-shim-runsc-v1"
+    if [[ -d "${dir}/gvisor-bin" ]]; then
+      docker exec "${node}" rm -rf /usr/local/bin/gvisor-bin
+      docker cp "${dir}/gvisor-bin" "${node}:/usr/local/bin/gvisor-bin"
+    fi
     if ! docker exec "${node}" grep -q 'runtimes.runsc\]' /etc/containerd/config.toml; then
       docker exec "${node}" sh -c 'printf "\n[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.runsc]\n  runtime_type = \"io.containerd.runsc.v1\"\n" >> /etc/containerd/config.toml'
     fi
