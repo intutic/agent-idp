@@ -66,6 +66,7 @@ Last checked 2026-10-23, against upstream:
 
 | Item | Why not |
 |---|---|
+| **A write API (create sessions, send messages) on the platform API** | Decided 2026-10-24. A product drives the platform with what is already there: it creates agents through the Kubernetes API (RBAC decides who may), talks to them over A2A through the gateway with a JWT (a projected ServiceAccount token for the gateway's audience, or an OIDC token), where sessions are brokered, guardrails applied, usage metered and turns run as tasks (contract 0.3), and reads sessions and usage from the platform API or the AgentSession objects. A second way to send a message would have to repeat every one of those steps, or skip them. The Multica runtime connector is such a product, and uses exactly this. See [products-on-the-platform.md](../guides/products-on-the-platform.md). |
 | **Model access (`/llm/v1` and a virtual key) for agents that run on the platform** | Decided 2026-10-24. An agent the platform runs reaches its model only through its guardian, which holds the key so the sandbox never does and enforces the agent's guardrails on every call. Handing such an agent a key of its own would bypass both. An agent that runs off the platform (a TrueForge or Multica deployment of its own, say) registers as `External` and gets `status.modelAccess` ([external-agents.md](../guides/external-agents.md)). |
 
 The last three earlier decisions (black-box anomaly models, gRPC for the platform API, and
