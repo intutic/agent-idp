@@ -34,7 +34,7 @@ import (
 // through the live gateway, the five frameworks and the five coding agents, alternating MCP (the
 // tenant's mock-mcp Service) and UTCP (mock-utcp). Each class says toolCalling: true; this is
 // where that is held to account in a cluster, as ARC-10 holds each image to it locally. The
-// coding-agent images are M25b's (`HARNESS_IMAGES="claudecode aider openhands sweagent goose"
+// coding-agent images are M25b's (`HARNESS_IMAGES="claudecode aider openhands sweagent goose codex acp"
 // make harness-images`, then kind load). One agent runs at a time and is deleted after its spec,
 // since a coding-agent sandbox is large.
 var _ = Describe("M31b: tool calling [nightly] (every catalog harness calls its bound tool when the model asks, through the gateway)", Ordered, func() {
@@ -57,6 +57,8 @@ var _ = Describe("M31b: tool calling [nightly] (every catalog harness calls its 
 		{"OpenHands", "mcp"},
 		{"SWEAgent", "utcp"},
 		{"Goose", "mcp"},
+		{"Codex", "utcp"},
+		{"QwenCode", "mcp"},
 	} {
 		It(fmt.Sprintf("%s answers from its %s tool's result", tc.harnessType, tc.protocol), func() {
 			agent := fmt.Sprintf("tools-%s", strings.ToLower(tc.harnessType))

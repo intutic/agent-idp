@@ -123,6 +123,76 @@ class Runtime:
         return {SESSION_HEADER: session_id} if session_id else {}
 
 
+def state_key(session_id: str) -> str:
+    """A short, file-name-safe key for a session's own state files in the workspace."""
+    import hashlib
+    return hashlib.sha256((session_id or "-").encode()).hexdigest()[:16]
+
+
+_proxies: dict[str, str] = {}
+_proxies_lock = threading.Lock()
+_HOP_HEADERS = {"host", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection"}
+
+
+def session_model_url(rt: Runtime, session_id: str) -> str:
+    """AGENTIDP_MODEL_BASE_URL behind a localhost proxy that adds the session header to every call
+    (contract §5), for a CLI that cannot be told to send one: point the CLI at this URL instead.
+    One proxy per session, for the life of the process; streamed answers pass through as they come.
+    Without a session it is the model base URL itself."""
+    if not session_id or not rt.model_base_url:
+        return rt.model_base_url
+    with _proxies_lock:
+        url = _proxies.get(session_id)
+        if url is None:
+            upstream = urllib.parse.urlsplit(rt.model_base_url)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _model_proxy_handler(upstream, rt.model_headers(session_id)))
+            threading.Thread(target=server.serve_forever, daemon=True, name=f"model-proxy-{session_id}").start()
+            url = f"http://127.0.0.1:{server.server_address[1]}{upstream.path}"
+            _proxies[session_id] = url
+        return url
+
+
+def _model_proxy_handler(upstream, extra: dict[str, str]):
+    import http.client
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):  # noqa: A003 - stdlib override
+            pass
+
+        def _forward(self) -> None:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            body = self.rfile.read(length) if length else None
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_HEADERS}
+            headers.update(extra)
+            conn_cls = http.client.HTTPSConnection if upstream.scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(upstream.netloc)
+            try:
+                conn.request(self.command, self.path, body=body, headers=headers)
+                resp = conn.getresponse()
+                self.send_response(resp.status, resp.reason)
+                for k, v in resp.getheaders():
+                    if k.lower() not in _HOP_HEADERS:
+                        self.send_header(k, v)
+                self.end_headers()
+                while True:
+                    chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except OSError as e:
+                try:
+                    self.send_error(502, f"model endpoint unreachable: {e}")
+                except OSError:
+                    pass
+            finally:
+                conn.close()
+
+        do_GET = do_POST = do_PUT = do_DELETE = _forward  # noqa: N815
+
+    return Handler
+
+
 HOLDS_PATH = "/agentidp/v1/holds"
 
 
@@ -391,6 +461,25 @@ _local_mcp_lock = threading.Lock()
 _local_mcp_url = ""
 
 
+_tools_listed = threading.Condition()
+_tools_listed_count = 0
+
+
+def local_mcp_listings() -> int:
+    """How many tools/list calls the local MCP server has answered: read it before starting an
+    agent, then wait_local_mcp_listed(that) to know the agent has its tools."""
+    with _tools_listed:
+        return _tools_listed_count
+
+
+def wait_local_mcp_listed(after: int, timeout: float) -> bool:
+    """Waits until the local MCP server answers a tools/list call beyond the after-th, or timeout
+    passes: an agent that connects its MCP servers in the background (Qwen Code) offers its model
+    no bound tool until then."""
+    with _tools_listed:
+        return _tools_listed.wait_for(lambda: _tools_listed_count > after, timeout)
+
+
 def local_mcp_url(rt: Runtime) -> str:
     """The URL of an MCP server on localhost that serves every tool the agent's bindings offer —
     MCP and UTCP alike, narrowed to TOOL_<NAME>_TOOLS, each call presenting its binding's token —
@@ -438,6 +527,10 @@ def _local_mcp_handler(rt: Runtime):
                 result = {"supportedVersions": [MCP_PROTOCOL_VERSION, *_MCP_LEGACY_VERSIONS], "capabilities": {"tools": {}},
                           "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "arc-shim-tools", "version": "0.2.0"}}}
             elif method == "tools/list":
+                global _tools_listed_count
+                with _tools_listed:
+                    _tools_listed_count += 1
+                    _tools_listed.notify_all()
                 result = {"tools": [{"name": t.name, "description": t.description, "inputSchema": t.parameters} for t in tools.values()]}
             elif method == "tools/call":
                 tool = tools.get(params.get("name", ""))
@@ -647,6 +740,7 @@ class Task:
         self.on_change: Optional[Callable[["Task"], None]] = None
         self._cond = threading.Condition()
         self._procs: set[subprocess.Popen] = set()
+        self._cancel_hooks: list[Callable[[], None]] = []
 
     # -- the turn's side -----------------------------------------------------------------------
 
@@ -698,6 +792,23 @@ class Task:
         with self._cond:
             self._procs.discard(proc)
 
+    def on_cancel(self, hook: Callable[[], None]) -> Callable[[], None]:
+        """Runs hook when the task is cancelled (or times out): how an adapter whose agent
+        outlives one turn (a CLI kept running as a server) interrupts the turn without stopping
+        the agent. Returns a function that unregisters it. A hook added after the cancel runs
+        at once."""
+        with self._cond:
+            if not self.cancel_requested:
+                self._cancel_hooks.append(hook)
+
+                def remove() -> None:
+                    with self._cond:
+                        if hook in self._cancel_hooks:
+                            self._cancel_hooks.remove(hook)
+                return remove
+        hook()
+        return lambda: None
+
     # -- the client's side ---------------------------------------------------------------------
 
     def cancel(self, timed_out: bool = False) -> bool:
@@ -709,9 +820,14 @@ class Task:
                 return False
             self.cancel_requested = True
             self.timed_out = self.timed_out or timed_out
-            procs = list(self._procs)
+            procs, hooks = list(self._procs), list(self._cancel_hooks)
         for proc in procs:
             _stop_process(proc)
+        for hook in hooks:
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - a failing hook must not keep the task running
+                pass
         if timed_out:
             self.finish("failed", f"the turn ran past its {self.timeout:g}s timeout ({TURN_TIMEOUT_ENV})")
         else:

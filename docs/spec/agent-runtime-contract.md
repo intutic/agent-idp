@@ -180,7 +180,7 @@ go run ./cmd/agent-conformance --url http://<gateway>/a2a/<namespace>/<agent>/ -
 
 (`--token-file` carries the caller's token Agent-IDP's gateway requires; a harness reached directly needs none.)
 
-Agent-IDP's e2e suite runs the checker through the live gateway against a kagent-routed agent, both reference harnesses (`harness-echo`, `harness-chat`; sandboxed) and the five light catalog harnesses (`M25:`), and against the five coding-agent catalog harnesses in the nightly lane (`M25b:`). Before an image joins either matrix it passes the same checker locally (`make harness-conformance IMAGE=<ref>`; CI `harness-conformance.yml`), where the test doubles make three more requirements checkable (mock-mcp, like `memory-mcp`, speaks only MCP 2026-07-28):
+Agent-IDP's e2e suite runs the checker through the live gateway against a kagent-routed agent, both reference harnesses (`harness-echo`, `harness-chat`; sandboxed) and the five light catalog harnesses (`M25:`), and against the seven coding-agent catalog harnesses in the nightly lane (`M25b:`). Before an image joins either matrix it passes the same checker locally (`make harness-conformance IMAGE=<ref>`; CI `harness-conformance.yml`), where the test doubles make three more requirements checkable (mock-mcp, like `memory-mcp`, speaks only MCP 2026-07-28):
 
 - **ARC-10** (MUST for a harness that calls its tools): bound to mock-mcp's echo tool, and in a second run to mock-utcp's, the harness calls the tool when its model (mockllm) asks and answers with the result.
 - **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.

@@ -10,7 +10,7 @@ ARG CLAUDE_CODE_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends python3 git ca-certificates && rm -rf /var/lib/apt/lists/* \
  && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
 WORKDIR /app
-COPY arc-shim/arc_shim.py /app/arc_shim.py
+COPY arc-shim/arc_shim.py arc-shim/arc_claude.py /app/
 COPY harness-claudecode/main.py /app/main.py
 RUN useradd --uid 65532 --create-home harness && mkdir -p /workspace && chown 65532:65532 /workspace
 USER 65532:65532

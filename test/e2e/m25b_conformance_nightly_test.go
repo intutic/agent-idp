@@ -35,10 +35,11 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M25b is M25's nightly half: the five coding-agent catalog harnesses (Anthropic's Claude Code
-// CLI, Aider, OpenHands, SWE-agent, Goose) hold the Agent Runtime Contract through the live
-// gateway. They sit in their own lane because each image is hundreds of megabytes to minutes to
-// build (`HARNESS_IMAGES="claudecode aider openhands sweagent goose" make harness-images`, then
+// M25b is M25's nightly half: the seven coding-agent catalog harnesses (Anthropic's Claude Code
+// CLI, Aider, OpenHands, SWE-agent, Goose, OpenAI's Codex CLI, Qwen Code over ACP) hold the Agent
+// Runtime Contract through the live gateway. They sit in their own lane because each image is
+// hundreds of megabytes to minutes to build
+// (`HARNESS_IMAGES="claudecode aider openhands sweagent goose codex acp" make harness-images`, then
 // kind load) and a turn is a whole agent run, not one model call — Claude Code's goes to
 // LiteLLM's Anthropic-format /v1/messages through the same guardian. The "[nightly]" in the
 // container's text is what keeps every spec here, and therefore this BeforeAll, out of e2e-fast.
@@ -55,6 +56,8 @@ var _ = Describe("M25b: conformance [nightly] (the coding-agent catalog harnesse
 		{"catalog-openhands", "OpenHands"},
 		{"catalog-sweagent", "SWEAgent"},
 		{"catalog-goose", "Goose"},
+		{"catalog-codex", "Codex"},
+		{"catalog-qwencode", "QwenCode"},
 	}
 	var (
 		portForward *exec.Cmd

@@ -1,0 +1,5 @@
+{
+  "tools": {"toolSearch": {"enabled": false}},
+  "security": {"auth": {"selectedAuthType": "openai"}},
+  "telemetry": {"enabled": false}
+}

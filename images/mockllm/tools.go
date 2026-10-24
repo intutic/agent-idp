@@ -49,7 +49,10 @@ func echoArguments(text string) string {
 	return string(b)
 }
 
-const mockCallID = "call_mockllm_echo"
+// newCallID is a tool call's id: fresh for every call, as a real provider's are. A fixed id made a
+// conversation's second tool call look like its first to a client that tracks calls by id
+// (Claude Code waited on it forever, found 2026-10-24); results are matched by position, not id.
+func newCallID() string { return "call_mockllm_echo_" + strconvNano() }
 
 // loggedRequest is one model request as the log keeps it.
 type loggedRequest struct {
@@ -118,7 +121,8 @@ func sseWriter(w http.ResponseWriter) func(event string, body any) {
 // SSE chunks a streaming client assembles tool calls from.
 func writeChatToolCall(w http.ResponseWriter, model, name, arguments string, stream bool) {
 	id := "mockllm-" + strconvNano()
-	call := map[string]any{"id": mockCallID, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
+	callID := newCallID()
+	call := map[string]any{"id": callID, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
 	if !stream {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -134,7 +138,7 @@ func writeChatToolCall(w http.ResponseWriter, model, name, arguments string, str
 		return map[string]any{"id": id, "object": "chat.completion.chunk", "created": time.Now().Unix(), "model": model,
 			"choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finish}}}
 	}
-	indexed := map[string]any{"index": 0, "id": mockCallID, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
+	indexed := map[string]any{"index": 0, "id": callID, "type": "function", "function": map[string]any{"name": name, "arguments": arguments}}
 	event("", chunk(map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{indexed}}, nil))
 	final := chunk(map[string]any{}, "tool_calls")
 	final["usage"] = map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
@@ -179,12 +183,13 @@ func anthropicToolResult(content json.RawMessage) (string, bool) {
 // the echo tool, as JSON or as the event stream Claude Code reads.
 func writeAnthropicToolUse(w http.ResponseWriter, model, name, text string, stream bool) {
 	id := "msg_mockllm_" + strconvNano()
+	callID := "toolu_mockllm_" + strconvNano()
 	input := map[string]any{"text": text}
 	if !stream {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": id, "type": "message", "role": "assistant", "model": model,
-			"content":     []any{map[string]any{"type": "tool_use", "id": mockCallID, "name": name, "input": input}},
+			"content":     []any{map[string]any{"type": "tool_use", "id": callID, "name": name, "input": input}},
 			"stop_reason": "tool_use", "stop_sequence": nil,
 			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
 		})
@@ -195,7 +200,7 @@ func writeAnthropicToolUse(w http.ResponseWriter, model, name, text string, stre
 		"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{},
 		"stop_reason": nil, "usage": map[string]any{"input_tokens": 1, "output_tokens": 0}}})
 	event("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
-		"content_block": map[string]any{"type": "tool_use", "id": mockCallID, "name": name, "input": map[string]any{}}})
+		"content_block": map[string]any{"type": "tool_use", "id": callID, "name": name, "input": map[string]any{}}})
 	event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
 		"delta": map[string]any{"type": "input_json_delta", "partial_json": echoArguments(text)}})
 	event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
@@ -247,8 +252,16 @@ func responsesToolResult(raw json.RawMessage) (string, bool) {
 func writeResponsesFunctionCall(w http.ResponseWriter, model, name, arguments string, stream bool) {
 	now := time.Now()
 	id := "resp_mockllm_" + strconvNano()
-	item := map[string]any{"type": "function_call", "id": "fc_mockllm", "call_id": mockCallID, "name": name,
+	callID := newCallID()
+	namespace, fn, namespaced := strings.Cut(name, "/") // a namespaced function (responsesToolNames)
+	if !namespaced {
+		namespace, fn = "", name
+	}
+	item := map[string]any{"type": "function_call", "id": "fc_mockllm", "call_id": callID, "name": fn,
 		"arguments": arguments, "status": "completed"}
+	if namespace != "" {
+		item["namespace"] = namespace
+	}
 	response := func(status string, output []any) map[string]any {
 		return map[string]any{"id": id, "object": "response", "created_at": now.Unix(), "status": status, "model": model, "output": output,
 			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
@@ -266,7 +279,10 @@ func writeResponsesFunctionCall(w http.ResponseWriter, model, name, arguments st
 		seq++
 		write(name, body)
 	}
-	started := map[string]any{"type": "function_call", "id": "fc_mockllm", "call_id": mockCallID, "name": name, "arguments": "", "status": "in_progress"}
+	started := map[string]any{"type": "function_call", "id": "fc_mockllm", "call_id": callID, "name": fn, "arguments": "", "status": "in_progress"}
+	if namespace != "" {
+		started["namespace"] = namespace
+	}
 	event("response.created", map[string]any{"response": response("in_progress", []any{})})
 	event("response.output_item.added", map[string]any{"output_index": 0, "item": started})
 	event("response.function_call_arguments.delta", map[string]any{"item_id": "fc_mockllm", "output_index": 0, "delta": arguments})

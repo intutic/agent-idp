@@ -46,7 +46,7 @@ import (
 type HarnessSpec struct {
 	// type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
 	// case-insensitively. The built-in classes are LangGraph, CrewAI, AutoGen, GoogleADK,
-	// MSAgentFramework, ClaudeCode, OpenHands, SWEAgent, Goose and Aider.
+	// MSAgentFramework, ClaudeCode, OpenHands, SWEAgent, Goose, Aider, Codex and QwenCode.
 	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$`
 	// +kubebuilder:validation:MaxLength=63
 	// +required

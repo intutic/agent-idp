@@ -72,7 +72,7 @@ test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-b
 	@# GOTOOLCHAIN=auto: arc-kagent-bridge imports kagent's module, which needs a newer Go than the root's.
 	@for mod in $$(dirname $$(ls sdk/go/*/go.mod sdk/go/*/cmd/*/go.mod images/*/go.mod)); do (cd $$mod && GOTOOLCHAIN=auto go vet ./... && GOTOOLCHAIN=auto go test ./...) || exit 1; done
 	@# The arc-shim every Python catalog harness is built on: standard library only, so no venv.
-	cd images/arc-shim && python3 -W ignore::ResourceWarning -m unittest -q test_arc_shim
+	cd images/arc-shim && python3 -W ignore::ResourceWarning -m unittest -q test_arc_shim test_families
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.

@@ -52,6 +52,37 @@ Check the image before deploying it. This runs it next to a mock model and print
 make harness-conformance IMAGE=ghcr.io/you/my-harness:1
 ```
 
+### An existing agent CLI: pick its protocol family
+
+Most coding agents already speak a protocol for driving them programmatically. `images/arc-shim` has one
+adapter per protocol family, so a CLI of a family it knows needs no adapter of its own, only an image that
+carries it:
+
+| Family | Adapter | The CLI runs as | Catalog class |
+|---|---|---|---|
+| Agent Client Protocol (ACP) | `arc_acp.py` | `<cli> --acp` (or the CLI's own flag), one process per conversation | `QwenCode` (Qwen Code) |
+| Codex app-server | `arc_codex.py` | `codex app-server`, one thread per conversation | `Codex` |
+| Claude Code stream-json | `arc_claude.py` | `claude --input-format stream-json --output-format stream-json` | `ClaudeCode` |
+
+Each keeps the agent's process running between turns and resumes its session from the workspace after a
+restart; streams the agent's steps (its thinking, tool calls and their results) to the task; cancels a turn
+the agent's own way (`session/cancel`, `turn/interrupt`, an interrupt request) without stopping the agent;
+and points the agent's model at the platform and its tools at the shim's localhost MCP server.
+
+The ACP adapter takes any ACP agent from environment variables, so a new one is a `HarnessClass`, not code:
+build an image `FROM ghcr.io/intutic/harness-acp` that also installs the agent, and set in the class's
+`defaults.env`:
+
+| Variable | Meaning |
+|---|---|
+| `ACP_COMMAND` | the agent's command line |
+| `ACP_BASE_URL_ENV`, `ACP_API_KEY_ENV`, `ACP_MODEL_ENV` | the env vars the agent reads its OpenAI-compatible endpoint, key and model from (default `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`) |
+| `ACP_SYSTEM_FILE` | a file in the working directory the agent reads as standing instructions (`AGENTS.md`); unset, the system message opens the first prompt |
+
+The adapter hands the agent a localhost model URL that adds the session header for it, so an agent that
+cannot send custom headers still has its usage attributed. Check the image as any other:
+`make harness-conformance IMAGE=<ref>`.
+
 ## 2a. Run it for one agent: `type: Custom`
 
 ```yaml

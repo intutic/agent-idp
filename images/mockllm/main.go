@@ -123,6 +123,12 @@ func holdIfSlow(r *http.Request, text string) bool {
 	}
 }
 
+// isSystemReminder reports a client's own note to the model, sent in a user message
+// (<system-reminder>...</system-reminder>), which is not the user speaking.
+func isSystemReminder(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), "<system-reminder>")
+}
+
 // sweAgentNudge opens the message SWE-agent sends when a reply has no tool call
 // (sweagent/tools/parsing.py FunctionCallingParser.error_message).
 const sweAgentNudge = "Your last output did not use any tool calls!"
@@ -141,7 +147,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	lastUser := ""
 	for i := len(req.Messages) - 1; i >= 0; i-- {
-		if req.Messages[i].Role == "user" {
+		if req.Messages[i].Role == "user" && !isSystemReminder(string(req.Messages[i].Content)) {
 			lastUser = string(req.Messages[i].Content)
 			break
 		}
@@ -160,7 +166,8 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// The conversation so far ends in a tool result when its last message that is not a system
 	// note (some clients append one after the result) is a tool message. SWE-agent answers a reply
 	// without a tool call with a nudge to call one; the nudge and the answer it follows are read
-	// past, so the model answers from the result again instead of calling the tool anew.
+	// past, so the model answers from the result again instead of calling the tool anew. Qwen Code
+	// appends a user-role <system-reminder> after a tool result, which is read past the same way.
 	toolResult, hadToolResult := "", false
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role == "system" {
@@ -168,6 +175,9 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Messages[i].Role == "user" && strings.HasPrefix(string(req.Messages[i].Content), sweAgentNudge) {
 			i-- // the answer the nudge replies to
+			continue
+		}
+		if req.Messages[i].Role == "user" && isSystemReminder(string(req.Messages[i].Content)) && i > 0 && req.Messages[i-1].Role == "tool" {
 			continue
 		}
 		if req.Messages[i].Role == "tool" {
@@ -480,9 +490,31 @@ type responsesRequest struct {
 	Model  string          `json:"model"`
 	Input  json.RawMessage `json:"input"`
 	Stream bool            `json:"stream"`
-	Tools  []struct {
-		Name string `json:"name"`
-	} `json:"tools"`
+	Tools  []responsesTool `json:"tools"`
+}
+
+// responsesTool is one offered tool: a function, or a namespace grouping functions (Codex offers
+// each MCP server's tools as one namespace, "mcp__<server>"), whose functions a call names with
+// the namespace beside the function's name.
+type responsesTool struct {
+	Type  string          `json:"type"`
+	Name  string          `json:"name"`
+	Tools []responsesTool `json:"tools"`
+}
+
+// responsesToolNames lists the offered functions, a namespace's as "<namespace>/<name>".
+func responsesToolNames(tools []responsesTool) []string {
+	var names []string
+	for _, t := range tools {
+		if t.Type == "namespace" {
+			for _, f := range t.Tools {
+				names = append(names, t.Name+"/"+f.Name)
+			}
+			continue
+		}
+		names = append(names, t.Name)
+	}
+	return names
 }
 
 // lastUserInput pulls the last user turn's text out of a Responses API input.
@@ -533,10 +565,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	if !holdIfSlow(r, lastUser) {
 		return
 	}
-	var tools []string
-	for _, t := range req.Tools {
-		tools = append(tools, t.Name)
-	}
+	tools := responsesToolNames(req.Tools)
 	toolResult, hadToolResult := responsesToolResult(req.Input)
 	logRequest(r, "responses", tools, hadToolResult, responsesInputTypes(req.Input)...)
 	if name := echoTool(tools); name != "" && !hadToolResult {

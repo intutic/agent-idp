@@ -723,6 +723,19 @@ harnessClasses:
     image: {repository: ghcr.io/intutic/harness-aider, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
     defaults: {command: [python3, /app/main.py]}
+  codex:
+    description: Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-codex, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
+  # qwencode: Qwen Code, an Agent Client Protocol agent, on the ACP family image (harness-acp). Another
+  # ACP agent runs on the same adapter: an image carrying it, with ACP_COMMAND and the other ACP_*
+  # variables of images/arc-shim/arc_acp.py in defaults.env.
+  qwencode:
+    description: Qwen Code, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-acp, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
 
 testDoubles:
   # Gates mockllm (+ its litellm-config model_list entry). harness-echo's image is still

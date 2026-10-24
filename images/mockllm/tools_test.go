@@ -183,3 +183,34 @@ func TestSlowMarkerHoldsTheAnswer(t *testing.T) {
 		t.Fatal("a cancelled request still waited out the marker")
 	}
 }
+
+// Codex offers an MCP server's tools as a Responses namespace; the call names the function and
+// its namespace apart.
+func TestResponsesNamespacedTool(t *testing.T) {
+	call := post(t, handleResponses, `{"input":[{"role":"user","content":"hi"}],
+		"tools":[{"type":"function","name":"exec_command"},{"type":"namespace","name":"mcp__agentidp","tools":[{"type":"function","name":"echo"}]}]}`, "s-ns")
+	item := call["output"].([]any)[0].(map[string]any)
+	if item["type"] != "function_call" || item["name"] != "echo" || item["namespace"] != "mcp__agentidp" {
+		t.Fatalf("function_call = %v, want echo in namespace mcp__agentidp", item)
+	}
+}
+
+// Qwen Code sends a user-role <system-reminder> after the prompt and after a tool result: read
+// past, the prompt is what the model echoes and the result is still the tool's answer.
+func TestChatReadsPastSystemReminders(t *testing.T) {
+	call := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"},{"role":"user","content":"<system-reminder>skills</system-reminder>"}],
+		"tools":[{"type":"function","function":{"name":"mcp__agentidp__echo"}}]}`, "")
+	fn := call["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["arguments"] != `{"text":"hi"}` {
+		t.Errorf("tool call arguments = %v, want the prompt's text", fn["arguments"])
+	}
+	answer := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"call_mockllm_echo","type":"function","function":{"name":"mcp__agentidp__echo","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"call_mockllm_echo","content":"mock-mcp-echo: hi"},
+		{"role":"user","content":"<system-reminder>keep going</system-reminder>"}],
+		"tools":[{"type":"function","function":{"name":"mcp__agentidp__echo"}}]}`, "")
+	msg := answer["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	if msg["content"] != "mockllm-echo: mock-mcp-echo: hi" {
+		t.Errorf("after the tool result and a reminder, content = %v", msg["content"])
+	}
+}

@@ -1,0 +1,194 @@
+"""Unit tests for the protocol-family adapters (arc_acp, arc_codex, arc_claude) against fake CLIs
+that speak each protocol: a turn's steps map to TaskEvents, a cancel reaches the CLI its own way,
+and a conversation keeps its process and resumes its session. Standard library only."""
+
+import os
+import pathlib
+import stat
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+
+import arc_shim
+
+FAKE_ACP = r'''
+import json, sys, threading
+session = "acp-1"
+cancelled = threading.Event()
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+def update(u): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": u}})
+for line in sys.stdin:
+    m = json.loads(line)
+    method, rid, p = m.get("method"), m.get("id"), m.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+    elif method in ("session/new", "session/load"):
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": session} if method == "session/new" else None})
+    elif method == "session/cancel":
+        cancelled.set()
+    elif method == "session/prompt":
+        text = p["prompt"][0]["text"]
+        def run(rid=rid, text=text):
+            update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}})
+            update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "read file", "kind": "read", "rawInput": {"path": "x"}})
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+                    "content": [{"type": "content", "content": {"type": "text", "text": "file body"}}]})
+            if "slow" in text:
+                cancelled.wait(20)
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "cancelled"}})
+                return
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "acp says: " + text}})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        threading.Thread(target=run).start()
+'''
+
+FAKE_CODEX = r'''
+import json, sys, threading
+interrupted = threading.Event()
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+def note(method, params): send({"jsonrpc": "2.0", "method": method, "params": params})
+n = 0
+for line in sys.stdin:
+    m = json.loads(line)
+    method, rid, p = m.get("method"), m.get("id"), m.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "fake"}})
+    elif method in ("thread/start", "thread/resume"):
+        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": p.get("threadId", "thread-1")}}})
+    elif method == "turn/interrupt":
+        interrupted.set()
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif method == "turn/start":
+        n += 1
+        turn, text = f"turn-{n}", p["input"][0]["text"]
+        send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": turn, "status": "inProgress", "items": []}}})
+        def run(turn=turn, text=text):
+            base = {"threadId": "thread-1", "turnId": turn}
+            note("item/started", dict(base, item={"type": "commandExecution", "id": "c1", "command": "ls"}))
+            note("item/completed", dict(base, item={"type": "commandExecution", "id": "c1", "command": "ls", "aggregatedOutput": "a b", "exitCode": 0}))
+            if "slow" in text:
+                interrupted.wait(20)
+                note("turn/completed", {"threadId": "thread-1", "turn": {"id": turn, "status": "interrupted", "items": []}})
+                return
+            note("item/agentMessage/delta", dict(base, itemId="m1", delta="codex says: "))
+            note("item/agentMessage/delta", dict(base, itemId="m1", delta=text))
+            note("turn/completed", {"threadId": "thread-1", "turn": {"id": turn, "status": "completed", "items": []}})
+        threading.Thread(target=run).start()
+'''
+
+FAKE_CLAUDE = r'''
+import json, sys, threading, os
+interrupted = threading.Event()
+resumed = "--resume" in sys.argv
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("type") == "control_request" and m["request"]["subtype"] == "interrupt":
+        interrupted.set()
+        continue
+    if m.get("type") != "user":
+        continue
+    text = m["message"]["content"][0]["text"]
+    send({"type": "system", "subtype": "init", "session_id": "claude-session-1"})
+    def run(text=text):
+        send({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "ls"}}]}})
+        send({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "a b"}]}})
+        if "slow" in text:
+            interrupted.wait(20)
+            send({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "interrupted"})
+            return
+        for chunk in ("claude says: ", text + (" (resumed)" if resumed else "")):
+            send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": chunk}}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "ignored when streamed"})
+    threading.Thread(target=run).start()
+'''
+
+
+def install_fakes(bindir: pathlib.Path) -> None:
+    for name, src in (("fake-acp", FAKE_ACP), ("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE)):
+        path = bindir / name
+        path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(src))
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+
+class FamilyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(cls.tmp.name)
+        (root / "bin").mkdir()
+        (root / "workspace").mkdir()
+        install_fakes(root / "bin")
+        os.environ["PATH"] = f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}"
+        os.environ["AGENTIDP_WORKSPACE"] = str(root / "workspace")
+        os.environ["ACP_COMMAND"] = "fake-acp"
+        os.environ["AGENTIDP_MODEL_BASE_URL"] = "http://127.0.0.1:9/v1"
+        for mod in ("arc_acp", "arc_codex", "arc_claude"):
+            sys.modules.pop(mod, None)
+        import arc_acp, arc_claude, arc_codex  # noqa: E401 - read AGENTIDP_WORKSPACE at import
+        cls.adapters = {"acp": arc_acp.AcpAdapter, "codex": arc_codex.CodexAdapter, "claude": arc_claude.ClaudeCodeAdapter}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_turn(self, adapter, prompt, context="ctx", session="s1"):
+        task = arc_shim.Task(f"t-{time.monotonic_ns()}", context, session, prompt, "m")
+        histories = arc_shim._Histories()
+        arc_shim._run_task(adapter, histories, task, lambda _m: None)
+        return task
+
+    def check_turn(self, kind, want_text):
+        adapter = self.adapters[kind](arc_shim.Runtime.from_env(""))
+        task = self.run_turn(adapter, "hello")
+        snap = task.snapshot()
+        self.assertEqual(snap["state"], "completed", snap["error"])
+        self.assertEqual(snap["output"], want_text)
+        kinds = [e["kind"] for e in snap["events"]]
+        self.assertIn("tool-use", kinds)
+        self.assertIn("tool-result", kinds)
+        self.assertEqual(kinds[-1], "text")
+        return adapter
+
+    def check_cancel(self, adapter):
+        task = arc_shim.Task(f"t-{time.monotonic_ns()}", "ctx", "s1", "go slow", "m")
+        worker = threading.Thread(target=arc_shim._run_task, args=(adapter, arc_shim._Histories(), task, lambda _m: None))
+        worker.start()
+        deadline = time.monotonic() + 10
+        while not any(e["kind"] == "tool-result" for e in task.snapshot()["events"]):
+            self.assertLess(time.monotonic(), deadline, "the slow turn never started")
+            time.sleep(0.05)
+        self.assertTrue(task.cancel())
+        worker.join(15)
+        self.assertFalse(worker.is_alive(), "the turn did not end after its cancel reached the CLI")
+        self.assertEqual(task.snapshot()["state"], "canceled")
+        # The CLI stays up: the next turn runs on the same process.
+        again = self.run_turn(adapter, "after cancel")
+        self.assertEqual(again.snapshot()["state"], "completed", again.snapshot()["error"])
+
+    def test_acp(self):
+        adapter = self.check_turn("acp", "acp says: hello")
+        thinking = [e for e in self.run_turn(adapter, "x").snapshot()["events"] if e["kind"] == "thinking"]
+        self.assertEqual(thinking[0]["text"], "thinking")
+        self.check_cancel(adapter)
+
+    def test_codex(self):
+        adapter = self.check_turn("codex", "codex says: hello")
+        self.check_cancel(adapter)
+        saved = list(pathlib.Path(os.environ["AGENTIDP_WORKSPACE"], "ctx", ".arc").glob("codex-thread-*"))
+        self.assertEqual([p.read_text() for p in saved], ["thread-1"], "the thread is remembered for a resume")
+
+    def test_claude(self):
+        adapter = self.check_turn("claude", "claude says: hello")
+        self.check_cancel(adapter)
+        fresh = self.adapters["claude"](arc_shim.Runtime.from_env(""))
+        resumed = self.run_turn(fresh, "again")
+        self.assertEqual(resumed.snapshot()["output"], "claude says: again (resumed)",
+                         "a new process resumes the conversation's saved session")
+
+
+if __name__ == "__main__":
+    unittest.main()
