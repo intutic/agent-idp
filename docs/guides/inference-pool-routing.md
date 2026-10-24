@@ -120,8 +120,15 @@ saturated:
   release (`LLM_D_ROUTER_VERSION`). Without it, a pool that declares objectives fails its reconcile
   and says so.
 
-Verified by M36b (nightly) on the kind lane's vLLM CPU: both objectives serve; with one replica
-saturated by critical requests, batch requests are refused and critical ones still served.
+Verified by M36b (nightly) on the kind lane's vLLM CPU: both objectives' models serve, and the
+picker counts each objective's requests at its priority (its `llm_d_epp_request_total` metric).
+What it then does under saturation is llm-d's and is not yet seen live: a CPU replica batches every
+request the lane can send without queueing any, so the picker never counts it saturated. That check
+runs on a GPU lane (see `docs/roadmap/deferred.md`).
+
+The picker serves its metrics on port 9090 without a token check: checking tokens would need the
+picker's ServiceAccount to review them cluster-wide. Its NetworkPolicy admits no one to that port,
+so reading the metrics takes port-forward rights or a NetworkPolicy of your own.
 
 ## Prefill/decode disaggregation (built, not yet run on GPUs)
 

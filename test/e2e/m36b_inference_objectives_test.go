@@ -22,6 +22,8 @@ package e2e
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
+	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -37,8 +39,10 @@ import (
 // declares two routing.objectives, critical (priority 10) and batch (-1, sheddable). The operator
 // renders an llm-d InferenceObjective for each on the pool's InferencePool and registers each in
 // the model router as a model of its own whose requests name it. Requests through either model are
-// served; with the replica saturated by critical requests, the endpoint picker refuses batch
-// requests while it keeps serving critical ones. Nightly, like M36.
+// served, and the endpoint picker counts each at its objective's priority. What the picker then does
+// with a priority under saturation (serve higher first, refuse negative) is llm-d's: a CPU replica
+// batches every request this lane can send without queueing any, so the picker never sees it
+// saturated, and that check waits for a GPU lane (docs/roadmap/deferred.md). Nightly, like M36.
 var _ = Describe("M36b: request objectives [nightly] (a pool's routing.objectives become llm-d InferenceObjectives the endpoint picker enforces)", Ordered, func() {
 	const (
 		testNamespace   = "e2e-m36b"
@@ -46,7 +50,6 @@ var _ = Describe("M36b: request objectives [nightly] (a pool's routing.objective
 		pool            = "qwen"
 		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 		router          = "http://litellm.agentidp-system.svc.cluster.local:4000/v1/chat/completions"
-		loadStop        = "/tmp/m36b-stop"
 	)
 	model := func(objective string) string { return "pool-" + testNamespace + "-" + pool + "-" + objective }
 
@@ -104,7 +107,6 @@ spec:
 	})
 
 	AfterAll(func() {
-		_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "touch", loadStop))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 	})
 
@@ -150,27 +152,44 @@ spec:
 		}
 	})
 
-	It("refuses sheddable requests while the replica is saturated, and keeps serving critical ones", func() {
+	It("tags each objective's requests with its priority at the endpoint picker", func() {
 		key := masterKey()
-		By("sixteen clients hold the one replica busy with critical requests")
-		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"Write a very long story about a lighthouse keeper."}],"max_tokens":512}`, model("critical"))
-		load := fmt.Sprintf(`rm -f %[1]s; for i in $(seq 1 16); do (while [ ! -f %[1]s ]; do curl -s -m 600 -o /dev/null -X POST %[2]s -H 'Content-Type: application/json' -H 'Authorization: Bearer %[3]s' -d '%[4]s'; done) & done; wait`,
-			loadStop, router, key, body)
-		cmd := exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c", load)
-		Expect(cmd.Start()).To(Succeed())
-		DeferCleanup(func() {
-			_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "touch", loadStop))
-			_ = cmd.Wait()
-		})
+		for range 3 {
+			for _, objective := range []string{"critical", "batch"} {
+				status, out := chat(key, model(objective), 4)
+				Expect(status).To(Equal(200), "%s: %s", objective, out)
+			}
+		}
 
-		By("a batch request is refused (429 or 503) while it lasts")
-		Eventually(func() int {
-			status, _ := chat(key, model("batch"), 8)
-			return status
-		}, 5*time.Minute, 5*time.Second).Should(BeElementOf(429, 503))
-
-		By("a critical request is still served")
-		status, out := chat(key, model("critical"), 8)
-		Expect(status).To(Equal(200), out)
+		By("the picker counts them under each objective's priority (its own metrics, read through a port-forward)")
+		eppPod, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pods", "-l", "platform.agentidp.io/endpoint-picker="+pool,
+			"-o", "jsonpath={.items[0].metadata.name}"))
+		Expect(err).NotTo(HaveOccurred())
+		localPort := 26000 + GinkgoParallelProcess()
+		forward := exec.Command("kubectl", "-n", testNamespace, "port-forward", "pod/"+strings.TrimSpace(eppPod), fmt.Sprintf("%d:9090", localPort))
+		Expect(forward.Start()).To(Succeed())
+		DeferCleanup(func() { _ = forward.Process.Kill(); _, _ = forward.Process.Wait() })
+		requestsAt := func(g Gomega, priority string) float64 {
+			resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/metrics", localPort))
+			g.Expect(err).NotTo(HaveOccurred())
+			defer func() { _ = resp.Body.Close() }()
+			g.Expect(resp.StatusCode).To(Equal(200))
+			body, err := io.ReadAll(resp.Body)
+			g.Expect(err).NotTo(HaveOccurred())
+			total := 0.0
+			for _, line := range strings.Split(string(body), "\n") {
+				if strings.HasPrefix(line, "llm_d_epp_request_total{") && strings.Contains(line, `priority="`+priority+`"`) {
+					if f := strings.Fields(line); len(f) >= 2 {
+						v, _ := strconv.ParseFloat(f[len(f)-1], 64)
+						total += v
+					}
+				}
+			}
+			return total
+		}
+		Eventually(func(g Gomega) {
+			g.Expect(requestsAt(g, "10")).To(BeNumerically(">=", 3), "critical's requests at priority 10")
+			g.Expect(requestsAt(g, "-1")).To(BeNumerically(">=", 3), "batch's requests at priority -1")
+		}, time.Minute, 3*time.Second).Should(Succeed())
 	})
 })

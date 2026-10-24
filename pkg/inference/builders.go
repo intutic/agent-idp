@@ -269,6 +269,12 @@ func BuildEPP(p Pool) (*corev1.ConfigMap, *corev1.ServiceAccount, *rbacv1.Role, 
 							"--pool-name", InferencePoolName(p.Name), "--pool-namespace", ns, "--pool-group", Group,
 							"--zap-encoder", "json", "--config-file", "/config/plugins.yaml",
 							"--grpc-health-port", fmt.Sprint(EPPHealthPort), "--tracing=false",
+							// The picker's metrics are its per-priority request counts and scheduling
+							// latencies. Their token check needs the picker's account to review tokens
+							// cluster-wide, which a per-pool picker should not hold, so /metrics stays
+							// unreadable with it on. The picker's NetworkPolicy admits no one to the
+							// metrics port; reaching it takes port-forward rights or a policy of one's own.
+							"--metrics-endpoint-auth=false",
 						},
 						Env: []corev1.EnvVar{
 							{Name: "NAMESPACE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"}}},

@@ -83,6 +83,9 @@ func TestBuildEPP(t *testing.T) {
 			t.Errorf("%s = %v, want %s", flag, args, want)
 		}
 	}
+	if !slices.Contains(args, "--metrics-endpoint-auth=false") {
+		t.Errorf("args = %v: the picker cannot review tokens, so its metrics are network-scoped instead", args)
+	}
 	if c.Image != pool.Image || *dep.Spec.Replicas != 1 || dep.Spec.Strategy.Type != "Recreate" {
 		t.Errorf("deployment = %s %d %s", c.Image, *dep.Spec.Replicas, dep.Spec.Strategy.Type)
 	}

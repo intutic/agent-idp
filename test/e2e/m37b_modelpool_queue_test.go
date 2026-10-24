@@ -130,7 +130,9 @@ spec:
 		}, 20*time.Minute, 15*time.Second).Should(Succeed())
 		Expect(field("scaledobject", deployment, "{.spec.scaleTargetRef.name}/{.spec.minReplicaCount}/{.spec.maxReplicaCount}/{.spec.triggers[0].metadata.serverAddress}")).
 			To(Equal(deployment + "/1/2/" + prometheus))
-		Expect(field("hpa", deployment, "{.metadata.name}")).To(BeEmpty(), "the pool renders no HPA of its own; KEDA's is keda-hpa-"+deployment)
+		ownHPA, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "hpa", deployment, "--ignore-not-found", "-o", "name"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(ownHPA)).To(BeEmpty(), "the pool renders no HPA of its own; KEDA's is keda-hpa-"+deployment)
 
 		By("Prometheus scrapes the replica's queue through the pool's NetworkPolicy, and KEDA is ready to scale")
 		Eventually(func(g Gomega) {
@@ -160,7 +162,7 @@ spec:
 		}, 20*time.Minute, 15*time.Second).Should(Succeed())
 
 		By("a reconcile of the pool leaves KEDA's replica count alone")
-		_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "annotate", "modelpool", pool, "e2e.agentidp.io/poke="+fmt.Sprint(time.Now().Unix()), "--overwrite"))
+		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "annotate", "modelpool", pool, "e2e.agentidp.io/poke="+fmt.Sprint(time.Now().Unix()), "--overwrite"))
 		Expect(err).NotTo(HaveOccurred())
 		Consistently(func(g Gomega) {
 			g.Expect(field("deployment", deployment, "{.spec.replicas}")).To(Equal("2"))
