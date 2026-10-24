@@ -133,9 +133,11 @@ type ExternalResolver interface {
 
 // GuardianResolver is what a PolicyResolver may additionally offer: whether an agent's own
 // guardian enforces its policy on every model call (a sandboxed agent with a guardian sidecar).
-// For such an agent a HOLD on the inbound message is deferred to the guardian: the turn starts,
-// and its model call waits for the approval inside the task (Agent Runtime Contract 0.3, §3a),
-// where the gateway could only refuse the message until someone approved it.
+// For such an agent a HOLD is deferred to the guardian, in both directions: the turn starts, and
+// its model call waits for the approval inside the task (Agent Runtime Contract 0.3, §3a), where
+// the gateway could only refuse the message until someone approved it; and a reply is not blocked
+// for what the guardian already held (the model's output) or what the caller sent (a task's
+// history echoes the caller's message). Blocks and redactions still apply at the gateway.
 type GuardianResolver interface {
 	GuardianHolds(ctx context.Context, namespace, name string) bool
 }
@@ -554,6 +556,11 @@ func (s *Server) handleResponseBody(ctx context.Context, state *streamState, bod
 		if verdict.Payload != nil {
 			mutated = verdict.Payload
 		}
+		return continueResponseBody(mutated)
+	case verdict.Hold() && s.guardianHolds(ctx, state):
+		// The guardian held the model's output before the harness saw it; what else the reply
+		// carries (a task's history echoing the caller's own message) is the caller's.
+		s.recordDecision(ctx, state, guardrails.DirectionResponse, "HOLD_DEFERRED", verdict.Rule, verdict.Reason)
 		return continueResponseBody(mutated)
 	default: // ActionHijack, ActionKill, or a hold a reply cannot wait for
 		s.recordDecision(ctx, state, guardrails.DirectionResponse, string(verdict.Action), verdict.Rule, verdict.Reason)

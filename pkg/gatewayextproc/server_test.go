@@ -261,6 +261,21 @@ func TestServer_Process_DefersHoldToTheGuardian(t *testing.T) {
 	}
 }
 
+func TestServer_Process_DefersAReplysHoldToTheGuardian(t *testing.T) {
+	for _, holds := range []bool{true, false} {
+		res := &guardianResolver{holds: holds, fakeResolver: fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+			Action: guardrails.ActionHold, Rule: "dlp.gitlab-token", Reason: "secret pattern detected"}}}}
+		s := &Server{Resolver: res}
+		state := &streamState{namespace: "default", name: "my-agent"}
+		resp := s.handleResponseBody(context.Background(), state, []byte(`{"jsonrpc":"2.0","id":"1","result":{"kind":"task"}}`))
+		body := resp.GetResponseBody().GetResponse().GetBodyMutation().GetBody()
+		blocked := strings.Contains(string(body), "response blocked")
+		if blocked == holds {
+			t.Errorf("guardian holds=%v: reply blocked=%v (body %q)", holds, blocked, body)
+		}
+	}
+}
+
 func TestServer_Process_FailsOpenWhenResolverErrors(t *testing.T) {
 	s := &Server{Resolver: &fakeResolver{err: errors.New("boom")}}
 	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
