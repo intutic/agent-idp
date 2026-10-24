@@ -216,12 +216,14 @@ spec:
 		// ErrorRateBreaker's hardcoded min-samples floor (10) at a >=50% error rate — the
 		// breaker trips mid-loop once that threshold is crossed, so later calls in this
 		// loop legitimately see 429 (refused before ever reaching upstream) instead of
-		// 500; this loop only needs to guarantee the floor is crossed, not assert a
-		// specific code per call.
+		// a 5xx; this loop only needs to guarantee the floor is crossed, not assert a
+		// specific code per call. Which 5xx is the router's to choose (LiteLLM answered an
+		// unreachable upstream with 500 up to v1.97 and 502 by v1.104); the breaker counts
+		// every status from 500 up.
 		By("driving 10 requests against the now-unreachable backend to cross the min-samples floor")
 		for range 10 {
 			statusCode, _ := chatRequest(localPort, "trip the breaker")
-			Expect(statusCode).To(BeElementOf(http.StatusInternalServerError, http.StatusTooManyRequests))
+			Expect(statusCode).To(Or(BeNumerically(">=", http.StatusInternalServerError), Equal(http.StatusTooManyRequests)))
 		}
 
 		By("confirming the breaker is now tripped: even a request that would otherwise succeed is refused")
