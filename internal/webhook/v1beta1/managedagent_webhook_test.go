@@ -18,6 +18,7 @@ package v1beta1
 
 import (
 	"fmt"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -67,6 +68,24 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		// The chart ships a HarnessClass per built-in type; these tests use two of them.
 		ensureHarnessClass("langgraph", platformv1beta1.HarnessClassCapabilities{})
 		ensureHarnessClass("openhands", platformv1beta1.HarnessClassCapabilities{Workspace: true})
+	})
+
+	Context("sandbox names", func() {
+		It("refuses a sandboxed agent whose Sandbox name would pass 63 characters, per scope", func() {
+			custom := func(name string, scope platformv1beta1.SandboxScope) *platformv1beta1.ManagedAgent {
+				ma := minimalAgent(name, testNamespace)
+				ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/example/agent@sha256:" + strings.Repeat("a", 64)}
+				ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: scope}
+				return ma
+			}
+			v := &ManagedAgentCustomValidator{Client: k8sClient}
+			_, err := v.ValidateCreate(ctx, custom(strings.Repeat("a", 56), ""))
+			Expect(err).To(MatchError(ContainSubstring("a sandbox agent's name may be at most 55 characters")))
+			_, err = v.ValidateCreate(ctx, custom(strings.Repeat("a", 35), platformv1beta1.SandboxScopeSession))
+			Expect(err).To(MatchError(ContainSubstring("a per-session sandbox agent's name may be at most 34 characters")))
+			Expect(validateSandboxName(custom(strings.Repeat("a", 34), platformv1beta1.SandboxScopeSession))).To(Succeed())
+			Expect(validateSandboxName(custom(strings.Repeat("a", 55), ""))).To(Succeed())
+		})
 	})
 
 	Context("harness classes", func() {

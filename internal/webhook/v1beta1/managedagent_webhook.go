@@ -243,6 +243,9 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 	if err := v.validateHarness(ma); err != nil {
 		return nil, err
 	}
+	if err := validateSandboxName(ma); err != nil {
+		return nil, err
+	}
 	warnings = append(warnings, v.externalWarnings(ma)...)
 	warnings = append(warnings, v.replicasWarnings(ma)...)
 	classWarnings, err := v.validateHarnessClass(ctx, ma)
@@ -593,6 +596,32 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 		if h.Image != "" {
 			return denyf("harness.image does not apply to type %s, whose HarnessClass supplies the image; use type Custom to run your own image", h.Type)
 		}
+	}
+	return nil
+}
+
+// sandboxNameLimit is the longest Sandbox name agent-sandbox accepts with a Service (a DNS label;
+// v1.0.6 refuses longer at admission). A sandboxed agent's Sandbox is named <agent>-sandbox
+// (pkg/sandbox.ClaimName); a per-session one <agent>-session-<12 hex>-sandbox (the session broker's
+// sessionName, then pkg/sandbox.SessionClaimName).
+const (
+	sandboxNameLimit     = 63
+	sandboxSuffix        = len("-sandbox")
+	sessionSandboxSuffix = len("-session-") + 12 + len("-sandbox")
+)
+
+// validateSandboxName refuses a sandboxed agent whose name leaves its Sandbox's name too long.
+func validateSandboxName(ma *platformv1beta1.ManagedAgent) error {
+	if !ma.Spec.Sandbox.IsEnabled() {
+		return nil
+	}
+	suffix, kind := sandboxSuffix, "sandbox"
+	if ma.Spec.Sandbox.SessionScoped() {
+		suffix, kind = sessionSandboxSuffix, "per-session sandbox"
+	}
+	if max := sandboxNameLimit - suffix; len(ma.Name) > max {
+		return denyf("metadata.name: a %s agent's name may be at most %d characters (its Sandbox's name is the name plus %d, and must fit in %d); %q is %d",
+			kind, max, suffix, sandboxNameLimit, ma.Name, len(ma.Name))
 	}
 	return nil
 }
