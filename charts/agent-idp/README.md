@@ -53,10 +53,11 @@ before committing.
 ## Kyverno baseline (`kyverno.enabled`)
 
 Requires Kyverno itself installed separately (a genuine third-party upstream, like
-cert-manager — see `hack/kind/bootstrap.sh`). `templates/kyverno/policies.yaml` ships four
-`ClusterPolicy` objects, `validationFailureAction` controlled by
-`kyverno.validationFailureAction` (default `Audit`, flip to `Enforce` once a cluster's
-workloads are confirmed compliant):
+cert-manager — see `hack/kind/bootstrap.sh`). `templates/kyverno/policies.yaml` ships four policies
+in Kyverno's CEL kinds (`policies.kyverno.io/v1`, Kyverno 1.19 or later): one `GeneratingPolicy`
+and three `ValidatingPolicy` objects, whose `validationActions` follow
+`kyverno.validationFailureAction` (default `Audit`; `Enforce` becomes `Deny`, so flip it once a
+cluster's workloads are confirmed compliant). Each reports to its namespace's PolicyReport.
 
 - **`agentidp-generate-default-deny-networkpolicy`** — generates a default-deny
   `NetworkPolicy` into any namespace a `Workspace` CR appears in.
@@ -67,8 +68,8 @@ workloads are confirmed compliant):
 - **`agentidp-disallow-privileged-workspace`** / **`agentidp-require-no-automount-workspace`**
   — forbid privileged containers/hostNetwork/hostPath, and require
   `automountServiceAccountToken: false`, on pods in a namespace that has a `Workspace` CR.
-  Scoped via a live Kyverno `apiCall` context (checking for a `Workspace` in the pod's
-  namespace at validation time), not a generated namespace label — see the policy file's
+  Scoped by a live `resource.list` of `Workspace`s in the pod's namespace at validation time,
+  not a generated namespace label — see the policy file's
   design note for why an earlier label-generation approach was reverted (generating onto a
   pre-existing cluster-scoped `Namespace` silently no-ops without `synchronize: true`, which
   in turn needs Kyverno holding cluster-wide `delete` on `v1/Namespace`, a blast-radius

@@ -180,3 +180,11 @@ also needs a permission a bucket-scoped credential lacks. */}}
 - {name: RCLONE_CONFIG_STORE_FORCE_PATH_STYLE, value: "true"}
 {{- end }}
 {{- end }}
+
+{{/*
+agent-idp.kyvernoAction maps kyverno.validationFailureAction (Audit, Enforce) to a Kyverno
+ValidatingPolicy's validationActions value (Audit, Deny).
+*/}}
+{{- define "agent-idp.kyvernoAction" -}}
+{{- if eq .Values.kyverno.validationFailureAction "Enforce" }}Deny{{ else }}Audit{{ end }}
+{{- end }}
