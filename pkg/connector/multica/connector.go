@@ -265,6 +265,9 @@ const workDir = "/workspace"
 
 const summaryLimit = 200
 
+// stoppedMessage is a task's failure when the connector stopped while it ran.
+const stoppedMessage = "the platform's connector stopped while the task ran"
+
 func summary(s connector.Step) string {
 	label := map[string]string{"thinking": "Thinking", "tool-use": "Calling", "tool-result": "Tool result",
 		"status": "Status", "log": "Log"}[s.Kind]
@@ -312,7 +315,12 @@ func (c *Connector) run(ctx context.Context, t *Task, rt Runtime) func() {
 	}
 	turn, err := c.Turns.Start(ctx, rt.Endpoint, ctxID, Prompt(t, issue))
 	if err != nil {
-		fail(err.Error())
+		if ctx.Err() != nil {
+			// Stopped while the send waited (a cold sandbox, say): no turn ever started.
+			fail(stoppedMessage)
+		} else {
+			fail(err.Error())
+		}
 		return nil
 	}
 	log.Info("task running", "a2aTask", turnID(turn))
@@ -370,7 +378,7 @@ func (c *Connector) run(ctx context.Context, t *Task, rt Runtime) func() {
 		if cerr := turn.Cancel(report); cerr != nil {
 			log.Warn("cancelling the turn", "err", cerr)
 		}
-		fail("the platform's connector stopped while the task ran")
+		fail(stoppedMessage)
 	case err != nil:
 		if cerr := turn.Cancel(report); cerr != nil {
 			log.Warn("cancelling the turn", "err", cerr)

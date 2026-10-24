@@ -137,13 +137,19 @@ func (t *fakeTurn) Cancel(context.Context) error {
 }
 
 type fakeTurns struct {
-	mu      sync.Mutex
-	turn    *fakeTurn
-	prompts []string
-	ctxIDs  []string
+	mu   sync.Mutex
+	turn *fakeTurn
+	// blockStart makes Start wait for its context, as a send to a cold sandbox waits.
+	blockStart bool
+	prompts    []string
+	ctxIDs     []string
 }
 
-func (f *fakeTurns) Start(_ context.Context, _, contextID, text string) (Turn, error) {
+func (f *fakeTurns) Start(ctx context.Context, _, contextID, text string) (Turn, error) {
+	if f.blockStart {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prompts = append(f.prompts, text)
@@ -375,6 +381,17 @@ func TestStoppingReportsUsageAtOnce(t *testing.T) {
 	}
 	if u := h.srv.callsTo("/usage"); len(u) != 1 {
 		t.Errorf("usage reports = %d, want the one the metering had", len(u))
+	}
+}
+
+func TestStoppingWhileTheSendWaits(t *testing.T) {
+	h := newHarness(t, &fakeTurn{})
+	h.turns.blockStart = true
+	stop := h.run(t)
+	eventually(t, "the send to start", func() bool { return len(h.srv.callsTo("/session")) == 1 })
+	stop()
+	if f := h.srv.callsTo("/fail"); len(f) != 1 || f[0].Body["error"] != stoppedMessage {
+		t.Errorf("fail = %+v, want the connector-stopped reason", f)
 	}
 }
 
