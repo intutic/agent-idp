@@ -715,6 +715,15 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "runtimeconnector")
 		os.Exit(1)
 	}
+	if err := (&controller.SandboxServiceReconciler{
+		Client:          mgr.GetClient(),
+		Applier:         controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		Image:           os.Getenv("SANDBOX_SERVER_IMAGE"),
+		APIServerEgress: apiServerEgress,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "sandboxservice")
+		os.Exit(1)
+	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		if err := webhookv1beta1.SetupManagedAgentWebhookWithManagerFor(mgr, webhookv1beta1.ManagedAgentWebhookOptions{

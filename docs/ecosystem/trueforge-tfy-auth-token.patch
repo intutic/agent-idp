@@ -1,0 +1,113 @@
+diff --git a/packages/trueforge-core/src/core/sandbox/provider/TFYSandboxProvider.ts b/packages/trueforge-core/src/core/sandbox/provider/TFYSandboxProvider.ts
+index bddb77bd..d5e78d67 100644
+--- a/packages/trueforge-core/src/core/sandbox/provider/TFYSandboxProvider.ts
++++ b/packages/trueforge-core/src/core/sandbox/provider/TFYSandboxProvider.ts
+@@ -49,6 +49,11 @@ function parsePwdAndPath(text: string): { root: string; inheritedPath: string }
+ 
+ export interface TFYSandboxProviderOptions {
+   serverUrl: string;
++  /**
++   * Optional bearer token sent as `Authorization: Bearer <token>` on every request to `serverUrl`,
++   * for sandbox servers that authenticate their callers. Unset sends no Authorization header.
++   */
++  authToken?: string | undefined;
+   natsBridgeUrl: string;
+   tenantName: string;
+   fileMaxBytesForDownload: number;
+@@ -65,6 +70,7 @@ export class TFYSandboxProvider implements SandboxProvider {
+   readonly type = 'truefoundry';
+   readonly envSupported = false;
+   private readonly serverUrl: string;
++  private readonly authToken: string | undefined;
+   private readonly natsBridgeUrl: string;
+   private readonly tenantName: string;
+   private readonly fileMaxBytesForDownload: number;
+@@ -75,6 +81,7 @@ export class TFYSandboxProvider implements SandboxProvider {
+ 
+   constructor(options: TFYSandboxProviderOptions) {
+     this.serverUrl = options.serverUrl.replace(/\/+$/, '');
++    this.authToken = options.authToken === '' ? undefined : options.authToken;
+     this.natsBridgeUrl = options.natsBridgeUrl;
+     this.tenantName = options.tenantName;
+     this.fileMaxBytesForDownload = options.fileMaxBytesForDownload;
+@@ -82,6 +89,13 @@ export class TFYSandboxProvider implements SandboxProvider {
+     this.logger = options.logger.child({ module: 'TFYSandboxProvider' });
+   }
+ 
++  /** Request headers for `serverUrl`: the content type, plus the bearer token when configured. */
++  private headers(contentType: string): Record<string, string> {
++    return this.authToken === undefined
++      ? { 'Content-Type': contentType }
++      : { 'Content-Type': contentType, Authorization: `Bearer ${this.authToken}` };
++  }
++
+   validateAccess(): Promise<void> {
+     return Promise.resolve();
+   }
+@@ -163,7 +177,7 @@ export class TFYSandboxProvider implements SandboxProvider {
+       try {
+         const response = await fetch(execUrl, {
+           method: 'POST',
+-          headers: { 'Content-Type': 'application/json' },
++          headers: this.headers('application/json'),
+           body: JSON.stringify(body),
+           signal: controller.signal,
+         });
+@@ -258,7 +272,7 @@ export class TFYSandboxProvider implements SandboxProvider {
+       try {
+         response = await fetch(uploadUrl, {
+           method: 'POST',
+-          headers: { 'Content-Type': 'application/octet-stream' },
++          headers: this.headers('application/octet-stream'),
+           body: params.content,
+           signal: AbortSignal.timeout(FILE_UPLOAD_TIMEOUT_MS),
+         });
+diff --git a/packages/trueforge-core/tests/core/sandbox/provider/tfyUpload.test.ts b/packages/trueforge-core/tests/core/sandbox/provider/tfyUpload.test.ts
+index 4ee6e0ce..645cd2c2 100644
+--- a/packages/trueforge-core/tests/core/sandbox/provider/tfyUpload.test.ts
++++ b/packages/trueforge-core/tests/core/sandbox/provider/tfyUpload.test.ts
+@@ -4,9 +4,10 @@ import { makeSilentLogger } from '../../harnessMocks';
+ const SERVER_URL = 'http://sandbox.example';
+ const SANDBOX_ID = 'acme.00000000-0000-0000-0000-000000000001';
+ 
+-function makeProvider(): TFYSandboxProvider {
++function makeProvider(authToken?: string): TFYSandboxProvider {
+   return new TFYSandboxProvider({
+     serverUrl: SERVER_URL,
++    authToken,
+     natsBridgeUrl: 'ws://nats.example',
+     tenantName: 'acme',
+     fileMaxBytesForDownload: 1024,
+@@ -46,6 +47,32 @@ describe('TFYSandboxProvider.uploadFile', () => {
+     expect(init?.signal).toBe(timeout.mock.results[0]?.value);
+   });
+ 
++  it('sends the configured bearer token on uploads and execs', async () => {
++    // A fresh Response per call: the upload, the exec's layout probe, then the exec itself.
++    const body = { success: true, response: { exitCode: 0, result: '/root\n/usr/bin\n' } };
++    const fetchMock = jest
++      .spyOn(globalThis, 'fetch')
++      .mockImplementation(() => Promise.resolve(new Response(JSON.stringify(body), { status: 200 })));
++
++    const provider = makeProvider('secret-token');
++    await provider.uploadFile({ sandboxId: SANDBOX_ID, remotePath: 'uploads/a.txt', content: Buffer.from('x') });
++    await provider.exec({ sandboxId: SANDBOX_ID, command: 'true' });
++
++    expect(fetchMock).toHaveBeenCalledTimes(3);
++    for (const [, init] of fetchMock.mock.calls) {
++      expect(init?.headers).toMatchObject({ Authorization: 'Bearer secret-token' });
++    }
++  });
++
++  it('sends no Authorization header without a token', async () => {
++    const fetchMock = mockFetch({ status: 200, body: { success: true } });
++
++    await makeProvider('').uploadFile({ sandboxId: SANDBOX_ID, remotePath: 'uploads/a.txt', content: Buffer.from('x') });
++
++    const [, init] = fetchMock.mock.calls[0] ?? [];
++    expect(init?.headers).toEqual({ 'Content-Type': 'application/octet-stream' });
++  });
++
+   it('throws the server error body when success is false', async () => {
+     mockFetch({ status: 200, body: { success: false, error: 'File exceeds 26214400 bytes' } });
+ 

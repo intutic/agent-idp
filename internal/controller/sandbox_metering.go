@@ -20,12 +20,15 @@ import (
 	"context"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxserver"
 )
 
 // sandboxMeteringInterval is how often SandboxMeter emits: one sandbox_seconds row per running
@@ -40,8 +43,9 @@ type UsageInserter interface {
 
 // SandboxMeter is the leader-elected Runnable that writes the operator's own meter,
 // sandbox_seconds (metering.SourceOperator): 60 seconds per running sandbox per minute — a
-// per-session claim that is Ready and not ended (its AgentSession names it), and an
-// agent-scoped claim that is Ready (session ""). Until 2026-09-25 the meter existed in the
+// per-session claim that is Ready and not ended (its AgentSession names it), an agent-scoped
+// claim that is Ready (session ""), and each Ready sandbox of a SandboxService (billed to its
+// tenantRef, under the agent "ss-<namespace>-<service>", the sandbox as the session). Until 2026-09-25 the meter existed in the
 // authority table and the rollups and nothing ever wrote it.
 type SandboxMeter struct {
 	Client client.Client
@@ -120,6 +124,45 @@ func (m *SandboxMeter) EmitOnce(ctx context.Context) (int, error) {
 			return count, err
 		}
 		count++
+	}
+	n, err := m.emitServices(ctx, bucket, minute)
+	return count + n, err
+}
+
+// SandboxServiceMeterAgent is the agent a SandboxService's sandbox seconds are recorded under.
+func SandboxServiceMeterAgent(namespace, service string) string {
+	return "ss-" + namespace + "-" + service
+}
+
+// emitServices writes one row per Ready sandbox of every SandboxService.
+func (m *SandboxMeter) emitServices(ctx context.Context, bucket time.Time, minute string) (int, error) {
+	var services platformv1beta1.SandboxServiceList
+	if err := m.Client.List(ctx, &services); err != nil {
+		return 0, err
+	}
+	count := 0
+	for i := range services.Items {
+		ss := &services.Items[i]
+		claims := &unstructured.UnstructuredList{}
+		claims.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind("SandboxClaimList"))
+		if err := m.Client.List(ctx, claims, client.InNamespace(ss.Namespace),
+			client.MatchingLabels{sandboxserver.LabelSandboxService: ss.Name}); err != nil {
+			return count, err
+		}
+		for j := range claims.Items {
+			c := &claims.Items[j]
+			if ready, _ := sandbox.ClaimReady(c); !ready || c.GetDeletionTimestamp() != nil {
+				continue
+			}
+			if err := m.Store.Insert(ctx, metering.UsageEvent{
+				IdempotencyKey: metering.BuildSessionMinuteIdempotencyKey(string(c.GetUID()), metering.MeterSandboxSeconds, minute),
+				Timestamp:      bucket, Tenant: ss.Spec.TenantRef, Agent: SandboxServiceMeterAgent(ss.Namespace, ss.Name), Session: c.GetName(),
+				Meter: metering.MeterSandboxSeconds, Value: sandboxMeteringInterval.Seconds(), Source: metering.SourceOperator,
+			}); err != nil {
+				return count, err
+			}
+			count++
+		}
 	}
 	return count, nil
 }

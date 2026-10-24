@@ -91,5 +91,8 @@ resources:
 - runtimeconnector_admin_role.yaml
 - runtimeconnector_editor_role.yaml
 - runtimeconnector_viewer_role.yaml
+- sandboxservice_admin_role.yaml
+- sandboxservice_editor_role.yaml
+- sandboxservice_viewer_role.yaml
 # Aggregate roles over every per-kind viewer/editor/admin role above.
 - aggregate_roles.yaml

@@ -51,6 +51,13 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods/exec
+  verbs:
+  - create
+  - get
+- apiGroups:
+  - ""
+  resources:
   - serviceaccounts
   verbs:
   - create
@@ -397,6 +404,7 @@ rules:
   - pipelinebindings/status
   - providerpolicies/status
   - runtimeconnectors/status
+  - sandboxservices/status
   - telemetrypolicies/status
   - tenants/status
   - toolbindings/status
@@ -431,6 +439,7 @@ rules:
   - memoryclasses
   - modelroutes
   - runtimeconnectors
+  - sandboxservices
   - telemetrypolicies
   verbs:
   - get

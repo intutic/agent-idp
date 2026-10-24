@@ -126,6 +126,7 @@ spec:
         {{- end }}
         - {name: A2ACALLER_IMAGE, value: "{{ .Values.agentWorkflow.image.repository }}:{{ .Values.agentWorkflow.image.tag }}"}
         - {name: CONNECTOR_IMAGE, value: "{{ .Values.runtimeConnector.image.repository }}:{{ .Values.runtimeConnector.image.tag }}"}
+        - {name: SANDBOX_SERVER_IMAGE, value: "{{ .Values.sandboxService.image.repository }}:{{ .Values.sandboxService.image.tag }}"}
         {{- if .Values.guardrails.presidio.enabled }}
         - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
         - {name: PRESIDIO_ANONYMIZER_URL, value: "http://presidio-anonymizer.{{ .Release.Namespace }}.svc.cluster.local:3000"}

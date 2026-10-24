@@ -410,7 +410,7 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   --version "${EXTERNAL_SECRETS_VERSION}" -n external-secrets --create-namespace \
   --wait --timeout 5m
 
-log "14/15: build + load our own images (controller, guardian, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, harness-echo, harness-chat + the light catalog harnesses, a2acaller, memory-mcp)"
+log "14/15: build + load our own images (controller, guardian, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, harness-echo, harness-chat + the light catalog harnesses, a2acaller, memory-mcp)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 # GOTCHA (found live, kind, Aug 2026): a buildx-backed `docker build` attaches a
 # provenance/SBOM attestation manifest to the image by default, turning even a
@@ -441,6 +441,7 @@ image mock-billing "${ROOT_DIR}/images/mock-billing"
 image mock-utcp "${ROOT_DIR}/images/mock-utcp"
 image mock-multica "${ROOT_DIR}/images/mock-multica"
 image connector "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.connector"
+image sandbox-server "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.sandbox-server"
 # arc-kagent-bridge, the kagent 1.0 byo entrypoint every harness image carries: built (and on GKE
 # pushed) first, since the harness images copy it in.
 BRIDGE_IMAGE="${IMG_PREFIX}/arc-kagent-bridge:${IMG_TAG}"
@@ -485,7 +486,7 @@ if [[ "${TARGET}" == "gke" ]]; then
   for key in operator.image guardian.image agentWorkflow.image guardrails.nemo.image agentgateway.extProc.image \
     metering.usageIngest.image memory.mcp.image sandboxPool.harnessEcho.image testDoubles.mockllm.image \
     testDoubles.mockMCP.image testDoubles.mockUTCP.image testDoubles.mockBilling.image testDoubles.mockMultica.image \
-    runtimeConnector.image; do
+    runtimeConnector.image sandboxService.image; do
     chart_extra+=(--set-string "${key}.tag=${IMG_TAG}")
   done
   chart_extra+=(--set-string "operator.image.repository=${IMG_PREFIX}/controller"
@@ -502,6 +503,7 @@ if [[ "${TARGET}" == "gke" ]]; then
     --set-string "testDoubles.mockBilling.image.repository=${IMG_PREFIX}/mock-billing"
     --set-string "testDoubles.mockMultica.image.repository=${IMG_PREFIX}/mock-multica"
     --set-string "runtimeConnector.image.repository=${IMG_PREFIX}/connector"
+    --set-string "sandboxService.image.repository=${IMG_PREFIX}/sandbox-server"
     --set-string "workflowTemplates.onboardImage=${IMG_PREFIX}/model-onboard:${IMG_TAG}")
 fi
 if [[ "${TARGET}" == "gke" ]]; then

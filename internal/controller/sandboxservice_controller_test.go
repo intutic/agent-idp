@@ -1,0 +1,202 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
+	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxserver"
+)
+
+var _ = Describe("SandboxServiceReconciler", func() {
+	var (
+		ns string
+		r  *SandboxServiceReconciler
+		ss *platformv1beta1.SandboxService
+	)
+	reconcileOnce := func() {
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ss)})
+		Expect(err).NotTo(HaveOccurred())
+	}
+	live := func() *platformv1beta1.SandboxService {
+		out := &platformv1beta1.SandboxService{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ss), out)).To(Succeed())
+		return out
+	}
+	ready := func() *metav1.Condition {
+		for _, c := range live().Status.Conditions {
+			if c.Type == "Ready" {
+				return &c
+			}
+		}
+		return nil
+	}
+	get := func(obj client.Object, name string) {
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, obj)).To(Succeed())
+	}
+
+	BeforeEach(func() {
+		ns = "sandboxes-" + randSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		r = &SandboxServiceReconciler{Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()), Image: "ghcr.io/intutic/sandbox-server:test",
+			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
+		ss = &platformv1beta1.SandboxService{
+			ObjectMeta: metav1.ObjectMeta{Name: "tf", Namespace: ns},
+			Spec: platformv1beta1.SandboxServiceSpec{
+				Flavor: platformv1beta1.SandboxServiceFlavorTrueForge, TrueForge: platformv1beta1.SandboxServiceTrueForge{TenantName: "acme"},
+				Callers: []string{"trueforge"}, EgressCIDRs: []string{"10.20.0.0/16"}, TenantRef: "acme-co",
+			},
+		}
+		Expect(k8sClient.Create(ctx, ss)).To(Succeed())
+	})
+
+	It("takes its defaults from the API", func() {
+		got := live().Spec
+		Expect(got.Image).To(Equal("python:3.12-slim-bookworm"))
+		Expect(got.Runtime).To(Equal("gvisor"))
+		Expect(got.MaxSandboxes).To(Equal(int32(20)))
+		Expect(got.IdleTTLSeconds).To(Equal(int32(1800)))
+	})
+
+	It("refuses a tenant name a sandbox id could not carry", func() {
+		bad := ss.DeepCopy()
+		bad.ObjectMeta = metav1.ObjectMeta{Name: "bad", Namespace: ns}
+		bad.Spec.TrueForge.TenantName = "a.b"
+		Expect(k8sClient.Create(ctx, bad)).NotTo(Succeed())
+	})
+
+	It("renders the sandboxes and the server, and serves once the server is available", func() {
+		reconcileOnce()
+		Expect(ready().Reason).To(Equal(reasonSandboxServiceStarting), ready().Message)
+		Expect(live().Status.URL).To(BeEmpty())
+
+		tmpl := &unstructured.Unstructured{}
+		tmpl.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		get(tmpl, "tf-sandboxes")
+		pod, _, _ := unstructured.NestedMap(tmpl.Object, "spec", "podTemplate", "spec")
+		Expect(pod["runtimeClassName"]).To(Equal("gvisor"))
+		Expect(pod["automountServiceAccountToken"]).To(BeFalse())
+		c := pod["containers"].([]any)[0].(map[string]any)
+		Expect(c["name"]).To(Equal(sandboxserver.ContainerName))
+		Expect(c["image"]).To(Equal("python:3.12-slim-bookworm"))
+		Expect(c["workingDir"]).To(Equal(sandboxserver.Workdir))
+		labels, _, _ := unstructured.NestedStringMap(tmpl.Object, "spec", "podTemplate", "metadata", "labels")
+		Expect(labels).To(HaveKeyWithValue(sandboxserver.LabelSandboxService, "tf"))
+		ingress, _, _ := unstructured.NestedSlice(tmpl.Object, "spec", "networkPolicy", "ingress")
+		Expect(ingress).To(BeEmpty())
+
+		pool := &unstructured.Unstructured{}
+		pool.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
+		get(pool, "tf-sandboxes")
+		Expect(pool.Object["spec"].(map[string]any)["replicas"]).To(BeEquivalentTo(0))
+
+		sandboxes := &networkingv1.NetworkPolicy{}
+		get(sandboxes, "tf-sandboxes")
+		Expect(sandboxes.Spec.Ingress).To(BeEmpty())
+		Expect(sandboxes.Spec.Egress).To(HaveLen(2), "DNS and the listed networks")
+		Expect(sandboxes.Spec.Egress[1].To[0].IPBlock.CIDR).To(Equal("10.20.0.0/16"))
+
+		server := &networkingv1.NetworkPolicy{}
+		get(server, "tf-sandbox-server")
+		Expect(server.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "trueforge"))
+		Expect(server.Spec.Egress).To(BeEmpty())
+		get(&networkingv1.NetworkPolicy{}, "tf-sandbox-server-apiserver")
+
+		role := &rbacv1.Role{}
+		get(role, "tf-sandbox-server")
+		Expect(role.Rules).To(ContainElement(HaveField("Resources", ConsistOf("pods/exec"))))
+		get(&corev1.Service{}, "tf-sandbox-server")
+
+		dep := &appsv1.Deployment{}
+		get(dep, "tf-sandbox-server")
+		env := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			env[e.Name] = e.Value
+		}
+		Expect(env).To(HaveKeyWithValue("SANDBOX_TENANT", "acme"))
+		Expect(env).To(HaveKeyWithValue("SANDBOX_WARM_POOL", "tf-sandboxes"))
+		Expect(env).To(HaveKeyWithValue("SANDBOX_MAX", "20"))
+		Expect(env).To(HaveKeyWithValue("SANDBOX_IDLE_TTL", "1800"))
+
+		dep.Status = appsv1.DeploymentStatus{ObservedGeneration: dep.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		reconcileOnce()
+		Expect(ready().Status).To(Equal(metav1.ConditionTrue))
+		Expect(live().Status.URL).To(Equal("http://tf-sandbox-server." + ns + ".svc.cluster.local"))
+	})
+
+	It("refuses an egress network that is not a CIDR", func() {
+		ss.Spec.EgressCIDRs = []string{"example.com"}
+		Expect(k8sClient.Update(ctx, ss)).To(Succeed())
+		reconcileOnce()
+		Expect(ready().Reason).To(Equal(reasonSandboxServiceInvalid))
+	})
+
+	It("counts its sandboxes and bills each Ready one's seconds to its tenant", func() {
+		claim := func(name string, isReady bool) {
+			u, err := sandbox.BuildNamedClaim(ns, name, "tf-sandboxes", map[string]string{sandboxserver.LabelSandboxService: "tf"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Create(ctx, u)).To(Succeed())
+			if isReady {
+				Expect(unstructured.SetNestedSlice(u.Object, []any{map[string]any{"type": "Ready", "status": "True", "reason": "Ready",
+					"message": "", "lastTransitionTime": time.Now().UTC().Format(time.RFC3339)}}, "status", "conditions")).To(Succeed())
+				Expect(k8sClient.Status().Update(ctx, u)).To(Succeed())
+			}
+		}
+		claim("sbx-1", true)
+		claim("sbx-2", false)
+		reconcileOnce()
+		Expect(live().Status.ActiveSandboxes).To(Equal(int32(2)))
+
+		sink := &recordingInserter{}
+		clock := time.Date(2026, 10, 24, 18, 30, 12, 0, time.UTC)
+		_, err := (&SandboxMeter{Client: k8sClient, Store: sink, Now: func() time.Time { return clock }}).EmitOnce(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		var mine []metering.UsageEvent
+		for _, e := range sink.events {
+			if e.Agent == SandboxServiceMeterAgent(ns, "tf") {
+				mine = append(mine, e)
+			}
+		}
+		Expect(mine).To(HaveLen(1), "the Ready sandbox, not the one still starting")
+		Expect(mine[0].Session).To(Equal("sbx-1"))
+		Expect(mine[0].Tenant).To(Equal("acme-co"))
+		Expect(mine[0].Meter).To(Equal(metering.MeterSandboxSeconds))
+		Expect(mine[0].Value).To(Equal(60.0))
+	})
+
+	It("says so when the operator runs without a server image", func() {
+		r.Image = ""
+		reconcileOnce()
+		Expect(ready().Reason).To(Equal(reasonSandboxServiceNotConfigured))
+	})
+})

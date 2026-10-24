@@ -47,6 +47,9 @@ const (
 	// SandboxNameHashLabel is stamped by agent-sandbox on every Sandbox's pod, unique per
 	// Sandbox: the snapshot grouping key.
 	SandboxNameHashLabel = "agents.x-k8s.io/sandbox-name-hash"
+	// ClaimUIDLabel is stamped by agent-sandbox on a claimed sandbox's pod: the claim's uid,
+	// whether the claim cold-started its sandbox or adopted one from a warm pool.
+	ClaimUIDLabel = "agents.x-k8s.io/claim-uid"
 	// PodSnapshotPolicyName is the one policy per namespace the operator applies.
 	PodSnapshotPolicyName = "agentidp-hibernation"
 	// PodRestoredCondition is the pod condition GKE sets on a pod it restored from a snapshot.

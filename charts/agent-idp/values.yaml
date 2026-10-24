@@ -185,6 +185,13 @@ runtimeConnector:
     repository: ghcr.io/intutic/connector
     tag: dev
 
+sandboxService:
+  # cmd/sandbox-server image: one Deployment per SandboxService, serving TrueForge's sandbox
+  # provider contract from the platform's sandboxes (docs/guides/trueforge.md).
+  image:
+    repository: ghcr.io/intutic/sandbox-server
+    tag: dev
+
 guardrails:
   # Informational defaults feeding the shipped "default-guardrails" GuardrailPolicy below —
   # webhooks/managedagent_webhook.go defaults every ManagedAgent's spec.guardrails.policyRef
