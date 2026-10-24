@@ -98,7 +98,8 @@ var _ = Describe("External agents", func() {
 			"calls its own tools": func(m *platformv1beta1.ManagedAgent) {
 				m.Spec.Tools = []platformv1beta1.ToolSpec{{Name: "t", Kind: "Service", URL: "http://t"}}
 			},
-			"image, systemMessage, command, args and env do not apply": func(m *platformv1beta1.ManagedAgent) { m.Spec.Harness.SystemMessage = "hi" },
+			"image, systemMessage, command, args, env and turnTimeoutSeconds do not apply": func(m *platformv1beta1.ManagedAgent) { m.Spec.Harness.SystemMessage = "hi" },
+			"env and turnTimeoutSeconds do not apply":                                      func(m *platformv1beta1.ManagedAgent) { m.Spec.Harness.TurnTimeoutSeconds = ptr.To(int32(60)) },
 			"set exactly when harness.type is External": func(m *platformv1beta1.ManagedAgent) {
 				m.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/x/y:1",
 					External: &platformv1beta1.ExternalHarness{URL: "https://remote/"}}

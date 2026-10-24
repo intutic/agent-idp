@@ -19,6 +19,7 @@ package kagent
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -176,6 +177,9 @@ func BuildBYOHarness(api API, ma *platformv1beta1.ManagedAgent, in HarnessInputs
 	}
 	if a2aURL != "" {
 		env = append(env, map[string]any{"name": harness.A2AURLEnvVar, "value": a2aURL})
+	}
+	if t := ma.Spec.Harness.TurnTimeoutSeconds; t != nil {
+		env = append(env, map[string]any{"name": harness.TurnTimeoutEnvVar, "value": strconv.Itoa(int(*t))})
 	}
 	spec := map[string]any{
 		"byo":      map[string]any{},

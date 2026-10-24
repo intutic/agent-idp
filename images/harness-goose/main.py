@@ -14,7 +14,6 @@ TOOL_<NAME>_TOOLS, tokens presented as the contract says).
 import json
 import os
 import pathlib
-import subprocess
 import threading
 from urllib.parse import urlsplit
 
@@ -63,7 +62,7 @@ class GooseAdapter(arc_shim.Adapter):
                     args.append("--resume")
         else:
             args.append("--no-session")
-        proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=900)
+        proc = arc_shim.run_cli(args, cwd=cwd, env=env)
         if proc.returncode != 0:
             raise RuntimeError(f"goose exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-600:]}")
         if context_id:

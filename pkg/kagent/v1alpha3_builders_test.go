@@ -197,6 +197,8 @@ func TestAgentReadyV1(t *testing.T) {
 func TestBuildBYOHarness(t *testing.T) {
 	const image = "localhost:5001/harness-langgraph@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	ma := testAgent("coding-helper")
+	turnTimeout := int32(900)
+	ma.Spec.Harness.TurnTimeoutSeconds = &turnTimeout
 	c := harness.Container{Image: image, Command: []string{"python3", "/app/main.py"}, Args: []string{"--verbose"},
 		Env: []corev1.EnvVar{{Name: "LOG_LEVEL", Value: "debug"}}}
 	u, err := BuildBYOHarness(V1alpha3, ma, testInputs(), c, "http://gw.agentidp-system/a2a/ns/coding-helper/")
@@ -219,7 +221,8 @@ func TestBuildBYOHarness(t *testing.T) {
 	}
 	env, _, _ := unstructured.NestedSlice(u.Object, "spec", "env")
 	want := []any{map[string]any{"name": "LOG_LEVEL", "value": "debug"},
-		map[string]any{"name": harness.A2AURLEnvVar, "value": "http://gw.agentidp-system/a2a/ns/coding-helper/"}}
+		map[string]any{"name": harness.A2AURLEnvVar, "value": "http://gw.agentidp-system/a2a/ns/coding-helper/"},
+		map[string]any{"name": harness.TurnTimeoutEnvVar, "value": "900"}}
 	if !reflect.DeepEqual(env, want) {
 		t.Errorf("env = %v", env)
 	}

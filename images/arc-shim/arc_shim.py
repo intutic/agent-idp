@@ -11,14 +11,19 @@ agent driven through its CLI. Everything the contract asks for lives here, once:
     (`url` set to AGENTIDP_A2A_URL) and the v1.0 one (`supportedInterfaces`: JSON-RPC 1.0 and
     0.3 at that address), `capabilities.streaming: true` and the adapter's skills. Also the
     readiness probe, so it answers before the model is reachable. (ARC-1..4)
-  - POST /: JSON-RPC 2.0, A2A v1.0 and v0.3 on one endpoint. SendMessage answers
-    {"message": ...} and SendStreamingMessage streams that one message (ARC-12); message/send
-    answers one `message` result, and message/stream a task, an artifact-update and a final
-    status-update, each a JSON-RPC response echoing the request id (ARC-5, 6, 9). The task
-    methods of both versions answer "task not found" (-32001): the shim replies with messages
-    and keeps no tasks. Unknown method → -32601, malformed request → -32700 (ARC-7, 8). The
-    request's contextId is echoed on every result (ARC §3) and keys a per-contextId
-    conversation history the adapter receives on every turn.
+  - POST /: JSON-RPC 2.0, A2A v1.0 and v0.3 on one endpoint. A blocking send answers one
+    message (message/send; SendMessage as {"message": ...}) (ARC-5, 6, 12). Every turn runs as a
+    task: a stream (message/stream, SendStreamingMessage) follows it — the task, each step as it
+    happens (answer text as artifact updates, the agent's other steps as working status updates
+    numbered by metadata "agentidp.seq"), and a final status update (ARC-9, 12b) — and a send
+    that asks not to wait (v0.3 configuration.blocking false, v1.0 returnImmediately) answers the
+    task at once (ARC-14). tasks/get and GetTask, tasks/cancel and CancelTask (which stops the
+    turn's subprocesses), tasks/resubscribe and SubscribeToTask answer for it (ARC-14..17); a
+    finished task stays answerable, and survives a restart when a workspace is mounted. Push
+    notification methods answer -32003: the platform's gateway delivers those. Unknown method →
+    -32601, malformed request → -32700 (ARC-7, 8). The request's contextId is echoed on every
+    result (ARC §3) and keys a per-contextId conversation history the adapter receives on every
+    turn. AGENTIDP_TURN_TIMEOUT_SECONDS, when set, fails a turn that runs longer.
   - Environment: AGENTIDP_MODEL_BASE_URL, AGENTIDP_MODEL_NAME, AGENTIDP_SYSTEM_MESSAGE,
     AGENTIDP_A2A_URL, and TOOL_<NAME>_URL / _TOKEN / _PROTOCOL / _TOOLS for every bound tool
     (Runtime).
@@ -39,16 +44,20 @@ from __future__ import annotations
 import base64
 import json
 import os
+import pathlib
 import re
+import signal
+import subprocess
 import sys
 import threading
+import time
 import traceback
 import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HEADER = "X-AgentIDP-Session"
@@ -478,9 +487,16 @@ def bound_tools(rt: Runtime) -> list[BoundTool]:
 
 
 class Adapter:
-    """What an image implements. Subclass and override `reply`; set the class attributes for
-    the card. `history` is the contextId's prior turns as {"role", "content"} dicts (user and
-    agent alternating), never including the current prompt."""
+    """What an image implements. Subclass and override `reply` (or `reply_stream`); set the class
+    attributes for the card. `history` is the contextId's prior turns as {"role", "content"} dicts
+    (user and agent alternating), never including the current prompt.
+
+    `reply` returns the turn's whole answer. `reply_stream` yields the turn as it happens, as
+    TaskEvents: "text" events are the answer (concatenated), the other kinds (thinking, tool-use,
+    tool-result, status, log) are the steps a client watching the task sees along the way. Override
+    one of the two; the default of each is built on the other's. A subprocess started with
+    `run_cli` belongs to the turn's task, so cancelling the task (or its turn timeout) stops it.
+    """
 
     name = "arc-shim"
     description = "An Agent Runtime Contract harness."
@@ -490,8 +506,13 @@ class Adapter:
     def __init__(self, rt: Runtime):
         self.rt = rt
 
-    def reply(self, prompt: str, history: list[dict], session_id: str, context_id: str) -> str:  # noqa: ARG002
-        raise NotImplementedError
+    def reply(self, prompt: str, history: list[dict], session_id: str, context_id: str) -> str:
+        if type(self).reply_stream is Adapter.reply_stream:
+            raise NotImplementedError("an adapter overrides reply or reply_stream")
+        return "".join(ev.text for ev in self.reply_stream(prompt, history, session_id, context_id) if ev.kind == "text")
+
+    def reply_stream(self, prompt: str, history: list[dict], session_id: str, context_id: str) -> Iterator["TaskEvent"]:
+        yield TaskEvent("text", self.reply(prompt, history, session_id, context_id))
 
     def card(self) -> dict:
         card = {
@@ -536,6 +557,319 @@ class _Histories:
             )
 
 
+# ---------------------------------------------------------------------------------------------
+# Tasks (ARC-14..17). A blocking send without a task answers one message, as before; a stream,
+# or a send that asks not to wait (v0.3 configuration.blocking=false, v1.0 returnImmediately),
+# runs the turn as a task: it has an id, runs on a worker thread, records every step with a
+# sequence number, and can be fetched, cancelled and resubscribed to until the shim forgets it.
+
+EVENT_KINDS = ("text", "thinking", "tool-use", "tool-result", "status", "log")
+_STATES = ("submitted", "working", "input-required", "completed", "canceled", "failed")
+_TERMINAL = frozenset({"completed", "canceled", "failed"})
+_V1_STATE = {s: "TASK_STATE_" + s.upper().replace("-", "_") for s in _STATES}
+TURN_TIMEOUT_ENV = "AGENTIDP_TURN_TIMEOUT_SECONDS"
+_KEEP_TASKS = 1000
+
+
+@dataclass
+class TaskEvent:
+    """One step of a turn. kind is one of EVENT_KINDS; "text" is answer text (appended to the
+    reply), the others are what the agent did on the way. data is the step's structured detail
+    (a tool's name and input, say)."""
+    kind: str
+    text: str = ""
+    data: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.kind not in EVENT_KINDS:
+            raise ValueError(f"event kind {self.kind!r} is not one of {EVENT_KINDS}")
+
+
+class Canceled(Exception):
+    """The turn's task was cancelled, or ran past its turn timeout."""
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+class Task:
+    """One turn run as a task. Everything about it is guarded by its condition variable, which
+    every change notifies so a stream can follow it."""
+
+    def __init__(self, task_id: str, context_id: str, session_id: str, prompt: str, message_id: str,
+                 timeout: float = 0.0) -> None:
+        self.id, self.context_id, self.session_id, self.prompt = task_id, context_id, session_id, prompt
+        self.message_id = message_id
+        self.state = "submitted"
+        self.output: list[str] = []
+        self.events: list[dict] = []
+        self.error = ""
+        self.created = self.updated = _now()
+        self.deadline = time.monotonic() + timeout if timeout > 0 else None
+        self.timeout = timeout
+        self.cancel_requested = False
+        self.timed_out = False
+        self.on_change: Optional[Callable[["Task"], None]] = None
+        self._cond = threading.Condition()
+        self._procs: set[subprocess.Popen] = set()
+
+    # -- the turn's side -----------------------------------------------------------------------
+
+    def emit(self, ev: TaskEvent) -> None:
+        with self._cond:
+            if self.state in _TERMINAL:
+                return
+            self.state = "working"
+            self.events.append({"seq": len(self.events) + 1, "kind": ev.kind, "text": ev.text,
+                                "data": ev.data, "ts": _now()})
+            if ev.kind == "text" and ev.text:
+                self.output.append(ev.text)
+            self._changed()
+
+    def start(self) -> None:
+        with self._cond:
+            if self.state == "submitted":
+                self.state = "working"
+                self._changed()
+
+    def finish(self, state: str, error: str = "") -> bool:
+        """Moves the task to a terminal state; False when it already was in one."""
+        with self._cond:
+            if self.state in _TERMINAL:
+                return False
+            self.state, self.error = state, error
+            self._changed()
+            return True
+
+    def check(self) -> None:
+        """Raises Canceled when the task was cancelled or ran out of time."""
+        if self.timed_out or (self.deadline is not None and time.monotonic() > self.deadline):
+            self.timed_out = True
+            raise Canceled(f"the turn ran past its {self.timeout:g}s timeout ({TURN_TIMEOUT_ENV})")
+        if self.cancel_requested:
+            raise Canceled("the task was canceled")
+
+    def register(self, proc: subprocess.Popen) -> None:
+        with self._cond:
+            self._procs.add(proc)
+        if self.cancel_requested:
+            _stop_process(proc)
+
+    def unregister(self, proc: subprocess.Popen) -> None:
+        with self._cond:
+            self._procs.discard(proc)
+
+    # -- the client's side ---------------------------------------------------------------------
+
+    def cancel(self, timed_out: bool = False) -> bool:
+        """Ends the task now (canceled, or failed when its turn timed out) and stops its
+        subprocesses; False when the task had already ended. A turn that cannot be interrupted (a
+        framework's model call in flight) runs on, but nothing it reports afterwards is kept."""
+        with self._cond:
+            if self.state in _TERMINAL:
+                return False
+            self.cancel_requested = True
+            self.timed_out = self.timed_out or timed_out
+            procs = list(self._procs)
+        for proc in procs:
+            _stop_process(proc)
+        if timed_out:
+            self.finish("failed", f"the turn ran past its {self.timeout:g}s timeout ({TURN_TIMEOUT_ENV})")
+        else:
+            self.finish("canceled", "the task was canceled")
+        return True
+
+    def wait(self, after_seq: int, after_state: str, timeout: float) -> None:
+        """Blocks until an event after after_seq is recorded, the state leaves after_state, or
+        timeout passes."""
+        with self._cond:
+            self._cond.wait_for(lambda: len(self.events) > after_seq or self.state != after_state, timeout)
+
+    def snapshot(self) -> dict:
+        with self._cond:
+            return {"id": self.id, "contextId": self.context_id, "state": self.state, "prompt": self.prompt,
+                    "messageId": self.message_id, "output": "".join(self.output), "events": list(self.events),
+                    "error": self.error, "created": self.created, "updated": self.updated}
+
+    def _changed(self) -> None:
+        self.updated = _now()
+        self._cond.notify_all()
+        if self.on_change is not None:
+            self.on_change(self)
+
+    # -- persistence ---------------------------------------------------------------------------
+
+    @classmethod
+    def restore(cls, doc: dict) -> "Task":
+        t = cls(doc["id"], doc.get("contextId", ""), "", doc.get("prompt", ""), doc.get("messageId", ""))
+        t.state, t.error = doc.get("state", "failed"), doc.get("error", "")
+        t.events = list(doc.get("events", []))
+        t.output = [e["text"] for e in t.events if e.get("kind") == "text" and e.get("text")]
+        t.created, t.updated = doc.get("created", t.created), doc.get("updated", t.updated)
+        if t.state not in _TERMINAL:
+            # The process that ran it is gone, and with it the work; say so rather than leave a
+            # task that never ends.
+            t.state, t.error = "failed", "the harness restarted while this task was running"
+        return t
+
+
+def _stop_process(proc: subprocess.Popen) -> None:
+    """SIGTERM to the process's group, SIGKILL after five seconds."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+
+    def reap() -> None:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    threading.Thread(target=reap, daemon=True).start()
+
+
+class _TaskStore:
+    """Tasks by id. With a workspace mounted (AGENTIDP_WORKSPACE), each task is also a JSON file
+    under <workspace>/.arc/tasks, so a task and its steps outlive the process: a hibernated
+    session resumes with its finished tasks still answerable. Bounded: past _KEEP_TASKS the
+    oldest finished tasks are forgotten, files included."""
+
+    def __init__(self, directory: Optional[pathlib.Path]) -> None:
+        self._tasks: dict[str, Task] = {}
+        self._lock = threading.Lock()
+        self._dir = directory
+        if directory is not None:
+            directory.mkdir(parents=True, exist_ok=True)
+            for f in sorted(directory.glob("*.json"), key=lambda f: f.stat().st_mtime):
+                try:
+                    task = Task.restore(json.loads(f.read_text()))
+                except (OSError, ValueError, KeyError):
+                    continue
+                self._tasks[task.id] = task
+                self._save(task)
+
+    def add(self, task: Task) -> None:
+        task.on_change = self._save
+        with self._lock:
+            self._tasks[task.id] = task
+            self._evict()
+        self._save(task)
+
+    def get(self, task_id: str) -> Optional[Task]:
+        with self._lock:
+            return self._tasks.get(task_id)
+
+    def _evict(self) -> None:
+        if len(self._tasks) <= _KEEP_TASKS:
+            return
+        for task_id in [t.id for t in self._tasks.values() if t.state in _TERMINAL][: len(self._tasks) - _KEEP_TASKS]:
+            self._tasks.pop(task_id, None)
+            if self._dir is not None:
+                (self._dir / f"{task_id}.json").unlink(missing_ok=True)
+
+    def _save(self, task: Task) -> None:
+        if self._dir is None:
+            return
+        path = self._dir / f"{task.id}.json"
+        tmp = path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(task.snapshot()))
+            os.replace(tmp, path)
+        except OSError:
+            pass  # a full or read-only workspace costs durability, never the turn
+
+
+_current = threading.local()
+
+
+def current_task() -> Optional[Task]:
+    """The task the calling thread's turn runs as, or None on a blocking send."""
+    return getattr(_current, "task", None)
+
+
+def run_cli(args: list[str], cwd=None, env: Optional[dict] = None, on_line: Optional[Callable[[str], None]] = None,
+            stdin: Optional[str] = None) -> subprocess.CompletedProcess:
+    """Runs a CLI for the current turn: in its own process group, so cancelling the turn's task
+    (or its turn timeout) stops it and everything it started; stdout is handed to on_line line by
+    line as it is printed, and returned whole with stderr. Raises Canceled when stopped."""
+    task = current_task()
+    proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    if task is not None:
+        task.register(proc)
+    stderr: list[str] = []
+    reader = threading.Thread(target=lambda: stderr.append(proc.stderr.read()), daemon=True)
+    reader.start()
+    if stdin is not None:
+        try:
+            proc.stdin.write(stdin)
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+    out: list[str] = []
+    try:
+        for line in proc.stdout:
+            out.append(line)
+            if on_line is not None:
+                on_line(line.rstrip("\n"))
+        proc.wait()
+    finally:
+        if task is not None:
+            task.unregister(proc)
+        reader.join(timeout=5)
+    if task is not None:
+        task.check()
+    return subprocess.CompletedProcess(args, proc.returncode, "".join(out), "".join(stderr))
+
+
+def _turn_timeout() -> float:
+    try:
+        return max(0.0, float(os.environ.get(TURN_TIMEOUT_ENV, "0") or 0))
+    except ValueError:
+        return 0.0
+
+
+def _run_task(adapter: Adapter, histories: _Histories, task: Task, log: Callable[[str], None]) -> None:
+    """The worker thread of one task: the adapter's turn, its events recorded, its end set. The
+    turn timeout stops the task's subprocesses when it passes; a turn with none still ends failed
+    the moment it next reports, and its late answer is discarded."""
+    _current.task = task
+    timer = None
+    if task.deadline is not None:
+        timer = threading.Timer(max(0.0, task.deadline - time.monotonic()), task.cancel, kwargs={"timed_out": True})
+        timer.daemon = True
+        timer.start()
+    try:
+        task.start()
+        history = histories.turns(task.context_id)
+        for ev in adapter.reply_stream(task.prompt, history, task.session_id, task.context_id):
+            task.check()
+            task.emit(ev)
+        task.check()
+        if task.finish("completed"):
+            histories.record(task.context_id, task.prompt, "".join(task.output))
+    except Exception as e:  # noqa: BLE001 - the task's failure, not a crash
+        if task.timed_out:
+            task.finish("failed", f"the turn ran past its {task.timeout:g}s timeout ({TURN_TIMEOUT_ENV})")
+        elif task.cancel_requested:
+            task.finish("canceled", "the task was canceled")
+        else:
+            log(f"task {task.id} failed: {e}\n{traceback.format_exc()}")
+            task.finish("failed", f"agent failed: {e}")
+    finally:
+        if timer is not None:
+            timer.cancel()
+        _current.task = None
+
+
+# -- wire shapes ------------------------------------------------------------------------------
+
+
 def _new_id() -> str:
     return str(uuid.uuid4())
 
@@ -544,25 +878,105 @@ def _jsonrpc_error(req_id, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
-def _stream_frames(response: dict) -> list[dict]:
-    """ARC-9: task (submitted) → artifact-update (the reply) → final status-update (completed)."""
-    req_id, result = response["id"], response["result"]
-    task_id, context_id = _new_id(), result.get("contextId")
-    events = [
-        {"kind": "task", "id": task_id, "contextId": context_id, "status": {"state": "submitted"}},
-        {"kind": "artifact-update", "taskId": task_id, "contextId": context_id, "lastChunk": True,
-         "artifact": {"artifactId": _new_id(), "parts": result["parts"]}},
-        {"kind": "status-update", "taskId": task_id, "contextId": context_id, "final": True,
-         "status": {"state": "completed", "message": result}},
-    ]
-    return [{"jsonrpc": "2.0", "id": req_id, "result": ev} for ev in events]
+def _text_part(text: str, v1: bool) -> dict:
+    return {"text": text} if v1 else {"kind": "text", "text": text}
 
 
-# The A2A methods the shim answers, by protocol version, and the task methods it answers
-# "task not found" to.
+def _data_part(data: dict, v1: bool) -> dict:
+    return {"data": data} if v1 else {"kind": "data", "data": data}
+
+
+def _agent_message(snap: dict, parts: list[dict], v1: bool, metadata: Optional[dict] = None) -> dict:
+    msg = {"messageId": _new_id(), "role": "ROLE_AGENT" if v1 else "agent", "parts": parts,
+           "taskId": snap["id"], "contextId": snap["contextId"]}
+    if not v1:
+        msg["kind"] = "message"
+    if metadata:
+        msg["metadata"] = metadata
+    return msg
+
+
+def _event_message(snap: dict, ev: dict, v1: bool) -> dict:
+    """A non-text step as the agent message a status update carries: the step as a data part,
+    its text (if any) as a text part, and its kind and sequence number in the metadata."""
+    parts = [_data_part({"agentidp.event": {"kind": ev["kind"], "text": ev["text"], "data": ev["data"]}}, v1)]
+    if ev["text"]:
+        parts.insert(0, _text_part(ev["text"], v1))
+    return _agent_message(snap, parts, v1, {"agentidp.event": ev["kind"], "agentidp.seq": ev["seq"]})
+
+
+def _final_message(snap: dict, v1: bool) -> Optional[dict]:
+    if snap["state"] == "completed":
+        return _agent_message(snap, [_text_part(snap["output"], v1)], v1)
+    if snap["error"]:
+        return _agent_message(snap, [_text_part(snap["error"], v1)], v1)
+    return None
+
+
+def _status(snap: dict, v1: bool, message: Optional[dict]) -> dict:
+    status = {"state": _V1_STATE[snap["state"]] if v1 else snap["state"], "timestamp": snap["updated"]}
+    if message is not None:
+        status["message"] = message
+    return status
+
+
+def _task_doc(snap: dict, v1: bool, history_length: Optional[int] = None) -> dict:
+    """The task as GetTask/tasks/get answers it: its status, its answer so far as one artifact,
+    and its history: the user's message, then every step as an agent message (so a client that
+    resubscribes, or polls, sees what happened before it looked)."""
+    user = {"messageId": snap["messageId"] or _new_id(), "role": "ROLE_USER" if v1 else "user",
+            "parts": [_text_part(snap["prompt"], v1)], "taskId": snap["id"], "contextId": snap["contextId"]}
+    if not v1:
+        user["kind"] = "message"
+    history = [user] + [_event_message(snap, ev, v1) for ev in snap["events"] if ev["kind"] != "text"]
+    if history_length is not None and history_length >= 0:
+        history = history[len(history) - history_length:] if history_length else []
+    doc = {"id": snap["id"], "contextId": snap["contextId"], "status": _status(snap, v1, _final_message(snap, v1)),
+           "history": history, "metadata": {"agentidp.seq": len(snap["events"])}}
+    if snap["output"]:
+        doc["artifacts"] = [{"artifactId": f"{snap['id']}-reply", "name": "reply", "parts": [_text_part(snap["output"], v1)]}]
+    if not v1:
+        doc["kind"] = "task"
+    return doc
+
+
+def _event_frame(snap: dict, ev: dict, first_text: bool, v1: bool) -> dict:
+    meta = {"agentidp.seq": ev["seq"], "agentidp.event": ev["kind"]}
+    if ev["kind"] == "text":
+        update = {"taskId": snap["id"], "contextId": snap["contextId"], "append": not first_text, "lastChunk": False,
+                  "artifact": {"artifactId": f"{snap['id']}-reply", "name": "reply", "parts": [_text_part(ev["text"], v1)]},
+                  "metadata": meta}
+        return {"artifactUpdate": update} if v1 else {"kind": "artifact-update", **update}
+    working = dict(snap, state="working")
+    update = {"taskId": snap["id"], "contextId": snap["contextId"], "final": False,
+              "status": _status(working, v1, _event_message(snap, ev, v1)), "metadata": meta}
+    if v1:
+        update.pop("final")
+    return {"statusUpdate": update} if v1 else {"kind": "status-update", **update}
+
+
+def _status_frame(snap: dict, v1: bool) -> dict:
+    final = snap["state"] in _TERMINAL or snap["state"] == "input-required"
+    update = {"taskId": snap["id"], "contextId": snap["contextId"],
+              "status": _status(snap, v1, _final_message(snap, v1) if final else None),
+              "metadata": {"agentidp.seq": len(snap["events"])}}
+    if not v1:
+        update["final"] = final
+        return {"kind": "status-update", **update}
+    return {"statusUpdate": update}
+
+
+# ---------------------------------------------------------------------------------------------
+# JSON-RPC
+
 _SEND_V03, _SEND_V10 = ("message/send", "message/stream"), ("SendMessage", "SendStreamingMessage")
-_TASK_METHODS = ("tasks/get", "tasks/cancel", "tasks/resubscribe", "GetTask", "CancelTask", "SubscribeToTask")
-_TASK_NOT_FOUND = -32001
+_STREAMING = ("message/stream", "SendStreamingMessage")
+_GET, _CANCEL, _SUBSCRIBE = ("tasks/get", "GetTask"), ("tasks/cancel", "CancelTask"), ("tasks/resubscribe", "SubscribeToTask")
+_PUSH = ("tasks/pushNotificationConfig/set", "tasks/pushNotificationConfig/get", "tasks/pushNotificationConfig/list",
+         "tasks/pushNotificationConfig/delete", "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig",
+         "ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig")
+_TASK_NOT_FOUND, _TASK_NOT_CANCELABLE, _PUSH_NOT_SUPPORTED = -32001, -32002, -32003
+_KEEPALIVE = 15.0
 
 
 def _prompt_of(params: Optional[dict]) -> tuple[str, str]:
@@ -575,7 +989,31 @@ def _prompt_of(params: Optional[dict]) -> tuple[str, str]:
     return prompt, message.get("contextId") or ""
 
 
-def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], None]):
+def _returns_immediately(params: Optional[dict]) -> bool:
+    config = (params or {}).get("configuration") or {}
+    return config.get("blocking") is False or config.get("returnImmediately") is True
+
+
+def _history_length(params: Optional[dict]) -> Optional[int]:
+    value = (params or {}).get("historyLength")
+    return value if isinstance(value, int) else None
+
+
+def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], None], store: Optional[_TaskStore] = None):
+    store = store if store is not None else _TaskStore(None)
+    timeout = _turn_timeout()
+
+    def run(task: Task) -> None:
+        threading.Thread(target=_run_task, args=(adapter, histories, task, log), daemon=True, name=f"task-{task.id}").start()
+
+    def new_task(params: Optional[dict], prompt: str, context_id: str, session_id: str, start: bool = True) -> Task:
+        message = (params or {}).get("message") or {}
+        task = Task(_new_id(), context_id, session_id, prompt, message.get("messageId") or "", timeout)
+        store.add(task)
+        if start:
+            run(task)
+        return task
+
     class Handler(BaseHTTPRequestHandler):
         server_version = f"{adapter.name}/{adapter.version}"
 
@@ -587,14 +1025,54 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
             self.end_headers()
             self.wfile.write(body)
 
-        def _write_sse(self, frames: list[dict]) -> None:
+        def _start_sse(self) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            for frame in frames:
-                self.wfile.write(b"data: " + json.dumps(frame).encode() + b"\n\n")
-                self.wfile.flush()
+
+        def _send_frame(self, req_id, result: dict) -> None:
+            self.wfile.write(b"data: " + json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}).encode() + b"\n\n")
+            self.wfile.flush()
+
+        def _follow(self, req_id, task: Task, v1: bool, history_length: Optional[int] = None,
+                    begin: Optional[Callable[[], None]] = None) -> None:
+            """Streams task: its snapshot first, then each step and state change as it happens,
+            until the task ends (or stops for input). begin starts a new task's turn once the
+            snapshot is out, so the stream sees every step. A client that goes away stops the
+            stream, never the task."""
+            snap = task.snapshot()
+            try:
+                self._start_sse()
+                first = _task_doc(snap, v1, history_length)
+                self._send_frame(req_id, {"task": first} if v1 else first)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+            finally:
+                if begin is not None:
+                    begin()
+            try:
+                seq, state = len(snap["events"]), snap["state"]
+                text_sent = any(e["kind"] == "text" for e in snap["events"])
+                while True:
+                    if state in _TERMINAL or state == "input-required":
+                        self._send_frame(req_id, _status_frame(snap, v1))
+                        return
+                    task.wait(seq, state, _KEEPALIVE)
+                    snap = task.snapshot()
+                    if len(snap["events"]) == seq and snap["state"] == state:
+                        self.wfile.write(b": keepalive\n\n")  # an SSE comment: holds idle proxies open
+                        self.wfile.flush()
+                        continue
+                    for ev in snap["events"][seq:]:
+                        self._send_frame(req_id, _event_frame(snap, ev, not text_sent and ev["kind"] == "text", v1))
+                        text_sent = text_sent or ev["kind"] == "text"
+                    seq = len(snap["events"])
+                    if snap["state"] != state and snap["state"] not in _TERMINAL and snap["state"] != "input-required":
+                        self._send_frame(req_id, _status_frame(snap, v1))
+                    state = snap["state"]
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
@@ -608,6 +1086,7 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
                 self._write_json(200, adapter.card())
                 return
             self.send_response(404)
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def do_POST(self) -> None:  # noqa: N802
@@ -620,46 +1099,83 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
             except (json.JSONDecodeError, ValueError) as e:
                 self._write_json(200, _jsonrpc_error(None, -32700, f"parse error: {e}"))
                 return
-            req_id, method = req.get("id"), req.get("method")
-            if method in _TASK_METHODS:
-                self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_FOUND, "task not found: this agent answers with messages and keeps no tasks"))
+            req_id, method, params = req.get("id"), req.get("method"), req.get("params")
+            v1 = isinstance(method, str) and "/" not in method
+            if method in _GET + _CANCEL + _SUBSCRIBE:
+                self._task_call(req_id, method, params, v1)
+                return
+            if method in _PUSH:
+                self._write_json(200, _jsonrpc_error(req_id, _PUSH_NOT_SUPPORTED,
+                                                     "push notifications are not supported by the harness: the platform's gateway delivers them"))
                 return
             if method not in _SEND_V03 + _SEND_V10:
                 self._write_json(200, _jsonrpc_error(req_id, -32601, f"method not found: {method}"))
                 return
-            prompt, context_id = _prompt_of(req.get("params"))
+            prompt, context_id = _prompt_of(params)
             session_id = self.headers.get(SESSION_HEADER, "")
-            try:
-                text = adapter.reply(prompt, histories.turns(context_id), session_id, context_id)
-            except Exception as e:  # noqa: BLE001 - JSON-RPC error surface, not a crash
-                log(f"reply failed: {e}\n{traceback.format_exc()}")
-                self._write_json(200, _jsonrpc_error(req_id, -32000, f"agent failed: {e}"))
-                return
-            histories.record(context_id, prompt, text)
-            if method in _SEND_V10:
-                message = {"messageId": _new_id(), "role": "ROLE_AGENT", "parts": [{"text": text}]}
-                if context_id:
-                    message["contextId"] = context_id
-                response = {"jsonrpc": "2.0", "id": req_id, "result": {"message": message}}
-                if method == "SendStreamingMessage":
-                    self._write_sse([response])
+            referenced = ((params or {}).get("message") or {}).get("taskId")
+            if referenced:
+                # Continuing a task is for one that stopped for input; the shim's tasks run to
+                # the end, so a message naming one is a mistake the client should hear about.
+                task = store.get(referenced)
+                if task is None:
+                    self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_FOUND, f"task not found: {referenced}"))
                 else:
-                    self._write_json(200, response)
+                    self._write_json(200, _jsonrpc_error(req_id, -32602,
+                                                         f"task {referenced} is {task.state} and takes no further messages; send a new message without a taskId"))
                 return
-            result = {"kind": "message", "messageId": _new_id(), "role": "agent",
-                      "parts": [{"kind": "text", "text": text}]}
+            if method in _STREAMING:
+                task = new_task(params, prompt, context_id, session_id, start=False)
+                self._follow(req_id, task, v1, begin=lambda: run(task))
+                return
+            if _returns_immediately(params):
+                doc = _task_doc(new_task(params, prompt, context_id, session_id).snapshot(), v1, _history_length((params or {}).get("configuration")))
+                self._write_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"task": doc} if v1 else doc})
+                return
+            # A blocking send runs as a task too, so run_cli, cancel and the turn timeout work
+            # the same way; it answers the one message it always has.
+            task = new_task(params, prompt, context_id, session_id)
+            snap = task.snapshot()
+            while snap["state"] not in _TERMINAL:
+                task.wait(len(snap["events"]), snap["state"], _KEEPALIVE)
+                snap = task.snapshot()
+            if snap["state"] != "completed":
+                self._write_json(200, _jsonrpc_error(req_id, -32000, snap["error"] or f"the task ended {snap['state']}"))
+                return
+            text = snap["output"]
+            message = {"messageId": _new_id(), "role": "ROLE_AGENT" if v1 else "agent", "parts": [_text_part(text, v1)]}
+            if not v1:
+                message["kind"] = "message"
             if context_id:
-                result["contextId"] = context_id
-            response = {"jsonrpc": "2.0", "id": req_id, "result": result}
-            if method == "message/stream":
-                self._write_sse(_stream_frames(response))
-            else:
-                self._write_json(200, response)
+                message["contextId"] = context_id
+            self._write_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"message": message} if v1 else message})
+
+        def _task_call(self, req_id, method: str, params: Optional[dict], v1: bool) -> None:
+            task_id = (params or {}).get("id") or ""
+            task = store.get(task_id) if task_id else None
+            if task is None:
+                self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_FOUND, f"task not found: {task_id}"))
+                return
+            if method in _SUBSCRIBE:
+                self._follow(req_id, task, v1)
+                return
+            if method in _CANCEL and not task.cancel():
+                self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_CANCELABLE, f"task {task_id} is {task.state} and cannot be canceled"))
+                return
+            doc = _task_doc(task.snapshot(), v1, _history_length(params))
+            self._write_json(200, {"jsonrpc": "2.0", "id": req_id, "result": doc})
 
         def log_message(self, fmt, *args):  # noqa: A003 - stdlib override
             log(f"{self.address_string()} - {fmt % args}")
 
     return Handler
+
+
+def _task_dir() -> Optional[pathlib.Path]:
+    workspace = os.environ.get("AGENTIDP_WORKSPACE", "")
+    if not workspace or not os.path.isdir(workspace):
+        return None
+    return pathlib.Path(workspace) / ".arc" / "tasks"
 
 
 def serve(adapter_cls: type[Adapter], default_system_message: str = "") -> None:
@@ -670,6 +1186,6 @@ def serve(adapter_cls: type[Adapter], default_system_message: str = "") -> None:
     def log(msg: str) -> None:
         print(f"{adapter.name}: {msg}", file=sys.stdout, flush=True)
 
-    handler = make_handler(adapter, _Histories(), log)
+    handler = make_handler(adapter, _Histories(), log, _TaskStore(_task_dir()))
     log(f'listening on :{PORT} (model {rt.model_name!r} at {rt.model_base_url!r}, {len(rt.tools)} tool(s))')
     ThreadingHTTPServer(("", PORT), handler).serve_forever()

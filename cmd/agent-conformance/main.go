@@ -44,6 +44,10 @@ func main() {
 		"comma-separated A2A versions the harness answers (1.0, 0.3), as its HarnessClass declares: check it in those only (default: both)")
 	tokenFile := flag.String("token-file", "",
 		"file holding the bearer the platform's gateway requires of callers (e.g. kubectl create token <sa> --audience agentidp-gateway)")
+	slowPrompt := flag.String("slow-prompt", "",
+		"a prompt whose turn the model holds (mockllm's \"mockllm-slow-60\"): checks ARC-15, cancelling a task mid-turn")
+	long := flag.Duration("long", 0,
+		"checks ARC-16 with mockllm holding the model's answer this long (e.g. 11m, past the old ten-minute CLI cap); give -timeout room for it")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -60,6 +64,11 @@ func main() {
 	}
 	if *forbidden != "" {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
+	}
+	opts.SlowPrompt = *slowPrompt
+	if *long > 0 {
+		opts.LongPrompt = fmt.Sprintf("agent-runtime-contract long turn mockllm-slow-%d", int(long.Seconds()))
+		opts.LongWithin = *long + 3*time.Minute
 	}
 	if *tokenFile != "" {
 		token, err := os.ReadFile(*tokenFile)

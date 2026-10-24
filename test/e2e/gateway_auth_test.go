@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	. "github.com/onsi/gomega"
 
@@ -67,3 +68,29 @@ func gatewayAuthHeader() string { return "Authorization: Bearer " + gatewayToken
 
 // gatewayAuthShell is gatewayAuthHeader as a quoted curl argument for a shell script.
 func gatewayAuthShell() string { return "-H '" + gatewayAuthHeader() + "'" }
+
+// gatewayRPC sends one JSON-RPC body to agent in namespace through the gateway at
+// gatewayEndpoint, from the namespace's curl probe pod, and returns the HTTP status and the
+// reply; streaming asks for server-sent events. A failed exec is retried for a minute; the reply
+// is whatever the gateway answered.
+func gatewayRPC(gatewayEndpoint, namespace, agent, body string, streaming bool) (int, string) {
+	accept := "application/json"
+	if streaming {
+		accept = "text/event-stream"
+	}
+	script := fmt.Sprintf(`curl -sS -N -m 150 -o /tmp/out -w '%%{http_code}' -X POST %s/a2a/%s/%s/ `+gatewayAuthShell()+
+		` -H "Content-Type: application/json" -H "Accept: %s" -d '%s'; echo; cat /tmp/out`,
+		gatewayEndpoint, namespace, agent, accept, body)
+	var status int
+	var out string
+	Eventually(func(g Gomega) {
+		result, err := utils.Run(exec.Command("kubectl", "-n", namespace, "exec", curlPodNameM15, "--", "sh", "-c", script))
+		g.Expect(err).NotTo(HaveOccurred())
+		lines := strings.SplitN(strings.TrimSpace(result), "\n", 2)
+		g.Expect(lines).To(HaveLen(2), "want a status line and a body, got %q", result)
+		_, err = fmt.Sscanf(lines[0], "%d", &status)
+		g.Expect(err).NotTo(HaveOccurred())
+		out = lines[1]
+	}, 60*time.Second, 3*time.Second).Should(Succeed())
+	return status, out
+}

@@ -1757,6 +1757,11 @@ func (in *HarnessSpec) DeepCopyInto(out *HarnessSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.TurnTimeoutSeconds != nil {
+		in, out := &in.TurnTimeoutSeconds, &out.TurnTimeoutSeconds
+		*out = new(int32)
+		**out = **in
+	}
 	if in.External != nil {
 		in, out := &in.External, &out.External
 		*out = new(ExternalHarness)

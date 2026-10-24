@@ -40,7 +40,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="self.type != 'Custom' || (has(self.image) && size(self.image) > 0)",message="image is required when harness.type is Custom"
 // +kubebuilder:validation:XValidation:rule="(self.type == 'External') == (oldSelf.type == 'External')",message="an agent cannot become, or stop being, External: nothing of a platform-run agent carries over to one that runs elsewhere, or back; recreate it"
 // +kubebuilder:validation:XValidation:rule="(self.type == 'External') == has(self.external)",message="harness.external is set exactly when harness.type is External"
-// +kubebuilder:validation:XValidation:rule="self.type != 'External' || (!has(self.image) && !has(self.systemMessage) && !has(self.command) && !has(self.args) && !has(self.env))",message="an External harness runs off the platform: image, systemMessage, command, args and env do not apply"
+// +kubebuilder:validation:XValidation:rule="self.type != 'External' || (!has(self.image) && !has(self.systemMessage) && !has(self.command) && !has(self.args) && !has(self.env) && !has(self.turnTimeoutSeconds))",message="an External harness runs off the platform: image, systemMessage, command, args, env and turnTimeoutSeconds do not apply"
+// +kubebuilder:validation:XValidation:rule="self.type != 'Declarative' || !has(self.turnTimeoutSeconds)",message="turnTimeoutSeconds is for a harness that speaks the Agent Runtime Contract; a Declarative agent runs kagent's own runtime"
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="harness.env may not set a name the platform sets itself: any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
 type HarnessSpec struct {
 	// type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
@@ -81,6 +82,14 @@ type HarnessSpec struct {
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	Env []HarnessEnvVar `json:"env,omitempty"`
+
+	// turnTimeoutSeconds bounds one turn: a turn that runs longer fails, and the subprocesses it
+	// started are stopped. Unset, a turn is bounded only by its sandbox's own lifetime. Passed
+	// to the harness as AGENTIDP_TURN_TIMEOUT_SECONDS (Agent Runtime Contract v0.3).
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=86400
+	// +optional
+	TurnTimeoutSeconds *int32 `json:"turnTimeoutSeconds,omitempty"`
 
 	// external locates an agent that runs off the platform. Set exactly when type is External.
 	// +optional

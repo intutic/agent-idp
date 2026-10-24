@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
@@ -220,5 +221,103 @@ func TestExecutorReportsAFailedHarness(t *testing.T) {
 	cancel := collect(t, e.Cancel(context.Background(), ec))
 	if cancel[0].(*a2a.TaskStatusUpdateEvent).Status.State != a2a.TaskStateCanceled {
 		t.Errorf("cancel = %#v", cancel[0])
+	}
+}
+
+// stepHarness is a harness that runs each turn as a task: one tool step, then (unless the turn
+// is cancelled first) the answer once release is closed.
+type stepHarness struct {
+	release  chan struct{}
+	canceled chan a2a.TaskID
+}
+
+func (h *stepHarness) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		if !yield(a2a.NewSubmittedTask(ec, ec.Message), nil) {
+			return
+		}
+		step := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewDataPart(map[string]any{"agentidp.event": map[string]any{"kind": "tool-use"}}))
+		step.Metadata = map[string]any{"agentidp.event": "tool-use", "agentidp.seq": 1}
+		if !yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateWorking, step), nil) {
+			return
+		}
+		select {
+		case <-h.release:
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart("done"))), nil)
+		case <-ctx.Done():
+		}
+	}
+}
+
+func (h *stepHarness) Cancel(_ context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		h.canceled <- ec.TaskID
+		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
+	}
+}
+
+func startStepHarness(t *testing.T) (*stepHarness, string) {
+	t.Helper()
+	h := &stepHarness{release: make(chan struct{}), canceled: make(chan a2a.TaskID, 1)}
+	srv := httptest.NewServer(a2asrv.NewJSONRPCHandler(a2asrv.NewHandler(h)))
+	t.Cleanup(srv.Close)
+	return h, srv.URL + "/"
+}
+
+func TestExecutorRelaysTheHarnessSteps(t *testing.T) {
+	h, url := startStepHarness(t)
+	e := newExecutor(url, &bearers{})
+	ec := &a2asrv.ExecutorContext{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("go")), TaskID: "kt", ContextID: "kc"}
+	close(h.release)
+	events := collect(t, e.Execute(context.Background(), ec))
+	if len(events) != 3 {
+		t.Fatalf("events = %d (%v), want submitted, the tool step, completed", len(events), events)
+	}
+	step, ok := events[1].(*a2a.TaskStatusUpdateEvent)
+	if !ok || step.Status.State != a2a.TaskStateWorking || step.TaskID != "kt" || step.Status.Message.Metadata["agentidp.event"] != "tool-use" {
+		t.Errorf("step = %#v, want a working update in kagent's task carrying the step", events[1])
+	}
+	done := events[2].(*a2a.TaskStatusUpdateEvent)
+	if done.Status.State != a2a.TaskStateCompleted || text(done.Status.Message.Parts) != "done" {
+		t.Errorf("last = %#v", done)
+	}
+}
+
+func TestCancelReachesTheHarnessTask(t *testing.T) {
+	h, url := startStepHarness(t)
+	e := newExecutor(url, &bearers{})
+	ec := &a2asrv.ExecutorContext{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("go")), TaskID: "kt", ContextID: "kc"}
+	stepped := make(chan struct{})
+	finished := make(chan []a2a.Event)
+	go func() {
+		var out []a2a.Event
+		for ev := range e.Execute(context.Background(), ec) {
+			out = append(out, ev)
+			if len(out) == 2 {
+				close(stepped)
+			}
+		}
+		finished <- out
+	}()
+	<-stepped
+	cancel := collect(t, e.Cancel(context.Background(), ec))
+	if cancel[0].(*a2a.TaskStatusUpdateEvent).Status.State != a2a.TaskStateCanceled {
+		t.Errorf("cancel = %#v", cancel[0])
+	}
+	select {
+	case id := <-h.canceled:
+		if id == "" {
+			t.Error("the harness was asked to cancel no task")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Cancel never reached the harness's task")
+	}
+	select {
+	case out := <-finished:
+		if last, ok := out[len(out)-1].(*a2a.TaskStatusUpdateEvent); ok && last.Status.State == a2a.TaskStateCompleted {
+			t.Errorf("a cancelled turn still completed: %#v", last)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled turn never ended")
 	}
 }

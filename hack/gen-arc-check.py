@@ -11,13 +11,18 @@ copy is stale.
     hack/gen-arc-check.py           # rewrite the file
     hack/gen-arc-check.py --check   # exit 1 if it is out of date
 """
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-LIB = ROOT / "pkg" / "harness" / "conformance" / "conformance.go"
+LIB_DIR = ROOT / "pkg" / "harness" / "conformance"
+# grpc.go holds ARC-13, the one check that needs packages outside the standard library; the
+# flattened checker leaves it out (conformance.go skips ARC-13 when it is absent).
+LIB_EXCLUDE = {"grpc.go"}
 CLI = ROOT / "cmd" / "agent-conformance" / "main.go"
 OUT = ROOT / "docs" / "rfcs" / "followups" / "arc_check.go.txt"
 MODULE_PKG = "github.com/intutic/agent-idp/pkg/harness/conformance"
@@ -45,7 +50,13 @@ def split(path):
 
 
 def render():
-    lib_imports, lib_body = split(LIB)
+    lib_imports, lib_body = [], ""
+    for path in sorted(LIB_DIR.glob("*.go")):
+        if path.name.endswith("_test.go") or path.name in LIB_EXCLUDE:
+            continue
+        imports, body = split(path)
+        lib_imports += imports
+        lib_body += body
     cli_imports, cli_body = split(CLI)
     imports = sorted({i for i in lib_imports + cli_imports if i != f'"{MODULE_PKG}"'})
     stray = [i for i in imports if "." in i.strip('"').split("/")[0]]
@@ -56,8 +67,21 @@ def render():
     return subprocess.run(["gofmt"], input=src, capture_output=True, text=True, check=True).stdout
 
 
+def compiles(src):
+    """Vets the flattened file as a standalone program: it is what upstream maintainers run, and
+    it once went months not compiling because nothing tried."""
+    with tempfile.TemporaryDirectory() as d:
+        main_go = pathlib.Path(d) / "main.go"
+        main_go.write_text(src)
+        env = dict(os.environ, GO111MODULE="off", GOFLAGS="")
+        out = subprocess.run(["go", "vet", str(main_go)], cwd=d, capture_output=True, text=True, env=env)
+        if out.returncode != 0:
+            sys.exit(f"the flattened checker does not compile:\n{out.stderr}")
+
+
 def main():
     want = render()
+    compiles(want)
     if "--check" in sys.argv[1:]:
         if not OUT.exists() or OUT.read_text() != want:
             print(f"{OUT.relative_to(ROOT)} is out of date; run hack/gen-arc-check.py", file=sys.stderr)

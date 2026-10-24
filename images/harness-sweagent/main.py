@@ -135,7 +135,7 @@ class SWEAgentAdapter(arc_shim.Adapter):
                f"--output_dir={out_dir}"]
         with self._lock:
             shutil.rmtree(TOOLS_DIR, ignore_errors=True)
-            proc = subprocess.run(cmd, cwd=WORKSPACE, capture_output=True, text=True, timeout=1500)
+            proc = arc_shim.run_cli(cmd, cwd=WORKSPACE)
             _git("add", "-A", cwd=WORKSPACE)
             _git("commit", "-q", "-m", f"turn {run_id}", cwd=WORKSPACE)
         trajs = list(out_dir.rglob("*.traj"))

@@ -19,7 +19,6 @@ contains what it does.
 import json
 import os
 import pathlib
-import subprocess
 import threading
 
 import arc_shim
@@ -71,7 +70,7 @@ class ClaudeCodeCLIAdapter(arc_shim.Adapter):
             prior = self._sessions.get(key)
         if prior:
             args += ["--resume", prior]
-        proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
+        proc = arc_shim.run_cli(args, cwd=cwd, env=env)
         out = _result_document(proc.stdout)
         if proc.returncode != 0:
             # The CLI's stderr is warnings (e.g. `[claude-code:unrecognized_model]` for any model

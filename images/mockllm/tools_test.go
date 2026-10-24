@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func post(t *testing.T, h http.HandlerFunc, body, session string) map[string]any {
@@ -156,5 +158,28 @@ func TestChatCompletionsFailMarker(t *testing.T) {
 	}
 	if out := post(t, handleChatCompletions, `{"model":"mockllm","messages":[{"role":"user","content":"hello"}]}`, ""); out["choices"] == nil {
 		t.Errorf("reply = %v, want an answer without the marker", out)
+	}
+}
+
+func TestSlowMarkerHoldsTheAnswer(t *testing.T) {
+	start := time.Now()
+	out := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi mockllm-slow-1"}]}`, "")
+	if took := time.Since(start); took < time.Second {
+		t.Errorf("answered after %s, want the marker's one second", took)
+	}
+	if got := out["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["content"]; got != "mockllm-echo: hi mockllm-slow-1" {
+		t.Errorf("content = %v", got)
+	}
+
+	// A caller that goes away ends the hold at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"messages":[{"role":"user","content":"mockllm-slow-60"}]}`)).WithContext(ctx)
+	done := make(chan struct{})
+	go func() { handleChatCompletions(httptest.NewRecorder(), req); close(done) }()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cancelled request still waited out the marker")
 	}
 }

@@ -23,19 +23,28 @@ Your container must:
   `x-agentidp-session` header it receives on those calls;
 - read its system prompt from `AGENTIDP_SYSTEM_MESSAGE` and its tools from `TOOL_<NAME>_URL`
   (`TOOL_<NAME>_TOKEN`, sent as a bearer; `TOOL_<NAME>_PROTOCOL`, `mcp` or `utcp`; `TOOL_<NAME>_TOOLS`, the
-  tools the model may be offered), and call a bound tool when its model asks.
+  tools the model may be offered), and call a bound tool when its model asks;
+- run each turn as a task (contract 0.3, §3a): a send that asks not to wait answers the task at once, which
+  `GetTask` reports on, `CancelTask` ends and `SubscribeToTask` replays; cap no turn itself, and fail one that runs
+  past `AGENTIDP_TURN_TIMEOUT_SECONDS` when that is set.
 
 It never receives a model credential: the base URL is a platform proxy that holds it.
 
 For a Python framework, the quickest route is `images/arc-shim/arc_shim.py`: subclass `Adapter`, implement
 `reply(prompt, history, session_id, context_id)`, and call `arc_shim.serve(...)`. The shim handles the card,
-both JSON-RPC versions, the error codes, the session header and the tool clients. `images/harness-langgraph/` is
-a worked example.
+both JSON-RPC versions, the error codes, the session header, the tool clients and the tasks: every turn runs as
+one, kept in the workspace when there is one. To let a client watch a turn, implement `reply_stream` instead,
+yielding `arc_shim.TaskEvent`s: `text` for the answer, and `thinking`, `tool-use`, `tool-result`, `status` or `log`
+for the steps on the way. Run a CLI with `arc_shim.run_cli`, not `subprocess`: the process belongs to the turn's
+task, so cancelling the task, or the turn timeout, stops it and everything it started. `images/harness-langgraph/`
+is a worked example; `images/harness-claudecode/` runs a CLI.
 
 For Go, use the SDK in `sdk/go/arc` (module `github.com/intutic/agent-idp/sdk/go/arc`): give `arc.Agent` a `Reply`
 function and call `arc.Serve`. It serves the card and both JSON-RPC versions, and A2A v1.0 gRPC when
 `ARC_GRPC_PORT` is set. It keeps each conversation's history, and `Runtime.Chat` calls the model with the session
-header and runs the bound tools the model asks for. `images/harness-echo/` is the example.
+header and runs the bound tools the model asks for. Every non-blocking send and stream runs as a task: `Reply`'s
+context ends when the task is cancelled or the turn times out, and `turn.Emit` reports a step as it happens.
+`images/harness-echo/` is the example.
 
 Check the image before deploying it. This runs it next to a mock model and prints one line per requirement:
 

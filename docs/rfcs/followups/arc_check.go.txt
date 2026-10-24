@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -114,12 +115,23 @@ type Options struct {
 	// platform's gateway requires a caller's JWT (a projected service-account token for its
 	// audience, agentgateway.inboundAuth).
 	Token string
+	// SlowPrompt, when set, is a prompt whose turn the model holds for a while (mockllm's
+	// "mockllm-slow-<seconds>"), which enables ARC-15: a task cancelled mid-turn ends canceled.
+	SlowPrompt string
+	// LongPrompt and LongWithin, when set, enable ARC-16: a turn the model holds longer than the
+	// CLI caps the contract used to allow completes within LongWithin.
+	LongPrompt string
+	LongWithin time.Duration
 }
 
 // speaks reports whether the options' harness answers A2A version v.
 func (o Options) speaks(v string) bool {
 	return len(o.A2AVersions) == 0 || slices.Contains(o.A2AVersions, v)
 }
+
+// grpcCheck is ARC-13's check (grpc.go): nil in the single-file checker, which leaves the
+// gRPC binding unchecked because it takes non-standard-library packages.
+var grpcCheck func(ctx context.Context, addr, prompt string) error
 
 // SessionHeader is the header the platform sets on every call to a harness, which the harness
 // forwards on its model calls (the contract's §5).
@@ -187,11 +199,23 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 		add("ARC-12b", streamLevel, "POST / SendStreamingMessage (A2A v1.0) answers text/event-stream ending in a message or a turn-ending status",
 			checkV1Stream(ctx, c, endpoint, opts.Prompt))
 	}
-	if addr := cardGRPCAddress(card); addr != "" {
+	if addr := cardGRPCAddress(card); addr != "" && grpcCheck != nil {
 		if opts.GRPCAddr != "" {
 			addr = opts.GRPCAddr
 		}
-		add("ARC-13", Should, "the A2A v1.0 gRPC interface the card lists answers SendMessage", checkGRPC(ctx, addr, opts.Prompt))
+		add("ARC-13", Should, "the A2A v1.0 gRPC interface the card lists answers SendMessage", grpcCheck(ctx, addr, opts.Prompt))
+	}
+
+	tasks := taskProbe{c: c, endpoint: endpoint, v1: !opts.speaks("0.3")}
+	taskID, err := checkAsyncTask(ctx, tasks, opts.Prompt)
+	add("ARC-14", Must, "a send that asks not to wait answers a task, which tasks/get then reports completed with the agent's output", err)
+	add("ARC-17", Must, "resubscribing to a task streams it and ends with its final status",
+		checkResubscribe(ctx, c, endpoint, tasks.v1, taskID))
+	if opts.SlowPrompt != "" {
+		add("ARC-15", Must, "a task cancelled while its turn runs ends canceled", checkCancel(ctx, tasks, opts.SlowPrompt))
+	}
+	if opts.LongPrompt != "" && opts.LongWithin > 0 {
+		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, opts.LongPrompt, opts.LongWithin))
 	}
 
 	if opts.ModelLogURL != "" {
@@ -641,6 +665,403 @@ func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(req)
 }
 
+// The task checks (ARC-14..17, contract v0.3 §5): a turn sent without waiting is a task the
+// harness answers for until it ends; cancelling one ends it; a turn may run longer than any
+// fixed cap; resubscribing to a task replays it. They run in A2A 0.3 when the harness speaks it,
+// and in 1.0 otherwise.
+
+// taskProbe sends and follows tasks in one A2A version.
+type taskProbe struct {
+	c        *http.Client
+	endpoint string
+	v1       bool
+}
+
+// send sends prompt without waiting and returns the task id the harness answered with.
+func (p taskProbe) send(ctx context.Context, id, prompt string) (string, error) {
+	var body map[string]any
+	if p.v1 {
+		body = v1Request(id, "SendMessage", prompt)
+		body["params"].(map[string]any)["configuration"] = map[string]any{"returnImmediately": true}
+	} else {
+		body = map[string]any{"jsonrpc": "2.0", "id": id, "method": "message/send", "params": map[string]any{
+			"configuration": map[string]any{"blocking": false},
+			"message": map[string]any{"role": "user", "messageId": id,
+				"parts": []any{map[string]any{"kind": "text", "text": prompt}}},
+		}}
+	}
+	reply, err := postJSON(ctx, p.c, p.endpoint, body)
+	if err := checkResult(reply, err, id); err != nil {
+		return "", err
+	}
+	result, _ := reply["result"].(map[string]any)
+	task := result
+	if p.v1 {
+		task, _ = result["task"].(map[string]any)
+	}
+	taskID, _ := task["id"].(string)
+	if taskID == "" || (!p.v1 && task["kind"] != "task") {
+		return "", fmt.Errorf("a send that asks not to wait answered %.200v, not a task", result)
+	}
+	return taskID, nil
+}
+
+// get answers the task's state ("completed", "working", ...: the 0.3 spelling in either
+// version) and the task itself.
+func (p taskProbe) get(ctx context.Context, taskID string) (string, map[string]any, error) {
+	method := "tasks/get"
+	if p.v1 {
+		method = "GetTask"
+	}
+	reply, err := postJSON(ctx, p.c, p.endpoint, map[string]any{"jsonrpc": "2.0", "id": "arc-get", "method": method,
+		"params": map[string]any{"id": taskID}})
+	if err := checkResult(reply, err, "arc-get"); err != nil {
+		return "", nil, fmt.Errorf("%s %s: %w", method, taskID, err)
+	}
+	task, _ := reply["result"].(map[string]any)
+	return taskState(task), task, nil
+}
+
+// cancel cancels the task and answers the state the harness reports right after.
+func (p taskProbe) cancel(ctx context.Context, taskID string) (string, error) {
+	method := "tasks/cancel"
+	if p.v1 {
+		method = "CancelTask"
+	}
+	reply, err := postJSON(ctx, p.c, p.endpoint, map[string]any{"jsonrpc": "2.0", "id": "arc-cancel", "method": method,
+		"params": map[string]any{"id": taskID}})
+	if err := checkResult(reply, err, "arc-cancel"); err != nil {
+		return "", fmt.Errorf("%s %s: %w", method, taskID, err)
+	}
+	task, _ := reply["result"].(map[string]any)
+	return taskState(task), nil
+}
+
+// await polls the task until it ends or within passes.
+func (p taskProbe) await(ctx context.Context, taskID string, within time.Duration) (string, map[string]any, error) {
+	deadline := time.Now().Add(within)
+	for {
+		state, task, err := p.get(ctx, taskID)
+		if err != nil {
+			return "", nil, err
+		}
+		if terminalState(state) {
+			return state, task, nil
+		}
+		if time.Now().After(deadline) {
+			return state, task, fmt.Errorf("task %s still %s after %s", taskID, state, within)
+		}
+		select {
+		case <-ctx.Done():
+			return state, task, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func taskState(task map[string]any) string {
+	st, _ := task["status"].(map[string]any)
+	s, _ := st["state"].(string)
+	return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, "TASK_STATE_")), "_", "-")
+}
+
+func terminalState(state string) bool {
+	switch state {
+	case "completed", "canceled", "failed", "rejected":
+		return true
+	}
+	return false
+}
+
+func taskHasText(task map[string]any, v1 bool) bool {
+	if v1 {
+		return v1TaskHasText(task)
+	}
+	for _, a := range anySlice(task["artifacts"]) {
+		if am, _ := a.(map[string]any); am != nil && hasText(am["parts"]) {
+			return true
+		}
+	}
+	st, _ := task["status"].(map[string]any)
+	msg, _ := st["message"].(map[string]any)
+	return msg != nil && hasText(msg["parts"])
+}
+
+func anySlice(v any) []any {
+	s, _ := v.([]any)
+	return s
+}
+
+// checkAsyncTask is ARC-14: a send that asks not to wait answers a task, which the harness then
+// reports finished, with the agent's output.
+func checkAsyncTask(ctx context.Context, p taskProbe, prompt string) (string, error) {
+	taskID, err := p.send(ctx, "arc-probe-14", prompt)
+	if err != nil {
+		return "", err
+	}
+	state, task, err := p.await(ctx, taskID, 2*time.Minute)
+	if err != nil {
+		return taskID, err
+	}
+	if state != "completed" {
+		return taskID, fmt.Errorf("task %s ended %s, want completed", taskID, state)
+	}
+	if !taskHasText(task, p.v1) {
+		return taskID, fmt.Errorf("completed task %s carries no agent text: %.300v", taskID, task)
+	}
+	return taskID, nil
+}
+
+// checkCancel is ARC-15: a task cancelled while its turn runs (mockllm holds the model's answer)
+// ends canceled.
+func checkCancel(ctx context.Context, p taskProbe, slowPrompt string) error {
+	taskID, err := p.send(ctx, "arc-probe-15", slowPrompt)
+	if err != nil {
+		return err
+	}
+	// Let the turn start: the cancel has to stop a turn, not a task nothing has picked up.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		state, _, err := p.get(ctx, taskID)
+		if err != nil {
+			return err
+		}
+		if terminalState(state) {
+			return fmt.Errorf("task %s ended %s before it could be cancelled: the slow prompt did not hold the turn", taskID, state)
+		}
+		if state == "working" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if _, err := p.cancel(ctx, taskID); err != nil {
+		return err
+	}
+	state, _, err := p.await(ctx, taskID, 15*time.Second)
+	if err != nil {
+		return fmt.Errorf("after cancel: %w", err)
+	}
+	if state != "canceled" {
+		return fmt.Errorf("cancelled task %s ended %s, want canceled", taskID, state)
+	}
+	return nil
+}
+
+// checkLongTurn is ARC-16: a turn that takes longer than the CLI caps the contract used to allow
+// (mockllm holds the model's answer past them) still completes.
+func checkLongTurn(ctx context.Context, p taskProbe, prompt string, within time.Duration) error {
+	taskID, err := p.send(ctx, "arc-probe-16", prompt)
+	if err != nil {
+		return err
+	}
+	state, _, err := p.await(ctx, taskID, within)
+	if err != nil {
+		return err
+	}
+	if state != "completed" {
+		return fmt.Errorf("long task %s ended %s, want completed", taskID, state)
+	}
+	return nil
+}
+
+// checkResubscribe is ARC-17: resubscribing to a finished task streams the task (as it now
+// stands) and ends with its final status.
+func checkResubscribe(ctx context.Context, c *http.Client, endpoint string, v1 bool, taskID string) error {
+	if taskID == "" {
+		return errors.New("no task to resubscribe to (ARC-14 failed)")
+	}
+	method := "tasks/resubscribe"
+	if v1 {
+		method = "SubscribeToTask"
+	}
+	events, err := streamResults(ctx, c, endpoint, map[string]any{"jsonrpc": "2.0", "id": "arc-probe-17", "method": method,
+		"params": map[string]any{"id": taskID}}, "arc-probe-17")
+	if err != nil {
+		return err
+	}
+	if len(events) == 0 {
+		return errors.New("the stream carried no events")
+	}
+	first := events[0]
+	if v1 {
+		first, _ = first["task"].(map[string]any)
+	}
+	if id, _ := first["id"].(string); id != taskID {
+		return fmt.Errorf("first event %.200v is not task %s", events[0], taskID)
+	}
+	last := events[len(events)-1]
+	holder := last
+	if v1 {
+		if su, ok := last["statusUpdate"].(map[string]any); ok {
+			holder = su
+		} else if t, ok := last["task"].(map[string]any); ok {
+			holder = t
+		}
+	}
+	if !terminalState(taskState(holder)) {
+		return fmt.Errorf("the stream ended on %.200v, not the task's final status", last)
+	}
+	return nil
+}
+
+// The A2A v1.0 checks (ARC-12, ARC-12b, ARC-13). v1.0's JSON-RPC binding is the protobuf JSON
+// form of its messages: a result is {"message": ...} or {"task": ...}, a role is ROLE_AGENT, a
+// part is {"text": ...} with no kind, and a stream's events are {"message"|"task"|"statusUpdate"|
+// "artifactUpdate": ...}, the last a message or a status update in a state that ends the turn.
+
+func v1Request(id, method, prompt string) map[string]any {
+	return map[string]any{
+		"jsonrpc": "2.0", "id": id, "method": method,
+		"params": map[string]any{"message": map[string]any{
+			"role": "ROLE_USER", "messageId": id,
+			"parts": []any{map[string]any{"text": prompt}},
+		}},
+	}
+}
+
+// checkV1Send requires a v1.0 SendMessage result: the request id echoed, and a message from
+// the agent or a task carrying agent text.
+func checkV1Send(reply map[string]any, err error, id string) error {
+	if err := checkResult(reply, err, id); err != nil {
+		return err
+	}
+	result := reply["result"].(map[string]any)
+	if msg, ok := result["message"].(map[string]any); ok {
+		if msg["role"] != "ROLE_AGENT" || !v1HasText(msg) {
+			return fmt.Errorf("message result has no ROLE_AGENT text part: %.200v", msg)
+		}
+		return nil
+	}
+	if task, ok := result["task"].(map[string]any); ok {
+		if v1TaskHasText(task) {
+			return nil
+		}
+		return errors.New("task result carries no agent text")
+	}
+	return fmt.Errorf("result is neither {\"message\"} nor {\"task\"}: %.200v", result)
+}
+
+// checkV1Stream sends SendStreamingMessage and requires server-sent events, each a JSON-RPC
+// response echoing the id with one v1.0 event, agent text among them, and the last a message or
+// a status update whose state ends the turn.
+func checkV1Stream(ctx context.Context, c *http.Client, endpoint, prompt string) error {
+	events, err := streamResults(ctx, c, endpoint, v1Request("arc-probe-12b", "SendStreamingMessage", prompt), "arc-probe-12b")
+	if err != nil {
+		return err
+	}
+	text := false
+	for _, ev := range events {
+		switch {
+		case ev["message"] != nil:
+			text = text || v1HasText(ev["message"].(map[string]any))
+		case ev["task"] != nil:
+			text = text || v1TaskHasText(ev["task"].(map[string]any))
+		case ev["artifactUpdate"] != nil:
+			art, _ := ev["artifactUpdate"].(map[string]any)["artifact"].(map[string]any)
+			text = text || v1HasText(art)
+		case ev["statusUpdate"] != nil:
+			st, _ := ev["statusUpdate"].(map[string]any)["status"].(map[string]any)
+			msg, _ := st["message"].(map[string]any)
+			text = text || v1HasText(msg)
+		default:
+			return fmt.Errorf("event is not a v1.0 message, task, statusUpdate or artifactUpdate: %.200v", ev)
+		}
+	}
+	// The stream ends with a message, or with a status update or task in a state that ends the
+	// turn (kagent 1.0 ends one with the terminal Task itself).
+	last := events[len(events)-1]
+	if last["message"] == nil {
+		holder, _ := last["statusUpdate"].(map[string]any)
+		if holder == nil {
+			holder, _ = last["task"].(map[string]any)
+		}
+		st, _ := holder["status"].(map[string]any)
+		if state, _ := st["state"].(string); !slices.Contains(turnEndingStates, state) {
+			return fmt.Errorf("last event must be a message, or a statusUpdate or task in a state that ends the turn, got %.200v", last)
+		}
+	}
+	if !text {
+		return errors.New("no event carried agent text")
+	}
+	return nil
+}
+
+// turnEndingStates are the v1.0 task states after which a stream ends: terminal, or waiting on
+// the client.
+var turnEndingStates = []string{
+	"TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED",
+	"TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED",
+}
+
+func v1HasText(m map[string]any) bool {
+	parts, _ := m["parts"].([]any)
+	return slices.ContainsFunc(parts, func(p any) bool {
+		pm, _ := p.(map[string]any)
+		t, _ := pm["text"].(string)
+		return strings.TrimSpace(t) != ""
+	})
+}
+
+func v1TaskHasText(task map[string]any) bool {
+	arts, _ := task["artifacts"].([]any)
+	if slices.ContainsFunc(arts, func(a any) bool { am, _ := a.(map[string]any); return am != nil && v1HasText(am) }) {
+		return true
+	}
+	history, _ := task["history"].([]any)
+	if slices.ContainsFunc(history, func(h any) bool {
+		hm, _ := h.(map[string]any)
+		return hm != nil && hm["role"] == "ROLE_AGENT" && v1HasText(hm)
+	}) {
+		return true
+	}
+	st, _ := task["status"].(map[string]any)
+	msg, _ := st["message"].(map[string]any)
+	return msg != nil && v1HasText(msg)
+}
+
+// cardStreams reports whether the card advertises streaming, which makes ARC-9 and ARC-12b
+// requirements rather than recommendations.
+func cardStreams(card map[string]any) bool {
+	caps, _ := card["capabilities"].(map[string]any)
+	s, _ := caps["streaming"].(bool)
+	return s
+}
+
+// cardGRPCAddress returns the address of the card's A2A v1.0 gRPC interface, "" when it lists
+// none.
+func cardGRPCAddress(card map[string]any) string {
+	interfaces, _ := card["supportedInterfaces"].([]any)
+	for _, i := range interfaces {
+		m, _ := i.(map[string]any)
+		if m["protocolBinding"] == "GRPC" {
+			addr, _ := m["url"].(string)
+			if u, err := url.Parse(addr); err == nil && u.Host != "" {
+				return u.Host // a URL form (grpc://host:port); the bare form is host:port already
+			}
+			return addr
+		}
+	}
+	return ""
+}
+
+// streamResults posts body asking for server-sent events and returns each event's JSON-RPC
+// result, requiring every event to echo id and none to carry an error.
+func streamResults(ctx context.Context, c *http.Client, endpoint string, body map[string]any, id string) ([]map[string]any, error) {
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return readSSEResults(resp, id)
+}
+
 func main() {
 	url := flag.String("url", "", "agent base URL (ending in /), e.g. its gateway endpoint")
 	expectedURL := flag.String("expect-card-url", "", "URL the agent card must advertise (default: --url)")
@@ -653,6 +1074,10 @@ func main() {
 		"comma-separated A2A versions the harness answers (1.0, 0.3), as its HarnessClass declares: check it in those only (default: both)")
 	tokenFile := flag.String("token-file", "",
 		"file holding the bearer the platform's gateway requires of callers (e.g. kubectl create token <sa> --audience agentidp-gateway)")
+	slowPrompt := flag.String("slow-prompt", "",
+		"a prompt whose turn the model holds (mockllm's \"mockllm-slow-60\"): checks ARC-15, cancelling a task mid-turn")
+	long := flag.Duration("long", 0,
+		"checks ARC-16 with mockllm holding the model's answer this long (e.g. 11m, past the old ten-minute CLI cap); give -timeout room for it")
 	flag.Parse()
 	if *url == "" {
 		fmt.Fprintln(os.Stderr, "--url is required")
@@ -669,6 +1094,11 @@ func main() {
 	}
 	if *forbidden != "" {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
+	}
+	opts.SlowPrompt = *slowPrompt
+	if *long > 0 {
+		opts.LongPrompt = fmt.Sprintf("agent-runtime-contract long turn mockllm-slow-%d", int(long.Seconds()))
+		opts.LongWithin = *long + 3*time.Minute
 	}
 	if *tokenFile != "" {
 		token, err := os.ReadFile(*tokenFile)

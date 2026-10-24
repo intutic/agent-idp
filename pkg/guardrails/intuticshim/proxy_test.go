@@ -77,6 +77,23 @@ func TestProxy_ForwardsAndSwapsCredential(t *testing.T) {
 	}
 }
 
+// A model call takes as long as the model does: the side-call client's deadline (Presidio,
+// nemo-shim, approvals) must not cut it.
+func TestProxy_ModelCallOutlastsTheSideCallTimeout(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte(chatResponse(10)))
+	})
+	p := NewProxy(upstream.URL, testUpstreamKey, Config{})
+	p.HTTPClient = &http.Client{Timeout: 50 * time.Millisecond}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mockllm"}`))
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a model call slower than the side-call timeout: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestProxy_InjectsSessionMetadataWhenHeaderPresent(t *testing.T) {
 	var upstreamBody string
 	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {

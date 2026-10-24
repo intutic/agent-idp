@@ -21,6 +21,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2acompat/a2av0"
 	grpcv1 "github.com/a2aproject/a2a-go/v2/a2agrpc/v1"
+	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -38,7 +39,29 @@ type Turn struct {
 	ContextID string
 	// Headers are the call's request headers (JSON-RPC) or metadata (gRPC), names lower-cased.
 	Headers map[string][]string
+	// Emit reports a step of the turn as it happens, to a client following the turn's task. It is
+	// never nil, safe from any goroutine, and a no-op once Reply has returned. EventText events
+	// are answer text: when a Reply emits any, they are the answer streamed, and Reply.Text is
+	// the whole of it.
+	Emit func(Event)
 }
+
+// Event is one step of a turn (ARC v0.3 §5): answer text, or what the agent did on the way.
+type Event struct {
+	Kind string
+	Text string
+	Data map[string]any
+}
+
+// The kinds of Event.
+const (
+	EventText       = "text"
+	EventThinking   = "thinking"
+	EventToolUse    = "tool-use"
+	EventToolResult = "tool-result"
+	EventStatus     = "status"
+	EventLog        = "log"
+)
 
 // Reply is the agent's answer to a Turn; Metadata is carried on the A2A message.
 type Reply struct {
@@ -64,12 +87,16 @@ type Server struct {
 	handler  a2asrv.RequestHandler
 	history  *histories
 	cardJSON a2asrv.AgentCardProducer
+
+	mu      sync.Mutex
+	running map[a2a.TaskID]context.CancelFunc
 }
 
 // NewServer builds the server for agent over rt.
 func NewServer(rt *Runtime, agent Agent) *Server {
-	s := &Server{rt: rt, agent: agent, mux: http.NewServeMux(), history: newHistories(1000, 100)}
-	s.handler = a2asrv.NewHandler(a2asrv.AgentExecutorFunc(s.execute))
+	s := &Server{rt: rt, agent: agent, mux: http.NewServeMux(), history: newHistories(1000, 100),
+		running: map[a2a.TaskID]context.CancelFunc{}}
+	s.handler = a2asrv.NewHandler(executor{s})
 	s.cardJSON = a2av0.NewAgentCardProducer(a2asrv.AgentCardProducerFn(s.card))
 	cardHandler := a2asrv.NewAgentCardHandler(s.cardJSON)
 	v1 := a2asrv.NewJSONRPCHandler(s.handler)
@@ -87,6 +114,15 @@ func (s *Server) Handle(pattern string, h http.Handler) { s.mux.Handle(pattern, 
 // ServeHTTP serves the card and the JSON-RPC endpoint.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
 
+// replyModeHeader tells the executor how a send wants its answer: replyModeMessage for a
+// blocking send, which answers one message as it always has; anything else runs the turn as a
+// task. Set by dispatch (and the gRPC interceptor) from the request itself; a caller's own value
+// is dropped.
+const (
+	replyModeHeader  = "X-Arc-Reply-Mode"
+	replyModeMessage = "message"
+)
+
 // dispatch sends a JSON-RPC request to the v0.3 handler when its method is a v0.3 one (they
 // all have a "/": message/send, tasks/get, ...) and to the v1.0 handler otherwise (SendMessage,
 // GetTask, ...; an unparseable body too, which it answers -32700).
@@ -100,8 +136,20 @@ func dispatch(v0, v1 http.Handler) http.Handler {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		var envelope struct {
 			Method string `json:"method"`
+			Params struct {
+				Configuration struct {
+					Blocking          *bool `json:"blocking"`
+					ReturnImmediately bool  `json:"returnImmediately"`
+				} `json:"configuration"`
+			} `json:"params"`
 		}
-		if json.Unmarshal(body, &envelope) == nil && strings.Contains(envelope.Method, "/") {
+		parsed := json.Unmarshal(body, &envelope) == nil
+		r.Header.Del(replyModeHeader)
+		if cfg := envelope.Params.Configuration; parsed && (envelope.Method == "message/send" || envelope.Method == "SendMessage") &&
+			!cfg.ReturnImmediately && (cfg.Blocking == nil || *cfg.Blocking) {
+			r.Header.Set(replyModeHeader, replyModeMessage)
+		}
+		if parsed && strings.Contains(envelope.Method, "/") {
 			v0.ServeHTTP(w, r)
 			return
 		}
@@ -181,8 +229,29 @@ func (s *Server) grpcURL() string {
 	return net.JoinHostPort(u.Hostname(), s.rt.GRPCPort)
 }
 
-// execute answers one message: the agent's Reply over the context's history, as one A2A
-// message (so message/send and SendMessage return a Message, and a stream is that one event).
+// executor runs the agent's turns for a2asrv: a blocking send answers one message; any other
+// send (a stream, or one that asks not to wait) runs as a task a2asrv stores, which GetTask,
+// CancelTask and SubscribeToTask then answer for (ARC-14..17).
+type executor struct{ s *Server }
+
+func (e executor) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return e.s.execute(ctx, ec)
+}
+
+// Cancel stops the task's turn (its context ends, so a harness's model call or subprocess
+// started with it does too) and reports the task canceled.
+func (e executor) Cancel(_ context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		e.s.mu.Lock()
+		stop := e.s.running[ec.TaskID]
+		e.s.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
+	}
+}
+
 func (s *Server) execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
 		var prompt strings.Builder
@@ -198,23 +267,142 @@ func (s *Server) execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.S
 			session = v[0]
 		}
 		headers := map[string][]string{}
+		asMessage := false
 		if ec.ServiceParams != nil {
 			for k, v := range ec.ServiceParams.List() {
+				if strings.EqualFold(k, replyModeHeader) {
+					asMessage = len(v) > 0 && v[0] == replyModeMessage
+					continue
+				}
 				headers[strings.ToLower(k)] = v
 			}
 		}
+		turnCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		if s.rt.TurnTimeout > 0 {
+			var cancelTimeout context.CancelFunc
+			turnCtx, cancelTimeout = context.WithTimeout(turnCtx, s.rt.TurnTimeout)
+			defer cancelTimeout()
+		}
 		turn := Turn{Prompt: prompt.String(), History: s.history.get(ec.ContextID), SessionID: session, ContextID: ec.ContextID, Headers: headers}
-		reply, err := s.agent.Reply(ctx, turn)
-		if err != nil {
-			yield(nil, err)
+		if asMessage {
+			turn.Emit = func(Event) {}
+			reply, err := s.agent.Reply(turnCtx, turn)
+			if err != nil {
+				yield(nil, s.turnError(turnCtx, err))
+				return
+			}
+			s.history.add(ec.ContextID, turn.Prompt, reply.Text)
+			msg := a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(reply.Text))
+			msg.ContextID = ec.ContextID
+			msg.Metadata = reply.Metadata
+			yield(msg, nil)
+			return
+		}
+
+		s.mu.Lock()
+		s.running[ec.TaskID] = stop
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			delete(s.running, ec.TaskID)
+			s.mu.Unlock()
+		}()
+		if !yield(a2a.NewSubmittedTask(ec, ec.Message), nil) || !yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateWorking, nil), nil) {
+			return
+		}
+		// Reply runs on its own goroutine and its events come back over a channel, so Emit is
+		// safe from any goroutine and every yield happens here.
+		events := make(chan Event, 64)
+		var done sync.WaitGroup
+		var closed sync.Once
+		var emitMu sync.Mutex
+		finished := false
+		turn.Emit = func(ev Event) {
+			emitMu.Lock()
+			defer emitMu.Unlock()
+			if !finished {
+				events <- ev
+			}
+		}
+		var reply Reply
+		var replyErr error
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			reply, replyErr = s.agent.Reply(turnCtx, turn)
+			emitMu.Lock()
+			finished = true
+			emitMu.Unlock()
+			closed.Do(func() { close(events) })
+		}()
+		artifact := a2a.ArtifactID(string(ec.TaskID) + "-reply")
+		seq, streamedText := 0, false
+		for ev := range events {
+			seq++
+			if !yield(eventFor(ec, artifact, ev, seq, !streamedText), nil) {
+				stop()
+				for range events { //nolint:revive // drain so Reply's Emit never blocks
+				}
+				done.Wait()
+				return
+			}
+			streamedText = streamedText || ev.Kind == EventText
+		}
+		done.Wait()
+		if replyErr != nil {
+			if turnCtx.Err() != nil && ctx.Err() == nil && !errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
+				return // canceled: Cancel has reported it
+			}
+			msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(s.turnError(turnCtx, replyErr).Error()))
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateFailed, msg), nil)
 			return
 		}
 		s.history.add(ec.ContextID, turn.Prompt, reply.Text)
-		msg := a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(reply.Text))
-		msg.ContextID = ec.ContextID
+		if !streamedText {
+			ae := a2a.NewArtifactUpdateEvent(ec, artifact, a2a.NewTextPart(reply.Text))
+			ae.Append, ae.Artifact.Name = false, "reply"
+			if !yield(ae, nil) {
+				return
+			}
+		}
+		msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(reply.Text))
 		msg.Metadata = reply.Metadata
-		yield(msg, nil)
+		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, msg), nil)
 	}
+}
+
+// turnError names a turn that ran out of time as such; any other error is the agent's.
+func (s *Server) turnError(turnCtx context.Context, err error) error {
+	if errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("the turn ran past its %s timeout (AGENTIDP_TURN_TIMEOUT_SECONDS)", s.rt.TurnTimeout)
+	}
+	return fmt.Errorf("agent failed: %w", err)
+}
+
+// eventFor is one step of a task as an A2A event: answer text as an update of the task's reply
+// artifact, any other step as a working status update whose message carries the step as a data
+// part. Both carry the step's kind and sequence number in their metadata (ARC v0.3 §5).
+func eventFor(ec *a2asrv.ExecutorContext, artifact a2a.ArtifactID, ev Event, seq int, firstText bool) a2a.Event {
+	meta := map[string]any{"agentidp.seq": seq, "agentidp.event": ev.Kind}
+	if ev.Kind == EventText {
+		ae := a2a.NewArtifactUpdateEvent(ec, artifact, a2a.NewTextPart(ev.Text))
+		ae.Append, ae.Artifact.Name, ae.Metadata = !firstText, "reply", meta
+		return ae
+	}
+	data := map[string]any{"kind": ev.Kind, "text": ev.Text, "data": ev.Data}
+	if ev.Data == nil {
+		data["data"] = map[string]any{}
+	}
+	parts := []*a2a.Part{a2a.NewDataPart(map[string]any{"agentidp.event": data})}
+	if ev.Text != "" {
+		parts = append([]*a2a.Part{a2a.NewTextPart(ev.Text)}, parts...)
+	}
+	msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, parts...)
+	msg.Metadata = meta
+	su := a2a.NewStatusUpdateEvent(ec, a2a.TaskStateWorking, msg)
+	su.Metadata = meta
+	return su
 }
 
 // ListenAndServe serves A2A on addr (":8080" when empty) and, when ARC_GRPC_PORT is set,
@@ -296,6 +484,18 @@ func (s *Server) grpcServer(useTLS bool) (*grpc.Server, error) {
 				return h(srv, ss)
 			}))
 	}
+	// A blocking SendMessage answers one message, as over JSON-RPC (dispatch): the interceptor
+	// says so in the call's metadata, which reaches the executor as a service param.
+	opts = append(opts, grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		md = md.Copy()
+		md.Delete(replyModeHeader)
+		if send, ok := req.(*a2apb.SendMessageRequest); ok && info.FullMethod == a2apb.A2AService_SendMessage_FullMethodName &&
+			!send.GetConfiguration().GetReturnImmediately() {
+			md.Set(replyModeHeader, replyModeMessage)
+		}
+		return h(metadata.NewIncomingContext(ctx, md), req)
+	}))
 	gs := grpc.NewServer(opts...)
 	grpcv1.NewHandler(s.handler).RegisterWith(gs)
 	return gs, nil

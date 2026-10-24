@@ -1,6 +1,6 @@
 # Agent Runtime Contract
 
-**Version:** 0.2.2 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
+**Version:** 0.3.0 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
 
 This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
 
@@ -40,7 +40,19 @@ A platform MAY answer discovery itself instead of forwarding to the harness. Age
 - **ARC-13** — A harness whose card lists a `GRPC` interface SHOULD answer A2A v1.0 `SendMessage` there.
 - Text input arrives as `params.message.parts[]` text parts (v0.3: `{"kind": "text", "text": ...}`; v1.0: `{"text": ...}`); a harness concatenates them as its prompt.
 - A harness MUST accept a `params.message.contextId` and SHOULD return it in its result. A platform MAY supply one when the client did not (Agent-IDP's gateway does, to key sessions).
-- Task calls (`GetTask`, `CancelTask`, `SubscribeToTask`; v0.3 `tasks/get`, `tasks/cancel`, `tasks/resubscribe`) are optional. A harness that answers with messages and keeps no tasks SHOULD answer them with A2A's task-not-found error (`-32001`) rather than `-32601`. Clients MUST treat task ids as opaque: a platform MAY rewrite them on the way through (Agent-IDP scopes a session-scoped agent's task ids to their session, `agentidp:<session>:<id>`, and restores the harness's own id on the way back, so a task call reaches the sandbox that holds the task).
+- A blocking send (no `configuration`, or v0.3 `blocking: true`) MAY be answered with a Message, as ARC-6 and ARC-12 allow. Clients MUST treat task ids as opaque: a platform MAY rewrite them on the way through (Agent-IDP scopes a session-scoped agent's task ids to their session, `agentidp:<session>:<id>`, and restores the harness's own id on the way back, so a task call reaches the sandbox that holds the task).
+
+### 3a. Tasks
+
+A turn MAY take a long time: a coding agent's can take an hour. So a turn is a task a client can leave and come back to.
+
+- **ARC-14** — A send that asks not to wait (v0.3 `configuration.blocking: false`; v1.0 `configuration.returnImmediately: true`) MUST be answered at once with the A2A Task the turn runs as (v0.3 `"kind": "task"`; v1.0 `{"task": ...}`). `tasks/get` / `GetTask` MUST then answer for it with its current state, and once it ends `completed`, its answer as an artifact or in its final status message. A stream (ARC-9, ARC-12b) follows a task too.
+- **ARC-15** — `tasks/cancel` / `CancelTask` on a task that has not ended MUST end it `canceled`, and SHOULD stop the work: a harness that runs a CLI stops that process and everything it started. On a task that has ended it answers `-32002` (task not cancelable). An unknown task id is `-32001`.
+- **ARC-16** — A harness MUST NOT cap a turn at a fixed length of its own. A platform MAY set `AGENTIDP_TURN_TIMEOUT_SECONDS` (§4); a turn that runs longer ends `failed`, saying so, and its subprocesses are stopped.
+- **ARC-17** — `tasks/resubscribe` / `SubscribeToTask` MUST stream the task as it now stands first, then each change, and end with its final status: a client whose stream broke follows the same task again, and resubscribing to a task that already ended replays its end.
+- **Steps.** While a task runs, a harness SHOULD report what it does: answer text as updates of the task's reply artifact, and each other step (thinking, a tool call and its result, a status line, a log line) as a `working` status update whose message carries the step as a data part `{"agentidp.event": {"kind", "text", "data"}}`. Every step carries metadata `"agentidp.event"` (its kind: `text`, `thinking`, `tool-use`, `tool-result`, `status`, `log`) and `"agentidp.seq"` (1, 2, ...), and a task's `history` lists its non-text steps in order, so a client that comes back late, or polls, misses nothing and can tell what it has already seen.
+- **Durability.** A harness with a workspace (`AGENTIDP_WORKSPACE`) SHOULD keep its tasks there, so a finished task stays answerable after a restart or a hibernation; a task that was running when the harness stopped ends `failed`, saying why.
+- Push notification methods are the platform's to answer, not the harness's: a harness answers them `-32003` (push notifications not supported).
 
 Minimal exchange ([examples/](examples/)), in v1.0 and in v0.3:
 
@@ -76,6 +88,7 @@ The platform configures the harness only through environment variables. A harnes
 | `TOOL_<NAME>_PROTOCOL` | How to talk to the tool: `mcp` (an MCP server) or `utcp` (`TOOL_<NAME>_URL` is a UTCP manual). Always set. |
 | `TOOL_<NAME>_TOOLS` | When set, a comma-separated list: the only tools of this server or manual the harness may offer its model. |
 | `AGENTIDP_WORKSPACE` | The persistent workspace directory, when the agent mounts one (`sandbox.workspace`); files there survive a suspend. Unset otherwise. |
+| `AGENTIDP_TURN_TIMEOUT_SECONDS` | When set, the longest a turn may run, in seconds (ARC-16): a turn that runs longer ends `failed` and its subprocesses are stopped. Unset, a turn is bounded only by the harness's own lifetime. Agent-IDP sets it from `spec.harness.turnTimeoutSeconds`. |
 | `AGENTIDP_MODEL_API_KEY` | Reserved. Agent-IDP never sets it, because the model proxy holds the credential; a harness whose client library insists on a key sends a placeholder. |
 
 Credentials for the model are never in the environment: the model base URL is a platform-controlled proxy that holds them.
@@ -171,10 +184,14 @@ Agent-IDP's e2e suite runs the checker through the live gateway against a kagent
 - **ARC-10** (MUST for a harness that calls its tools): bound to mock-mcp's echo tool, and in a second run to mock-utcp's, the harness calls the tool when its model (mockllm) asks and answers with the result.
 - **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.
 - **ARC-11** (MUST, §5): the harness's model calls carry the `x-agentidp-session` header it was called with, read back from mockllm's request log.
+- **ARC-15** (MUST, §3a): mockllm holds a turn (`mockllm-slow-60` in the prompt) long enough for the checker to cancel its task mid-turn.
+- **ARC-16** (MUST, §3a): with `ARC_LONG=11m`, mockllm holds a turn past the ten-minute cap CLI harnesses used to have, and it completes. It takes that long, so it runs on request (`ARC_LONG=11m make harness-conformance IMAGE=<ref>`); Agent-IDP's nightly lane runs a twenty-minute turn through the gateway (`M38b`).
 
 The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions. A harness whose class declares one A2A version is checked in that version (`-a2a-versions`, `ARC_A2A_VERSIONS=0.3`): its v0.3 checks (ARC-5, 6, 9) or its v1.0 checks (ARC-12, 12b), with the tool and session checks sent in the version it answers.
 
 ## Changes
+
+- **0.3.0** (2026-10-24): turns are tasks (§3a). A send that asks not to wait answers a task (ARC-14), which can be cancelled (ARC-15) and resubscribed to (ARC-17); no harness caps a turn of its own, and `AGENTIDP_TURN_TIMEOUT_SECONDS` is the platform's bound (ARC-16); a running task reports its steps, numbered; tasks survive a restart where there is a workspace. Task calls are no longer optional.
 
 - **0.2.2** (2026-10-23): bound MCP tools are MCP 2026-07-28 only (§4b): the handshake fallback is gone, a harness MUST speak the stateless revision, and ARC-10c is folded into ARC-10, whose mock-mcp now speaks only that revision.
 - **0.2.1** (2026-10-20): MCP 2026-07-28 for bound tools (§4b): a harness SHOULD speak the stateless revision and fall back to the handshake; ARC-10c checks it.

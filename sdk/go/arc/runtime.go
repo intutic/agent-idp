@@ -25,7 +25,9 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // SessionHeader is the header a platform calls the harness with, naming the session the call
@@ -61,6 +63,9 @@ type Runtime struct {
 	// TLSCertFile and TLSKeyFile, when both set, serve TLS.
 	TLSCertFile string
 	TLSKeyFile  string
+	// TurnTimeout, when positive (AGENTIDP_TURN_TIMEOUT_SECONDS), fails a turn that runs
+	// longer; zero leaves a turn bounded only by the sandbox's own lifetime.
+	TurnTimeout time.Duration
 
 	toolCache toolCache
 }
@@ -84,6 +89,9 @@ func FromEnv(defaultSystemMessage string) *Runtime {
 	}
 	if rt.SystemMessage == "" {
 		rt.SystemMessage = defaultSystemMessage
+	}
+	if secs, err := strconv.ParseFloat(os.Getenv("AGENTIDP_TURN_TIMEOUT_SECONDS"), 64); err == nil && secs > 0 {
+		rt.TurnTimeout = time.Duration(secs * float64(time.Second))
 	}
 	rt.Tools = toolsFromEnv(os.Environ())
 	return rt

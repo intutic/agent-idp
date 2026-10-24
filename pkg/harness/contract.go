@@ -59,6 +59,11 @@ const (
 	ReadyzPath  = "/readyz"
 )
 
+// TurnTimeoutEnvVar is the turn timeout a harness enforces (ARC v0.3 §5): a turn that runs
+// longer fails and its subprocesses are stopped. Set from spec.harness.turnTimeoutSeconds, and
+// absent when that is unset, which leaves a turn bounded only by its sandbox's lifetime.
+const TurnTimeoutEnvVar = "AGENTIDP_TURN_TIMEOUT_SECONDS"
+
 // SessionHeader is the HTTP header the M15 gateway ext-proc hook (pkg/gatewayextproc) sets
 // on a harness's INBOUND "POST /" A2A call, carrying the AgentSession this request belongs
 // to. M16/D17 adds a second half to the contract every first-party harness image MUST

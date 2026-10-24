@@ -72,7 +72,8 @@ class GoogleADKAdapter(arc_shim.Adapter):
         return text
 
     def reply(self, prompt, history, session_id, context_id):
-        return asyncio.run_coroutine_threadsafe(self._run(prompt, context_id, session_id), self.loop).result(timeout=180)
+        # No cap of its own: the turn timeout (AGENTIDP_TURN_TIMEOUT_SECONDS) bounds the turn.
+        return asyncio.run_coroutine_threadsafe(self._run(prompt, context_id, session_id), self.loop).result()
 
 
 if __name__ == "__main__":

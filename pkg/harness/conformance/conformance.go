@@ -124,12 +124,23 @@ type Options struct {
 	// platform's gateway requires a caller's JWT (a projected service-account token for its
 	// audience, agentgateway.inboundAuth).
 	Token string
+	// SlowPrompt, when set, is a prompt whose turn the model holds for a while (mockllm's
+	// "mockllm-slow-<seconds>"), which enables ARC-15: a task cancelled mid-turn ends canceled.
+	SlowPrompt string
+	// LongPrompt and LongWithin, when set, enable ARC-16: a turn the model holds longer than the
+	// CLI caps the contract used to allow completes within LongWithin.
+	LongPrompt string
+	LongWithin time.Duration
 }
 
 // speaks reports whether the options' harness answers A2A version v.
 func (o Options) speaks(v string) bool {
 	return len(o.A2AVersions) == 0 || slices.Contains(o.A2AVersions, v)
 }
+
+// grpcCheck is ARC-13's check (grpc.go): nil in the single-file checker, which leaves the
+// gRPC binding unchecked because it takes non-standard-library packages.
+var grpcCheck func(ctx context.Context, addr, prompt string) error
 
 // SessionHeader is the header the platform sets on every call to a harness, which the harness
 // forwards on its model calls (the contract's §5).
@@ -197,11 +208,23 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 		add("ARC-12b", streamLevel, "POST / SendStreamingMessage (A2A v1.0) answers text/event-stream ending in a message or a turn-ending status",
 			checkV1Stream(ctx, c, endpoint, opts.Prompt))
 	}
-	if addr := cardGRPCAddress(card); addr != "" {
+	if addr := cardGRPCAddress(card); addr != "" && grpcCheck != nil {
 		if opts.GRPCAddr != "" {
 			addr = opts.GRPCAddr
 		}
-		add("ARC-13", Should, "the A2A v1.0 gRPC interface the card lists answers SendMessage", checkGRPC(ctx, addr, opts.Prompt))
+		add("ARC-13", Should, "the A2A v1.0 gRPC interface the card lists answers SendMessage", grpcCheck(ctx, addr, opts.Prompt))
+	}
+
+	tasks := taskProbe{c: c, endpoint: endpoint, v1: !opts.speaks("0.3")}
+	taskID, err := checkAsyncTask(ctx, tasks, opts.Prompt)
+	add("ARC-14", Must, "a send that asks not to wait answers a task, which tasks/get then reports completed with the agent's output", err)
+	add("ARC-17", Must, "resubscribing to a task streams it and ends with its final status",
+		checkResubscribe(ctx, c, endpoint, tasks.v1, taskID))
+	if opts.SlowPrompt != "" {
+		add("ARC-15", Must, "a task cancelled while its turn runs ends canceled", checkCancel(ctx, tasks, opts.SlowPrompt))
+	}
+	if opts.LongPrompt != "" && opts.LongWithin > 0 {
+		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, opts.LongPrompt, opts.LongWithin))
 	}
 
 	if opts.ModelLogURL != "" {

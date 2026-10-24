@@ -13,6 +13,9 @@
 #            "reverse", which the binding leaves out)
 #   ARC-13   the A2A v1.0 gRPC interface answers, for a harness that serves one: every run sets
 #            ARC_GRPC_PORT (the Go SDK's switch) and publishes it
+#   ARC-15   a task cancelled mid-turn ends canceled (mockllm holds the turn: mockllm-slow-60)
+#   ARC-16   with ARC_LONG set (a duration, e.g. 11m), a turn the model holds that long completes
+#            (only in the MCP run: it takes that long)
 #
 #   hack/harness-conformance.sh ghcr.io/intutic/harness-langgraph:dev [extra docker run args...]
 #
@@ -80,7 +83,11 @@ check() {
     if curl -sSf -m 2 "http://127.0.0.1:${PORT}/.well-known/agent-card.json" >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo")
+  flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo"
+    -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60")
+  if [[ -n "${ARC_LONG:-}" && "$protocol" == mcp ]]; then
+    flags+=(-long "$ARC_LONG" -timeout 30m)
+  fi
   [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
   [[ "$protocol" == mcp ]] && flags+=(-forbidden-tools reverse)
   echo "== ${IMAGE} with a bound ${protocol} tool"

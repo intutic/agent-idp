@@ -17,6 +17,8 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -101,6 +103,26 @@ const echoPrefix = "mockllm-echo: "
 // upstream for tens of seconds per call (LiteLLM v1.104).
 const failMarker = "mockllm-fail-500"
 
+// slowMarker "mockllm-slow-<seconds>" in the last user message holds the answer that long (at
+// most half an hour), or until the caller goes away: a turn of a known length, for the
+// conformance checks of cancel and of turns longer than the old CLI caps (ARC-15, ARC-16).
+var slowMarker = regexp.MustCompile(`mockllm-slow-([0-9]+)`)
+
+// holdIfSlow waits out a slow marker in text; false when the caller went away first.
+func holdIfSlow(r *http.Request, text string) bool {
+	m := slowMarker.FindStringSubmatch(text)
+	if m == nil {
+		return true
+	}
+	secs, _ := strconv.Atoi(m[1])
+	select {
+	case <-time.After(time.Duration(min(secs, 1800)) * time.Second):
+		return true
+	case <-r.Context().Done():
+		return false
+	}
+}
+
 // sweAgentNudge opens the message SWE-agent sends when a reply has no tool call
 // (sweagent/tools/parsing.py FunctionCallingParser.error_message).
 const sweAgentNudge = "Your last output did not use any tool calls!"
@@ -126,6 +148,9 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.Contains(lastUser, failMarker) {
 		http.Error(w, `{"error":{"message":"mockllm: forced upstream failure","type":"server_error"}}`, http.StatusInternalServerError)
+		return
+	}
+	if !holdIfSlow(r, lastUser) {
 		return
 	}
 	var tools []string
@@ -385,6 +410,9 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		lastUser = text
 		break
 	}
+	if !holdIfSlow(r, lastUser) {
+		return
+	}
 	model := req.Model
 	if model == "" {
 		model = "mockllm"
@@ -502,6 +530,9 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		model = "mockllm"
 	}
 	lastUser := lastUserInput(req.Input)
+	if !holdIfSlow(r, lastUser) {
+		return
+	}
 	var tools []string
 	for _, t := range req.Tools {
 		tools = append(tools, t.Name)

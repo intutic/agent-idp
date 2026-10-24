@@ -126,10 +126,15 @@ type Proxy struct {
 	// value, so a request that somehow bypassed guardian (wrong base URL, direct call)
 	// would carry only the agent's placeholder key and fail upstream. Required.
 	UpstreamAPIKey string
-	// HTTPClient is the client used to call UpstreamBaseURL. Defaults to a client with a
-	// 30s timeout when nil (long enough for a non-streaming completion, short enough to
-	// not hang a reconcile-adjacent health check indefinitely).
+	// HTTPClient is the client for the guardian's own side calls: Presidio, nemo-shim and the
+	// approvals API. Defaults to a client with a 30s timeout when nil, so a slow guardrail
+	// service cannot hold a model call forever.
 	HTTPClient *http.Client
+	// UpstreamClient is the client that forwards model calls to UpstreamBaseURL. It has no
+	// deadline of its own when nil (found 2026-10-24: the 30s side-call client cut every model
+	// call, and every streamed answer, that ran longer): a completion takes as long as the
+	// model does, and the call ends when the harness's request does (its turn timeout).
+	UpstreamClient *http.Client
 
 	// HoldTimeout bounds how long a HOLD verdict waits before resolving to a fail-closed
 	// denial. Defaults to defaultHoldTimeout when zero; tests override it directly to
@@ -203,6 +208,13 @@ func (p *Proxy) httpClient() *http.Client {
 		return p.HTTPClient
 	}
 	return &http.Client{Timeout: 30 * time.Second}
+}
+
+func (p *Proxy) upstreamClient() *http.Client {
+	if p.UpstreamClient != nil {
+		return p.UpstreamClient
+	}
+	return http.DefaultClient
 }
 
 // ServeHTTP implements http.Handler.
@@ -649,7 +661,7 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 	}
 	req.ContentLength = int64(len(body))
 
-	resp, err := p.httpClient().Do(req)
+	resp, err := p.upstreamClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

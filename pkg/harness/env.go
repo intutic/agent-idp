@@ -22,6 +22,7 @@ limitations under the License.
 package harness
 
 import (
+	"strconv"
 	"strings"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -133,6 +134,9 @@ func BuildEnv(ma *platformv1beta1.ManagedAgent, modelBaseURL, modelName string, 
 	add("AGENTIDP_MODEL_NAME", modelName)
 	add("AGENTIDP_SYSTEM_MESSAGE", ma.Spec.Harness.SystemMessage)
 	add(A2AURLEnvVar, a2aURL)
+	if t := ma.Spec.Harness.TurnTimeoutSeconds; t != nil {
+		add(TurnTimeoutEnvVar, strconv.Itoa(int(*t)))
+	}
 	for _, t := range tools {
 		add(envVarName(t.Name, "URL"), t.URL)
 		addSecretRef(envVarName(t.Name, "TOKEN"), t.CredentialSecretName, credentialSecretKey)

@@ -125,6 +125,26 @@ func TestBuildEnv_A2AURL(t *testing.T) {
 	}
 }
 
+func TestBuildEnv_TurnTimeout(t *testing.T) {
+	value := func(env []any) any {
+		for _, e := range env {
+			if m := e.(map[string]any); m["name"] == TurnTimeoutEnvVar {
+				return m["value"]
+			}
+		}
+		return nil
+	}
+	ma := &platformv1beta1.ManagedAgent{}
+	if v := value(BuildEnv(ma, "", "", nil, "")); v != nil {
+		t.Errorf("no turnTimeoutSeconds: %s = %v, want it absent", TurnTimeoutEnvVar, v)
+	}
+	seconds := int32(1800)
+	ma.Spec.Harness.TurnTimeoutSeconds = &seconds
+	if v := value(BuildEnv(ma, "", "", nil, "")); v != "1800" {
+		t.Errorf("turnTimeoutSeconds 1800: %s = %v", TurnTimeoutEnvVar, v)
+	}
+}
+
 func TestProxyEnv(t *testing.T) {
 	if got := ProxyEnv(""); got != nil {
 		t.Errorf("no proxy → no env, got %v", got)

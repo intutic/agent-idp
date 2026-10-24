@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -39,7 +40,53 @@ import (
 type fakeAgent struct {
 	noCardURL, taskResult, badUnknownCode, v1Card      bool
 	noV1, noV03, v1StreamUnended, v1StreamEndsWithTask bool
+	noTasks                                            bool
 	cardURL, grpcAddr                                  string
+}
+
+// serveTasks answers ARC-14/17 like the shim: a send that asks not to wait answers task "t",
+// already completed; tasks/get, GetTask and a resubscribe answer for it. False when the request
+// is not a task call.
+func (f *fakeAgent) serveTasks(w http.ResponseWriter, id any, method string, params map[string]any) bool {
+	cfg, _ := params["configuration"].(map[string]any)
+	nonBlocking := cfg["blocking"] == false || cfg["returnImmediately"] == true
+	v1 := !strings.Contains(method, "/")
+	text := []any{map[string]any{"kind": "text", "text": "hello"}}
+	state := "completed"
+	if v1 {
+		text, state = []any{map[string]any{"text": "hello"}}, "TASK_STATE_COMPLETED"
+	}
+	task := map[string]any{"id": "t", "contextId": "c", "status": map[string]any{"state": state},
+		"artifacts": []any{map[string]any{"artifactId": "a", "parts": text}}}
+	if !v1 {
+		task["kind"] = "task"
+	}
+	reply := func(result any) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+	}
+	switch {
+	case (method == "message/send" || method == "SendMessage") && nonBlocking:
+		if v1 {
+			reply(map[string]any{"task": task})
+		} else {
+			reply(task)
+		}
+	case method == "tasks/get" || method == "GetTask":
+		reply(task)
+	case method == "tasks/resubscribe" || method == "SubscribeToTask":
+		w.Header().Set("Content-Type", "text/event-stream")
+		first, last := any(task), any(map[string]any{"kind": "status-update", "taskId": "t", "final": true, "status": map[string]any{"state": state}})
+		if v1 {
+			first, last = map[string]any{"task": task}, map[string]any{"statusUpdate": map[string]any{"taskId": "t", "status": map[string]any{"state": state}}}
+		}
+		for _, ev := range []any{first, last} {
+			frame, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": ev})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -62,8 +109,9 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID     any    `json:"id"`
-		Method string `json:"method"`
+		ID     any            `json:"id"`
+		Method string         `json:"method"`
+		Params map[string]any `json:"params"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
@@ -71,6 +119,9 @@ func (f *fakeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.noV03 && strings.Contains(req.Method, "/") {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "v1.0 only"}})
+		return
+	}
+	if !f.noTasks && f.serveTasks(w, req.ID, req.Method, req.Params) {
 		return
 	}
 	if req.Method == "message/stream" {
@@ -167,7 +218,12 @@ func TestRun(t *testing.T) {
 		t.Errorf("task-shaped result must be accepted: %s", rep)
 	}
 
-	rep := run(t, &fakeAgent{noCardURL: true}, "")
+	rep := run(t, &fakeAgent{noTasks: true}, "")
+	if rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-14,ARC-17" {
+		t.Errorf("an agent that keeps no tasks: conformant=%v failed=%v", rep.Conformant(), failed(rep))
+	}
+
+	rep = run(t, &fakeAgent{noCardURL: true}, "")
 	if rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-3" {
 		t.Errorf("card without url: failed=%v", failed(rep))
 	}
@@ -357,6 +413,50 @@ func TestCheckToolEcho(t *testing.T) {
 	} {
 		if err := checkToolEcho(text, "mock-mcp-echo"); (err == nil) != ok {
 			t.Errorf("checkToolEcho(%q) = %v, want ok=%v", text, err, ok)
+		}
+	}
+}
+
+// cancelAgent keeps task "t" working until it is cancelled, or ignores cancels when stubborn.
+type cancelAgent struct {
+	mu       sync.Mutex
+	state    string
+	stubborn bool
+}
+
+func (a *cancelAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	switch req.Method {
+	case "message/send":
+		a.state = "working"
+	case "tasks/cancel":
+		if !a.stubborn {
+			a.state = "canceled"
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID,
+		"result": map[string]any{"kind": "task", "id": "t", "status": map[string]any{"state": a.state}}})
+}
+
+func TestCheckCancel(t *testing.T) {
+	for _, tc := range []struct {
+		stubborn bool
+		want     string
+	}{{false, ""}, {true, "still working"}} {
+		srv := httptest.NewServer(&cancelAgent{stubborn: tc.stubborn})
+		err := checkCancel(context.Background(), taskProbe{c: srv.Client(), endpoint: srv.URL + "/"}, "mockllm-slow-60")
+		srv.Close()
+		if tc.want == "" && err != nil {
+			t.Errorf("an agent that cancels: %v", err)
+		}
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("an agent that ignores cancel: err = %v, want %q", err, tc.want)
 		}
 	}
 }

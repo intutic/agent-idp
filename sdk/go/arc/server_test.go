@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"google.golang.org/grpc"
@@ -186,35 +188,141 @@ func TestUnknownMethodsAndMalformedBodies(t *testing.T) {
 
 func TestStreamingInBothVersions(t *testing.T) {
 	srv, _ := newTestServer(t, &Runtime{})
-	for _, tc := range []struct{ body, wantKey string }{
-		{`{"jsonrpc":"2.0","id":"s","method":"message/stream","params":{"message":{"kind":"message","role":"user","messageId":"m","parts":[{"kind":"text","text":"hi"}]}}}`, "kind"},
-		{`{"jsonrpc":"2.0","id":"s","method":"SendStreamingMessage","params":{"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"hi"}]}}}`, "message"},
+	for _, tc := range []struct{ name, body string }{
+		{"v0.3", `{"jsonrpc":"2.0","id":"s","method":"message/stream","params":{"message":{"kind":"message","role":"user","messageId":"m","parts":[{"kind":"text","text":"hi"}]}}}`},
+		{"v1.0", `{"jsonrpc":"2.0","id":"s","method":"SendStreamingMessage","params":{"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"hi"}]}}}`},
 	} {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/", strings.NewReader(tc.body))
-		req.Header.Set("Accept", "text/event-stream")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
+		events := stream(t, srv.URL+"/", tc.body)
+		// A stream follows the turn's task: the task, its working status, the reply as an
+		// artifact, and the final status carrying the answer.
+		if len(events) < 3 {
+			t.Fatalf("%s: %d events, want the task, its updates and a final status: %v", tc.name, len(events), events)
 		}
-		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
-			t.Fatalf("content-type %q", ct)
+		last := mustJSON(events[len(events)-1])
+		if !strings.Contains(last, "echo: hi") || !strings.Contains(strings.ToLower(last), "completed") {
+			t.Errorf("%s: last event %s, want the completed status carrying the answer", tc.name, last)
 		}
-		var events []map[string]any
-		sc := bufio.NewScanner(resp.Body)
-		for sc.Scan() {
-			if data, ok := strings.CutPrefix(sc.Text(), "data:"); ok {
-				var frame map[string]any
-				_ = json.Unmarshal([]byte(strings.TrimSpace(data)), &frame)
-				events = append(events, frame["result"].(map[string]any))
-			}
+		if !strings.Contains(mustJSON(events), `"reply"`) {
+			t.Errorf("%s: no reply artifact in %v", tc.name, events)
 		}
-		_ = resp.Body.Close()
-		if len(events) != 1 {
-			t.Fatalf("%s: %d events, want the one message", tc.wantKey, len(events))
+	}
+}
+
+func stream(t *testing.T, url, body string) []map[string]any {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("content-type %q", ct)
+	}
+	var events []map[string]any
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if data, ok := strings.CutPrefix(sc.Text(), "data:"); ok {
+			var frame map[string]any
+			_ = json.Unmarshal([]byte(strings.TrimSpace(data)), &frame)
+			events = append(events, frame["result"].(map[string]any))
 		}
-		if _, ok := events[0][tc.wantKey]; !ok || !strings.Contains(mustJSON(events[0]), "echo: hi") {
-			t.Errorf("event = %v", events[0])
+	}
+	return events
+}
+
+// taskServer serves an agent whose turns block until release is closed (or their context ends),
+// emitting one tool step first.
+func taskServer(t *testing.T, rt *Runtime) (*httptest.Server, chan struct{}, chan error) {
+	t.Helper()
+	release, ended := make(chan struct{}), make(chan error, 4)
+	agent := Agent{Name: "slow", Reply: func(ctx context.Context, turn Turn) (Reply, error) {
+		turn.Emit(Event{Kind: EventToolUse, Text: "looking", Data: map[string]any{"tool": "lookup"}})
+		select {
+		case <-release:
+			turn.Emit(Event{Kind: EventText, Text: "done"})
+			ended <- nil
+			return Reply{Text: "done"}, nil
+		case <-ctx.Done():
+			ended <- ctx.Err()
+			return Reply{}, ctx.Err()
 		}
+	}}
+	srv := httptest.NewServer(NewServer(rt, agent))
+	t.Cleanup(srv.Close)
+	return srv, release, ended
+}
+
+func getTask(t *testing.T, url, id string) map[string]any {
+	t.Helper()
+	out := rpc(t, url, `{"jsonrpc":"2.0","id":"g","method":"GetTask","params":{"id":"`+id+`"}}`, nil)
+	task, ok := out["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("GetTask %s: %v", id, out)
+	}
+	return task
+}
+
+func awaitState(t *testing.T, url, id, state string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		task := getTask(t, url, id)
+		if task["status"].(map[string]any)["state"] == state {
+			return task
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task %s never reached %s: %v", id, state, task)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestNonBlockingSendRunsATask(t *testing.T) {
+	srv, release, ended := taskServer(t, &Runtime{})
+	out := rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"go"}]}}}`, nil)
+	task := out["result"].(map[string]any)["task"].(map[string]any)
+	id := task["id"].(string)
+	awaitState(t, srv.URL+"/", id, "TASK_STATE_WORKING")
+	close(release)
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	done := awaitState(t, srv.URL+"/", id, "TASK_STATE_COMPLETED")
+	if s := mustJSON(done); !strings.Contains(s, `"done"`) || !strings.Contains(s, `"agentidp.event":"tool-use"`) {
+		t.Errorf("completed task %s should carry the answer and the tool step", s)
+	}
+}
+
+func TestCancelStopsTheTurn(t *testing.T) {
+	srv, _, ended := taskServer(t, &Runtime{})
+	out := rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"configuration":{"blocking":false},"message":{"kind":"message","role":"user","messageId":"m","parts":[{"kind":"text","text":"go"}]}}}`, nil)
+	id := out["result"].(map[string]any)["id"].(string)
+	awaitState(t, srv.URL+"/", id, "TASK_STATE_WORKING")
+	rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":2,"method":"CancelTask","params":{"id":"`+id+`"}}`, nil)
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("turn ended with %v, want its context canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the turn kept running after CancelTask")
+	}
+	awaitState(t, srv.URL+"/", id, "TASK_STATE_CANCELED")
+}
+
+func TestTurnTimeoutFailsTheTask(t *testing.T) {
+	srv, _, _ := taskServer(t, &Runtime{TurnTimeout: 200 * time.Millisecond})
+	out := rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"go"}]}}}`, nil)
+	id := out["result"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	failed := awaitState(t, srv.URL+"/", id, "TASK_STATE_FAILED")
+	if !strings.Contains(mustJSON(failed), "timeout") {
+		t.Errorf("failed task %v should say the turn timed out", failed)
+	}
+	blocking := rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"message":{"role":"ROLE_USER","messageId":"m2","parts":[{"text":"go"}]}}}`, nil)
+	if !strings.Contains(mustJSON(blocking["error"]), "timeout") {
+		t.Errorf("a blocking send past the timeout answered %v, want an error naming it", blocking)
 	}
 }
 

@@ -218,6 +218,47 @@ func (f *fakeActivity) Touch(_ context.Context, namespace, session string) {
 	f.touched = append(f.touched, namespace+"/"+session)
 }
 
+func TestRouter_KeepsALongRequestActive(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))
+	}))
+	defer upstream.Close()
+	activity := &fakeActivity{}
+	r := &Router{Resolver: &fakeResolver{targets: []Target{{Endpoint: upstream.URL}}}, Activity: activity, ActivityInterval: 20 * time.Millisecond}
+
+	done := make(chan struct{})
+	go func() {
+		r.ServeHTTP(httptest.NewRecorder(), sessionRequest(`{"jsonrpc":"2.0","id":"1","method":"message/stream","params":{}}`))
+		close(done)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		activity.mu.Lock()
+		n := len(activity.touched)
+		activity.mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("touched %d times while the request was open, want it touched again on each interval", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	<-done
+	activity.mu.Lock()
+	after := len(activity.touched)
+	activity.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	activity.mu.Lock()
+	defer activity.mu.Unlock()
+	if len(activity.touched) != after {
+		t.Errorf("touched %d more times after the request ended", len(activity.touched)-after)
+	}
+}
+
 func TestRouter_TouchesActivityForRoutedRequestsOnly(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"1","result":{}}`))

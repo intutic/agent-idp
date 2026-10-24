@@ -1,0 +1,248 @@
+"""Unit tests for arc_shim's JSON-RPC server: blocking sends, tasks (ARC-14..17), cancel, the turn
+timeout, persistence. Standard library only, like the shim: `python3 -m unittest` in this directory
+(make test-images runs it)."""
+
+import json
+import os
+import pathlib
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import arc_shim
+
+
+class EchoAdapter(arc_shim.Adapter):
+    name = "test-echo"
+
+    def reply(self, prompt, history, session_id, context_id):
+        return f"echo: {prompt} ({len(history) // 2} prior)"
+
+
+class StepsAdapter(arc_shim.Adapter):
+    """Streams a tool step, then the answer in two chunks."""
+    name = "test-steps"
+
+    def reply_stream(self, prompt, history, session_id, context_id):
+        yield arc_shim.TaskEvent("tool-use", "calling lookup", {"tool": "lookup", "input": {"q": prompt}})
+        yield arc_shim.TaskEvent("text", "first ")
+        yield arc_shim.TaskEvent("text", "second")
+
+
+class SleepAdapter(arc_shim.Adapter):
+    """Runs a long CLI, so cancel and the turn timeout have a process to stop."""
+    name = "test-sleep"
+    pids: list = []
+
+    def reply(self, prompt, history, session_id, context_id):
+        proc = arc_shim.run_cli(["sh", "-c", "echo started; echo $$; exec sleep 30"],
+                                on_line=lambda line: SleepAdapter.pids.append(line) if line.isdigit() else None)
+        return proc.stdout
+
+
+class FailingAdapter(arc_shim.Adapter):
+    name = "test-fail"
+
+    def reply(self, prompt, history, session_id, context_id):
+        raise RuntimeError("model unreachable")
+
+
+def start(adapter_cls, store=None, env=None):
+    old = {k: os.environ.get(k) for k in (env or {})}
+    os.environ.update(env or {})
+    try:
+        rt = arc_shim.Runtime.from_env("")
+        handler = arc_shim.make_handler(adapter_cls(rt), arc_shim._Histories(), lambda _m: None, store)
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}/"
+
+
+def rpc(url, method, params, req_id="1"):
+    body = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=40) as resp:
+        if resp.headers.get("Content-Type", "").startswith("text/event-stream"):
+            frames = []
+            for line in resp:
+                line = line.decode().strip()
+                if line.startswith("data:"):
+                    frames.append(json.loads(line[5:]))
+            return frames
+        return json.loads(resp.read())
+
+
+def message(text, context_id="ctx-1", v1=False, **extra):
+    part = {"text": text} if v1 else {"kind": "text", "text": text}
+    msg = {"role": "ROLE_USER" if v1 else "user", "messageId": "m-1", "parts": [part], "contextId": context_id}
+    msg.update(extra)
+    return {"message": msg}
+
+
+def wait_state(url, task_id, states, method="tasks/get", timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        doc = rpc(url, method, {"id": task_id})["result"]
+        if doc["status"]["state"] in states:
+            return doc
+        time.sleep(0.1)
+    raise AssertionError(f"task {task_id} never reached {states}: {doc}")
+
+
+class BlockingSendTest(unittest.TestCase):
+    def test_v03_and_v1_answer_one_message_and_keep_history(self):
+        server, url = start(EchoAdapter)
+        self.addCleanup(server.shutdown)
+        first = rpc(url, "message/send", message("hi"))["result"]
+        self.assertEqual(first["kind"], "message")
+        self.assertEqual(first["contextId"], "ctx-1")
+        self.assertEqual(first["parts"][0]["text"], "echo: hi (0 prior)")
+        second = rpc(url, "SendMessage", message("again", v1=True))["result"]["message"]
+        self.assertEqual(second["role"], "ROLE_AGENT")
+        self.assertEqual(second["parts"][0]["text"], "echo: again (1 prior)")
+
+    def test_a_failing_turn_is_a_jsonrpc_error(self):
+        server, url = start(FailingAdapter)
+        self.addCleanup(server.shutdown)
+        reply = rpc(url, "message/send", message("hi"))
+        self.assertEqual(reply["error"]["code"], -32000)
+        self.assertIn("model unreachable", reply["error"]["message"])
+
+
+class TaskTest(unittest.TestCase):
+    def test_non_blocking_send_returns_the_task_and_get_finds_it_finished(self):  # ARC-14
+        server, url = start(StepsAdapter)
+        self.addCleanup(server.shutdown)
+        params = message("q")
+        params["configuration"] = {"blocking": False}
+        task = rpc(url, "message/send", params)["result"]
+        self.assertEqual(task["kind"], "task")
+        self.assertIn(task["status"]["state"], ("submitted", "working", "completed"))
+        done = wait_state(url, task["id"], ("completed",))
+        self.assertEqual(done["artifacts"][0]["parts"][0]["text"], "first second")
+        self.assertEqual(done["status"]["message"]["parts"][0]["text"], "first second")
+        steps = [m for m in done["history"] if m["role"] == "agent"]
+        self.assertEqual(steps[0]["metadata"], {"agentidp.event": "tool-use", "agentidp.seq": 1})
+        self.assertEqual(steps[0]["parts"][-1]["data"]["agentidp.event"]["data"]["tool"], "lookup")
+        v1 = rpc(url, "GetTask", {"id": task["id"]})["result"]
+        self.assertEqual(v1["status"]["state"], "TASK_STATE_COMPLETED")
+
+    def test_v1_return_immediately(self):
+        server, url = start(EchoAdapter)
+        self.addCleanup(server.shutdown)
+        params = message("q", v1=True)
+        params["configuration"] = {"returnImmediately": True}
+        task = rpc(url, "SendMessage", params)["result"]["task"]
+        done = wait_state(url, task["id"], ("TASK_STATE_COMPLETED",), method="GetTask")
+        self.assertEqual(done["artifacts"][0]["parts"][0]["text"], "echo: q (0 prior)")
+
+    def test_stream_follows_every_step_then_ends_final(self):  # ARC-9 / ARC-12b
+        server, url = start(StepsAdapter)
+        self.addCleanup(server.shutdown)
+        frames = [f["result"] for f in rpc(url, "message/stream", message("q"))]
+        self.assertEqual(frames[0]["kind"], "task")
+        kinds = [f["kind"] for f in frames[1:]]
+        self.assertEqual(kinds[-1], "status-update")
+        self.assertTrue(frames[-1]["final"])
+        self.assertEqual(frames[-1]["status"]["state"], "completed")
+        chunks = [f for f in frames if f["kind"] == "artifact-update"]
+        self.assertEqual([c["artifact"]["parts"][0]["text"] for c in chunks], ["first ", "second"])
+        self.assertEqual([c["append"] for c in chunks], [False, True])
+        tool = next(f for f in frames if f["kind"] == "status-update" and not f["final"])
+        self.assertEqual(tool["metadata"]["agentidp.event"], "tool-use")
+        v1 = [f["result"] for f in rpc(url, "SendStreamingMessage", message("q", v1=True))]
+        self.assertIn("task", v1[0])
+        self.assertEqual(v1[-1]["statusUpdate"]["status"]["state"], "TASK_STATE_COMPLETED")
+        self.assertTrue(any("artifactUpdate" in f for f in v1))
+
+    def test_resubscribe_replays_a_finished_task(self):  # ARC-17
+        server, url = start(StepsAdapter)
+        self.addCleanup(server.shutdown)
+        first = rpc(url, "message/stream", message("q"))
+        task_id = first[0]["result"]["id"]
+        again = [f["result"] for f in rpc(url, "tasks/resubscribe", {"id": task_id})]
+        self.assertEqual(again[0]["id"], task_id)
+        self.assertEqual(again[0]["metadata"]["agentidp.seq"], 3)
+        self.assertEqual(again[0]["artifacts"][0]["parts"][0]["text"], "first second")
+        self.assertTrue(again[-1]["final"])
+
+    def test_cancel_stops_the_cli(self):  # ARC-15
+        SleepAdapter.pids = []
+        server, url = start(SleepAdapter)
+        self.addCleanup(server.shutdown)
+        params = message("q")
+        params["configuration"] = {"blocking": False}
+        task = rpc(url, "message/send", params)["result"]
+        deadline = time.monotonic() + 10
+        while not SleepAdapter.pids and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(SleepAdapter.pids, "the CLI never started")
+        canceled = rpc(url, "tasks/cancel", {"id": task["id"]})["result"]
+        done = wait_state(url, task["id"], ("canceled",)) if canceled["status"]["state"] != "canceled" else canceled
+        self.assertEqual(done["status"]["state"], "canceled")
+        pid = int(SleepAdapter.pids[0])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"the CLI (pid {pid}) is still running after cancel")
+        again = rpc(url, "tasks/cancel", {"id": task["id"]})
+        self.assertEqual(again["error"]["code"], -32002)
+
+    def test_turn_timeout_fails_the_task(self):
+        server, url = start(SleepAdapter, env={arc_shim.TURN_TIMEOUT_ENV: "1"})
+        self.addCleanup(server.shutdown)
+        params = message("q")
+        params["configuration"] = {"blocking": False}
+        task = rpc(url, "message/send", params)["result"]
+        done = wait_state(url, task["id"], ("failed",))
+        self.assertIn("timeout", done["status"]["message"]["parts"][0]["text"])
+
+    def test_errors(self):
+        server, url = start(EchoAdapter)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(rpc(url, "tasks/get", {"id": "nope"})["error"]["code"], -32001)
+        self.assertEqual(rpc(url, "GetTask", {"id": "nope"})["error"]["code"], -32001)
+        self.assertEqual(rpc(url, "tasks/pushNotificationConfig/set", {"taskId": "x"})["error"]["code"], -32003)
+        self.assertEqual(rpc(url, "nope/nope", {})["error"]["code"], -32601)
+        done = rpc(url, "message/send", dict(message("q"), configuration={"blocking": False}))["result"]
+        wait_state(url, done["id"], ("completed",))
+        follow_up = rpc(url, "message/send", message("more", taskId=done["id"]))
+        self.assertEqual(follow_up["error"]["code"], -32602)
+
+
+class StoreTest(unittest.TestCase):
+    def test_finished_tasks_survive_a_restart_and_running_ones_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            directory = pathlib.Path(d) / ".arc" / "tasks"
+            store = arc_shim._TaskStore(directory)
+            done = arc_shim.Task("t-done", "c", "", "q", "m")
+            store.add(done)
+            done.emit(arc_shim.TaskEvent("text", "answer"))
+            done.finish("completed")
+            running = arc_shim.Task("t-running", "c", "", "q", "m")
+            store.add(running)
+            running.start()
+
+            restored = arc_shim._TaskStore(directory)
+            self.assertEqual(restored.get("t-done").snapshot()["output"], "answer")
+            self.assertEqual(restored.get("t-done").state, "completed")
+            self.assertEqual(restored.get("t-running").state, "failed")
+            self.assertIn("restarted", restored.get("t-running").error)
+
+
+if __name__ == "__main__":
+    unittest.main()

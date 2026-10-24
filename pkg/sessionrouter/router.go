@@ -154,8 +154,11 @@ type Router struct {
 	// Bridge speaks A2A gRPC to kagent 1.0 instances (TargetA2AGRPC). Nil means such targets
 	// are answered with 502.
 	Bridge *A2ABridge
-	// Activity, when set, is told about every routed request (see ActivityRecorder).
-	Activity ActivityRecorder
+	// Activity, when set, is told about every routed request (see ActivityRecorder), and again
+	// every ActivityInterval while one is still open: a task stream can outlast the session's
+	// idle TTL, and the turn behind it is activity the whole time. Default one minute.
+	Activity         ActivityRecorder
+	ActivityInterval time.Duration
 }
 
 func (r *Router) readyTimeout() time.Duration {
@@ -163,6 +166,31 @@ func (r *Router) readyTimeout() time.Duration {
 		return r.ReadyTimeout
 	}
 	return 20 * time.Second
+}
+
+// keepActive touches the session every ActivityInterval until the request ends or the returned
+// stop is called.
+func (r *Router) keepActive(ctx context.Context, namespace, session string) (stop func()) {
+	interval := r.ActivityInterval
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	done := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				r.Activity.Touch(context.WithoutCancel(ctx), namespace, session)
+			}
+		}
+	}()
+	return func() { close(done) }
 }
 
 func (r *Router) pollInterval() time.Duration {
@@ -265,6 +293,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		// The request is activity whether or not the upstream answers well; a failing turn
 		// still means someone is using the session.
 		r.Activity.Touch(context.WithoutCancel(req.Context()), namespace, session)
+		defer r.keepActive(req.Context(), namespace, session)()
 	}
 	scoped := newScopingWriter(w, session, rpc.Method)
 	defer scoped.finish()

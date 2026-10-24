@@ -63,24 +63,7 @@ var _ = Describe("M32: A2A v1.0 (v1.0 and v0.3 clients against the same sandboxe
 	// post sends one JSON-RPC body to agent through the gateway and returns the HTTP status and
 	// the reply; streaming asks for server-sent events.
 	post := func(agent, body string, streaming bool) (int, string) {
-		accept := "application/json"
-		if streaming {
-			accept = "text/event-stream"
-		}
-		script := fmt.Sprintf(`curl -sS -N -m 120 -o /tmp/out -w '%%{http_code}' -X POST %s/a2a/%s/%s/ `+gatewayAuthShell()+` -H "Content-Type: application/json" -H "Accept: %s" -d '%s'; echo; cat /tmp/out`,
-			gatewayEndpoint, testNamespace, agent, accept, body)
-		var status int
-		var out string
-		Eventually(func(g Gomega) {
-			result, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "sh", "-c", script))
-			g.Expect(err).NotTo(HaveOccurred())
-			lines := strings.SplitN(strings.TrimSpace(result), "\n", 2)
-			g.Expect(lines).To(HaveLen(2), "want a status line and a body, got %q", result)
-			_, err = fmt.Sscanf(lines[0], "%d", &status)
-			g.Expect(err).NotTo(HaveOccurred())
-			out = lines[1]
-		}, 60*time.Second, 3*time.Second).Should(Succeed())
-		return status, out
+		return gatewayRPC(gatewayEndpoint, testNamespace, agent, body, streaming)
 	}
 	// converse sends body until the agent answers it (a cold sandbox or instance answers 503
 	// while it starts) and returns the reply.

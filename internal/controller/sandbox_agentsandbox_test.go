@@ -457,6 +457,22 @@ var _ = Describe("SandboxReconciler", func() {
 		Expect(err.Error()).To(ContainSubstring("image is required when harness.type is Custom"))
 	})
 
+	It("admits turnTimeoutSeconds for a contract harness, renders it into the harness env, and refuses it for a Declarative one (CEL)", func() {
+		ma := newSandboxTestAgent("declarative-timeout-" + randSuffix())
+		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative, TurnTimeoutSeconds: ptr.To(int32(60))}
+		ma.Spec.Sandbox.Enabled = ptr.To(false)
+		err := k8sClient.Create(ctx, ma)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("turnTimeoutSeconds is for a harness that speaks the Agent Runtime Contract"))
+
+		custom := newSandboxTestAgent("custom-timeout-" + randSuffix())
+		custom.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/x/y:1", TurnTimeoutSeconds: ptr.To(int32(90000))}
+		err = k8sClient.Create(ctx, custom)
+		Expect(err).To(HaveOccurred(), "a day is the most a turn may run")
+		custom.Spec.Harness.TurnTimeoutSeconds = ptr.To(int32(1800))
+		Expect(k8sClient.Create(ctx, custom)).To(Succeed())
+	})
+
 	It("reports HarnessClassNotFound until the type's class exists, builds from its image, and rolls the claim when the class changes", func() {
 		ma := newSandboxTestAgent("sandbox-class-" + randSuffix())
 		ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: "LangGraph"}
