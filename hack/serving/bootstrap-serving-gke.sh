@@ -10,7 +10,8 @@
 #      us-central1 only, capped by GPUS_ALL_REGIONS=1 (checked 2026-09-22): exactly one GPU;
 #   3. cert-manager, our CRDs and the operator (amd64 image, pushed beforehand — see below),
 #      with VLLM_STANDALONE_IMAGE pointed at vLLM's GPU build and SGLANG_STANDALONE_IMAGE at
-#      SGLang's CUDA build.
+#      SGLang's CUDA build;
+#   4. Prometheus and KEDA, for a pool that scales on its queue (autoscaling.metric QueueDepth).
 #
 # Then run the M8 nightly spec once per engine (they share the single GPU, so sequentially —
 # the spec creates and the namespace teardown deletes the pool each time):
@@ -20,6 +21,11 @@
 #     go test -tags=e2e ./test/e2e/ -ginkgo.focus="M8:.*nightly"
 #   E2E_SERVING_ENGINE=sglang E2E_SERVING_ACCELERATOR=gpu-l4 E2E_SKIP_MANAGER_BUILD=true \
 #     go test -tags=e2e ./test/e2e/ -ginkgo.focus="M8:.*nightly"
+#
+# and queue-depth scaling on the GPU engine (with one GPU the second replica cannot schedule, so
+# the spec checks KEDA's decision and the Pending replica instead of a second serving one):
+#
+#   E2E_SERVING_ACCELERATOR=gpu-l4 E2E_SKIP_MANAGER_BUILD=true go test -tags=e2e ./test/e2e/ -ginkgo.focus="M37b:"
 #
 # Disks (found live 2026-09-23): the project's us-central1 SSD_TOTAL_GB quota (250 GB) was already
 # over-consumed by unrelated workloads, so the first attempt failed creating the default pool's
@@ -249,10 +255,26 @@ if [[ "${WITH_SUBSTRATE:-0}" == "1" ]]; then
   adk_image="$(KUBECONFIG="${LANE_KUBECONFIG}" KUBE_CONTEXT="$(kc config current-context)" "${ROOT_DIR}/hack/kind/install-kagent-v1.sh" \
     | tee /dev/stderr | sed -n 's/^KAGENT_ADK_IMAGE=//p' | tail -1)"
   [[ -n "${adk_image}" ]] || { echo "install-kagent-v1.sh printed no KAGENT_ADK_IMAGE" >&2; exit 1; }
-  SUBSTRATE_VALUES=(--set-string kagent.apiVersion=v1alpha3 --set-string "kagent.adkImage=${adk_image}")
+  SUBSTRATE_VALUES=(--set-string "kagent.adkImage=${adk_image}")
 fi
 
 install_kaito
+
+# Prometheus + KEDA, as hack/kind/bootstrap.sh step 7c installs them, so a GPU pool with
+# autoscaling.metric QueueDepth scales here on the engine's own queue (M37b with
+# E2E_SERVING_ACCELERATOR=gpu-l4).
+log "4c/5: Prometheus (chart ${PROMETHEUS_CHART_VERSION}, server only) + KEDA ${KEDA_VERSION}"
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true
+helm repo add kedacore https://kedacore.github.io/charts >/dev/null 2>&1 || true
+helm repo update prometheus-community kedacore >/dev/null
+helm upgrade --install prometheus prometheus-community/prometheus --kubeconfig "${LANE_KUBECONFIG}" \
+  --version "${PROMETHEUS_CHART_VERSION}" -n monitoring --create-namespace \
+  --set alertmanager.enabled=false --set prometheus-pushgateway.enabled=false \
+  --set prometheus-node-exporter.enabled=false --set kube-state-metrics.enabled=false \
+  --set server.persistentVolume.enabled=false --set server.global.scrape_interval=15s \
+  --wait --timeout 5m
+helm upgrade --install keda kedacore/keda --kubeconfig "${LANE_KUBECONFIG}" --version "${KEDA_VERSION}" \
+  -n keda --create-namespace --wait --timeout 5m
 
 log "5/5: operator (serving profile: GPU images for both engines)"
 helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}" \

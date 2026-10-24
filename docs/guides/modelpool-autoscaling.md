@@ -70,7 +70,11 @@ QueueDepth` scales on the engine's own queue instead:
   takes over.
 
 Verified by M37b (nightly) on the kind lane's vLLM CPU: six clients hold the queue above two per
-replica, KEDA adds the second replica, and the pool returns to one once the load stops.
+replica, KEDA adds the second replica, and the pool returns to one once the load stops. Also run
+on a GKE Spot L4 on 2026-10-24 (vLLM's GPU image, `hardware: {accelerator: gpu-l4}`): KEDA asked
+for the second replica about 30 seconds into the load, it waited Pending for a second GPU the
+lane does not have while the first kept serving, and the pool returned to one replica after the
+load stopped ([live-gke-lanes.md](../lanes/live-gke-lanes.md#m37b--queue-depth-scaling-on-one-l4-2026-10-24)).
 
 ## ManagedAgent `spec.replicas`
 

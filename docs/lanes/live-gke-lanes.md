@@ -265,6 +265,39 @@ What the lane changed in the tree, all found by running it:
 Cost: the default pool and NAT ran about four hours across the retries, the L4 node about 40
 minutes; roughly $2. Torn down the same night; the throwaway `aidp-lane` registry was deleted too.
 
+## M37b — queue-depth scaling on one L4 (2026-10-24)
+
+`ModelPool.spec.autoscaling.metric: QueueDepth` (a KEDA ScaledObject over Prometheus, instead of
+the CPU HPA) had run only on the kind lane's vLLM CPU. This lane ran the same spec on a GPU: the
+serving profile of `hack/serving/bootstrap-serving-gke.sh`, which now installs Prometheus and
+KEDA as the kind bootstrap does (step 4c).
+
+| | Cluster | Nodes | Engine image |
+| --- | --- | --- | --- |
+| `aidp-p4-l4`, `us-central1-c`, private nodes + Cloud NAT | 1× e2-standard-4 (pd-standard) + 1× **Spot** g2-standard-4 / L4 | GKE-managed driver | `vllm/vllm-openai:v0.31.0` |
+
+Gate: `E2E_SERVING_ACCELERATOR=gpu-l4 go test -tags=e2e ./test/e2e/ -ginkgo.focus="M37b:"`, against
+`Qwen/Qwen2.5-0.5B-Instruct`. **Passed, 1 of 1 in 903 seconds.** The pool served on the L4,
+Prometheus scraped vLLM's queue and the ScaledObject went Ready. Six clients started at
+08:39:30Z; KEDA had set the Deployment to two replicas by 08:40:01Z, its HPA reading the
+target of 2 per replica. With one GPU on the project (GPUS_ALL_REGIONS is 1), the second replica
+stayed Pending (`2 Insufficient nvidia.com/gpu`) while the first kept serving, which is what the
+spec checks on a one-GPU lane. A reconcile of the pool left KEDA's count alone, and after the
+load stopped the pool went back to one replica once the five-minute window passed.
+
+What the lane changed in the tree:
+
+- **The serving lane installs Prometheus and KEDA** (step 4c), pinned like the kind bootstrap's.
+- **M37b takes `E2E_SERVING_ACCELERATOR`** as M8 does. On a lane with fewer than two GPUs it
+  checks that the second replica waits for a GPU instead of serving. It onboards its namespace
+  only on kind, because the serving lane runs no kagent and enforces no NetworkPolicy; the first
+  attempt timed out waiting for a Workspace there.
+- us-central1-a had no e2-standard-4 capacity on the second attempt (`GCE_STOCKOUT` at cluster
+  creation); `ZONE=us-central1-c` worked, and it has L4s too.
+
+Cost: about an hour of nodes and NAT across three bring-ups, the L4 about 30 minutes; under $2.
+Each attempt tore itself down, the `aidp-lane` registry included.
+
 ## The closing lane — the whole platform on GKE (2026-09-26)
 
 The debt-closure plan ended with one lane that ran the kind gates unchanged against real cloud

@@ -22,7 +22,9 @@ package e2e
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,7 +39,9 @@ import (
 // own), Prometheus (bootstrap) scrapes vLLM's /metrics through the pool's NetworkPolicy, and KEDA
 // scales on the requests waiting and running per replica. Six clients hold the queue above the
 // target of two per replica, KEDA adds the second replica, which comes up and serves, and once the
-// load stops the pool returns to its floor. Nightly, like M37.
+// load stops the pool returns to its floor. Nightly, like M37. E2E_SERVING_ACCELERATOR (as in M8)
+// runs it on a GPU lane (hack/serving/bootstrap-serving-gke.sh); a lane with one GPU cannot place
+// the second replica, so there the spec checks that it waits for a GPU instead of serving.
 var _ = Describe("M37b: ModelPool queue-depth autoscaling [nightly] (a QueueDepth pool's KEDA ScaledObject scales vLLM replicas on the engine's queue)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m37b"
@@ -61,6 +65,23 @@ var _ = Describe("M37b: ModelPool queue-depth autoscaling [nightly] (a QueueDept
 		return out
 	}
 
+	accelerator := os.Getenv("E2E_SERVING_ACCELERATOR")
+	hardware := ""
+	if accelerator != "" {
+		hardware = fmt.Sprintf("\n  hardware: {accelerator: %s, count: 1}", accelerator)
+	}
+	// gpus is what the lane's nodes can give the pool's replicas.
+	gpus := func() int {
+		out, err := utils.Run(exec.Command("kubectl", "get", "nodes", "-o", `jsonpath={range .items[*]}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}`))
+		Expect(err).NotTo(HaveOccurred())
+		total := 0
+		for line := range strings.FieldsSeq(out) {
+			n, _ := strconv.Atoi(line)
+			total += n
+		}
+		return total
+	}
+
 	BeforeAll(func() {
 		By("KEDA and Prometheus are installed (hack/kind/bootstrap.sh step 7c)")
 		for _, crd := range []string{"scaledobjects.keda.sh"} {
@@ -74,7 +95,11 @@ var _ = Describe("M37b: ModelPool queue-depth autoscaling [nightly] (a QueueDept
 		_, _ = utils.Run(exec.Command("kubectl", "wait", "--for=delete", "ns/"+testNamespace, "--timeout=240s"))
 		_, err = utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
-		onboardNamespaceForKagent(testNamespace, "")
+		// The GPU serving lane runs no kagent and enforces no NetworkPolicy (as M8 there), so its
+		// namespaces have nothing to onboard into.
+		if accelerator == "" {
+			onboardNamespaceForKagent(testNamespace, "")
+		}
 		applyManifestM15(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
@@ -123,8 +148,8 @@ spec:
   baseModel: qwen-0.5b
   artifactRef: %s
   autoscaling: {minReplicas: 1, maxReplicas: 2, targetQueueDepth: 2, metric: QueueDepth}
-  serving: {mode: Standalone, engine: vllm}
-`, pool, testNamespace, artifactName))
+  serving: {mode: Standalone, engine: vllm}%s
+`, pool, testNamespace, artifactName, hardware))
 		Eventually(func(g Gomega) {
 			g.Expect(field("modelpool", pool, `{.status.conditions[?(@.type=="Serving")].status}`)).To(Equal("True"))
 		}, 20*time.Minute, 15*time.Second).Should(Succeed())
@@ -156,10 +181,21 @@ spec:
 		Eventually(func(g Gomega) {
 			g.Expect(field("deployment", deployment, "{.spec.replicas}")).To(Equal("2"))
 		}, 10*time.Minute, 15*time.Second).Should(Succeed())
-		By("the second replica comes up and serves")
-		Eventually(func(g Gomega) {
-			g.Expect(field("deployment", deployment, "{.status.readyReplicas}")).To(Equal("2"))
-		}, 20*time.Minute, 15*time.Second).Should(Succeed())
+		if accelerator != "" && gpus() < 2 {
+			By("one GPU on the lane: the second replica waits for a GPU, and the first keeps serving")
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "events",
+					"--field-selector", "reason=FailedScheduling", "-o", "jsonpath={.items[*].message}"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(ContainSubstring("nvidia.com/gpu"))
+				g.Expect(field("deployment", deployment, "{.status.readyReplicas}")).To(Equal("1"))
+			}, 5*time.Minute, 15*time.Second).Should(Succeed())
+		} else {
+			By("the second replica comes up and serves")
+			Eventually(func(g Gomega) {
+				g.Expect(field("deployment", deployment, "{.status.readyReplicas}")).To(Equal("2"))
+			}, 20*time.Minute, 15*time.Second).Should(Succeed())
+		}
 
 		By("a reconcile of the pool leaves KEDA's replica count alone")
 		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "annotate", "modelpool", pool, "e2e.agentidp.io/poke="+fmt.Sprint(time.Now().Unix()), "--overwrite"))
