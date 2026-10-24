@@ -54,7 +54,7 @@ func TestModelRef(t *testing.T) {
 
 func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "ollama/ollama:0.34.4", modelsync.Plan(pool, "artifact", "", "qwen2.5:0.5b", modelsync.Options{}))
+	dep := BuildDeployment(pool, "ollama/ollama:0.40.2", modelsync.Plan(pool, "artifact", "", "qwen2.5:0.5b", modelsync.Options{}))
 	if dep.Name != "qwen-standalone" || dep.Kind != "Deployment" || dep.APIVersion != "apps/v1" {
 		t.Fatalf("deployment identity = %s %s %s", dep.Name, dep.Kind, dep.APIVersion)
 	}
@@ -62,7 +62,7 @@ func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 		t.Fatalf("replicas = %d, want 1 for a pool with no minReplicas", *dep.Spec.Replicas)
 	}
 	c := dep.Spec.Template.Spec.Containers[0]
-	if c.Image != "ollama/ollama:0.34.4" || c.Name != ContainerName {
+	if c.Image != "ollama/ollama:0.40.2" || c.Name != ContainerName {
 		t.Fatalf("container = %s %s", c.Name, c.Image)
 	}
 	env := map[string]string{}
@@ -90,7 +90,7 @@ func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 func TestBuildDeploymentImportsASyncedGGUF(t *testing.T) {
 	pool := testPool()
 	load := modelsync.Plan(pool, "qwen-gguf", "s3://models/team-a/qwen-gguf", "unused", modelsync.Options{ClientImage: "rclone:x", Endpoint: "http://minio:9000"})
-	dep := BuildDeployment(pool, "ollama/ollama:0.34.4", load)
+	dep := BuildDeployment(pool, "ollama/ollama:0.40.2", load)
 	spec := dep.Spec.Template.Spec
 	if len(spec.InitContainers) != 1 || spec.InitContainers[0].Name != modelsync.InitContainerName {
 		t.Fatalf("a store artifact must be synced first: %+v", spec.InitContainers)

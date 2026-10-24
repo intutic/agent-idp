@@ -43,7 +43,7 @@ func TestBuildDisaggregated(t *testing.T) {
 	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
 	pool.Spec.Serving.Disaggregation = &platformv1beta1.ModelPoolDisaggregation{PrefillReplicas: 2, DecodeReplicas: 3}
 	load := modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{})
-	prefill, decode := BuildDisaggregated(pool, "vllm/vllm-openai:v0.30.0", "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0", load)
+	prefill, decode := BuildDisaggregated(pool, "vllm/vllm-openai:v0.31.0", "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0", load)
 	plainInit := len(BuildDeployment(pool, "img", load).Spec.Template.Spec.InitContainers)
 
 	// Prefill: its own Deployment and selector, vLLM on the serving port, role prefill.

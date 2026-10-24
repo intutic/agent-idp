@@ -530,7 +530,7 @@ spec:
   restartPolicy: Never
   containers:
   - name: collector
-    image: otel/opentelemetry-collector-contrib:0.158.0
+    image: otel/opentelemetry-collector-contrib:0.162.0
     args: ["--config=/etc/otelcol/config.yaml"]
     ports: [{containerPort: 4318}]
     volumeMounts: [{name: config, mountPath: /etc/otelcol}]

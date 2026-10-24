@@ -21,6 +21,9 @@ COPIES = {
     "OLLAMA_IMAGE": ["internal/controller/modelpool_controller.go"],
     "RCLONE_IMAGE": ["internal/controller/modelpool_controller.go", "charts/agent-idp/values.yaml"],
     "ENDPOINT_PICKER_IMAGE": ["internal/controller/modelpool_inference.go"],
+    "OTEL_COLLECTOR_IMAGE": ["charts/agent-idp/values.yaml", "test/e2e/m16_telemetry_test.go"],
+    "MILVUS_IMAGE": ["charts/agent-idp/values.yaml"],
+    "QDRANT_IMAGE": ["charts/agent-idp/values.yaml"],
     "PD_SIDECAR_IMAGE": ["internal/controller/modelpool_disaggregation.go"],
 }
 

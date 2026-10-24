@@ -81,20 +81,20 @@ const (
 	// vllm-0.29.0-f3ed6017). Note the first request is what triggers vLLM's CPU compilation,
 	// so it blocks for minutes AFTER /health already reports 200 — a 180s client timeout was
 	// not enough on 2 vCPUs, which matters for anything that probes this path.
-	defaultVLLMStandaloneImage = "vllm/vllm-openai-cpu:v0.29.0"
+	defaultVLLMStandaloneImage = "vllm/vllm-openai-cpu:v0.31.0"
 	// The CUDA build (multi-arch; the arm64 half is CUDA for Grace, not a CPU build). SGLang
 	// publishes its CPU engine as the separate, amd64-only -xeon tag — dev-values.yaml points
 	// SGLANG_STANDALONE_IMAGE there for CPU clusters. Verified live on GKE g2-standard-4 + L4
 	// (M8b lane, docs/lanes/live-gke-lanes.md); the kind lane on Apple silicon cannot run
 	// either SGLang image, which is why M8's SGLang spec skips there.
-	defaultSGLangStandaloneImage = "lmsysorg/sglang:v0.5.20"
+	defaultSGLangStandaloneImage = "lmsysorg/sglang:v0.5.21"
 	// Multi-arch (amd64 + arm64); verified on Apple silicon in the Slice 0 spike (0.34.4:
 	// qwen2.5:0.5b pulled in 11 s, first answer in 2.0 s). Keep in step with OLLAMA_IMAGE in
 	// hack/versions.env.
-	defaultOllamaStandaloneImage = "ollama/ollama:0.34.4"
+	defaultOllamaStandaloneImage = "ollama/ollama:0.40.2"
 	// The S3 client (rclone, MIT) the model-sync init container runs; the chart's
 	// objectStore.clientImage.
-	defaultStoreClientImage = "docker.io/rclone/rclone:1.69.1"
+	defaultStoreClientImage = "docker.io/rclone/rclone:1.75.2"
 	// The object store credentials Secret the chart renders for its development MinIO
 	// (templates/minio/minio.yaml); a bring-your-own store names its own (objectStore.credentialsSecret).
 	defaultModelStoreSecret = "agentidp-object-store"

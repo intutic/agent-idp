@@ -29,8 +29,8 @@ import (
 )
 
 const (
-	cpuImage = "lmsysorg/sglang:v0.5.20-xeon"
-	gpuImage = "lmsysorg/sglang:v0.5.20"
+	cpuImage = "lmsysorg/sglang:v0.5.21-xeon"
+	gpuImage = "lmsysorg/sglang:v0.5.21"
 	modelRef = "Qwen/Qwen2.5-0.5B-Instruct"
 )
 

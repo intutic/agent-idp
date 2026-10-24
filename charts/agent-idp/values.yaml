@@ -415,7 +415,7 @@ litellm:
   enabled: true
   image:
     repository: ghcr.io/berriai/litellm-database
-    tag: v1.97.0
+    tag: v1.104.2
   masterKey: sk-dev-master-key-not-for-prod # change for any non-dev install
   # saltKey encrypts provider credentials at rest and is IMMUTABLE once any model config
   # exists (see templates/litellm/secrets.yaml's doc) — never change this value on an
@@ -462,7 +462,7 @@ metering:
     # per-agent sampled export route next to the always-complete usage-ingest pipeline.
     # The image must be the contrib distribution — the routing connector and the
     # probabilistic sampler are not in the core one.
-    image: otel/opentelemetry-collector-contrib:0.158.0
+    image: otel/opentelemetry-collector-contrib:0.162.0
     persistence:
       # emptyDir by default (dev-only — the queue is lost on pod reschedule, not just
       # restart). A real deployment should set enabled: true so a usage-ingest outage
@@ -499,7 +499,7 @@ memory:
   # MemoryClass milvus-dev. Off by default: the image is ~1.4 GB. dev-values turns it on.
   milvus:
     enabled: false
-    image: milvusdb/milvus:v2.6.24
+    image: milvusdb/milvus:v2.6.25
     rootPassword: Milvus
     resources:
       requests: {cpu: 250m, memory: 1Gi}
@@ -512,7 +512,7 @@ memory:
     # qdrant: the vector store the class's engines index into (KAITO's FAISS default ranks
     # farthest-first on v0.12.0). Pinned in hack/versions.env (QDRANT_IMAGE).
     qdrant:
-      image: qdrant/qdrant:v1.15.4
+      image: qdrant/qdrant:v1.19.2
       size: 10Gi
       storageClassName: ""
       resources:
@@ -544,7 +544,7 @@ objectStore:
   bucket: models
   credentialsSecret: ""
   provider: ""
-  clientImage: docker.io/rclone/rclone:1.69.1
+  clientImage: docker.io/rclone/rclone:1.75.2
 
 # minio: a development object store, off by default. MinIO is AGPL-3.0, so this chart does not
 # install it unless asked; dev-values.yaml turns it on for kind and CI. Use objectStore for
