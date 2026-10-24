@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -46,6 +47,8 @@ func main() {
 		"file holding the bearer the platform's gateway requires of callers (e.g. kubectl create token <sa> --audience agentidp-gateway)")
 	slowPrompt := flag.String("slow-prompt", "",
 		"a prompt whose turn the model holds (mockllm's \"mockllm-slow-60\"): checks ARC-15, cancelling a task mid-turn")
+	restartCmd := flag.String("restart-cmd", "",
+		"a shell command that restarts the harness with its workspace kept (docker restart <name>): checks ARC-21, a finished task outlives the restart")
 	long := flag.Duration("long", 0,
 		"checks ARC-16 with mockllm holding the model's answer this long (e.g. 11m, past the old ten-minute CLI cap); give -timeout room for it")
 	flag.Parse()
@@ -66,6 +69,15 @@ func main() {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
 	}
 	opts.SlowPrompt = *slowPrompt
+	if *restartCmd != "" {
+		opts.Restart = func(ctx context.Context) error {
+			out, err := exec.CommandContext(ctx, "sh", "-c", *restartCmd).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+	}
 	if *long > 0 {
 		opts.LongPrompt = fmt.Sprintf("agent-runtime-contract long turn mockllm-slow-%d", int(long.Seconds()))
 		opts.LongWithin = *long + 3*time.Minute

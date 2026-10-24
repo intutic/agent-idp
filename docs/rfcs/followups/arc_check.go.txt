@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -122,6 +123,9 @@ type Options struct {
 	// CLI caps the contract used to allow completes within LongWithin.
 	LongPrompt string
 	LongWithin time.Duration
+	// Restart, when set, restarts the harness (its workspace kept), which enables ARC-21: a task
+	// that finished before the restart is still answered, completed, after it.
+	Restart func(ctx context.Context) error
 }
 
 // speaks reports whether the options' harness answers A2A version v.
@@ -213,6 +217,10 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 		checkResubscribe(ctx, c, endpoint, tasks.v1, taskID))
 	if opts.SlowPrompt != "" {
 		add("ARC-15", Must, "a task cancelled while its turn runs ends canceled", checkCancel(ctx, tasks, opts.SlowPrompt))
+	}
+	if opts.Restart != nil {
+		add("ARC-21", Should, "a task that finished before a restart is answered after it, from the workspace",
+			checkDurableTask(ctx, c, endpoint, tasks, taskID, opts.Restart))
 	}
 	if opts.LongPrompt != "" && opts.LongWithin > 0 {
 		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, opts.LongPrompt, opts.LongWithin))
@@ -904,6 +912,36 @@ func checkResubscribe(ctx context.Context, c *http.Client, endpoint string, v1 b
 	return nil
 }
 
+// checkDurableTask is ARC-21: the harness restarts, its workspace kept, and still answers for a
+// task that finished before (contract 0.3, §3a: a harness with a workspace keeps its tasks there).
+func checkDurableTask(ctx context.Context, c *http.Client, endpoint string, p taskProbe, taskID string,
+	restart func(ctx context.Context) error) error {
+	if taskID == "" {
+		return errors.New("no finished task to look for after the restart (ARC-14 failed)")
+	}
+	if err := restart(ctx); err != nil {
+		return fmt.Errorf("restarting the harness: %w", err)
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		if _, err := getJSON(ctx, c, endpoint+".well-known/agent-card.json"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the harness did not come back within two minutes of its restart")
+		}
+		time.Sleep(time.Second)
+	}
+	state, _, err := p.get(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("after the restart: %w", err)
+	}
+	if state != "completed" {
+		return fmt.Errorf("after the restart task %s is %s, want completed", taskID, state)
+	}
+	return nil
+}
+
 // The A2A v1.0 checks (ARC-12, ARC-12b, ARC-13). v1.0's JSON-RPC binding is the protobuf JSON
 // form of its messages: a result is {"message": ...} or {"task": ...}, a role is ROLE_AGENT, a
 // part is {"text": ...} with no kind, and a stream's events are {"message"|"task"|"statusUpdate"|
@@ -1076,6 +1114,8 @@ func main() {
 		"file holding the bearer the platform's gateway requires of callers (e.g. kubectl create token <sa> --audience agentidp-gateway)")
 	slowPrompt := flag.String("slow-prompt", "",
 		"a prompt whose turn the model holds (mockllm's \"mockllm-slow-60\"): checks ARC-15, cancelling a task mid-turn")
+	restartCmd := flag.String("restart-cmd", "",
+		"a shell command that restarts the harness with its workspace kept (docker restart <name>): checks ARC-21, a finished task outlives the restart")
 	long := flag.Duration("long", 0,
 		"checks ARC-16 with mockllm holding the model's answer this long (e.g. 11m, past the old ten-minute CLI cap); give -timeout room for it")
 	flag.Parse()
@@ -1096,6 +1136,15 @@ func main() {
 		opts.ForbiddenTools = strings.Split(*forbidden, ",")
 	}
 	opts.SlowPrompt = *slowPrompt
+	if *restartCmd != "" {
+		opts.Restart = func(ctx context.Context) error {
+			out, err := exec.CommandContext(ctx, "sh", "-c", *restartCmd).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+	}
 	if *long > 0 {
 		opts.LongPrompt = fmt.Sprintf("agent-runtime-contract long turn mockllm-slow-%d", int(long.Seconds()))
 		opts.LongWithin = *long + 3*time.Minute

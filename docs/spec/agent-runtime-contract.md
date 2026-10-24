@@ -168,6 +168,7 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 ## 6. Security posture expected of a harness
 
 - Model and tool calls go only to the addresses in §4; platforms MAY enforce this with network policy and egress control, and a conforming harness MUST work under it.
+- **ARC-19** — A harness MUST work with every Linux capability dropped and privilege escalation off, as a non-root user, with no Kubernetes service-account token, and under a sandboxing runtime (Agent-IDP: gVisor). It MUST NOT need to install anything, update itself or reach a telemetry endpoint at run time: the image carries what it runs, and its non-model traffic stays off.
 
 ## 7. Conformance
 
@@ -186,13 +187,15 @@ Agent-IDP's e2e suite runs the checker through the live gateway against a kagent
 - **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.
 - **ARC-11** (MUST, §5): the harness's model calls carry the `x-agentidp-session` header it was called with, read back from mockllm's request log.
 - **ARC-15** (MUST, §3a): mockllm holds a turn (`mockllm-slow-60` in the prompt) long enough for the checker to cancel its task mid-turn.
+- **ARC-19** (MUST, §6): the local run starts the harness with every capability dropped and `no-new-privileges`; Agent-IDP's matrices run every catalog harness under gVisor, with no service-account token, behind a NetworkPolicy that reaches only the platform.
+- **ARC-21** (SHOULD, §3a): the local run mounts a workspace volume, restarts the harness after ARC-14, and asks for that task again: it is still there, completed.
 - **ARC-16** (MUST, §3a): with `ARC_LONG=11m`, mockllm holds a turn past the ten-minute cap CLI harnesses used to have, and it completes. It takes that long, so it runs on request (`ARC_LONG=11m make harness-conformance IMAGE=<ref>`); Agent-IDP's nightly lane runs a twenty-minute turn through the gateway (`M38b`).
 
 The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions. A harness whose class declares one A2A version is checked in that version (`-a2a-versions`, `ARC_A2A_VERSIONS=0.3`): its v0.3 checks (ARC-5, 6, 9) or its v1.0 checks (ARC-12, 12b), with the tool and session checks sent in the version it answers.
 
 ## Changes
 
-- **0.3.0** (2026-10-24): turns are tasks (§3a). A send that asks not to wait answers a task (ARC-14), which can be cancelled (ARC-15) and resubscribed to (ARC-17); no harness caps a turn of its own, and `AGENTIDP_TURN_TIMEOUT_SECONDS` is the platform's bound (ARC-16); a running task reports its steps, numbered, and the model calls held for approval; tasks survive a restart where there is a workspace. Task calls are no longer optional.
+- **0.3.0** (2026-10-24): the security posture a harness must run under (ARC-19, §6) and durable tasks (ARC-21). Turns are tasks (§3a). A send that asks not to wait answers a task (ARC-14), which can be cancelled (ARC-15) and resubscribed to (ARC-17); no harness caps a turn of its own, and `AGENTIDP_TURN_TIMEOUT_SECONDS` is the platform's bound (ARC-16); a running task reports its steps, numbered, and the model calls held for approval; tasks survive a restart where there is a workspace. Task calls are no longer optional.
 
 - **0.2.2** (2026-10-23): bound MCP tools are MCP 2026-07-28 only (§4b): the handshake fallback is gone, a harness MUST speak the stateless revision, and ARC-10c is folded into ARC-10, whose mock-mcp now speaks only that revision.
 - **0.2.1** (2026-10-20): MCP 2026-07-28 for bound tools (§4b): a harness SHOULD speak the stateless revision and fall back to the handshake; ARC-10c checks it.

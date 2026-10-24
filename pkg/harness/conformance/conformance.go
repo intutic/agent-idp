@@ -131,6 +131,9 @@ type Options struct {
 	// CLI caps the contract used to allow completes within LongWithin.
 	LongPrompt string
 	LongWithin time.Duration
+	// Restart, when set, restarts the harness (its workspace kept), which enables ARC-21: a task
+	// that finished before the restart is still answered, completed, after it.
+	Restart func(ctx context.Context) error
 }
 
 // speaks reports whether the options' harness answers A2A version v.
@@ -222,6 +225,10 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 		checkResubscribe(ctx, c, endpoint, tasks.v1, taskID))
 	if opts.SlowPrompt != "" {
 		add("ARC-15", Must, "a task cancelled while its turn runs ends canceled", checkCancel(ctx, tasks, opts.SlowPrompt))
+	}
+	if opts.Restart != nil {
+		add("ARC-21", Should, "a task that finished before a restart is answered after it, from the workspace",
+			checkDurableTask(ctx, c, endpoint, tasks, taskID, opts.Restart))
 	}
 	if opts.LongPrompt != "" && opts.LongWithin > 0 {
 		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, opts.LongPrompt, opts.LongWithin))

@@ -913,7 +913,14 @@ class _TaskStore:
         self._lock = threading.Lock()
         self._dir = directory
         if directory is not None:
-            directory.mkdir(parents=True, exist_ok=True)
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                # A workspace the harness cannot write (a volume owned by another user) costs the
+                # tasks their durability, never the harness.
+                print(f"arc-shim: tasks kept in memory only: {directory} is not writable ({e})", file=sys.stderr, flush=True)
+                self._dir = directory = None
+        if directory is not None:
             for f in sorted(directory.glob("*.json"), key=lambda f: f.stat().st_mtime):
                 try:
                     task = Task.restore(json.loads(f.read_text()))

@@ -304,6 +304,20 @@ class ApprovalHoldTest(unittest.TestCase):
 
 
 class StoreTest(unittest.TestCase):
+    def test_an_unwritable_workspace_keeps_tasks_in_memory(self):
+        with tempfile.TemporaryDirectory() as d:
+            locked = pathlib.Path(d) / "ro"
+            locked.mkdir()
+            locked.chmod(0o500)
+            try:
+                store = arc_shim._TaskStore(locked / ".arc" / "tasks")
+                task = arc_shim.Task("t", "c", "", "q", "m")
+                store.add(task)
+                task.finish("completed")
+                self.assertIs(store.get("t"), task)
+            finally:
+                locked.chmod(0o700)
+
     def test_finished_tasks_survive_a_restart_and_running_ones_fail(self):
         with tempfile.TemporaryDirectory() as d:
             directory = pathlib.Path(d) / ".arc" / "tasks"

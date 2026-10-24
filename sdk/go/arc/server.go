@@ -96,7 +96,7 @@ type Server struct {
 func NewServer(rt *Runtime, agent Agent) *Server {
 	s := &Server{rt: rt, agent: agent, mux: http.NewServeMux(), history: newHistories(1000, 100),
 		running: map[a2a.TaskID]context.CancelFunc{}}
-	s.handler = a2asrv.NewHandler(executor{s})
+	s.handler = replayEnded{a2asrv.NewHandler(executor{s}, a2asrv.WithTaskStore(newTasks(rt.Workspace)))}
 	s.cardJSON = a2av0.NewAgentCardProducer(a2asrv.AgentCardProducerFn(s.card))
 	cardHandler := a2asrv.NewAgentCardHandler(s.cardJSON)
 	v1 := a2asrv.NewJSONRPCHandler(s.handler)
@@ -227,6 +227,25 @@ func (s *Server) grpcURL() string {
 		return net.JoinHostPort("localhost", s.rt.GRPCPort)
 	}
 	return net.JoinHostPort(u.Hostname(), s.rt.GRPCPort)
+}
+
+// replayEnded answers a resubscription to a task that has ended with the task as it ended and its
+// final status (ARC-17: a client whose stream broke after the end still learns it), where a2asrv
+// refuses one. A task still running is a2asrv's to stream.
+type replayEnded struct{ a2asrv.RequestHandler }
+
+func (h replayEnded) SubscribeToTask(ctx context.Context, req *a2a.SubscribeToTaskRequest) iter.Seq2[a2a.Event, error] {
+	task, err := h.GetTask(ctx, &a2a.GetTaskRequest{ID: req.ID})
+	if err != nil || !task.Status.State.Terminal() {
+		return h.RequestHandler.SubscribeToTask(ctx, req)
+	}
+	return func(yield func(a2a.Event, error) bool) {
+		if !yield(task, nil) {
+			return
+		}
+		final := &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: task.Status}
+		yield(final, nil)
+	}
 }
 
 // executor runs the agent's turns for a2asrv: a blocking send answers one message; any other

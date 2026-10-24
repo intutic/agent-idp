@@ -5,7 +5,12 @@
 # library only, so nothing needs installing.
 ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
 FROM ${BRIDGE_IMAGE} AS bridge
+# The workspace the shim keeps its tasks in (contract 0.3, §3a), owned by the harness's user:
+# distroless has no shell to make it with.
+FROM debian:bookworm-slim AS workspace
+RUN mkdir -p /workspace
 FROM gcr.io/distroless/python3-debian12:nonroot
+COPY --from=workspace --chown=nonroot:nonroot /workspace /workspace
 WORKDIR /app
 COPY arc-shim/arc_shim.py /app/arc_shim.py
 COPY harness-chat/main.py /app/main.py

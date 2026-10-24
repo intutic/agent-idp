@@ -16,6 +16,12 @@
 #   ARC-15   a task cancelled mid-turn ends canceled (mockllm holds the turn: mockllm-slow-60)
 #   ARC-16   with ARC_LONG set (a duration, e.g. 11m), a turn the model holds that long completes
 #            (only in the MCP run: it takes that long)
+#   ARC-21   with a workspace volume, a task that finished before a restart is answered after it
+#
+# The harness runs under the platform's sandbox posture (pkg/sandbox.BuildSandboxTemplate): every
+# capability dropped, no privilege escalation, a workspace at /workspace. The posture only a
+# cluster has (gVisor, no service-account token, a NetworkPolicy reaching only the platform) is
+# M25's, M25b's and M31b's: every catalog harness passes them on the kind lane.
 #
 #   hack/harness-conformance.sh ghcr.io/intutic/harness-langgraph:dev [extra docker run args...]
 #
@@ -48,6 +54,7 @@ reads() { [[ " ${ARC_TOOL_PROTOCOLS} " == *" $1 "* ]]; }
 
 cleanup() {
   docker rm -f "$HARNESS" "$MOCK" "$MCP" "$UTCP" >/dev/null 2>&1 || true
+  docker volume rm "$HARNESS-ws" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -73,7 +80,10 @@ check() {
     utcp) tool_env=(-e TOOL_ECHO_URL=http://mock-utcp:8080/utcp -e TOOL_ECHO_TOKEN="$UTCP_TOKEN" -e TOOL_ECHO_PROTOCOL=utcp) ;;
   esac
   docker rm -f "$HARNESS" >/dev/null 2>&1 || true
+  docker volume rm "$HARNESS-ws" >/dev/null 2>&1 || true
   docker run -d --name "$HARNESS" --network "$NET" -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${GRPC_PORT}:9090" \
+    --cap-drop ALL --security-opt no-new-privileges \
+    -v "$HARNESS-ws:/workspace" -e AGENTIDP_WORKSPACE=/workspace \
     -e ARC_GRPC_PORT=9090 \
     -e AGENTIDP_MODEL_BASE_URL="http://${MOCK}:8000/v1" \
     -e AGENTIDP_MODEL_NAME=mockllm \
@@ -84,7 +94,7 @@ check() {
     sleep 1
   done
   flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo"
-    -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60")
+    -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60" -restart-cmd "docker restart $HARNESS")
   if [[ -n "${ARC_LONG:-}" && "$protocol" == mcp ]]; then
     flags+=(-long "$ARC_LONG" -timeout 30m)
   fi

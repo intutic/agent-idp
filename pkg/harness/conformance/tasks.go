@@ -263,3 +263,33 @@ func checkResubscribe(ctx context.Context, c *http.Client, endpoint string, v1 b
 	}
 	return nil
 }
+
+// checkDurableTask is ARC-21: the harness restarts, its workspace kept, and still answers for a
+// task that finished before (contract 0.3, §3a: a harness with a workspace keeps its tasks there).
+func checkDurableTask(ctx context.Context, c *http.Client, endpoint string, p taskProbe, taskID string,
+	restart func(ctx context.Context) error) error {
+	if taskID == "" {
+		return errors.New("no finished task to look for after the restart (ARC-14 failed)")
+	}
+	if err := restart(ctx); err != nil {
+		return fmt.Errorf("restarting the harness: %w", err)
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		if _, err := getJSON(ctx, c, endpoint+".well-known/agent-card.json"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return errors.New("the harness did not come back within two minutes of its restart")
+		}
+		time.Sleep(time.Second)
+	}
+	state, _, err := p.get(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("after the restart: %w", err)
+	}
+	if state != "completed" {
+		return fmt.Errorf("after the restart task %s is %s, want completed", taskID, state)
+	}
+	return nil
+}

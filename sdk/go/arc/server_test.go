@@ -496,3 +496,45 @@ func TestATaskReportsTheGuardiansHolds(t *testing.T) {
 		t.Errorf("completed task %v", done)
 	}
 }
+
+func TestTasksOutliveARestartInTheWorkspace(t *testing.T) {
+	workspace := t.TempDir()
+	first, release, ended := taskServer(t, &Runtime{Workspace: workspace})
+	out := rpc(t, first.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"go"}]}}}`, nil)
+	done := out["result"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	close(release)
+	<-ended
+	awaitState(t, first.URL+"/", done, "TASK_STATE_COMPLETED")
+	out = rpc(t, first.URL+"/", `{"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m2","parts":[{"text":"go"}]}}}`, nil)
+	running := out["result"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	awaitState(t, first.URL+"/", running, "TASK_STATE_WORKING")
+
+	second, _, _ := taskServer(t, &Runtime{Workspace: workspace}) // the restarted harness
+	if got := awaitState(t, second.URL+"/", done, "TASK_STATE_COMPLETED"); !strings.Contains(mustJSON(got), `"done"`) {
+		t.Errorf("the finished task came back without its answer: %v", got)
+	}
+	if got := awaitState(t, second.URL+"/", running, "TASK_STATE_FAILED"); !strings.Contains(mustJSON(got), "restarted") {
+		t.Errorf("the task running at the restart should say why it failed: %v", got)
+	}
+}
+
+func TestResubscribingToAnEndedTaskReplaysItsEnd(t *testing.T) {
+	srv, release, ended := taskServer(t, &Runtime{})
+	out := rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"go"}]}}}`, nil)
+	id := out["result"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	close(release)
+	<-ended
+	awaitState(t, srv.URL+"/", id, "TASK_STATE_COMPLETED")
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":"r","method":"SubscribeToTask","params":{"id":"` + id + `"}}`,
+		`{"jsonrpc":"2.0","id":"r","method":"tasks/resubscribe","params":{"id":"` + id + `"}}`,
+	} {
+		events := stream(t, srv.URL+"/", body)
+		if len(events) != 2 {
+			t.Fatalf("%s: %d events, want the task then its final status: %v", body, len(events), events)
+		}
+		if last := strings.ToLower(mustJSON(events[1])); !strings.Contains(last, "completed") {
+			t.Errorf("last event %s, want the completed status", last)
+		}
+	}
+}
