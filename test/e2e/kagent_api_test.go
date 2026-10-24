@@ -51,9 +51,7 @@ const sharedKagentTenant = "e2e-kagent"
 // credential-policy entry, without which a Declarative agent never reaches AgentReady.
 // tenant "" uses sharedKagentTenant. The Tenant is created with an empty spec when absent, for
 // any name: a Workspace stays TenantNotFound until its Tenant exists, and suites that shape
-// their own Tenant do so with `kubectl apply` in a later spec, which overwrites this stub. No-op
-// on the kagent 0.10.x lane beyond the Workspace itself, which is cheap and keeps the two lanes'
-// object graphs identical.
+// their own Tenant do so with `kubectl apply` in a later spec, which overwrites this stub.
 //
 // A Workspace also makes the namespace a tenant namespace to the chart's Kyverno baseline, which
 // generates a default-deny NetworkPolicy there (charts/agent-idp/templates/kyverno/policies.yaml).

@@ -36,8 +36,6 @@ import (
 // running process (harness-echo reports them at /debug/env for the names ECHO_DEBUG_ENV lists),
 // env from a Secret and a ConfigMap included; changing any of them rolls the agent's sandbox and
 // every session's; and admission refuses what a harness type would otherwise drop without a word.
-// On kagent 0.10.x a Custom harness outside the sandbox is a kagent BYO Agent, whose deployment
-// takes the entrypoint as one string: the command splits into cmd and args.
 var _ = Describe("M29: harness command, args and env (reach the process, roll every sandbox on change, refused where they would be dropped)", Ordered, func() {
 	const (
 		testNamespace   = "e2e-m29"

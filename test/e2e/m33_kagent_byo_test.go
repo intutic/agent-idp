@@ -74,7 +74,6 @@ var _ = Describe("M33: kagent 1.0 byo Harnesses (a Custom image and a HarnessCla
 		byoClass      = "m33-langgraph-byo"
 		mockMCPURL    = "http://mock-mcp.agentidp-system.svc.cluster.local:8080/mcp"
 	)
-	kagentV1 := false
 	// started bounds the usage rows the spec reads: an earlier run's sessions of the same agent
 	// keep their rows after its namespace is gone.
 	var started time.Time
@@ -135,14 +134,12 @@ spec:
 	}
 
 	BeforeAll(func() {
-		_, err := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev"))
-		kagentV1 = err == nil
-		if !kagentV1 {
-			Skip("kagent byo Harnesses are kagent 1.0's; on kagent 0.10 a Custom harness with sandbox.enabled: false is a BYO Agent (M29)")
+		if _, err := utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev")); err != nil {
+			Skip("kagent 1.0 not installed (hack/kind/bootstrap.sh installs it): " + err.Error())
 		}
 		started = time.Now().Truncate(time.Second)
 		_, _ = utils.Run(exec.Command("kubectl", "wait", "--for=delete", "ns/"+testNamespace, "--timeout=240s"))
-		_, err = utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
+		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
 		onboardNamespaceForKagent(testNamespace, "")
 
@@ -188,9 +185,6 @@ spec:
 	})
 
 	AfterAll(func() {
-		if !kagentV1 {
-			return
-		}
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", testNamespace, "--ignore-not-found", "--wait=false"))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "harnessclass", byoClass, "--ignore-not-found"))
 	})

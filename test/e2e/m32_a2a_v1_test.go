@@ -36,8 +36,7 @@ import (
 // M32: A2A v1.0 through the gateway, beside v0.3 (Agent Runtime Contract 0.2). The same agent
 // answers a v1.0 client and a v0.3 one: a sandboxed harness (the Go SDK's harness-echo), a
 // session-scoped one, whose conversation stays on one sandbox whichever version each turn uses,
-// and a Declarative agent — on kagent 1.0 through the session router's bridge, on kagent 0.10
-// through the router's translation to kagent's own v0.3 server. A harness whose class declares
+// and a Declarative agent, through the session router's bridge to kagent. A harness whose class declares
 // one A2A version is served in both: the router translates the other, agent- and session-scoped
 // alike (its log says so). Task calls find their task: a session-scoped agent's task ids come
 // back scoped to their session, the ext-proc routes a task call by that id, and the router
@@ -47,7 +46,6 @@ var _ = Describe("M32: A2A v1.0 (v1.0 and v0.3 clients against the same sandboxe
 		testNamespace   = "e2e-m32"
 		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	)
-	kagentV1 := false
 	const (
 		legacyClass = "m32-legacy-a2a03"
 		v1OnlyClass = "m32-a2a10-only"
@@ -168,8 +166,6 @@ spec:
 		_, _ = utils.Run(exec.Command("kubectl", "wait", "--for=delete", "ns/"+testNamespace, "--timeout=240s"))
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
-		_, err = utils.Run(exec.Command("kubectl", "get", "crd", "agenttemplates.api.kagent.dev"))
-		kagentV1 = err == nil
 		onboardNamespaceForKagent(testNamespace, "")
 		echo := e2eImage("harness-echo")
 		// Classes for an image that answers one A2A version (harness-echo answers both; the
@@ -300,20 +296,8 @@ spec:
 		Expect(servedBy(second)).To(Equal(servedBy(first)))
 	})
 
-	It("a Declarative agent answers v1.0 (kagent 1.0's bridge, or kagent 0.10's server translated), and on kagent 1.0 its task is found again by its scoped id", func() {
+	It("a Declarative agent answers v1.0 through kagent's bridge, and its task is found again by its scoped id", func() {
 		Expect(cardVersions("declarative")).To(Equal([]string{"1.0", "0.3"}))
-		if !kagentV1 {
-			By("kagent 0.10 answers Declarative agents with its own v0.3 server; the router translates A2A 1.0 for it")
-			reply := converse("declarative", v1Send("SendMessage", "m32-declarative", "hello kagent"), false)
-			Expect(reply).To(ContainSubstring("mockllm-echo: hello kagent"))
-			Expect(reply).To(MatchRegexp(`"result":\{"(message|task)":`))
-			translated("SendMessage", "0.3")
-			stream := converse("declarative", v1Send("SendStreamingMessage", "m32-declarative", "stream kagent"), true)
-			Expect(stream).To(ContainSubstring("data: {"))
-			Expect(stream).To(ContainSubstring("mockllm-echo: stream kagent"))
-			Expect(converse("declarative", v03Send("m32-declarative", "plain v03"), false)).To(ContainSubstring("mockllm-echo: plain v03"))
-			return
-		}
 		reply := converse("declarative", v1Send("SendMessage", "m32-declarative", "hello kagent"), false)
 		Expect(reply).To(ContainSubstring("mockllm-echo: hello kagent"))
 		var sent struct {

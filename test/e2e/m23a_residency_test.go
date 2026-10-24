@@ -176,10 +176,9 @@ spec:
 			g.Expect(modelReady()).To(Equal("False/ProviderPolicyDenied"))
 		}, 90*time.Second, 3*time.Second).Should(Succeed())
 
-		// On the kagent 0.10.x path the agent's own key carries the call, and LiteLLM rejects it once
-		// revoked. On kagent 1.0 each session calls with its own key: the session keys are revoked
-		// too, and the session router holds the call and names the denial (found live: revoking
-		// only the agent's key left every session reaching the withdrawn provider).
+		// Each session calls with its own key: the session keys are revoked with the agent's, and
+		// the session router holds the call and names the denial (found live: revoking only the
+		// agent's key left every session reaching the withdrawn provider).
 		By("a real invocation no longer reaches the model")
 		Eventually(func(g Gomega) {
 			reply := invoke("m23a-after")
