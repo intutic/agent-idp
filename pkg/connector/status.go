@@ -58,8 +58,9 @@ type Status struct {
 	since      time.Time
 	active     int
 	beat       time.Time
-	written    time.Time
-	writtenOK  bool
+	// beatWritten is the heartbeat time the status last carried: a heartbeat writes when it
+	// has none yet or it is a minute old, whatever else wrote the status since.
+	beatWritten time.Time
 }
 
 func (s *Status) now() time.Time {
@@ -93,7 +94,7 @@ func (s *Status) Registered(ctx context.Context, runtimes []platformv1beta1.Conn
 func (s *Status) Heartbeat(ctx context.Context) {
 	s.mu.Lock()
 	s.beat = s.now()
-	due := !s.writtenOK || s.beat.Sub(s.written) >= heartbeatEvery
+	due := s.beatWritten.IsZero() || s.beat.Sub(s.beatWritten) >= heartbeatEvery
 	s.mu.Unlock()
 	if due {
 		s.write(ctx)
@@ -130,7 +131,7 @@ func (s *Status) write(ctx context.Context) {
 			"lastTransitionTime": s.since.UTC().Format(time.RFC3339),
 		}}
 	}
-	at := s.now()
+	beat := s.beat
 	s.mu.Unlock()
 
 	u := &unstructured.Unstructured{Object: map[string]any{"status": status}}
@@ -140,9 +141,11 @@ func (s *Status) write(ctx context.Context) {
 	u.SetName(s.Name)
 	//nolint:staticcheck // client.Apply on unstructured: see internal/controller/ssa.go.
 	err := s.Client.Status().Patch(ctx, u, client.Apply, client.FieldOwner(FieldManager), client.ForceOwnership)
-	s.mu.Lock()
-	s.written, s.writtenOK = at, err == nil
-	s.mu.Unlock()
+	if err == nil && !beat.IsZero() {
+		s.mu.Lock()
+		s.beatWritten = beat
+		s.mu.Unlock()
+	}
 	if err != nil && s.Log != nil && !apierrors.IsNotFound(err) {
 		s.Log.Warn("writing the RuntimeConnector status", "err", err)
 	}

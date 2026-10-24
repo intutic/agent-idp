@@ -211,7 +211,8 @@ var _ = Describe("M44: sandbox service (TrueForge's sandbox provider contract se
 		Expect(exit).To(Equal(137), "killed (SIGKILL)")
 		Expect(out).NotTo(ContainSubstring("late"))
 		Expect(time.Since(start)).To(BeNumerically("<", 30*time.Second))
-		_, v = run("grep -lx sleep /proc/[0-9]*/comm 2>/dev/null | wc -l", nil)
+		// The sandbox's own process is `sleep infinity`; the timed-out command's was `sleep 60`.
+		_, v = run(`for p in /proc/[0-9]*; do tr '\000' ' ' < "$p/cmdline" 2>/dev/null; echo; done | grep -c '^sleep 60 ' || true`, nil)
 		_, out = result(v)
 		Expect(strings.TrimSpace(out)).To(Equal("0"), "nothing left running")
 	})

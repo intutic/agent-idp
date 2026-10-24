@@ -175,8 +175,11 @@ var _ = Describe("RuntimeConnectorReconciler", func() {
 		status := &connector.Status{Client: k8sClient, Namespace: ns, Name: rc.Name, Clock: time.Now}
 		status.Registered(context.Background(), []platformv1beta1.ConnectorRuntimeStatus{{Name: "Agent-IDP coder", ID: "rt-1"}}, nil)
 		status.Active(context.Background(), 2)
+		// The first heartbeat reaches the status at once, though the status was just written.
+		status.Heartbeat(context.Background())
 		reconcileOnce() // AgentNotFound: the operator writes Ready False
 		live := liveConnector(rc)
+		Expect(live.Status.LastHeartbeat).NotTo(BeNil())
 		Expect(live.Status.Runtimes).To(Equal([]platformv1beta1.ConnectorRuntimeStatus{{Name: "Agent-IDP coder", ID: "rt-1"}}))
 		Expect(live.Status.ActiveTasks).To(Equal(int32(2)))
 		types := make([]string, 0, len(live.Status.Conditions))
