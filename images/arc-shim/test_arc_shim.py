@@ -224,6 +224,85 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(follow_up["error"]["code"], -32602)
 
 
+class FakeGuardian:
+    """A guardian holding one model call for approval: /v1/chat/completions blocks until
+    release, and /agentidp/v1/holds lists the hold meanwhile."""
+
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler
+        self.release = threading.Event()
+        self.calls = 0
+        guardian = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                held = [] if guardian.release.is_set() else [{"namespace": "ns", "name": "req-1", "rule": "dlp", "reason": "a secret"}]
+                body = json.dumps({"holds": held}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                guardian.calls += 1
+                if not guardian.release.wait(timeout=1.5):
+                    return  # the client's timeout fires first; it asks again
+                body = json.dumps({"choices": [{"message": {"content": "approved answer"}}]}).encode()
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+
+class ChatAdapter(arc_shim.Adapter):
+    name = "test-chat"
+
+    def reply(self, prompt, history, session_id, context_id):
+        return arc_shim.openai_chat(self.rt, [{"role": "user", "content": prompt}], session_id, timeout=0.5)
+
+
+class ApprovalHoldTest(unittest.TestCase):
+    def test_a_held_call_waits_past_its_timeout_and_the_task_reports_the_hold(self):
+        guardian = FakeGuardian()
+        self.addCleanup(guardian.server.shutdown)
+        server, url = start(ChatAdapter, env={"AGENTIDP_MODEL_BASE_URL": guardian.url})
+        self.addCleanup(server.shutdown)
+        body = json.dumps({"jsonrpc": "2.0", "id": "1", "method": "message/send",
+                           "params": dict(message("q"), configuration={"blocking": False})}).encode()
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "X-AgentIDP-Session": "s-1"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            task = json.loads(resp.read())["result"]
+        deadline = time.monotonic() + 10
+        doc = {}
+        while time.monotonic() < deadline:
+            doc = rpc(url, "tasks/get", {"id": task["id"]})["result"]
+            if doc.get("metadata", {}).get("agentidp.approvals"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(doc["metadata"]["agentidp.approvals"][0]["name"], "req-1")
+        self.assertEqual(doc["status"]["state"], "working", "a held task still works: the approval is an approver's, not its caller's")
+        time.sleep(1.5)  # past the call's own 0.5s timeout, more than once
+        guardian.release.set()
+        done = wait_state(url, task["id"], ("completed",))
+        self.assertEqual(done["status"]["message"]["parts"][0]["text"], "approved answer")
+        self.assertGreater(guardian.calls, 1, "the call was made again after it timed out while held")
+        steps = [m for m in done["history"] if m["role"] == "agent" and m["metadata"]["agentidp.event"] == "status"]
+        self.assertTrue(steps, "the task reported the hold as a step")
+        self.assertIn("waiting for approval ns/req-1", steps[0]["parts"][0]["text"])
+        self.assertNotIn("agentidp.approvals", done.get("metadata", {}))
+
+
 class StoreTest(unittest.TestCase):
     def test_finished_tasks_survive_a_restart_and_running_ones_fail(self):
         with tempfile.TemporaryDirectory() as d:

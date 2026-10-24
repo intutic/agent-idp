@@ -45,6 +45,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -159,6 +160,8 @@ type Proxy struct {
 	// purely so tests can shrink it well below its 2s production default without waiting
 	// out real wall-clock time.
 	pollInterval time.Duration
+	// holdGrace, when set, replaces defaultHoldGrace (tests).
+	holdGrace time.Duration
 
 	// AuditFunc receives one AuditEvent per guardrail decision (redactions, blocks, breaker
 	// trips, holds and their outcomes). Defaults to a structured log line when nil;
@@ -170,6 +173,25 @@ type Proxy struct {
 	breaker    *CircuitBreaker
 	errBreaker *ErrorRateBreaker
 	now        func() time.Time // injectable for tests; defaults to time.Now
+
+	holdsMu sync.Mutex
+	holds   map[string][]Hold // by session: the durable holds its calls wait on now
+}
+
+// HoldsPath is where a harness asks which of its session's model calls are held for approval
+// (GET, ?session=<id>): the guardian answers {"holds": [Hold...]}. A harness running a task
+// reports them to the task's client, which then knows the task waits on a person (contract
+// 0.3, §3a). Served on the proxy's own port, which only the harness reaches.
+const HoldsPath = "/agentidp/v1/holds"
+
+// Hold is one model call held for a durable approval.
+type Hold struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Rule      string `json:"rule"`
+	Reason    string `json:"reason"`
+	Since     string `json:"since"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
 }
 
 // NewProxy builds a Proxy from its initial config. Both circuit breakers' thresholds are
@@ -219,6 +241,10 @@ func (p *Proxy) upstreamClient() *http.Client {
 
 // ServeHTTP implements http.Handler.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == HoldsPath {
+		p.serveHolds(w, r)
+		return
+	}
 	cfg := p.currentConfig()
 	session := r.Header.Get(sessionHeader)
 	decide := func(rule, verdict, reason string) {
@@ -485,6 +511,50 @@ type approvalResponse struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Phase     string `json:"phase"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+// defaultHoldGrace is how long past an ApprovalRequest's expiry guardian keeps polling it: the
+// operator, not guardian, moves it to Expired, and that takes a reconcile.
+const defaultHoldGrace = 30 * time.Second
+
+// serveHolds answers HoldsPath.
+func (p *Proxy) serveHolds(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "GET only")
+		return
+	}
+	p.holdsMu.Lock()
+	holds := append([]Hold{}, p.holds[r.URL.Query().Get("session")]...)
+	p.holdsMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"holds": holds})
+}
+
+// trackHold records a call's hold under its session until the returned release is called.
+func (p *Proxy) trackHold(session string, h Hold) (release func()) {
+	p.holdsMu.Lock()
+	defer p.holdsMu.Unlock()
+	if p.holds == nil {
+		p.holds = map[string][]Hold{}
+	}
+	p.holds[session] = append(p.holds[session], h)
+	return func() {
+		p.holdsMu.Lock()
+		defer p.holdsMu.Unlock()
+		list := p.holds[session]
+		for i := range list {
+			if list[i] == h {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(p.holds, session)
+		} else {
+			p.holds[session] = list
+		}
+	}
 }
 
 // tryDurableHold POSTs a held request to ApprovalsAPIURL, keyed by rule as the dedup
@@ -541,10 +611,24 @@ func (p *Proxy) tryDurableHold(ctx context.Context, rule, reason, session string
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
+	// The ApprovalRequest's own expiry bounds the hold (found 2026-10-24: a 30s cap failed every
+	// hold an approver took longer than half a minute to answer, whatever its policy's TTL).
+	// The call also ends when the harness's request does; a harness that gives up and retries
+	// rejoins this same ApprovalRequest (the create call's dedup on rule).
 	timeout := p.HoldTimeout
 	if timeout <= 0 {
 		timeout = defaultHoldTimeout
 	}
+	if exp, err := time.Parse(time.RFC3339, ar.ExpiresAt); err == nil {
+		grace := p.holdGrace
+		if grace <= 0 {
+			grace = defaultHoldGrace
+		}
+		timeout = time.Until(exp) + grace
+	}
+	hold := Hold{Namespace: ar.Namespace, Name: ar.Name, Rule: rule, Reason: reason,
+		Since: time.Now().UTC().Format(time.RFC3339), ExpiresAt: ar.ExpiresAt}
+	defer p.trackHold(session, hold)()
 
 	// A single real-wall-clock deadline via context.WithTimeout, not p.nowFunc() (that
 	// field exists only to let the circuit breakers' rate-window math be tested without

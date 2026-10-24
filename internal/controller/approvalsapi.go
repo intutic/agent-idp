@@ -124,16 +124,19 @@ type approvalRequestResponse struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Phase     string `json:"phase"`
+	// ExpiresAt is when the request expires undecided (its policy's TTL, RFC 3339): how long
+	// guardian holds the call it was made for.
+	ExpiresAt string `json:"expiresAt,omitempty"`
 }
 
 func writeApprovalJSON(w http.ResponseWriter, status int, ar *platformv1beta1.ApprovalRequest) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(approvalRequestResponse{
-		Namespace: ar.Namespace,
-		Name:      ar.Name,
-		Phase:     ar.Status.Phase,
-	})
+	resp := approvalRequestResponse{Namespace: ar.Namespace, Name: ar.Name, Phase: ar.Status.Phase}
+	if !ar.Spec.ExpiresAt.IsZero() {
+		resp.ExpiresAt = ar.Spec.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // handleCreate implements the get-or-create half of the 409-hold dedup: a request whose

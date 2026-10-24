@@ -327,6 +327,9 @@ func (s *Server) execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.S
 		}
 		var reply Reply
 		var replyErr error
+		if session != "" && s.rt.ModelBaseURL != "" {
+			go s.watchHolds(turnCtx, session, turn.Emit)
+		}
 		done.Add(1)
 		go func() {
 			defer done.Done()
@@ -370,6 +373,46 @@ func (s *Server) execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.S
 		msg.Metadata = reply.Metadata
 		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, msg), nil)
 	}
+}
+
+// holdPoll is how often a running task's guardian holds are checked.
+var holdPoll = 2 * time.Second
+
+// watchHolds reports, until ctx ends, the model calls the guardian holds for the session: a
+// status step when one starts waiting for a person's approval and when it stops. The task
+// stays working: the approval is an approver's to give (an ApprovalRequest), not the task's
+// caller's, so the task asks its caller for nothing.
+func (s *Server) watchHolds(ctx context.Context, session string, emit func(Event)) {
+	pending := map[string]Hold{}
+	tick := time.NewTicker(holdPoll)
+	defer tick.Stop()
+	for {
+		now := map[string]Hold{}
+		for _, h := range s.rt.Holds(ctx, session) {
+			now[h.Namespace+"/"+h.Name] = h
+		}
+		for key, h := range now {
+			if _, ok := pending[key]; !ok {
+				emit(Event{Kind: EventStatus, Text: "waiting for approval " + key + ": " + h.Reason, Data: holdData(h, "Pending")})
+			}
+		}
+		for key, h := range pending {
+			if _, ok := now[key]; !ok {
+				emit(Event{Kind: EventStatus, Text: "approval " + key + " resolved", Data: holdData(h, "Resolved")})
+			}
+		}
+		pending = now
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func holdData(h Hold, phase string) map[string]any {
+	return map[string]any{"agentidp.approval": map[string]any{"namespace": h.Namespace, "name": h.Name, "rule": h.Rule,
+		"reason": h.Reason, "since": h.Since, "expiresAt": h.ExpiresAt, "phase": phase}}
 }
 
 // turnError names a turn that ran out of time as such; any other error is the agent's.

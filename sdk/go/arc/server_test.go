@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -450,5 +451,48 @@ func TestTurnCarriesTheRequestHeaders(t *testing.T) {
 		http.Header{"X-Custom": {"v"}})
 	if got := seen["x-custom"]; len(got) != 1 || got[0] != "v" {
 		t.Errorf("turn headers = %v, want the request's, names lower-cased", seen)
+	}
+}
+
+func TestATaskReportsTheGuardiansHolds(t *testing.T) {
+	holdPoll = 20 * time.Millisecond
+	t.Cleanup(func() { holdPoll = 2 * time.Second })
+	var released atomic.Bool
+	guardian := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == HoldsPath {
+			holds := []Hold{}
+			if !released.Load() && r.URL.Query().Get("session") == "s-1" {
+				holds = append(holds, Hold{Namespace: "ns", Name: "req-1", Rule: "dlp", Reason: "a secret"})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"holds": holds})
+			return
+		}
+		for !released.Load() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"approved answer"}}]}`))
+	}))
+	t.Cleanup(guardian.Close)
+	rt := &Runtime{ModelBaseURL: guardian.URL + "/v1", ModelName: "m"}
+	srv := httptest.NewServer(NewServer(rt, Agent{Name: "held", Reply: func(ctx context.Context, turn Turn) (Reply, error) {
+		text, err := rt.Chat(ctx, []ChatMessage{{Role: "user", Content: turn.Prompt}}, turn.SessionID, nil)
+		return Reply{Text: text}, err
+	}}))
+	t.Cleanup(srv.Close)
+
+	out := rpc(t, srv.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"go"}]}}}`,
+		http.Header{SessionHeader: {"s-1"}})
+	id := out["result"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(mustJSON(getTask(t, srv.URL+"/", id)), "waiting for approval ns/req-1") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hold never showed on the task: %v", getTask(t, srv.URL+"/", id))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	released.Store(true)
+	done := awaitState(t, srv.URL+"/", id, "TASK_STATE_COMPLETED")
+	if !strings.Contains(mustJSON(done), "approved answer") {
+		t.Errorf("completed task %v", done)
 	}
 }

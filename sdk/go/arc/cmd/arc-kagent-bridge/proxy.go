@@ -46,14 +46,24 @@ func (b *bearers) drop(session string) {
 // apiKeyPassthrough — the session's bearer as the Authorization header. Without passthrough
 // the harness's own Authorization (a placeholder) is left for kagent's egress gateway to
 // replace with the Secret it holds.
+// holdsPath is where the platform's guardian lists a session's model calls held for approval
+// (the Go SDK's arc.HoldsPath).
+const holdsPath = "/agentidp/v1/holds"
+
 func modelProxy(model modelTarget, keys *bearers) (http.Handler, error) {
 	root, err := url.Parse(model.Root)
 	if err != nil {
 		return nil, err
 	}
+	// The guardian's list of held calls lives at its root, not under the model's path.
+	host := &url.URL{Scheme: root.Scheme, Host: root.Host}
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(root)
+			if pr.In.URL.Path == holdsPath {
+				pr.SetURL(host)
+			} else {
+				pr.SetURL(root)
+			}
 			pr.Out.Host = root.Host
 			for k, v := range model.Headers {
 				if pr.Out.Header.Get(k) == "" {

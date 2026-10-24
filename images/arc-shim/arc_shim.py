@@ -53,6 +53,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
@@ -122,20 +123,52 @@ class Runtime:
         return {SESSION_HEADER: session_id} if session_id else {}
 
 
+HOLDS_PATH = "/agentidp/v1/holds"
+
+
+def holds(rt: Runtime, session_id: str) -> list[dict]:
+    """The session's model calls the platform's guardian holds for a person's approval (contract
+    0.3, §3a): each {namespace, name, rule, reason, since, expiresAt}. Empty when there are none,
+    and when the model endpoint is not a guardian."""
+    if not session_id or not rt.model_base_url:
+        return []
+    u = urllib.parse.urlsplit(rt.model_base_url)
+    url = f"{u.scheme}://{u.netloc}{HOLDS_PATH}?session={urllib.parse.quote(session_id)}"
+    try:
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            found = json.loads(resp.read()).get("holds") or []
+    except (OSError, ValueError):
+        return []
+    return [h for h in found if isinstance(h, dict)]
+
+
+def _timed_out(e: Exception) -> bool:
+    return isinstance(e, TimeoutError) or (isinstance(e, urllib.error.URLError) and isinstance(e.reason, TimeoutError))
+
+
 def _chat_completion(rt: Runtime, body: dict, session_id: str, timeout: float) -> dict:
-    """One OpenAI-compatible chat completion; returns the first choice's message."""
+    """One OpenAI-compatible chat completion; returns the first choice's message. A call that
+    times out while the guardian holds it for approval is made again: the guardian puts it back
+    on the same approval, so a hold may outlast any one call's timeout."""
     if not rt.model_base_url:
         raise RuntimeError("AGENTIDP_MODEL_BASE_URL is not set")
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + rt.api_key}
     headers.update(rt.model_headers(session_id))
-    req = urllib.request.Request(rt.model_base_url + "/chat/completions", data=json.dumps(body).encode(), headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"model endpoint returned {e.code}: {e.read().decode(errors='replace')[:300]}") from e
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"model endpoint unreachable: {e.reason}") from e
+    while True:
+        req = urllib.request.Request(rt.model_base_url + "/chat/completions", data=json.dumps(body).encode(), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read())
+            break
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"model endpoint returned {e.code}: {e.read().decode(errors='replace')[:300]}") from e
+        except (urllib.error.URLError, TimeoutError) as e:
+            if _timed_out(e) and holds(rt, session_id):
+                task = current_task()
+                if task is not None:
+                    task.check()
+                continue
+            raise RuntimeError(f"model endpoint unreachable: {getattr(e, 'reason', e)}") from e
     choices = payload.get("choices") or []
     if not choices:
         raise RuntimeError("model response had no choices")
@@ -610,11 +643,16 @@ class Task:
         self.timeout = timeout
         self.cancel_requested = False
         self.timed_out = False
+        self.approvals: list[dict] = []
         self.on_change: Optional[Callable[["Task"], None]] = None
         self._cond = threading.Condition()
         self._procs: set[subprocess.Popen] = set()
 
     # -- the turn's side -----------------------------------------------------------------------
+
+    def set_approvals(self, pending: list[dict]) -> None:
+        with self._cond:
+            self.approvals = list(pending)
 
     def emit(self, ev: TaskEvent) -> None:
         with self._cond:
@@ -690,7 +728,8 @@ class Task:
         with self._cond:
             return {"id": self.id, "contextId": self.context_id, "state": self.state, "prompt": self.prompt,
                     "messageId": self.message_id, "output": "".join(self.output), "events": list(self.events),
-                    "error": self.error, "created": self.created, "updated": self.updated}
+                    "error": self.error, "created": self.created, "updated": self.updated,
+                    "approvals": list(self.approvals)}
 
     def _changed(self) -> None:
         self.updated = _now()
@@ -834,11 +873,39 @@ def _turn_timeout() -> float:
         return 0.0
 
 
+_HOLD_POLL = 2.0
+
+
+def _watch_holds(rt: Runtime, task: Task) -> None:
+    """While task runs, reports the model calls the guardian holds for its session: a status step
+    when one starts waiting for a person's approval and when it stops, and the pending ones in
+    the task's metadata ("agentidp.approvals"). The task stays working: the approval is an
+    approver's to give (ApprovalRequest, DecideApproval), not the task's caller's, so the task
+    asks its caller for nothing."""
+    pending: dict[tuple, dict] = {}
+    while task.state not in _TERMINAL:
+        now = {(h.get("namespace"), h.get("name")): h for h in holds(rt, task.session_id)}
+        for key, h in now.items():
+            if key not in pending:
+                task.emit(TaskEvent("status", f"waiting for approval {key[0]}/{key[1]}: {h.get('reason', '')}",
+                                    {"agentidp.approval": dict(h, phase="Pending")}))
+        for key, h in pending.items():
+            if key not in now:
+                task.emit(TaskEvent("status", f"approval {key[0]}/{key[1]} resolved", {"agentidp.approval": dict(h, phase="Resolved")}))
+        if now.keys() != pending.keys():
+            task.set_approvals(list(now.values()))
+        pending = now
+        with task._cond:
+            task._cond.wait_for(lambda: task.state in _TERMINAL, _HOLD_POLL)
+
+
 def _run_task(adapter: Adapter, histories: _Histories, task: Task, log: Callable[[str], None]) -> None:
     """The worker thread of one task: the adapter's turn, its events recorded, its end set. The
     turn timeout stops the task's subprocesses when it passes; a turn with none still ends failed
     the moment it next reports, and its late answer is discarded."""
     _current.task = task
+    if task.session_id and adapter.rt.model_base_url:
+        threading.Thread(target=_watch_holds, args=(adapter.rt, task), daemon=True, name=f"holds-{task.id}").start()
     timer = None
     if task.deadline is not None:
         timer = threading.Timer(max(0.0, task.deadline - time.monotonic()), task.cancel, kwargs={"timed_out": True})
@@ -933,6 +1000,8 @@ def _task_doc(snap: dict, v1: bool, history_length: Optional[int] = None) -> dic
         history = history[len(history) - history_length:] if history_length else []
     doc = {"id": snap["id"], "contextId": snap["contextId"], "status": _status(snap, v1, _final_message(snap, v1)),
            "history": history, "metadata": {"agentidp.seq": len(snap["events"])}}
+    if snap.get("approvals") and snap["state"] not in _TERMINAL:
+        doc["metadata"]["agentidp.approvals"] = snap["approvals"]
     if snap["output"]:
         doc["artifacts"] = [{"artifactId": f"{snap['id']}-reply", "name": "reply", "parts": [_text_part(snap["output"], v1)]}]
     if not v1:

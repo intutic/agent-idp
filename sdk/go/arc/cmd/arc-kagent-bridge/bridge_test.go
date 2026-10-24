@@ -321,3 +321,21 @@ func TestCancelReachesTheHarnessTask(t *testing.T) {
 		t.Fatal("the cancelled turn never ended")
 	}
 }
+
+func TestModelProxySendsTheHoldsListToTheGuardiansRoot(t *testing.T) {
+	var gotPath string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gotPath = r.URL.RequestURI() }))
+	defer upstream.Close()
+	proxy, err := modelProxy(modelTarget{Root: upstream.URL + "/api/v1"}, &bearers{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(proxy)
+	defer srv.Close()
+	if _, err := http.Get(srv.URL + holdsPath + "?session=s-1"); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != holdsPath+"?session=s-1" {
+		t.Errorf("the guardian saw %q, want its own holds path", gotPath)
+	}
+}
