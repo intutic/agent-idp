@@ -115,4 +115,29 @@ spec:
         matchLabels: {platform.agentidp.io/e2e-probe: "true"}
     ports:
     - {protocol: TCP, port: 8080}
+---
+# mock-multica: RuntimeConnector pods (any namespace) call it as their Multica server, and an e2e
+# probe drives its /mock/ API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-mock-multica-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: mock-multica}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - {key: platform.agentidp.io/runtime-connector, operator: Exists}
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: {platform.agentidp.io/e2e-probe: "true"}
+    ports:
+    - {protocol: TCP, port: 8080}
 {{- end }}

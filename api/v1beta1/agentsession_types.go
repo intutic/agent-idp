@@ -17,6 +17,9 @@ limitations under the License.
 package v1beta1
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -66,6 +69,14 @@ type AgentSessionCaller struct {
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	Subject string `json:"subject"`
+}
+
+// AgentSessionName is the AgentSession the gateway mints for a conversation (agentName,
+// contextID): deterministic, and bounded well under the 253-character name limit whatever the
+// contextID's length (an arbitrary client-supplied string per the A2A spec).
+func AgentSessionName(agentName, contextID string) string {
+	sum := sha256.Sum256([]byte(contextID))
+	return agentName + "-session-" + hex.EncodeToString(sum[:])[:12]
 }
 
 // String is "<subject> (<issuer>)", how decision logs and messages name a caller.

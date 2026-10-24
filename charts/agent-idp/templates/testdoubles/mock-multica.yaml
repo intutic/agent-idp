@@ -1,0 +1,43 @@
+{{- if .Values.testDoubles.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-multica
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: mock-multica}
+  template:
+    metadata:
+      labels: {app: mock-multica}
+    spec:
+      containers:
+      - name: mock-multica
+        image: "{{ .Values.testDoubles.mockMultica.image.repository }}:{{ .Values.testDoubles.mockMultica.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        env:
+        # The daemon API checks this bearer (the e2e RuntimeConnector's credential Secret carries
+        # it), and registration this workspace.
+        - {name: MOCK_MULTICA_TOKEN, value: {{ .Values.testDoubles.mockMultica.token | quote }}}
+        - {name: MOCK_MULTICA_WORKSPACE, value: {{ .Values.testDoubles.mockMultica.workspace | quote }}}
+        ports: [{containerPort: 8080}]
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-multica
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {app: mock-multica}
+  ports: [{port: 8080, targetPort: 8080}]
+{{- end }}

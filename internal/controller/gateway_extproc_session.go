@@ -18,8 +18,6 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"log"
 	"sync"
@@ -49,7 +47,7 @@ type GatewayExtProcSessionBroker struct {
 }
 
 func (b *GatewayExtProcSessionBroker) EnsureSession(ctx context.Context, namespace, agentName, contextID string, caller gatewayextproc.Caller) (string, error) {
-	name := sessionName(agentName, contextID)
+	name := platformv1beta1.AgentSessionName(agentName, contextID)
 
 	existing := &platformv1beta1.AgentSession{}
 	err := b.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, existing)
@@ -116,14 +114,6 @@ func ownedBy(s *platformv1beta1.AgentSession, caller gatewayextproc.Caller) erro
 		return nil
 	}
 	return gatewayextproc.ErrOtherCaller
-}
-
-// sessionName is the deterministic AgentSession name for (agentName, contextID) — bounded
-// well under the 253-char K8s name limit regardless of contextID's own length (an
-// arbitrary client-supplied string per the A2A spec, not necessarily a short UUID).
-func sessionName(agentName, contextID string) string {
-	sum := sha256.Sum256([]byte(contextID))
-	return fmt.Sprintf("%s-session-%s", agentName, hex.EncodeToString(sum[:])[:12])
 }
 
 // GatewayExtProcSessionEndpointResolver is the session router's (pkg/sessionrouter, M5b)

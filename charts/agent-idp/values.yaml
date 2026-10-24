@@ -178,6 +178,13 @@ agentWorkflow:
     repository: ghcr.io/intutic/a2acaller
     tag: dev
 
+runtimeConnector:
+  # cmd/connector image: one Deployment per RuntimeConnector, serving an agent product's runtime
+  # protocol (Multica, docs/guides/multica-runtime.md) from the platform's agents.
+  image:
+    repository: ghcr.io/intutic/connector
+    tag: dev
+
 guardrails:
   # Informational defaults feeding the shipped "default-guardrails" GuardrailPolicy below —
   # webhooks/managedagent_webhook.go defaults every ManagedAgent's spec.guardrails.policyRef
@@ -784,6 +791,15 @@ testDoubles:
       repository: ghcr.io/intutic/mock-billing
       tag: dev
     token: e2e-billing-token-not-real
+  # mockMultica: the Multica server test double (images/mock-multica) — the runtime protocol of
+  # docs/ecosystem/multica-runtime-protocol.md, and /mock/ for the e2e suite to queue, cancel and
+  # read tasks. M42 runs a RuntimeConnector against it.
+  mockMultica:
+    image:
+      repository: ghcr.io/intutic/mock-multica
+      tag: dev
+    token: mul_e2e-mock-multica-token-not-real
+    workspace: e2e-workspace
 
 kyverno:
   # Requires Kyverno itself installed separately (hack/kind/bootstrap.sh) — a genuine

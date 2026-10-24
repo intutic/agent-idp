@@ -409,6 +409,7 @@ rules:
   - modelpools/status
   - pipelinebindings/status
   - providerpolicies/status
+  - runtimeconnectors/status
   - telemetrypolicies/status
   - tenants/status
   - toolbindings/status
@@ -442,6 +443,7 @@ rules:
   - harnessclasses
   - memoryclasses
   - modelroutes
+  - runtimeconnectors
   - telemetrypolicies
   verbs:
   - get

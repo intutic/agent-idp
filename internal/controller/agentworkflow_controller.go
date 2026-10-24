@@ -355,7 +355,7 @@ func (r *AgentWorkflowReconciler) syncStep(
 
 	out.Phase = translateNodePhase(runNode, runExists)
 	if runExists {
-		out.SessionRef = sessionName(step.AgentRef, agentworkflow.TaskID(aw, step.Name))
+		out.SessionRef = platformv1beta1.AgentSessionName(step.AgentRef, agentworkflow.TaskID(aw, step.Name))
 		out.StartedAt = toMetaTime(runNode.StartedAt)
 		out.FinishedAt = toMetaTime(runNode.FinishedAt)
 		if o := runNode.Outputs[agentworkflowOutputParamName]; o != "" {

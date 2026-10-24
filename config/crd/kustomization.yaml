@@ -24,6 +24,7 @@ resources:
 - bases/platform.agentidp.io_workspaces.yaml
 - bases/platform.agentidp.io_fleetclusters.yaml
 - bases/platform.agentidp.io_harnessclasses.yaml
+- bases/platform.agentidp.io_runtimeconnectors.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

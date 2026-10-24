@@ -88,5 +88,8 @@ resources:
 - telemetrypolicy_admin_role.yaml
 - telemetrypolicy_editor_role.yaml
 - telemetrypolicy_viewer_role.yaml
+- runtimeconnector_admin_role.yaml
+- runtimeconnector_editor_role.yaml
+- runtimeconnector_viewer_role.yaml
 # Aggregate roles over every per-kind viewer/editor/admin role above.
 - aggregate_roles.yaml

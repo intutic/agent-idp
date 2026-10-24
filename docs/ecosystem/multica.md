@@ -3,8 +3,8 @@
 [Multica](https://github.com/multica-ai/multica) is a task board on which coding agents work as
 teammates. A runtime (Multica's own daemon, or any service that speaks its runtime protocol)
 claims tasks from a Multica server and runs them. This project can be that runtime: a
-`RuntimeConnector` registers with a Multica workspace as a cloud runtime and runs each claimed
-task in a gVisor session sandbox (see [multica-runtime.md](../guides/multica-runtime.md)).
+`RuntimeConnector` registers runtimes in a Multica workspace and runs each claimed task as a turn
+of a platform agent, in its gVisor sandbox (see [multica-runtime.md](../guides/multica-runtime.md)).
 
 This page sets the rules for that work. They exist because of Multica's license.
 

@@ -1,0 +1,21 @@
+# Build the RuntimeConnector binary (cmd/connector) — same pattern as Dockerfile.guardian. The
+# whole package is compiled (./cmd/connector), not one file.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS builder
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /workspace
+COPY go.mod go.mod
+COPY go.sum go.sum
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o connector ./cmd/connector
+
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /
+COPY --from=builder /workspace/connector .
+USER 65532:65532
+
+ENTRYPOINT ["/connector"]
