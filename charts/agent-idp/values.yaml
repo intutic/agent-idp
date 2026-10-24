@@ -499,7 +499,7 @@ memory:
   # MemoryClass milvus-dev. Off by default: the image is ~1.4 GB. dev-values turns it on.
   milvus:
     enabled: false
-    image: milvusdb/milvus:v2.6.25
+    image: milvusdb/milvus:v3.0.2
     rootPassword: Milvus
     resources:
       requests: {cpu: 250m, memory: 1Gi}

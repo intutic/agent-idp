@@ -15,7 +15,8 @@ limitations under the License.
 */
 
 // Package milvus provisions and drives Milvus collections over its REST API v2
-// (/v2/vectordb/...), verified live against milvusdb/milvus v2.6.24 on kind (2026-09-25):
+// (/v2/vectordb/...), verified live against milvusdb/milvus v2.6.24 on kind (2026-09-25), and
+// against v2.6.25 and v3.0.2 by TestLive (2026-10-23):
 // collections/create with indexParams, load, entities/insert|upsert|search|get|query,
 // users/create, roles/create, roles/grant_privilege_v2 (CollectionReadWrite on one
 // collection), users/grant_role; a user so granted searching another collection is answered
