@@ -126,11 +126,9 @@ spec:
 	// toolCall POSTs an MCP tools/call from the kagent-namespace probe and returns the first
 	// content text and isError.
 	toolCall := func(url, tool string, args map[string]any) (string, bool, error) {
-		body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "tools/call",
-			"params": map[string]any{"name": tool, "arguments": args}})
-		Expect(err).NotTo(HaveOccurred())
-		curlArgs := []string{"-n", kagentCallerNamespace(), "exec", callerProbe, "--",
-			"curl", "-sS", "-m", "15", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", string(body)}
+		body, headers := mcpRequest("tools/call", map[string]any{"name": tool, "arguments": args})
+		curlArgs := append([]string{"-n", kagentCallerNamespace(), "exec", callerProbe, "--",
+			"curl", "-sS", "-m", "15", "-X", "POST", url, "-H", "Content-Type: application/json", "-d", body}, headers...)
 		if strings.HasPrefix(url, "http://memory-mcp.") {
 			// memory-mcp's plaintext listener wants the binding's own token; the gateway's
 			// SPIFFE route is authorized by the gateway's SVID instead.

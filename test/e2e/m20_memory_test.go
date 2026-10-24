@@ -356,11 +356,11 @@ func applyManifestM20(manifest string) {
 
 // mcpCallFrom posts one JSON-RPC call to a memory-mcp URL from a probe pod in the kagent caller
 // namespace (memory-mcp's real ingress source) and decodes the reply.
-func mcpCallFrom(probe, url, method string, params any) map[string]any {
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "1", "method": method, "params": params})
-	Expect(err).NotTo(HaveOccurred())
-	out, err := utils.Run(exec.Command("kubectl", "-n", kagentCallerNamespace(), "exec", probe, "--",
-		"curl", "-sS", "-X", "POST", url, "-H", "Content-Type: application/json", "-H", "Authorization: Bearer "+memoryBearer(url), "-d", string(body)))
+func mcpCallFrom(probe, url, method string, params map[string]any) map[string]any {
+	body, headers := mcpRequest(method, params)
+	args := append([]string{"-n", kagentCallerNamespace(), "exec", probe, "--",
+		"curl", "-sS", "-X", "POST", url, "-H", "Content-Type: application/json", "-H", "Authorization: Bearer " + memoryBearer(url), "-d", body}, headers...)
+	out, err := utils.Run(exec.Command("kubectl", args...))
 	Expect(err).NotTo(HaveOccurred())
 	var resp map[string]any
 	Expect(json.Unmarshal([]byte(out), &resp)).To(Succeed(), "response was not valid JSON: %s", out)

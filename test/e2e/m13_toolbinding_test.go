@@ -34,8 +34,8 @@ import (
 // This is the M13 "MCP tools go live" scenario: a ToolBinding brokers a credential onto an
 // EXISTING kagent RemoteMCPServer object (pointed at the shared mock-mcp test double), a
 // ManagedAgent references it via spec.tools[], and the whole chain is proven with REAL
-// protocol traffic — kagent's own RemoteMCPServer controller performs the actual MCP
-// initialize/tools/list handshake against mock-mcp, not a stand-in for it. That handshake
+// protocol traffic — kagent's own RemoteMCPServer controller lists mock-mcp's tools over MCP
+// 2026-07-28 (go-sdk v1.8.0, the only revision mock-mcp speaks), not a stand-in for it. That call
 // succeeding (status.conditions[Accepted]=True, status.discoveredTools containing "echo")
 // is the genuine "MCP round trip": proof a real MCP client (kagent) can talk to our tool
 // server end-to-end. This suite does NOT attempt to make mockllm itself decide to invoke
@@ -46,7 +46,7 @@ import (
 // Assumes hack/kind/bootstrap.sh has already stood up the full dev cluster (mock-mcp
 // included, gated by testDoubles.enabled — see charts/agent-idp/templates/testdoubles/
 // mock-mcp.yaml). Run via `make e2e-fast`/`make e2e-full`, not the from-scratch lane.
-var _ = Describe("M13: tool wiring (ToolBinding -> kagent RemoteMCPServer -> Agent.spec.tools -> real MCP handshake)", Ordered, func() {
+var _ = Describe("M13: tool wiring (ToolBinding -> kagent RemoteMCPServer -> Agent.spec.tools -> real MCP tool discovery)", Ordered, func() {
 	const (
 		testNamespace  = "e2e-m13"
 		agentName      = "tool-user"
@@ -106,7 +106,7 @@ spec:
 		}
 	})
 
-	It("brokers credentials, wires the tool into kagent, and completes a real MCP handshake", func() {
+	It("brokers credentials, wires the tool into kagent, and lists its tools over real MCP", func() {
 		By("applying the ToolBinding (its agentRef doesn't need to resolve yet — only ManagedAgent's toolBindingRef is admission-checked, not the reverse)")
 		tb := fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
@@ -177,7 +177,7 @@ spec:
 			g.Expect(out).To(Equal("tb-" + bindingName + "-cred-header/authorization"))
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 
-		By("kagent completes the MCP handshake with mock-mcp, which admits only Authorization: Bearer <its token>")
+		By("kagent lists mock-mcp's tools, which mock-mcp serves only to only Authorization: Bearer <its token>")
 		// mock-mcp requires the chart's token (testDoubles.mockMCP.token) as a bearer, so the
 		// tools kagent discovers prove the credential reached the tool in the contract's form.
 		Eventually(func(g Gomega) {
