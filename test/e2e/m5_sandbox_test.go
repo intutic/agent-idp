@@ -75,7 +75,7 @@ var _ = Describe("M5: sandbox adapter (ManagedAgent -> agent-sandbox SandboxClai
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
 			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get",
-				"managedagents,sandboxclaims,sandboxtemplates,sandboxwarmpools,networkpolicies", "-o", "yaml"))
+				"managedagents,sandboxclaims,sandboxtemplates.extensions.agents.x-k8s.io,sandboxwarmpools,networkpolicies", "-o", "yaml"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "ManagedAgent/sandbox objects:\n%s\n", out)
 		}
 	})

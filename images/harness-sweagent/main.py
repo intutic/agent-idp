@@ -106,6 +106,18 @@ class SWEAgentAdapter(arc_shim.Adapter):
         if not (WORKSPACE / ".git").exists():
             _git("init", "-q", cwd=WORKSPACE)
             _git("commit", "-q", "--allow-empty", "-m", "workspace", cwd=WORKSPACE)
+        # The shim's own state (its tasks, contract 0.3 §3a) is not the agent's work: ignored, it
+        # survives SWE-agent's `git clean -fdq` and stays out of the turn commits and the patch.
+        exclude = WORKSPACE / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        excluded = exclude.read_text().splitlines() if exclude.exists() else []
+        if "/.arc/" not in excluded:
+            with exclude.open("a") as f:
+                f.write("/.arc/\n")
+        if _git("ls-files", "--error-unmatch", ".arc", cwd=WORKSPACE).returncode == 0:
+            # An earlier version committed it.
+            _git("rm", "-r", "-q", "--cached", ".arc", cwd=WORKSPACE)
+            _git("commit", "-q", "-m", "stop tracking .arc", cwd=WORKSPACE)
 
     def reply(self, prompt, history, session_id, context_id):
         statement = prompt

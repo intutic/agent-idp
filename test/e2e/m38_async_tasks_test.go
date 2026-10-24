@@ -211,7 +211,8 @@ spec:
 		failed := awaitState("chat-timeout", t.ID, "failed", 60*time.Second)
 		Expect(statusText(failed)).To(ContainSubstring("timeout"))
 		// Sandbox pods carry agent-sandbox's labels only; the agent's SandboxTemplate carries ours.
-		env, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "sandboxtemplates", "-l", "platform.agentidp.io/agent=chat-timeout",
+		// Named in full: kagent 1.0 serves a sandboxtemplates resource of its own.
+		env, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "sandboxtemplates.extensions.agents.x-k8s.io", "-l", "platform.agentidp.io/agent=chat-timeout",
 			"-o", `jsonpath={.items[*].spec.podTemplate.spec.containers[*].env[?(@.name=="AGENTIDP_TURN_TIMEOUT_SECONDS")].value}`))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.Fields(env)).To(ContainElement("5"))

@@ -65,6 +65,24 @@ func (r *GatewayExtProcResolver) External(ctx context.Context, namespace, name s
 	return isExternal(ma)
 }
 
+// GuardianHolds reports whether the agent runs a guardian sidecar that enforces its policy on
+// every model call (gatewayextproc.GuardianResolver): the gateway then defers a hold to it, and the
+// harness shows the held call on its task (contract 0.3, §3a). A kagent-run agent's guardian
+// Deployment holds its calls too, but kagent's runtime shows nothing of it on the task, so the
+// gateway keeps that hold. An agent that cannot be read gets no deferral, the gateway's own
+// fail-closed hold.
+func (r *GatewayExtProcResolver) GuardianHolds(ctx context.Context, namespace, name string) bool {
+	ma := &platformv1beta1.ManagedAgent{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {
+		return false
+	}
+	gp, err := resolveGuardianPolicy(ctx, r.Client, ma)
+	if err != nil {
+		return false
+	}
+	return guardianModeFor(ma, true, gp) == guardianSidecar
+}
+
 func (r *GatewayExtProcResolver) Resolve(ctx context.Context, namespace, name string) (guardrails.Provider, guardrails.GuardrailConfig, bool, error) {
 	ma := &platformv1beta1.ManagedAgent{}
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, ma); err != nil {

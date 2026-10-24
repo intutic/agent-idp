@@ -11,7 +11,8 @@ RUN pip install --no-cache-dir "google-adk==${GOOGLE_ADK_VERSION}" "litellm==${L
 WORKDIR /app
 COPY arc-shim/arc_shim.py /app/arc_shim.py
 COPY harness-googleadk/main.py /app/main.py
-RUN useradd --uid 65532 --create-home harness
+# The workspace the shim keeps its tasks in (contract 0.3, §3a), owned by the harness's user.
+RUN useradd --uid 65532 --create-home harness && mkdir -p /workspace && chown 65532:65532 /workspace
 USER 65532:65532
 EXPOSE 8080
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness LITELLM_TELEMETRY=False

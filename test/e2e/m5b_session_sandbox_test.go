@@ -260,7 +260,7 @@ spec:
 		_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", agentName, "--wait=true", "--timeout=180s"))
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
-			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsessions,sandboxclaims,sandboxwarmpools,sandboxtemplates", "-o", "name"))
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsessions,sandboxclaims,sandboxwarmpools,sandboxtemplates.extensions.agents.x-k8s.io", "-o", "name"))
 			g.Expect(strings.TrimSpace(out)).To(BeEmpty(), "leftovers: %s", out)
 		}, 120*time.Second, 3*time.Second).Should(Succeed())
 	})

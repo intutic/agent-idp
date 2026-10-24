@@ -235,6 +235,32 @@ func TestServer_Process_BlocksOnHold(t *testing.T) {
 	}
 }
 
+// guardianResolver is a fakeResolver whose agents' guardians hold their own model calls.
+type guardianResolver struct {
+	fakeResolver
+	holds bool
+}
+
+func (g *guardianResolver) GuardianHolds(context.Context, string, string) bool { return g.holds }
+
+func TestServer_Process_DefersHoldToTheGuardian(t *testing.T) {
+	for _, holds := range []bool{true, false} {
+		s := &Server{Resolver: &guardianResolver{holds: holds, fakeResolver: fakeResolver{ok: true, provider: fakeProvider{verdict: guardrails.Verdict{
+			Action: guardrails.ActionHold, Rule: "dlp.gitlab-token", Reason: "held pending approval"}}}}}
+		stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{
+			headersRequest("/a2a/default/my-agent/"),
+			bodyRequest(`{}`),
+		}}
+		if err := s.Process(stream); err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		_, blocked := stream.sent[1].Response.(*extprocv3.ProcessingResponse_ImmediateResponse)
+		if blocked == holds {
+			t.Errorf("guardian holds=%v: blocked=%v — a hold goes to the guardian when it enforces the call, and is the gateway's otherwise", holds, blocked)
+		}
+	}
+}
+
 func TestServer_Process_FailsOpenWhenResolverErrors(t *testing.T) {
 	s := &Server{Resolver: &fakeResolver{err: errors.New("boom")}}
 	stream := &fakeStream{recvQueue: []*extprocv3.ProcessingRequest{

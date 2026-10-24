@@ -131,6 +131,15 @@ type ExternalResolver interface {
 	External(ctx context.Context, namespace, name string) bool
 }
 
+// GuardianResolver is what a PolicyResolver may additionally offer: whether an agent's own
+// guardian enforces its policy on every model call (a sandboxed agent with a guardian sidecar).
+// For such an agent a HOLD on the inbound message is deferred to the guardian: the turn starts,
+// and its model call waits for the approval inside the task (Agent Runtime Contract 0.3, §3a),
+// where the gateway could only refuse the message until someone approved it.
+type GuardianResolver interface {
+	GuardianHolds(ctx context.Context, namespace, name string) bool
+}
+
 // recordCall counts one forwarded send toward the agent's a2a_calls.
 func (s *Server) recordCall(ctx context.Context, state *streamState, method string) {
 	if s.Calls == nil {
@@ -328,6 +337,9 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 	case verdict.Allow():
 		s.recordDecision(ctx, state, guardrails.DirectionRequest, string(verdict.Action), verdict.Rule, verdict.Reason)
 		return forward(payload)
+	case verdict.Hold() && s.guardianHolds(ctx, state):
+		s.recordDecision(ctx, state, guardrails.DirectionRequest, "HOLD_DEFERRED", verdict.Rule, verdict.Reason)
+		return forward(mutated)
 	case verdict.Hold():
 		// M18/D15: create-or-check a durable ApprovalRequest and continue ONLY if it's
 		// already Approved right now — never wait for a decision (see ApprovalsAPIURL's
@@ -343,6 +355,12 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 		s.recordDecision(ctx, state, guardrails.DirectionRequest, string(verdict.Action), verdict.Rule, verdict.Reason)
 		return blockResponse(verdict.Reason)
 	}
+}
+
+// guardianHolds reports whether the agent's guardian holds its model calls itself.
+func (s *Server) guardianHolds(ctx context.Context, state *streamState) bool {
+	gr, ok := s.Resolver.(GuardianResolver)
+	return ok && gr.GuardianHolds(ctx, state.namespace, state.name)
 }
 
 // approvalCreateRequest/approvalResponse mirror internal/controller/approvalsapi.go's own

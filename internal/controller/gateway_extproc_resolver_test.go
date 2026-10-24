@@ -39,6 +39,31 @@ var _ = Describe("GatewayExtProcResolver", func() {
 		Expect(ok).To(BeFalse())
 	})
 
+	It("reports a hold its guardian takes only for a sandboxed agent whose guardian sidecar enforces its policy", func() {
+		policyName := "extproc-guardian-" + randSuffix()
+		gp := &platformv1beta1.GuardrailPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: policyName, Namespace: testDefaultNamespace},
+			Spec:       platformv1beta1.GuardrailPolicySpec{DLP: platformv1beta1.GuardrailDLPSpec{Secrets: ptr.To(true)}},
+		}
+		Expect(k8sClient.Create(ctx, gp)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gp) })
+
+		sandboxed := newTestManagedAgent("extproc-sandboxed-" + randSuffix())
+		sandboxed.Spec.Guardrails.PolicyRef = policyName
+		sandboxed.Spec.Sandbox.Enabled = ptr.To(true)
+		Expect(k8sClient.Update(ctx, sandboxed)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, sandboxed) })
+		Expect(r.GuardianHolds(ctx, sandboxed.Namespace, sandboxed.Name)).To(BeTrue())
+
+		routed := newTestManagedAgent("extproc-routed-" + randSuffix())
+		routed.Spec.Guardrails.PolicyRef = policyName
+		Expect(k8sClient.Update(ctx, routed)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, routed) })
+		Expect(r.GuardianHolds(ctx, routed.Namespace, routed.Name)).To(BeFalse(), "a kagent-run agent shows no held call on its task: the gateway keeps its hold")
+
+		Expect(r.GuardianHolds(ctx, testDefaultNamespace, "does-not-exist-"+randSuffix())).To(BeFalse())
+	})
+
 	It("reports ok=false when guardrails are disabled", func() {
 		ma := newTestManagedAgent("extproc-disabled-" + randSuffix())
 		ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: guardrailDisabledValue, PromptInjection: guardrailDisabledValue}

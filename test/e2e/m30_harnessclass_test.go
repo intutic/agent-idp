@@ -109,7 +109,7 @@ spec: {dlp: {pii: false, secrets: true, action: redact}}
 
 	AfterEach(func() {
 		if CurrentSpecReport().Failed() {
-			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagents,sandboxclaims,sandboxtemplates,pods", "-o", "wide"))
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagents,sandboxclaims,sandboxtemplates.extensions.agents.x-k8s.io,pods", "-o", "wide"))
 			classes, _ := utils.Run(exec.Command("kubectl", "get", "harnessclasses", "-o", "wide"))
 			_, _ = fmt.Fprintf(GinkgoWriter, "objects:\n%s\nclasses:\n%s\n", out, classes)
 		}
