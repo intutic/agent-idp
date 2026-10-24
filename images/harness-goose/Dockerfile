@@ -1,5 +1,5 @@
 # harness-goose: the Goose catalog harness. Build context is images/:
-#   docker build -f images/harness-goose/Dockerfile --build-arg GOOSE_VERSION=v1.52.0 images
+#   docker build -f images/harness-goose/Dockerfile --build-arg GOOSE_VERSION=v1.54.0 images
 # Goose is a Rust CLI shipped as a release tarball per architecture; Python is only for arc-shim.
 ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
 FROM ${BRIDGE_IMAGE} AS bridge
