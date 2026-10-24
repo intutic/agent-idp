@@ -29,9 +29,9 @@ import (
 // (case-insensitively: LangGraph runs the class langgraph), which supplies the image; the
 // chart ships one per built-in framework and an installation can add its own. Custom and
 // class harnesses are containers that speak the Agent Runtime Contract (docs/spec/agent-runtime-contract.md):
-// sandboxed in agent-sandbox, or on kagent 0.10.x as a kagent BYO Agent when
-// sandbox.enabled is false. kagent's own AgentHarness CRD is not used: its backend enum
-// (openclaw|nemoclaw|hermes) is closed and cannot host this catalog.
+// sandboxed in agent-sandbox, or on kagent 1.0 as a byo Harness run through arc-kagent-bridge
+// when sandbox.enabled is false. kagent's own Harness backends (claude, codex, openclaw, ...)
+// are not used: they bypass the contract's model, session and tool wiring.
 //
 // External registers an A2A agent that runs off the platform (spec.harness.external): nothing
 // is deployed, and the gateway fronts the agent's own URL — the platform's caller
@@ -645,10 +645,10 @@ type PlacementStatus struct {
 type ManagedAgentSpec struct {
 	// replicas is the desired harness replica count. Never written by the operator
 	// itself — only by users or the scale subresource (HPA/KEDA); hibernation is
-	// expressed in child resources, not by rewriting this field. Only kagent 0.10, which runs
-	// an unsandboxed agent as a Deployment, has replicas to set; every other runtime ignores it
+	// expressed in child resources, not by rewriting this field. No runtime has replicas to set
 	// (admission warns): a sandbox per agent or per session, a kagent 1.0 instance per session,
-	// or an External agent running off the platform.
+	// or an External agent running off the platform. It is kept for the scale subresource's
+	// contract, which needs a replicas path.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=1
 	// +optional

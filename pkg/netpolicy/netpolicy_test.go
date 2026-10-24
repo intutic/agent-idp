@@ -79,26 +79,6 @@ func TestBuildGuardianNetworkPolicy(t *testing.T) {
 	}
 }
 
-func TestBuildAgentNetworkPolicy(t *testing.T) {
-	np := BuildAgentNetworkPolicy("team-a", "planner", "kagent", "agentidp-system",
-		[]map[string]string{{"gateway.networking.k8s.io/gateway-name": "agentidp-gateway"}, {"app": "agentidp-gateway-extproc"}})
-	if np.Name != "agentidp-agent-planner" || np.Spec.PodSelector.MatchLabels["platform.agentidp.io/agent"] != "planner" {
-		t.Errorf("identity/selector wrong: %s %v", np.Name, np.Spec.PodSelector.MatchLabels)
-	}
-	from := np.Spec.Ingress[0].From
-	if len(from) != 4 || from[0].PodSelector == nil || from[1].PodSelector.MatchLabels["gateway.networking.k8s.io/gateway-name"] != "agentidp-gateway" ||
-		from[3].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kagent" {
-		t.Errorf("ingress must be own namespace, the two gateway callers, kagent: %+v", from)
-	}
-	if len(np.Spec.Egress) != 3 || np.Spec.Egress[2].To[0].PodSelector.MatchLabels["platform.agentidp.io/guardian"] != "true" {
-		t.Errorf("egress must be DNS, kagent + system namespaces, guardian proxies: %+v", np.Spec.Egress)
-	}
-	fallback := BuildAgentNetworkPolicy("team-a", "planner", "kagent", "agentidp-system", nil)
-	if f := fallback.Spec.Ingress[0].From; len(f) != 3 || f[1].PodSelector != nil {
-		t.Errorf("without gateway callers the whole system namespace is admitted: %+v", f)
-	}
-}
-
 func TestBuildModelPoolNetworkPolicy(t *testing.T) {
 	np := BuildModelPoolNetworkPolicy("team-a", "qwen", "agentidp-system", 11434, nil, "")
 	if np.Name != "agentidp-modelpool-qwen" || np.Namespace != "team-a" {

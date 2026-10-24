@@ -45,7 +45,7 @@ import (
 //
 //   - sandboxed on the per-agent pool: a sidecar in the sandbox pod (pkg/sandbox.applyGuardian,
 //     rendered by SandboxReconciler.reconcileGuardian). The harness talks to localhost:4000.
-//   - kagent-routed (Declarative, or Custom on kagent 0.10.x): a per-agent Deployment
+//   - kagent-routed (Declarative, or a byo Harness on kagent 1.0): a per-agent Deployment
 //     `<agent>-guardian` plus Service in the agent's namespace (this file). The ModelConfig's
 //     baseUrl is the Service and its apiKeySecret a placeholder, so neither kagent's pod nor a
 //     Substrate actor ever holds the real key — the guardian swaps it in.
@@ -147,9 +147,6 @@ type guardianRenderer struct {
 	CallerNamespaces []string
 	// Defaults fill the Presidio/nemo-shim endpoints a policy leaves implicit.
 	Defaults intuticshim.Defaults
-	// KagentAPI decides whether the Deployment-shape proxy passes a caller's own bearer through
-	// (kagent 1.0: the actor carries its session's LiteLLM key) or always swaps (0.10.x).
-	KagentAPI kagent.API
 	// DecisionLogURL is usage-ingest's decision endpoint every guardian posts its decisions
 	// to (Slice G); empty when metering is off.
 	DecisionLogURL string

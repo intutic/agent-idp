@@ -27,7 +27,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
-	"github.com/intutic/agent-idp/pkg/kagent"
 )
 
 func TestA2AUpstreamVersions(t *testing.T) {
@@ -46,16 +45,15 @@ func TestA2AUpstreamVersions(t *testing.T) {
 	both := []string{"1.0", "0.3"}
 	for _, tc := range []struct {
 		name string
-		api  kagent.API
 		ma   *platformv1beta1.ManagedAgent
 		want []string
 	}{
-		{"kagent 1.0 Declarative: the router's bridge", kagent.V1alpha3, agent("Declarative", false), both},
-		{"kagent 1.0 byo Harness: the router's bridge", kagent.V1alpha3, agent("legacy", false), both},
-		{"sandboxed class harness: what its class says", kagent.V1alpha3, agent("legacy", true), []string{"0.3"}},
-		{"a class not yet there: nothing to translate for", kagent.V1alpha3, agent("missing", true), both},
+		{"kagent 1.0 Declarative: the router's bridge", agent("Declarative", false), both},
+		{"kagent 1.0 byo Harness: the router's bridge", agent("legacy", false), both},
+		{"sandboxed class harness: what its class says", agent("legacy", true), []string{"0.3"}},
+		{"a class not yet there: nothing to translate for", agent("missing", true), both},
 	} {
-		got, err := a2aUpstreamVersions(context.Background(), c, tc.api, tc.ma)
+		got, err := a2aUpstreamVersions(context.Background(), c, tc.ma)
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v, %v; want %v", tc.name, got, err, tc.want)
 		}

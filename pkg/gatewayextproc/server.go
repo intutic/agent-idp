@@ -296,8 +296,8 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 		agentHeaderKey, agentHeaderValue = AgentHeader, state.namespace+"/"+state.name
 	}
 	// A server-minted contextId goes INTO the request, so the upstream sees and echoes it
-	// (ARC §3) and a streamed reply can pass through unbuffered; the response-phase injection
-	// remains only for kagent 0.10.x's ADK, which stamps its own id (see handleResponseBody).
+	// (ARC §3) and a streamed reply can pass through unbuffered; the response phase still
+	// reconciles an upstream that stamps its own id over it (see handleResponseBody).
 	var mutated []byte
 	if state.pendingContextID != "" {
 		if injected := injectRequestContextID(body, state.pendingContextID); !bytes.Equal(injected, body) {
@@ -500,9 +500,9 @@ func (s *Server) evaluate(ctx context.Context, state *streamState, dir guardrail
 }
 
 // handleResponseBody is the outbound leg of the gateway's guardrail enforcement, plus the
-// session broker's contextId bookkeeping. It runs when the gateway buffered the reply — the
-// chart's Buffered default on kagent 0.10.x, or the per-request mode override this hook asks
-// for on kagent 1.0 for any client not reading server-sent events.
+// session broker's contextId bookkeeping. It runs when the gateway buffered the reply: the
+// chart's default is None, and this hook overrides it to Buffered per request for any client
+// not reading server-sent events.
 //
 // contextId first (found live, Aug 2026): some upstream agents (kagent's ADK backend) mint
 // their OWN contextId into the response independently of what the request carried. When the

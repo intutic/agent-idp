@@ -127,18 +127,6 @@ rules:
   - agents
   - agenttemplates
   - harnesses
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - api.kagent.dev
-  - kagent.dev
-  resources:
   - modelconfigs
   verbs:
   - create
@@ -150,7 +138,6 @@ rules:
   - watch
 - apiGroups:
   - api.kagent.dev
-  - kagent.dev
   resources:
   - remotemcpservers
   verbs:
@@ -307,18 +294,6 @@ rules:
   - inference.networking.k8s.io
   resources:
   - inferencepools
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - kagent.dev
-  resources:
-  - agents
   verbs:
   - create
   - delete

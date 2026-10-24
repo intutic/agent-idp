@@ -82,7 +82,7 @@ const (
 )
 
 // BuildGuardianNetworkPolicy covers an agent's guardian proxy pods (GuardianPodLabels):
-// ingress on the proxy port from any pod in the namespace (kagent 0.10.x agent pods) and from
+// ingress on the proxy port from any pod in the namespace (the agent's own workloads) and from
 // callerNamespaces — the Substrate namespace above all, because an actor's model call leaves
 // the worker through Substrate's egress gateway (atenet-egress in ate-system), so that is the
 // source a policy sees (found live: a same-namespace-only rule made every Substrate actor's call
@@ -246,47 +246,5 @@ func guardianEgressRule() networkingv1.NetworkPolicyEgressRule {
 func namespacePeer(namespace string) networkingv1.NetworkPolicyPeer {
 	return networkingv1.NetworkPolicyPeer{
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceMetadataNameLabel: namespace}},
-	}
-}
-
-// AgentPolicyName is the name of the policy over a kagent 0.10.x agent's own pods.
-func AgentPolicyName(agent string) string { return "agentidp-agent-" + agent }
-
-// BuildAgentNetworkPolicy covers the pods kagent 0.10.x runs for agent (labelled
-// platform.agentidp.io/agent=<agent>, see pkg/kagent's agentPodLabels): the same pinholes a
-// sandboxed harness gets from pkg/sandbox.BuildNetworkPolicy. Ingress from the agent's own
-// namespace, from the gateway callers in systemNamespace (systemIngress: pod label selectors,
-// the whole namespace when none are configured) and from kagentNamespace (kagent-controller
-// dispatches to and health-checks its agents); egress to DNS, kagentNamespace, systemNamespace
-// (LiteLLM, tools, the approvals API) and the namespace's guardian proxies.
-func BuildAgentNetworkPolicy(namespace, agent, kagentNamespace, systemNamespace string, systemIngress []map[string]string) *networkingv1.NetworkPolicy {
-	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
-	dns := intstr.FromInt32(dnsPort)
-	from := []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}
-	if len(systemIngress) == 0 {
-		from = append(from, namespacePeer(systemNamespace))
-	}
-	for _, sel := range systemIngress {
-		peer := namespacePeer(systemNamespace)
-		peer.PodSelector = &metav1.LabelSelector{MatchLabels: sel}
-		from = append(from, peer)
-	}
-	from = append(from, namespacePeer(kagentNamespace))
-	return &networkingv1.NetworkPolicy{
-		TypeMeta:   metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1"},
-		ObjectMeta: metav1.ObjectMeta{Name: AgentPolicyName(agent), Namespace: namespace},
-		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{labelAgent: agent}},
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: from}},
-			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
-					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-				},
-				{To: []networkingv1.NetworkPolicyPeer{namespacePeer(kagentNamespace), namespacePeer(systemNamespace)}},
-				guardianEgressRule(),
-			},
-		},
 	}
 }

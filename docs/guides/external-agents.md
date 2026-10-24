@@ -147,3 +147,6 @@ The agent's owner hands the key to the agent. The agent calls the OpenAI-compati
 - Spend is metered to the agent.
 - Once spend reaches the budget, calls are refused: LiteLLM answers `budget_exceeded` with 422 (429 before LiteLLM v1.104).
 - The key is revoked when the agent is deleted, its model removed, or its policy denies it.
+- Only External agents get a key. An agent the platform runs calls its model through its guardian,
+  which holds the key so the sandbox never does; see the "Not building" table in
+  [deferred.md](../roadmap/deferred.md).

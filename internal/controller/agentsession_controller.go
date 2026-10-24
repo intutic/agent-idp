@@ -225,7 +225,7 @@ func (r *AgentSessionReconciler) reconcileRuntime(
 	case r.Applier != nil && ma.Spec.Sandbox.SessionScoped():
 		requeue, err = r.reconcileSessionSandbox(ctx, session, ma)
 		return requeue, ctrl.Result{}, false, err
-	case r.Instances != nil && servedByKagentInstance(r.Kagent.API, ma):
+	case r.Instances != nil && servedByKagentInstance(ma):
 		if !controllerutil.ContainsFinalizer(session, kagentInstanceFinalizer) {
 			controllerutil.AddFinalizer(session, kagentInstanceFinalizer)
 			if err := r.Update(ctx, session); err != nil {

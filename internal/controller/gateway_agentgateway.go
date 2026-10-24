@@ -109,7 +109,7 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 
 	// An agent-scoped upstream that speaks one A2A version (a class that declares a2aVersions)
 	// goes through the session router, which translates the other.
-	versions, err := a2aUpstreamVersions(ctx, r.Client, r.Kagent.API, ma)
+	versions, err := a2aUpstreamVersions(ctx, r.Client, ma)
 	if err != nil {
 		return subreconcilers.Outcome{}, err
 	}
@@ -238,13 +238,13 @@ func (r *GatewayReconciler) reconcileAuthPolicy(ctx context.Context, ma *platfor
 // Session reached over gRPC, which the router bridges to (item 3, S7/S8). kagent v1 runs
 // agents as Substrate actors, so there is no per-agent Service for this facet to front.
 func (r *GatewayReconciler) viaSessionRouter(ma *platformv1beta1.ManagedAgent) bool {
-	return ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(r.Kagent.API, ma)
+	return ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(ma)
 }
 
 // servedByKagentInstance reports whether ma's sessions are kagent 1.0 Sessions: every agent
 // kagent runs itself. The gateway routes those through the session router's gRPC bridge, and the
 // session broker creates one instance per session.
-func servedByKagentInstance(_ kagent.API, ma *platformv1beta1.ManagedAgent) bool {
+func servedByKagentInstance(ma *platformv1beta1.ManagedAgent) bool {
 	return harness.RuntimeOf(ma) == harness.RuntimeKagent
 }
 

@@ -31,8 +31,8 @@ import (
 )
 
 // A2A version translation. Every agent is offered to clients in A2A 1.0 and 0.3; an upstream
-// that answers only one — kagent 0.10's own A2A server (0.3), or a harness whose HarnessClass
-// declares a2aVersions — gets the other translated here. The router serves the client's version
+// that answers only one — a harness whose HarnessClass declares a2aVersions — gets the other
+// translated here. The router serves the client's version
 // with a2a-go's JSON-RPC handler for it, over a RequestHandler that forwards each call to the
 // upstream through a2a-go's client transport for the version the upstream speaks; a2a-go maps
 // the messages, tasks and stream events between the two. A request in a version the upstream

@@ -54,7 +54,6 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
-	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/metering/callspan"
 	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
@@ -138,12 +137,8 @@ func main() {
 
 	var routerServer *http.Server
 	if *routerAddr != "" {
-		kagentAPI, err := kagent.ParseAPIVersion(os.Getenv("KAGENT_API_VERSION"))
-		if err != nil {
-			log.Fatalf("gateway-extproc: %v", err)
-		}
 		router := &sessionrouter.Router{
-			Resolver:     &controller.GatewayExtProcSessionEndpointResolver{Client: k8sClient, Kagent: kagentAPI},
+			Resolver:     &controller.GatewayExtProcSessionEndpointResolver{Client: k8sClient},
 			ReadyTimeout: envDuration("SESSION_ROUTER_READY_TIMEOUT", 20*time.Second),
 			// Every routed turn refreshes the session's idle TTL (the last-activity annotation
 			// the AgentSession reconciler anchors the claim's shutdownTime on).

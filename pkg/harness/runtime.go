@@ -27,7 +27,7 @@ const (
 	// RuntimeSandbox is agent-sandbox: a SandboxClaim on the per-agent or a shared pool.
 	RuntimeSandbox Runtime = "Sandbox"
 	// RuntimeKagent is kagent itself: a Declarative agent, or a harness of the platform's own run
-	// by kagent (a BYO Agent on kagent 0.10.x, a byo Harness through arc-kagent-bridge on 1.0).
+	// by kagent 1.0 (a byo Harness through arc-kagent-bridge).
 	RuntimeKagent Runtime = "Kagent"
 	// RuntimeExternal is off the platform: an External agent the gateway fronts and nothing runs.
 	RuntimeExternal Runtime = "External"

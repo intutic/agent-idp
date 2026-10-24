@@ -143,8 +143,8 @@ func ToA2A(card *platformv1beta1.AgentCard) A2ACard {
 	}
 
 	// Every agent the platform runs answers A2A 1.0 and 0.3 at its gateway endpoint: a harness
-	// speaks both (the Agent Runtime Contract), and where an upstream speaks one — kagent 0.10's
-	// own server, a class that declares a2aVersions — the gateway's session router translates the
+	// speaks both (the Agent Runtime Contract), and where an upstream speaks one — a class that
+	// declares a2aVersions — the gateway's session router translates the
 	// other. An External agent answers what its own card says: the gateway forwards to it as is.
 	versions := []string{"1.0", "0.3"}
 	protocolVersion := A2AProtocolVersion

@@ -63,14 +63,12 @@ func resolveHarnessContainer(ctx context.Context, c client.Reader, ma *platformv
 	return harness.Resolve(ma.Spec.Harness, class), nil, nil
 }
 
-// +kubebuilder:rbac:groups=kagent.dev,resources=agents,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=api.kagent.dev,resources=agents;agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
 // KagentHarnessReconciler implements the harness sub-reconciler for every harness the
 // platform routes through kagent: a Declarative Agent (kagent's own runtime), or a harness of
 // the platform's own on the harness's image — the agent's own for Custom, its HarnessClass's
-// for a class type — as a BYO Agent on kagent 0.10.x, and on kagent 1.0 as a byo Harness that
-// runs arc-kagent-bridge in front of it. With sandbox.enabled, SandboxReconciler owns the harness.
+// for a class type — as a kagent 1.0 byo Harness that runs arc-kagent-bridge in front of it. With sandbox.enabled, SandboxReconciler owns the harness.
 type KagentHarnessReconciler struct {
 	Client  client.Client
 	Applier *Applier

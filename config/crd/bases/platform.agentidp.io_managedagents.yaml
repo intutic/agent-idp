@@ -616,10 +616,10 @@ spec:
                 description: |-
                   replicas is the desired harness replica count. Never written by the operator
                   itself — only by users or the scale subresource (HPA/KEDA); hibernation is
-                  expressed in child resources, not by rewriting this field. Only kagent 0.10, which runs
-                  an unsandboxed agent as a Deployment, has replicas to set; every other runtime ignores it
+                  expressed in child resources, not by rewriting this field. No runtime has replicas to set
                   (admission warns): a sandbox per agent or per session, a kagent 1.0 instance per session,
-                  or an External agent running off the platform.
+                  or an External agent running off the platform. It is kept for the scale subresource's
+                  contract, which needs a replicas path.
                 format: int32
                 minimum: 0
                 type: integer

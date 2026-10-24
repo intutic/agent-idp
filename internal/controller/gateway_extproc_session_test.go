@@ -27,7 +27,6 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/gatewayextproc"
-	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sessionrouter"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -221,7 +220,7 @@ var _ = Describe("GatewayExtProcSessionEndpointResolver A2A upstreams", func() {
 	It("gives a kagent agent no agent-level upstream (its sessions are kagent instances, both A2A versions), and a missing agent none", func() {
 		ma := newTestManagedAgent("upstream-kagent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
-		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient, Kagent: kagent.V1alpha3}
+		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient}
 		target, err := r.ResolveAgent(ctx, ma.Namespace, ma.Name)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(target.Agent).To(Equal(ma.Name))
@@ -257,7 +256,7 @@ var _ = Describe("GatewayExtProcSessionEndpointResolver A2A upstreams", func() {
 		session.Status.Endpoint = "http://legacy-session-1.default.svc.cluster.local:8080"
 		Expect(k8sClient.Status().Update(ctx, session)).To(Succeed())
 
-		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient, Kagent: kagent.V1alpha3}
+		r := &GatewayExtProcSessionEndpointResolver{Client: k8sClient}
 		target, err := r.Resolve(ctx, ma.Namespace, session.Name)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(target.Versions).To(Equal([]string{"0.3"}))

@@ -438,7 +438,7 @@ func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv
 	}
 	g := guardianRenderer{Client: r.Client, Applier: r.Applier, LiteLLM: r.LiteLLM,
 		LiteLLMBaseURL: r.LiteLLMBaseURL, GuardianImage: r.GuardianImage, SystemNamespace: r.SystemNamespace,
-		Defaults: r.GuardianDefaults, KagentAPI: r.KagentAPI, DecisionLogURL: r.DecisionLogURL}
+		Defaults: r.GuardianDefaults, DecisionLogURL: r.DecisionLogURL}
 	configMap, keySecret, err := g.renderConfig(ctx, ma, gp)
 	if err != nil {
 		return nil, err

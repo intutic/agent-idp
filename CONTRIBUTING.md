@@ -87,6 +87,9 @@ stopped rendering what it claimed to.
   upstream quirk, or the bug that motivated a line. Match that density; skip the narration of
   what the code plainly does.
 - **The Apache-2.0 header** on every new Go file, matching the existing ones.
+- **No code from projects whose licenses forbid it.** Integrations with such projects follow a
+  clean-room process. Multica is the current case: read [docs/ecosystem/multica.md](docs/ecosystem/multica.md)
+  before touching `pkg/connector/multica` or `images/mock-multica`.
 
 ## Commits and pull requests
 

@@ -200,9 +200,9 @@ spec:
 # doc for the guardrail-on-request / contextId-injection-on-response split, and the
 # fail-open reasoning behind failureMode here matching the Go server's own fail-open design
 # at the protocol level too: an unreachable/crashed extproc pod must not take down every
-# kagent-routed agent's traffic. responseBodyMode is Buffered (not None) because the M15.6
-# session broker injects a server-minted contextId into the response body when the request
-# didn't supply one — that mutation needs the full, buffered response_body phase.
+# kagent-routed agent's traffic. responseBodyMode is None so streamed replies pass through;
+# the hook overrides it to Buffered per non-SSE request (allowModeOverride below) for the
+# response-side guardrail scan and the session broker's contextId bookkeeping.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:

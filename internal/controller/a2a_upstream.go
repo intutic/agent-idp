@@ -26,7 +26,6 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/harness"
-	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
@@ -38,9 +37,9 @@ import (
 // a2aUpstreamVersions are the versions ma's upstream answers: both for a harness written to the
 // Agent Runtime Contract and for a kagent instance (the router's bridge serves both), and what
 // the class declares for a sandboxed class-run harness.
-func a2aUpstreamVersions(ctx context.Context, c client.Reader, api kagent.API, ma *platformv1beta1.ManagedAgent) ([]string, error) {
+func a2aUpstreamVersions(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) ([]string, error) {
 	switch {
-	case servedByKagentInstance(api, ma):
+	case servedByKagentInstance(ma):
 		return harness.A2AVersions(nil), nil
 	case !harness.UsesClass(ma.Spec.Harness.Type):
 		return harness.A2AVersions(nil), nil
@@ -68,8 +67,8 @@ func speaksBoth(versions []string) bool {
 // agentUpstreamURL is the base URL of an agent-scoped upstream: the agent's own sandbox. "" while
 // the sandbox is not up yet. Session-scoped agents and kagent instances have no agent-level
 // upstream: their sessions do.
-func agentUpstreamURL(ctx context.Context, c client.Reader, api kagent.API, ma *platformv1beta1.ManagedAgent) (string, error) {
-	if ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(api, ma) || isExternal(ma) {
+func agentUpstreamURL(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (string, error) {
+	if ma.Spec.Sandbox.SessionScoped() || servedByKagentInstance(ma) || isExternal(ma) {
 		return "", nil
 	}
 	claim := &unstructured.Unstructured{}
