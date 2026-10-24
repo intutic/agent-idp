@@ -118,7 +118,7 @@ spec: {dlp: {pii: false, secrets: true, action: redact}}
 	It("installs a HarnessClass for every built-in harness type", func() {
 		out, err := utils.Run(exec.Command("kubectl", "get", "harnessclasses", "-o", "jsonpath={.items[*].metadata.name}"))
 		Expect(err).NotTo(HaveOccurred())
-		for _, name := range []string{"langgraph", "crewai", "autogen", "googleadk", "msagentframework", "claudecode", "openhands", "sweagent", "goose", "aider", "codex", "qwencode"} {
+		for _, name := range []string{"langgraph", "crewai", "autogen", "googleadk", "msagentframework", "claudecode", "openhands", "sweagent", "goose", "aider", "codex", "qwencode", "trueforge"} {
 			Expect(strings.Fields(out)).To(ContainElement(name))
 		}
 	})

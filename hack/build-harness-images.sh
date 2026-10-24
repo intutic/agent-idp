@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the harness images (images/harness-<type>: the twelve catalog types on arc-shim, the
+# Build the harness images (images/harness-<type>: the thirteen catalog types on arc-shim, the
 # reference harness-chat, and harness-echo, the Go reference that implements the contract
 # without the shim) with the
 # framework versions pinned in hack/versions.env, and optionally load them into a kind cluster.
@@ -29,6 +29,7 @@ build_args_for() {
     claudecode) echo "CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION}" ;;
     codex) echo "CODEX_VERSION=${CODEX_VERSION}" ;;
     acp) echo "QWEN_CODE_VERSION=${QWEN_CODE_VERSION}" ;;
+    trueforge) echo "TRUEFORGE_VERSION=${TRUEFORGE_VERSION}" ;;
     langgraph) echo "LANGGRAPH_VERSION=${LANGGRAPH_VERSION} LANGCHAIN_OPENAI_VERSION=${LANGCHAIN_OPENAI_VERSION}" ;;
     crewai) echo "CREWAI_VERSION=${CREWAI_VERSION}" ;;
     autogen) echo "AUTOGEN_VERSION=${AUTOGEN_VERSION}" ;;
@@ -49,7 +50,7 @@ context_for() {
     *) echo "${ROOT_DIR}/images" ;;
   esac
 }
-ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose codex acp)
+ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose codex acp trueforge)
 TYPES=("$@")
 if [[ ${#TYPES[@]} -eq 0 ]]; then TYPES=("${ALL[@]}"); fi
 

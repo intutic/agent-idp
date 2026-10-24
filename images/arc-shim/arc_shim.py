@@ -138,14 +138,16 @@ def session_model_url(rt: Runtime, session_id: str) -> str:
     """AGENTIDP_MODEL_BASE_URL behind a localhost proxy that adds the session header to every call
     (contract §5), for a CLI that cannot be told to send one: point the CLI at this URL instead.
     One proxy per session, for the life of the process; streamed answers pass through as they come.
-    Without a session it is the model base URL itself."""
-    if not session_id or not rt.model_base_url:
+    A call with no session gets a proxy too, which adds nothing: an agent that only reaches its model
+    on localhost (TrueForge refuses other private hosts) works either way."""
+    if not rt.model_base_url:
         return rt.model_base_url
     with _proxies_lock:
         url = _proxies.get(session_id)
         if url is None:
             upstream = urllib.parse.urlsplit(rt.model_base_url)
-            server = ThreadingHTTPServer(("127.0.0.1", 0), _model_proxy_handler(upstream, rt.model_headers(session_id)))
+            headers = rt.model_headers(session_id) if session_id else {}
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _model_proxy_handler(upstream, headers))
             threading.Thread(target=server.serve_forever, daemon=True, name=f"model-proxy-{session_id}").start()
             url = f"http://127.0.0.1:{server.server_address[1]}{upstream.path}"
             _proxies[session_id] = url
@@ -500,6 +502,18 @@ def _local_mcp_handler(rt: Runtime):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # noqa: D401 - quiet: the harness logs its own turns
             pass
+
+        def do_GET(self):  # noqa: N802
+            # Streamable HTTP: a client may open a server-to-client event stream with GET; a
+            # server that offers none answers 405 (the MCP spec), which clients take as "no
+            # stream" (a 501 made TrueForge's client log an error for every session).
+            self.send_response(405)
+            self.send_header("Allow", "POST")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_DELETE(self):  # noqa: N802 - closing a session the server never issued
+            self.do_GET()
 
         def do_POST(self):  # noqa: N802
             try:

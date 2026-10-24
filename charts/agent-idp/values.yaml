@@ -728,6 +728,11 @@ harnessClasses:
     image: {repository: ghcr.io/intutic/harness-codex, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
     defaults: {command: [python3, /app/main.py]}
+  trueforge:
+    description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.
+    image: {repository: ghcr.io/intutic/harness-trueforge, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    defaults: {command: [python3, /app/main.py]}
   # qwencode: Qwen Code, an Agent Client Protocol agent, on the ACP family image (harness-acp). Another
   # ACP agent runs on the same adapter: an image carrying it, with ACP_COMMAND and the other ACP_*
   # variables of images/arc-shim/arc_acp.py in defaults.env.

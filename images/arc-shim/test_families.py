@@ -106,9 +106,45 @@ for line in sys.stdin:
     threading.Thread(target=run).start()
 '''
 
+FAKE_TRUEFORGE = r'''
+import json, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+port = int(sys.argv[sys.argv.index("--port") + 1])
+sessions, cancelled = {}, threading.Event()
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def reply(self, code, doc):
+        body = json.dumps({"data": doc}).encode()
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/healthz": return self.reply(200, {"status": "ok"})
+        sid = self.path.rsplit("/", 1)[-1]
+        return self.reply(200, {"id": sid}) if sid in sessions else self.reply(404, {})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if self.path.startswith("/api/v1/settings/"): return self.reply(201, body.get("manifest"))
+        if self.path == "/api/v1/sessions":
+            sid = f"s{len(sessions) + 1}"; sessions[sid] = body; return self.reply(201, {"id": sid})
+        if self.path.endswith("/cancel"):
+            cancelled.set(); return self.reply(200, {})
+        if self.path.endswith("/turns"):
+            text = body["input"][0]["content"]
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            def ev(e): self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n"); self.wfile.flush()
+            ev({"type": "turn.created", "id": "t1"})
+            ev({"type": "model.message", "tool_calls": [{"id": "c1", "function": {"name": "echo", "arguments": "{}"}}]})
+            ev({"type": "tool.response", "tool_call_id": "c1", "content": "tool says hi"})
+            if "slow" in text:
+                cancelled.wait(20); ev({"type": "turn.done", "state": {"status": "cancelled"}}); return
+            ev({"type": "model.message.delta", "content": "trueforge says: "})
+            ev({"type": "model.message.delta", "content": text})
+            ev({"type": "turn.done", "state": {"status": "done", "output": {"content": "ignored when streamed"}}})
+ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
 
 def install_fakes(bindir: pathlib.Path) -> None:
-    for name, src in (("fake-acp", FAKE_ACP), ("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE)):
+    for name, src in (("fake-acp", FAKE_ACP), ("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE), ("trueforge", FAKE_TRUEFORGE)):
         path = bindir / name
         path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(src))
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -126,10 +162,12 @@ class FamilyTest(unittest.TestCase):
         os.environ["AGENTIDP_WORKSPACE"] = str(root / "workspace")
         os.environ["ACP_COMMAND"] = "fake-acp"
         os.environ["AGENTIDP_MODEL_BASE_URL"] = "http://127.0.0.1:9/v1"
-        for mod in ("arc_acp", "arc_codex", "arc_claude"):
+        os.environ["TRUEFORGE_PORT"] = "18799"
+        for mod in ("arc_acp", "arc_codex", "arc_claude", "arc_trueforge"):
             sys.modules.pop(mod, None)
-        import arc_acp, arc_claude, arc_codex  # noqa: E401 - read AGENTIDP_WORKSPACE at import
-        cls.adapters = {"acp": arc_acp.AcpAdapter, "codex": arc_codex.CodexAdapter, "claude": arc_claude.ClaudeCodeAdapter}
+        import arc_acp, arc_claude, arc_codex, arc_trueforge  # noqa: E401 - read AGENTIDP_WORKSPACE at import
+        cls.adapters = {"acp": arc_acp.AcpAdapter, "codex": arc_codex.CodexAdapter, "claude": arc_claude.ClaudeCodeAdapter,
+                        "trueforge": arc_trueforge.TrueForgeAdapter}
 
     @classmethod
     def tearDownClass(cls):
@@ -188,6 +226,14 @@ class FamilyTest(unittest.TestCase):
         resumed = self.run_turn(fresh, "again")
         self.assertEqual(resumed.snapshot()["output"], "claude says: again (resumed)",
                          "a new process resumes the conversation's saved session")
+
+    def test_trueforge(self):
+        adapter = self.check_turn("trueforge", "trueforge says: hello")
+        self.check_cancel(adapter)
+        again = self.adapters["trueforge"](arc_shim.Runtime.from_env(""))
+        self.assertEqual(again._session("ctx", "s1"), adapter._session("ctx", "s1"),
+                         "a new adapter resumes the conversation's saved TrueForge session")
+        adapter.server.proc.terminate()
 
 
 if __name__ == "__main__":
