@@ -507,7 +507,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		tools = append(tools, t.Name)
 	}
 	toolResult, hadToolResult := responsesToolResult(req.Input)
-	logRequest(r, "responses", tools, hadToolResult)
+	logRequest(r, "responses", tools, hadToolResult, responsesInputTypes(req.Input)...)
 	if name := echoTool(tools); name != "" && !hadToolResult {
 		writeResponsesFunctionCall(w, model, name, echoArguments(lastUser), req.Stream)
 		return
@@ -558,4 +558,27 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response("completed", []any{item}, true))
+}
+
+// responsesInputTypes lists a Responses API input's item types (a message's as type/role).
+func responsesInputTypes(raw json.RawMessage) []string {
+	var items []struct {
+		Type string `json:"type"`
+		Role string `json:"role"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		t := it.Type
+		if t == "" {
+			t = "message"
+		}
+		if it.Role != "" {
+			t += "/" + it.Role
+		}
+		out = append(out, t)
+	}
+	return out
 }

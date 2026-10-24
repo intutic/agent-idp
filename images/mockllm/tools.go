@@ -58,6 +58,9 @@ type loggedRequest struct {
 	Session       string    `json:"session"`
 	Tools         []string  `json:"tools"`
 	HadToolResult bool      `json:"hadToolResult"`
+	// InputTypes are a Responses API request's input item types, in order, for reading what a
+	// bridge (LiteLLM) sent.
+	InputTypes []string `json:"inputTypes,omitempty"`
 }
 
 var requestLog = struct {
@@ -67,11 +70,12 @@ var requestLog = struct {
 
 const requestLogSize = 500
 
-func logRequest(r *http.Request, api string, tools []string, hadToolResult bool) {
+func logRequest(r *http.Request, api string, tools []string, hadToolResult bool, inputTypes ...string) {
 	requestLog.Lock()
 	defer requestLog.Unlock()
 	requestLog.entries = append(requestLog.entries, loggedRequest{
 		Time: time.Now(), API: api, Session: r.Header.Get("X-AgentIDP-Session"), Tools: tools, HadToolResult: hadToolResult,
+		InputTypes: inputTypes,
 	})
 	if n := len(requestLog.entries); n > requestLogSize {
 		requestLog.entries = requestLog.entries[n-requestLogSize:]
@@ -200,8 +204,11 @@ func writeAnthropicToolUse(w http.ResponseWriter, model, name, text string, stre
 	event("message_stop", map[string]any{"type": "message_stop"})
 }
 
-// responsesToolResult returns the output of a trailing function_call_output item in a Responses
-// API input, and whether there is one.
+// responsesToolResult returns the output of the function_call_output answering the input's last
+// function_call, and whether there is one. Items after it are ignored: an Anthropic-format client
+// sends a tool_result with text beside it in one user turn (Claude Code's reminders), which
+// LiteLLM v1.104 bridges as the function_call_output followed by a user message, where v1.97 sent
+// the output last.
 func responsesToolResult(raw json.RawMessage) (string, bool) {
 	var items []struct {
 		Type   string          `json:"type"`
@@ -210,10 +217,22 @@ func responsesToolResult(raw json.RawMessage) (string, bool) {
 	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
 		return "", false
 	}
-	last := items[len(items)-1]
-	if last.Type != "function_call_output" {
+	lastCall := -1
+	for i, it := range items {
+		if it.Type == "function_call" {
+			lastCall = i
+		}
+	}
+	found := -1
+	for i := lastCall + 1; i < len(items); i++ {
+		if items[i].Type == "function_call_output" {
+			found = i
+		}
+	}
+	if found < 0 {
 		return "", false
 	}
+	last := items[found]
 	var text string
 	if err := json.Unmarshal(last.Output, &text); err != nil {
 		var t messageText

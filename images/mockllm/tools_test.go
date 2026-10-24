@@ -79,6 +79,17 @@ func TestResponsesToolMode(t *testing.T) {
 	if part["text"] != "mockllm-echo: mock-mcp-echo: hi" {
 		t.Errorf("with the tool result, text = %v", part["text"])
 	}
+	// LiteLLM v1.104's bridge of an Anthropic turn holding a tool_result and text: the output, then
+	// a user message. Still the tool's answer, not a new prompt to call the tool for.
+	trailing := post(t, handleResponses, `{"input":[{"role":"user","content":"hi"},
+		{"type":"function_call","call_id":"call_mockllm_echo","name":"echo","arguments":"{}"},
+		{"type":"function_call_output","call_id":"call_mockllm_echo","output":"mock-mcp-echo: hi"},
+		{"role":"user","content":"<system-reminder>keep going</system-reminder>"}],
+		"tools":[{"type":"function","name":"echo"}]}`, "s-responses")
+	item = trailing["output"].([]any)[0].(map[string]any)
+	if item["type"] != "message" {
+		t.Fatalf("with text after the tool result, output = %v; want the answer, not another call", item)
+	}
 }
 
 func TestDebugRequestsBySession(t *testing.T) {
