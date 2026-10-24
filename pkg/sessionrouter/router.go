@@ -431,8 +431,7 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 }
 
 func isConnectionRefused(err error) bool {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok {
 		return strings.Contains(opErr.Error(), "connection refused")
 	}
 	return strings.Contains(err.Error(), "connection refused")

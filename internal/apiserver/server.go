@@ -335,8 +335,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 // writeKubeError maps an impersonated call's error onto the response: the caller's own 403
 // and 404 pass through, anything else is a 502 with the message.
 func writeKubeError(w http.ResponseWriter, err error) {
-	var status *apierrors.StatusError
-	if errors.As(err, &status) {
+	if status, ok := errors.AsType[*apierrors.StatusError](err); ok {
 		code := int(status.ErrStatus.Code)
 		if code == 0 {
 			code = http.StatusBadGateway
@@ -349,8 +348,7 @@ func writeKubeError(w http.ResponseWriter, err error) {
 
 // writeFailure answers a core method's error: the API's own status, or the Kubernetes one.
 func writeFailure(w http.ResponseWriter, err error) {
-	var re *requestError
-	if errors.As(err, &re) {
+	if re, ok := errors.AsType[*requestError](err); ok {
 		writeError(w, re.status, re.msg)
 		return
 	}

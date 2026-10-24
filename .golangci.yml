@@ -65,6 +65,12 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # controller-runtime deprecates Result.Requeue for RequeueAfter, but still honours it, with
+      # the rate limiter's backoff. Moving to RequeueAfter fixes each retry's delay instead: a
+      # behaviour change of its own, not part of a lint bump.
+      - linters:
+          - staticcheck
+        text: "SA1019: \\(sigs.k8s.io/controller-runtime.Result\\).Requeue is deprecated"
     paths:
       - third_party$
       - builtin$
