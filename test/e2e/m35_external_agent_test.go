@@ -513,7 +513,9 @@ spec:
 			status, out = chat("Bearer "+key, "/llm/v1/chat/completions")
 			g.Expect(status).NotTo(Equal(200), "spend past $0.05 at mockllm's $0.01 a token")
 		}, 3*time.Minute, 5*time.Second).Should(Succeed())
-		Expect(status).To(Equal(429), out)
-		Expect(strings.ToLower(out)).To(ContainSubstring("budget"))
+		// LiteLLM's status for a spent budget: 422 from v1.104, 429 before; the error type is the
+		// constant.
+		Expect(status).To(BeElementOf(422, 429), out)
+		Expect(out).To(ContainSubstring(`"type":"budget_exceeded"`))
 	})
 })

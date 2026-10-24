@@ -145,5 +145,5 @@ The agent's owner hands the key to the agent. The agent calls the OpenAI-compati
 - Only the router's `/v1` inference API is routed. Its admin API is not.
 - The key is the credential on this route, because an OpenAI-compatible client sends only one.
 - Spend is metered to the agent.
-- Once spend reaches the budget, calls are refused with 429.
+- Once spend reaches the budget, calls are refused: LiteLLM answers `budget_exceeded` with 422 (429 before LiteLLM v1.104).
 - The key is revoked when the agent is deleted, its model removed, or its policy denies it.

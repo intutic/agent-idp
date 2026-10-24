@@ -29,9 +29,9 @@ limitations under the License.
 //     POST /key/update accepts key_alias alone (no key value) to identify the key to
 //     update, so EnsureKey never needs to read back or store the alias->key mapping
 //     anywhere except the single k8s Secret write on first creation.
-//   - Budget-exceeded responses are HTTP 429 {"type":"budget_exceeded"}, not 402 as an
-//     earlier draft of the implementation plan assumed (LiteLLM's docs don't state this
-//     explicitly either).
+//   - Budget-exceeded responses are {"type":"budget_exceeded"}, HTTP 429 up to v1.97.0 and 422
+//     by v1.104.2 (found by M35b, 2026-10-23); never 402, as an earlier draft of the
+//     implementation plan assumed. Nothing here branches on the status.
 //   - GET /team/info returns 404 {"error":{"code":"404",...}} for an unknown team_id — a
 //     normal, expected response this client treats as "not found", not a transport error.
 package litellm
