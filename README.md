@@ -174,10 +174,12 @@ kubectl create clusterrolebinding alice-viewer --clusterrole=agentidp-viewer --u
 A `ManagedAgent` names its harness with `spec.harness.type`:
 
 - **`Declarative`**: kagent runs the agent from `systemMessage`, `model` and `tools`; there is no image to build.
-- **A harness class** (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `OpenHands`,
-  `SWEAgent`, `Goose`, `Aider`, or one you add): a cluster-scoped `HarnessClass` supplies the image and defaults.
-  The chart installs the built-in ones (`harnessClasses` values); `kubectl get harnessclasses` lists what a cluster
-  offers.
+- **A harness class** (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `Codex`,
+  `QwenCode`, `OpenHands`, `SWEAgent`, `Goose`, `Aider`, `TrueForge`, or one you add): a cluster-scoped `HarnessClass`
+  supplies the image and defaults. The chart installs the built-in ones (`harnessClasses` values); `kubectl get
+  harnessclasses` lists what a cluster offers. The coding-agent CLIs run on three protocol-family adapters in
+  `images/arc-shim` (Claude Code's stream-json, Codex's app-server, and the Agent Client Protocol, which carries
+  Qwen Code and other ACP agents), so another CLI of a family needs an image, not an adapter.
 - **`Custom`** with `spec.harness.image`: your own harness, for one agent.
 - **`External`** with `spec.harness.external.url`: an A2A agent that runs off the platform. Nothing runs for it;
   the gateway fronts its URL with its own TLS and credential, and it gets caller authentication, guardrails at the
@@ -187,6 +189,17 @@ A class or Custom harness runs in agent-sandbox. On kagent 1.0 it can run in kag
 (`sandbox.enabled: false`), as a kagent byo Harness through `arc-kagent-bridge`, which every built-in image carries.
 
 [docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
+
+A turn is an A2A task (contract 0.3): a client can send without waiting, follow the task's steps by stream or poll,
+cancel it, and come back to it after a restart. A product that runs agents for its users uses the platform through
+that and the Kubernetes API ([docs/guides/products-on-the-platform.md](docs/guides/products-on-the-platform.md)). Two
+are built in:
+
+- **Multica**: a `RuntimeConnector` serves Multica's runtime protocol from a platform agent, so a Multica board's
+  tasks run on the platform ([docs/guides/multica-runtime.md](docs/guides/multica-runtime.md); internal use until
+  the licence review in [docs/ecosystem/multica.md](docs/ecosystem/multica.md)).
+- **TrueForge**: besides running as a harness, it can use the platform's gVisor sandboxes for its agents' code, served
+  by a `SandboxService` ([docs/guides/trueforge.md](docs/guides/trueforge.md)).
 
 A self-hosted model (`ModelPool`) can be routed through the shared Gateway instead of its own Service
 (`routing.mode: InferencePool`): llm-d's endpoint picker then chooses the replica per request by load
