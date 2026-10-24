@@ -49,7 +49,6 @@ var _ = Describe("M23g: member-reported usage (a placed agent's usage, as its cl
 	const (
 		ns             = "e2e-m23g"
 		tenant         = "e2e-m23g-tenant"
-		agentName      = "metered"
 		spokeUS        = "agentidp-spoke-us"
 		operatorNS     = "agentidp-system"
 		billingAccount = "acct-e2e-m23g"
@@ -58,6 +57,9 @@ var _ = Describe("M23g: member-reported usage (a placed agent's usage, as its cl
 		billingToken   = "e2e-billing-token-not-real" // values testDoubles.mockBilling.token
 		curlPod        = "e2e-m23g-curl"
 	)
+	// A name of its own per run: the hub keeps member rows by cluster, agent and hour, so a second
+	// lane run within the same hours would otherwise find (and pass on) the first run's rows.
+	agentName := fmt.Sprintf("metered-%d", time.Now().Unix()%100000)
 	alias := "ma-" + ns + "-" + agentName
 	fleetKubeconfig := os.Getenv("FLEET_KUBECONFIG")
 	if fleetKubeconfig == "" {
@@ -214,8 +216,9 @@ spec:
 		Consistently(func() string { return hubMember("tokens_in", settled) }, 2*time.Minute, 10*time.Second).Should(Equal("120|" + spokeUS + "|Platform"))
 		meter("now-more", hour.Add(2*time.Minute), "tokens_in", "litellm", 10)
 		Eventually(func() string { return hubMember("tokens_in", hour) }, 3*time.Minute, 5*time.Second).Should(HavePrefix("50|"))
-		Expect(hub(fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE source = 'member' AND agent = '%s' AND meter = 'tokens_in';`, alias))).To(Equal("2"),
-			"one row per hour")
+		// Bounded to this run's two hours: the hub keeps an earlier lane's rows of the same agent.
+		Expect(hub(fmt.Sprintf(`SELECT count(*) FROM usage_events WHERE source = 'member' AND agent = '%s' AND meter = 'tokens_in' AND ts IN (to_timestamp(%d), to_timestamp(%d));`,
+			alias, settled.Unix(), hour.Unix()))).To(Equal("2"), "one row per hour")
 	})
 
 	It("bills a settled hour a platform-run cluster reported, and not one a third party's reported", func() {
