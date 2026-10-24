@@ -135,3 +135,15 @@ func TestToolResultBeforeASWEAgentNudge(t *testing.T) {
 		t.Errorf("a nudge after the answer: content = %v, want the answer from the tool result again", got)
 	}
 }
+
+func TestChatCompletionsFailMarker(t *testing.T) {
+	rec := httptest.NewRecorder()
+	handleChatCompletions(rec, httptest.NewRequest(http.MethodPost, "/",
+		strings.NewReader(`{"model":"mockllm","messages":[{"role":"user","content":"trip it mockllm-fail-500"}]}`)))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500 for a message carrying the fail marker", rec.Code)
+	}
+	if out := post(t, handleChatCompletions, `{"model":"mockllm","messages":[{"role":"user","content":"hello"}]}`, ""); out["choices"] == nil {
+		t.Errorf("reply = %v, want an answer without the marker", out)
+	}
+}

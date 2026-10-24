@@ -202,15 +202,9 @@ spec:
 		// default (see Makefile's e2e-fast/e2e-full targets: no -ginkgo.procs) — no other
 		// spec can be mid-flight against mockllm concurrently — and mockllm is always
 		// restored via DeferCleanup even if this spec fails partway through.
-		By("scaling mockllm to 0 to force real upstream 5xx responses")
-		_, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "scale", "deploy", "mockllm", "--replicas=0"))
-		Expect(err).NotTo(HaveOccurred())
-		_, _ = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "wait", "--for=delete", "pod",
-			"-l", "app=mockllm", "--timeout=30s"))
-		DeferCleanup(func() {
-			_, _ = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "scale", "deploy", "mockllm", "--replicas=1"))
-			_, _ = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "rollout", "status", "deploy", "mockllm", "--timeout=60s"))
-		})
+		// mockllm answers a message carrying its fail marker with HTTP 500 at once: a real upstream
+		// error, unlike scaling it to zero, which leaves the router retrying for tens of seconds per
+		// call and keeps the samples from landing in one breaker window.
 
 		// Drive enough requests against the now-unreachable backend to cross the
 		// ErrorRateBreaker's hardcoded min-samples floor (10) at a >=50% error rate — the
@@ -220,9 +214,9 @@ spec:
 		// specific code per call. Which 5xx is the router's to choose (LiteLLM answered an
 		// unreachable upstream with 500 up to v1.97 and 502 by v1.104); the breaker counts
 		// every status from 500 up.
-		By("driving 10 requests against the now-unreachable backend to cross the min-samples floor")
+		By("driving 10 failing requests to cross the min-samples floor")
 		for range 10 {
-			statusCode, _ := chatRequest(localPort, "trip the breaker")
+			statusCode, _ := chatRequest(localPort, "trip the breaker mockllm-fail-500")
 			Expect(statusCode).To(Or(BeNumerically(">=", http.StatusInternalServerError), Equal(http.StatusTooManyRequests)))
 		}
 
@@ -231,11 +225,7 @@ spec:
 		Expect(statusCode).To(Equal(http.StatusTooManyRequests))
 		Expect(respBody).To(ContainSubstring("circuit breaker"))
 
-		By("restoring mockllm and confirming the breaker recovers once the cooldown elapses")
-		_, err = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "scale", "deploy", "mockllm", "--replicas=1"))
-		Expect(err).NotTo(HaveOccurred())
-		_, err = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "rollout", "status", "deploy", "mockllm", "--timeout=60s"))
-		Expect(err).NotTo(HaveOccurred())
+		By("confirming the breaker recovers once the cooldown elapses")
 		Eventually(func(g Gomega) {
 			statusCode, _ := chatRequest(localPort, "post-cooldown probe")
 			g.Expect(statusCode).To(Equal(http.StatusOK))

@@ -95,6 +95,12 @@ type chatCompletionResponse struct {
 
 const echoPrefix = "mockllm-echo: "
 
+// failMarker in the last user message makes the call fail with HTTP 500: a real upstream error,
+// answered at once, for specs of what the platform does with failing model calls (M14's
+// error-rate breaker). Scaling mockllm to zero instead leaves the router retrying an unreachable
+// upstream for tens of seconds per call (LiteLLM v1.104).
+const failMarker = "mockllm-fail-500"
+
 // sweAgentNudge opens the message SWE-agent sends when a reply has no tool call
 // (sweagent/tools/parsing.py FunctionCallingParser.error_message).
 const sweAgentNudge = "Your last output did not use any tool calls!"
@@ -117,6 +123,10 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			lastUser = string(req.Messages[i].Content)
 			break
 		}
+	}
+	if strings.Contains(lastUser, failMarker) {
+		http.Error(w, `{"error":{"message":"mockllm: forced upstream failure","type":"server_error"}}`, http.StatusInternalServerError)
+		return
 	}
 	var tools []string
 	for _, t := range req.Tools {
