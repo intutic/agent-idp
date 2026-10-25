@@ -189,7 +189,7 @@ spec:
 	It("cancels a running task, and the turn's stream ends with it", func() {
 		// The turn streams into a file in the curl pod while this spec cancels it.
 		start := fmt.Sprintf(`nohup curl -sS -k -N -m 240 -X POST -H 'Authorization: Bearer %s' -H 'Content-Type: application/json' `+
-			`-d '{"text":"hold on mockllm-slow-120"}' -o /tmp/stream %s/api/v1/sessions/%s/%s/messages >/dev/null 2>&1 &`,
+			`-d '{"text":"hold on mockllm-slow-123"}' -o /tmp/stream %s/api/v1/sessions/%s/%s/messages >/dev/null 2>&1 &`,
 			tokens[editorSA], apiURL, ns, session)
 		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", curlPod, "--", "sh", "-c", "rm -f /tmp/stream; "+start))
 		Expect(err).NotTo(HaveOccurred())

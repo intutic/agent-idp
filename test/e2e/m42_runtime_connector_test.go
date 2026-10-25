@@ -344,7 +344,7 @@ spec:
 	})
 
 	It("cancels the turn of a task cancelled at Multica, and acknowledges the cancel", func() {
-		taskID, _ := mock.queue(runtimeName, "Hold", "hold this turn mockllm-slow-120")
+		taskID, _ := mock.queue(runtimeName, "Hold", "hold this turn mockllm-slow-124")
 		mock.awaitTask(taskID, 3*time.Minute, func(g Gomega, t multicaTask) {
 			g.Expect(t.Session).NotTo(BeEmpty(), "the turn has started")
 		})

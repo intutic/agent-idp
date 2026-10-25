@@ -134,7 +134,7 @@ print(json.load(urllib.request.urlopen(req, timeout=10))["result"]["status"]["st
 		Expect(err).NotTo(HaveOccurred())
 		// A new issue is a new session, which starts with the patched harness.
 		Eventually(func(g Gomega) {
-			taskID, _ := mock.queue(runtimeName, "Too slow", "hold this turn mockllm-slow-60")
+			taskID, _ := mock.queue(runtimeName, "Too slow", "hold this turn mockllm-slow-61")
 			failed := mock.awaitTask(taskID, 4*time.Minute, func(g Gomega, t multicaTask) {
 				g.Expect(t.Status).To(BeElementOf("failed", "completed"))
 			})

@@ -198,7 +198,10 @@ spec:
 
 		It(name+": a task cancelled while its turn runs ends canceled", func() {
 			contextID := fmt.Sprintf("m38-%s-cancel-%d", name, time.Now().Unix())
-			t := startTask(name, contextID, "hold this turn mockllm-slow-120")
+			// A marker of its own per spec: mockllm keys a slow turn on the session header and
+			// the marker, and LiteLLM does not pass the header on, so a shared marker is one
+			// deadline across specs and the later one is answered at once.
+			t := startTask(name, contextID, map[string]string{"chat": "hold this turn mockllm-slow-121", "echo": "hold this turn mockllm-slow-122"}[name])
 			awaitState(name, t.ID, "working", 60*time.Second)
 			cancel := call(name, taskCall("tasks/cancel", t.ID), false)
 			Expect(cancel).To(ContainSubstring(`"result"`), cancel)

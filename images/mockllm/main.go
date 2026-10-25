@@ -120,6 +120,9 @@ const failMarker = "mockllm-fail-500"
 // event-stream headers at once, then an SSE comment every heldKeepalive until the deadline, then
 // its events. A harness whose client cannot read past comments, or drops a stream that is quiet
 // in between, fails it.
+//
+// The session header does not reach mockllm through LiteLLM, so on the platform every call with
+// the same marker is one turn: specs that run turns at once each use a marker of their own.
 var slowMarker = regexp.MustCompile(`mockllm-(slow|held)-([0-9]+)`)
 
 var heldKeepalive = 10 * time.Second // a var for tests
