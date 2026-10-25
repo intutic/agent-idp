@@ -65,7 +65,8 @@ class AiderAdapter(arc_shim.Adapter):
     def reply(self, prompt, history, session_id, context_id):
         coder = self._coder(context_id)
         headers = self.rt.model_headers(session_id)
-        coder.main_model.extra_params = {"extra_headers": headers} if headers else None
+        # Aider gives a call ten minutes unless told otherwise (aider.models.request_timeout).
+        coder.main_model.extra_params = {"timeout": arc_shim.model_timeout(), **({"extra_headers": headers} if headers else {})}
         message = prompt
         if arc_shim.bound_tools(self.rt):
             gathered = arc_shim.openai_chat_with_tools(self.rt, [

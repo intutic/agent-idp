@@ -92,8 +92,12 @@ class _Server:
             # TrueForge refuses outbound URLs to private hosts by default; its model (the session
             # proxy) and its tools (the shim's MCP server) are both on localhost, and the
             # sandbox's own network policy is what bounds where the agent can reach.
+            # TrueForge gives a model call two minutes for its headers and between chunks; a call
+            # gets the turn's timeout instead (contract 0.3, ARC-16).
+            model_ms = str(int(arc_shim.model_timeout() * 1000))
             env = dict(os.environ, HOST="127.0.0.1", PORT=str(PORT), STANDALONE="true",
-                       SQLITE_PATH=str(state / "trueforge.db"), OUTBOUND_URL_ALLOWED_HOSTS='["127.0.0.1"]')
+                       SQLITE_PATH=str(state / "trueforge.db"), OUTBOUND_URL_ALLOWED_HOSTS='["127.0.0.1"]',
+                       MODEL_HTTP_HEADERS_TIMEOUT_MS=model_ms, MODEL_HTTP_BODY_TIMEOUT_MS=model_ms)
             self.proc = subprocess.Popen(["trueforge", "--port", str(PORT)], env=env, cwd=str(WORKSPACE),
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
             threading.Thread(target=self._relay, args=(self.proc,), daemon=True).start()
@@ -168,6 +172,11 @@ class TrueForgeAdapter(arc_shim.Adapter):
         saved = cwd / ".arc" / f"trueforge-session-{arc_shim.state_key(session_id)}"
         with self._lock:
             self.server.ensure()
+            # This process's model proxy and tools server listen on ports a restart changes, and
+            # TrueForge's database outlives the process: register both (again) before a saved
+            # session is used, or it calls the last process's ports.
+            provider = self._provider(session_id)
+            tools = self._tools()
             if key in self._sessions:
                 return self._sessions[key]
             if saved.exists():
@@ -179,8 +188,8 @@ class TrueForgeAdapter(arc_shim.Adapter):
                 except TrueForgeError:
                     self._log(f"session {existing} is gone; starting a new one")
             spec = {
-                "model": {"name": f"{self._provider(session_id)}/{MODEL}"},
-                "mcp_servers": self._tools(),
+                "model": {"name": f"{provider}/{MODEL}"},
+                "mcp_servers": tools,
                 "config": {"sandbox": {"enabled": False}, "ask_user_questions": {"enabled": False},
                            "web_search": {"enabled": False}, "generative_ui": {"enabled": False}},
             }

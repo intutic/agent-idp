@@ -36,8 +36,12 @@ both JSON-RPC versions, the error codes, the session header, the tool clients an
 one, kept in the workspace when there is one. To let a client watch a turn, implement `reply_stream` instead,
 yielding `arc_shim.TaskEvent`s: `text` for the answer, and `thinking`, `tool-use`, `tool-result`, `status` or `log`
 for the steps on the way. Run a CLI with `arc_shim.run_cli`, not `subprocess`: the process belongs to the turn's
-task, so cancelling the task, or the turn timeout, stops it and everything it started. `images/harness-langgraph/`
-is a worked example; `images/harness-claudecode/` runs a CLI.
+task, so cancelling the task, or the turn timeout, stops it and everything it started. A model call has no deadline
+of its own either: the shim's `openai_chat` waits as long as the model takes, and a framework's model client takes
+`arc_shim.model_timeout()` (the turn timeout, or a week), because model SDKs give up at ten minutes by default
+(openai, litellm) or sooner (OpenHands five, TrueForge two) and retry, which ends a turn the contract lets run.
+`ARC_LONG=11m make harness-conformance IMAGE=<ref>` proves it (ARC-16). `images/harness-langgraph/` is a worked
+example; `images/harness-claudecode/` runs a CLI.
 
 For Go, use the SDK in `sdk/go/arc` (module `github.com/intutic/agent-idp/sdk/go/arc`): give `arc.Agent` a `Reply`
 function and call `arc.Serve`. It serves the card and both JSON-RPC versions, and A2A v1.0 gRPC when

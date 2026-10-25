@@ -45,7 +45,8 @@ class OpenHandsAdapter(arc_shim.Adapter):
         cwd = WORKSPACE / key
         cwd.mkdir(parents=True, exist_ok=True)
         llm = LLM(model=f"openai/{self.rt.model_name}", base_url=self.rt.model_base_url, api_key=self.rt.api_key,
-                  extra_headers=self.rt.model_headers(session_id) or None, usage_id=key, native_tool_calling=True)
+                  extra_headers=self.rt.model_headers(session_id) or None, usage_id=key, native_tool_calling=True,
+                  timeout=int(arc_shim.model_timeout()), stream_idle_timeout=int(arc_shim.model_timeout()))
         tools_url = arc_shim.local_mcp_url(self.rt)
         agent = Agent(llm=llm, tools=[Tool(name=TerminalTool.name), Tool(name=FileEditorTool.name)],
                       system_prompt_kwargs={"cli_mode": True},

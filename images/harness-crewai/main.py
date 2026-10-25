@@ -45,7 +45,7 @@ class CrewAIAdapter(arc_shim.Adapter):
 
     def reply(self, prompt, history, session_id, context_id):
         llm = LLM(model=f"openai/{self.rt.model_name}", base_url=self.rt.model_base_url, api_key=self.rt.api_key,
-                  default_headers=self.rt.model_headers(session_id) or None)
+                  default_headers=self.rt.model_headers(session_id) or None, timeout=arc_shim.model_timeout())
         agent = Agent(role="Assistant", goal="Answer the user's request accurately and concisely.",
                       backstory=self.rt.system_message, llm=llm, verbose=False, allow_delegation=False,
                       tools=[_crew_tool(t) for t in arc_shim.bound_tools(self.rt)])

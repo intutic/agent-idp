@@ -303,6 +303,74 @@ class ApprovalHoldTest(unittest.TestCase):
         self.assertNotIn("agentidp.approvals", done.get("metadata", {}))
 
 
+class SlowModel:
+    """A model that answers after delay seconds, or never (delay None); it records whether the
+    client closed the connection while it waited."""
+
+    def __init__(self, delay):
+        from http.server import BaseHTTPRequestHandler
+        self.closed = threading.Event()
+        model = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if delay is None:
+                    self.connection.settimeout(10)
+                    try:
+                        if not self.connection.recv(1):
+                            model.closed.set()
+                    except OSError:
+                        model.closed.set()
+                    return
+                time.sleep(delay)
+                body = json.dumps({"choices": [{"message": {"content": "slow answer"}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+
+class UncappedChatAdapter(arc_shim.Adapter):
+    name = "test-uncapped"
+
+    def reply(self, prompt, history, session_id, context_id):
+        return arc_shim.openai_chat(self.rt, [{"role": "user", "content": prompt}], session_id)
+
+
+class ModelCallTest(unittest.TestCase):
+    def test_a_model_call_has_no_deadline_of_its_own(self):  # ARC-16
+        import inspect
+        for fn in (arc_shim.openai_chat, arc_shim.openai_chat_with_tools):
+            self.assertIsNone(inspect.signature(fn).parameters["timeout"].default, fn.__name__)
+        model = SlowModel(1.0)
+        self.addCleanup(model.server.shutdown)
+        server, url = start(UncappedChatAdapter, env={"AGENTIDP_MODEL_BASE_URL": model.url})
+        self.addCleanup(server.shutdown)
+        task = rpc(url, "message/send", dict(message("q"), configuration={"blocking": False}))["result"]
+        done = wait_state(url, task["id"], ("completed", "failed"))
+        self.assertEqual(done["status"]["message"]["parts"][0]["text"], "slow answer")
+
+    def test_cancelling_a_task_ends_its_waiting_model_call(self):  # ARC-15
+        model = SlowModel(None)
+        self.addCleanup(model.server.shutdown)
+        server, url = start(UncappedChatAdapter, env={"AGENTIDP_MODEL_BASE_URL": model.url})
+        self.addCleanup(server.shutdown)
+        task = rpc(url, "message/send", dict(message("q"), configuration={"blocking": False}))["result"]
+        wait_state(url, task["id"], ("working",))
+        time.sleep(0.3)  # the call is in flight
+        rpc(url, "tasks/cancel", {"id": task["id"]})
+        self.assertEqual(wait_state(url, task["id"], ("canceled",))["status"]["state"], "canceled")
+        self.assertTrue(model.closed.wait(5), "the model call's connection was closed, not left waiting")
+
+
 class StoreTest(unittest.TestCase):
     def test_an_unwritable_workspace_keeps_tasks_in_memory(self):
         with tempfile.TemporaryDirectory() as d:

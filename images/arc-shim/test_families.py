@@ -231,8 +231,12 @@ class FamilyTest(unittest.TestCase):
         adapter = self.check_turn("trueforge", "trueforge says: hello")
         self.check_cancel(adapter)
         again = self.adapters["trueforge"](arc_shim.Runtime.from_env(""))
+        registered, create = [], again._create
+        again._create = lambda kind, manifest: (registered.append(kind), create(kind, manifest))[1]
         self.assertEqual(again._session("ctx", "s1"), adapter._session("ctx", "s1"),
                          "a new adapter resumes the conversation's saved TrueForge session")
+        self.assertIn("model-providers", registered,
+                      "a restarted process registers its model proxy again: its port changed")
         adapter.server.proc.terminate()
 
 

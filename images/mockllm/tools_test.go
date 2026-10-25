@@ -184,6 +184,65 @@ func TestSlowMarkerHoldsTheAnswer(t *testing.T) {
 	}
 }
 
+// A slow marker holds a turn, not each call: the turn's first call waits out the marker, and its
+// later calls (the one carrying a tool's result, in every API shape) answer at once.
+func TestSlowMarkerHoldsATurnOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		h           http.HandlerFunc
+		first, next string
+	}{
+		"chat": {handleChatCompletions, `{"messages":[{"role":"user","content":"chat turn mockllm-slow-1"}]}`,
+			`{"messages":[{"role":"user","content":"chat turn mockllm-slow-1"},` +
+				`{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"echo","arguments":"{}"}}]},` +
+				`{"role":"tool","tool_call_id":"c1","content":"echoed"}],"tools":[{"type":"function","function":{"name":"echo"}}]}`},
+		"anthropic": {handleAnthropicMessages, `{"messages":[{"role":"user","content":"anthropic turn mockllm-slow-1"}]}`,
+			`{"messages":[{"role":"user","content":"anthropic turn mockllm-slow-1"},` +
+				`{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"echo","input":{}}]},` +
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"echoed"}]}],"tools":[{"name":"echo"}]}`},
+		"responses": {handleResponses, `{"input":[{"role":"user","content":"responses turn mockllm-slow-1"}]}`,
+			`{"input":[{"role":"user","content":"responses turn mockllm-slow-1"},` +
+				`{"type":"function_call","call_id":"c1","name":"echo","arguments":"{}"},` +
+				`{"type":"function_call_output","call_id":"c1","output":"echoed"}],"tools":[{"type":"function","name":"echo"}]}`},
+	} {
+		start := time.Now()
+		post(t, tc.h, tc.first, "s-"+name)
+		if took := time.Since(start); took < time.Second {
+			t.Errorf("%s: the turn's first call answered after %s, want the marker's second", name, took)
+		}
+		start = time.Now()
+		post(t, tc.h, tc.next, "s-"+name)
+		if took := time.Since(start); took > 500*time.Millisecond {
+			t.Errorf("%s: the turn's next call was held %s", name, took)
+		}
+	}
+}
+
+// A harness that asks the model twice in its own words (Aider gathers with the tools, then codes
+// with the result) carries the same marker: one deadline.
+func TestSlowMarkerKeysOnTheMarker(t *testing.T) {
+	start := time.Now()
+	post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"gather for mockllm-slow-1"}]}`, "s-two")
+	post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"Context: x\n\nRequest: gather for mockllm-slow-1"}]}`, "s-two")
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Errorf("two calls of one turn took %s, want the marker's one second", took)
+	}
+}
+
+// A retry of a call its client gave up on waits out the same deadline, not a new one.
+func TestSlowMarkerRetryKeepsTheDeadline(t *testing.T) {
+	body := `{"messages":[{"role":"user","content":"retried mockllm-slow-2"}]}`
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("X-AgentIDP-Session", "s-retry")
+	start := time.Now()
+	handleChatCompletions(httptest.NewRecorder(), req) // gives up after half a second
+	post(t, handleChatCompletions, body, "s-retry")
+	if took := time.Since(start); took < 1900*time.Millisecond || took > 3*time.Second {
+		t.Errorf("the retried call answered %s after the first, want the first call's 2s deadline", took)
+	}
+}
+
 // Codex offers an MCP server's tools as a Responses namespace; the call names the function and
 // its namespace apart.
 func TestResponsesNamespacedTool(t *testing.T) {

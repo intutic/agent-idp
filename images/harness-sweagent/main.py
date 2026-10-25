@@ -128,7 +128,8 @@ class SWEAgentAdapter(arc_shim.Adapter):
         out_dir = TRAJ_DIR / run_id
         out_dir.mkdir(parents=True)
         config = yaml.safe_load(DEFAULT_CONFIG.read_text())
-        config["agent"].setdefault("model", {})["completion_kwargs"] = {"extra_headers": self.rt.model_headers(session_id)}
+        config["agent"].setdefault("model", {})["completion_kwargs"] = {"extra_headers": self.rt.model_headers(session_id),
+                                                                         "timeout": arc_shim.model_timeout()}
         tools = arc_shim.bound_tools(self.rt)
         if tools:
             bundle = write_tool_bundle(tools, arc_shim.local_mcp_url(self.rt), out_dir)

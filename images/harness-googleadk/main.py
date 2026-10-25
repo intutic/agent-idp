@@ -54,7 +54,7 @@ class GoogleADKAdapter(arc_shim.Adapter):
 
     def _runner(self, session_header):
         model = LiteLlm(model=f"openai/{self.rt.model_name}", api_base=self.rt.model_base_url, api_key=self.rt.api_key,
-                        extra_headers=self.rt.model_headers(session_header) or None)
+                        extra_headers=self.rt.model_headers(session_header) or None, timeout=arc_shim.model_timeout())
         agent = LlmAgent(name="assistant", model=model, instruction=self.rt.system_message,
                          tools=[ShimTool(t) for t in arc_shim.bound_tools(self.rt)])
         return Runner(app_name=APP, agent=agent, session_service=self.sessions)

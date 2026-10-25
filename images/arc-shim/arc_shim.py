@@ -42,11 +42,13 @@ Standard library only: an adapter brings its own framework, the shim brings none
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import pathlib
 import re
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -218,36 +220,67 @@ def _timed_out(e: Exception) -> bool:
     return isinstance(e, TimeoutError) or (isinstance(e, urllib.error.URLError) and isinstance(e.reason, TimeoutError))
 
 
-def _chat_completion(rt: Runtime, body: dict, session_id: str, timeout: float) -> dict:
-    """One OpenAI-compatible chat completion; returns the first choice's message. A call that
-    times out while the guardian holds it for approval is made again: the guardian puts it back
-    on the same approval, so a hold may outlast any one call's timeout."""
+def _post_model(url: str, body: bytes, headers: dict, timeout: Optional[float]) -> tuple[int, bytes]:
+    """POSTs to the model and answers the status and body. The connection is the task's to
+    close: a cancelled or timed-out turn closes it, and the call ends at once rather than when the
+    model answers (a model call has no deadline of its own, contract 0.3 ARC-16)."""
+    u = urllib.parse.urlsplit(url)
+    cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    conn = cls(u.hostname, u.port, timeout=timeout)
+    task = current_task()
+
+    def close() -> None:
+        sock = conn.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        conn.close()
+
+    remove = task.on_cancel(close) if task is not None else (lambda: None)
+    try:
+        path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    except (OSError, http.client.HTTPException):
+        if task is not None:
+            task.check()
+        raise
+    finally:
+        remove()
+        conn.close()
+
+
+def _chat_completion(rt: Runtime, body: dict, session_id: str, timeout: Optional[float]) -> dict:
+    """One OpenAI-compatible chat completion; returns the first choice's message. It waits as long
+    as the model takes (timeout None, the default for every caller): the turn's own timeout and its
+    cancel are what end it. With a timeout, a call that times out while the guardian holds it for
+    approval is made again: the guardian puts it back on the same approval."""
     if not rt.model_base_url:
         raise RuntimeError("AGENTIDP_MODEL_BASE_URL is not set")
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + rt.api_key}
     headers.update(rt.model_headers(session_id))
+    data = json.dumps(body).encode()
     while True:
-        req = urllib.request.Request(rt.model_base_url + "/chat/completions", data=json.dumps(body).encode(), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                payload = json.loads(resp.read())
-            break
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f"model endpoint returned {e.code}: {e.read().decode(errors='replace')[:300]}") from e
-        except (urllib.error.URLError, TimeoutError) as e:
+            status, raw = _post_model(rt.model_base_url + "/chat/completions", data, headers, timeout)
+        except (OSError, http.client.HTTPException) as e:
             if _timed_out(e) and holds(rt, session_id):
-                task = current_task()
-                if task is not None:
-                    task.check()
                 continue
-            raise RuntimeError(f"model endpoint unreachable: {getattr(e, 'reason', e)}") from e
+            raise RuntimeError(f"model endpoint unreachable: {e}") from e
+        if status >= 400:
+            raise RuntimeError(f"model endpoint returned {status}: {raw.decode(errors='replace')[:300]}")
+        payload = json.loads(raw)
+        break
     choices = payload.get("choices") or []
     if not choices:
         raise RuntimeError("model response had no choices")
     return choices[0]["message"]
 
 
-def openai_chat(rt: Runtime, messages: list[dict], session_id: str = "", timeout: float = 120.0) -> str:
+def openai_chat(rt: Runtime, messages: list[dict], session_id: str = "", timeout: Optional[float] = None) -> str:
     """One OpenAI-compatible chat completion against the runtime's model, for adapters that
     need nothing more than the model (and as the fallback the framework adapters use when a
     framework cannot be pointed at a base URL)."""
@@ -255,7 +288,7 @@ def openai_chat(rt: Runtime, messages: list[dict], session_id: str = "", timeout
 
 
 def openai_chat_with_tools(rt: Runtime, messages: list[dict], session_id: str = "", tools: Optional[list["BoundTool"]] = None,
-                           max_rounds: int = 8, timeout: float = 120.0) -> str:
+                           max_rounds: int = 8, timeout: Optional[float] = None) -> str:
     """A chat completion that lets the model call tools: each round offers the tools as
     functions, runs the calls the model makes and hands it their results, until the model
     answers in text (or max_rounds is spent)."""
@@ -1008,6 +1041,19 @@ def _turn_timeout() -> float:
         return max(0.0, float(os.environ.get(TURN_TIMEOUT_ENV, "0") or 0))
     except ValueError:
         return 0.0
+
+
+# UNBOUNDED_CALL_SECONDS is what "no deadline" is for a client that needs a number: a week, past
+# any turn a sandbox lives to finish.
+UNBOUNDED_CALL_SECONDS = 7 * 24 * 3600.0
+
+
+def model_timeout() -> float:
+    """The read timeout to give a framework's model client that takes only a number: the turn's
+    own timeout when the platform sets one, else UNBOUNDED_CALL_SECONDS. A model SDK's default
+    (openai's and litellm's ten minutes) would end, and retry, a call the contract lets run
+    (0.3, ARC-16); the turn's timeout and its cancel are what end a turn."""
+    return _turn_timeout() or UNBOUNDED_CALL_SECONDS
 
 
 _HOLD_POLL = 2.0

@@ -41,6 +41,7 @@ class AutoGenAdapter(arc_shim.Adapter):
             base_url=self.rt.model_base_url,
             api_key=self.rt.api_key,
             default_headers=self.rt.model_headers(session_id) or None,
+            timeout=arc_shim.model_timeout(),
             model_info={"vision": False, "function_calling": True, "json_output": False,
                         "family": "unknown", "structured_output": False, "multiple_system_messages": False},
         )

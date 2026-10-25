@@ -46,6 +46,8 @@ class GooseAdapter(arc_shim.Adapter):
             "GOOSE_PROVIDER": "openai", "GOOSE_MODEL": self.rt.model_name,
             "OPENAI_HOST": self._host, "OPENAI_BASE_PATH": self._base_path, "OPENAI_API_KEY": self.rt.api_key,
             "GOOSE_DISABLE_KEYRING": "1", "GOOSE_TELEMETRY_ENABLED": "false", "GOOSE_MODE": "auto",
+            # Goose's own model-call limits (seconds): the turn's timeout, not Goose's default.
+            "OPENAI_TIMEOUT": str(int(arc_shim.model_timeout())), "GOOSE_STREAM_TIMEOUT": str(int(arc_shim.model_timeout())),
         })
         headers = self.rt.model_headers(session_id)
         if headers:

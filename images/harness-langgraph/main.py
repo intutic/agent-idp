@@ -9,6 +9,8 @@ LangChain StructuredTools whose call goes through the shim's clients, so a tool'
 presented the one way the contract says.
 """
 
+import httpx
+
 import arc_shim
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import StructuredTool
@@ -31,7 +33,9 @@ class LangGraphAdapter(arc_shim.Adapter):
             base_url=self.rt.model_base_url,
             api_key=self.rt.api_key,
             default_headers=self.rt.model_headers(session_id) or None,
-            timeout=120,
+            # Connect promptly; then wait as long as the model takes: the turn's timeout and
+            # its cancel end a turn, not the client (contract 0.3, ARC-16).
+            timeout=httpx.Timeout(None, connect=10.0),
             max_retries=1,
         )
 

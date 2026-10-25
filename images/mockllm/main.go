@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -103,10 +104,21 @@ const echoPrefix = "mockllm-echo: "
 // upstream for tens of seconds per call (LiteLLM v1.104).
 const failMarker = "mockllm-fail-500"
 
-// slowMarker "mockllm-slow-<seconds>" in the last user message holds the answer that long (at
-// most half an hour), or until the caller goes away: a turn of a known length, for the
-// conformance checks of cancel and of turns longer than the old CLI caps (ARC-15, ARC-16).
+// slowMarker "mockllm-slow-<seconds>" in the last user message makes a turn of a known length,
+// for the conformance checks of cancel and of turns longer than the old CLI caps (ARC-15,
+// ARC-16): the first call carrying it in a session sets a deadline that many seconds (at most half
+// an hour) away, and every call carrying the same marker in that session is answered at that
+// deadline, or when its caller goes away. So a turn lasts the marker's length however many model
+// calls it makes (an agent loop, a tool's result, a harness that asks twice in its own words), and a call its client
+// gave up on and retried still waits out the same deadline. Calls within the marker's length after
+// the deadline are that turn's later calls and are answered at once; a call after that starts a
+// new turn.
 var slowMarker = regexp.MustCompile(`mockllm-slow-([0-9]+)`)
+
+var slowTurns = struct {
+	sync.Mutex
+	deadlines map[string]time.Time
+}{deadlines: map[string]time.Time{}}
 
 // holdIfSlow waits out a slow marker in text; false when the caller went away first.
 func holdIfSlow(r *http.Request, text string) bool {
@@ -115,8 +127,23 @@ func holdIfSlow(r *http.Request, text string) bool {
 		return true
 	}
 	secs, _ := strconv.Atoi(m[1])
+	now := time.Now()
+	key := r.Header.Get("X-AgentIDP-Session") + "\x00" + m[0]
+	hold := time.Duration(min(secs, 1800)) * time.Second
+	slowTurns.Lock()
+	deadline, ok := slowTurns.deadlines[key]
+	if !ok || now.After(deadline.Add(hold)) {
+		deadline = now.Add(hold)
+		slowTurns.deadlines[key] = deadline
+		for k, d := range slowTurns.deadlines {
+			if now.Sub(d) > time.Hour {
+				delete(slowTurns.deadlines, k)
+			}
+		}
+	}
+	slowTurns.Unlock()
 	select {
-	case <-time.After(time.Duration(min(secs, 1800)) * time.Second):
+	case <-time.After(time.Until(deadline)):
 		return true
 	case <-r.Context().Done():
 		return false
@@ -156,9 +183,6 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":{"message":"mockllm: forced upstream failure","type":"server_error"}}`, http.StatusInternalServerError)
 		return
 	}
-	if !holdIfSlow(r, lastUser) {
-		return
-	}
 	var tools []string
 	for _, t := range req.Tools {
 		tools = append(tools, t.Function.Name)
@@ -186,6 +210,9 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 	logRequest(r, "chat.completions", tools, hadToolResult)
+	if !holdIfSlow(r, lastUser) {
+		return
+	}
 
 	model := req.Model
 	if model == "" {
@@ -420,9 +447,6 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		lastUser = text
 		break
 	}
-	if !holdIfSlow(r, lastUser) {
-		return
-	}
 	model := req.Model
 	if model == "" {
 		model = "mockllm"
@@ -444,6 +468,9 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 	logRequest(r, "anthropic.messages", tools, hadToolResult)
+	if !holdIfSlow(r, lastUser) {
+		return
+	}
 	if name := echoTool(tools); name != "" && !hadToolResult {
 		writeAnthropicToolUse(w, model, name, lastUser, req.Stream)
 		return
@@ -562,12 +589,12 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		model = "mockllm"
 	}
 	lastUser := lastUserInput(req.Input)
-	if !holdIfSlow(r, lastUser) {
-		return
-	}
 	tools := responsesToolNames(req.Tools)
 	toolResult, hadToolResult := responsesToolResult(req.Input)
 	logRequest(r, "responses", tools, hadToolResult, responsesInputTypes(req.Input)...)
+	if !holdIfSlow(r, lastUser) {
+		return
+	}
 	if name := echoTool(tools); name != "" && !hadToolResult {
 		writeResponsesFunctionCall(w, model, name, echoArguments(lastUser), req.Stream)
 		return
