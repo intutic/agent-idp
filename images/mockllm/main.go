@@ -2,7 +2,7 @@
 // in kind/CI e2e tests, so ManagedAgent adapters (kagent, LiteLLM/guardian, ...) can be
 // exercised end-to-end without real provider keys. It implements just enough of the API
 // surface for that: POST /v1/chat/completions (JSON, or SSE when stream=true), the Anthropic
-// Messages and OpenAI Responses equivalents, and GET /v1/models.
+// Messages, OpenAI Responses and Gemini generateContent equivalents, and GET /v1/models.
 //
 // Response content is derived deterministically from the request (last user message,
 // echoed back with a fixed prefix) so e2e assertions can check for known substrings without
@@ -411,20 +411,24 @@ func main() {
 	mux.HandleFunc("/v1/responses", handleResponses)
 	mux.HandleFunc("/v1/embeddings", handleEmbeddings)
 	mux.HandleFunc("/v1/models", handleModels)
+	mux.HandleFunc("/v1beta/models/", handleGemini)
 	mux.HandleFunc("/debug/requests", handleDebugRequests)
 	mux.HandleFunc("POST /push/", handlePush)
 	mux.HandleFunc("GET /debug/push", handleDebugPush)
 	mux.HandleFunc("/healthz", handleHealthz)
-	// A logged 404, so a client that speaks an API this double lacks names the path it wanted.
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("mockllm: no handler for %s %s", r.Method, r.URL.Path)
-		http.NotFound(w, r)
-	})
+	mux.HandleFunc("/", logUnhandled)
 
 	log.Printf("mockllm listening on %s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil { //nolint:gosec // dev-only test server, no timeouts needed
 		log.Fatal(err)
 	}
+}
+
+// logUnhandled is a logged 404, so a client that speaks an API this double lacks names the path
+// it wanted.
+func logUnhandled(w http.ResponseWriter, r *http.Request) {
+	log.Printf("mockllm: no handler for %s %s", r.Method, r.URL.Path)
+	http.NotFound(w, r)
 }
 
 // anthropicMessagesRequest is the Anthropic Messages API request shape (the subset an echo

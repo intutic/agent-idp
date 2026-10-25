@@ -30,12 +30,11 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M31b is M31's nightly half: every catalog harness makes the model → tool → model round trip
-// through the live gateway, the five frameworks and the five coding agents, alternating MCP (the
-// tenant's mock-mcp Service) and UTCP (mock-utcp). Each class says toolCalling: true; this is
+// M31b is M31's nightly half: every catalog harness (hack/harness-catalog.yaml) makes the model →
+// tool → model round trip through the live gateway, over the protocol the catalog gives it: MCP
+// (the tenant's mock-mcp Service) or UTCP (mock-utcp). Each class says toolCalling: true; this is
 // where that is held to account in a cluster, as ARC-10 holds each image to it locally. The
-// coding-agent images are M25b's (`HARNESS_IMAGES="claudecode aider openhands sweagent goose codex acp trueforge"
-// make harness-images`, then kind load). One agent runs at a time and is deleted after its spec,
+// nightly tier's images are M25b's. One agent runs at a time and is deleted after its spec,
 // since a coding-agent sandbox is large.
 var _ = Describe("M31b: tool calling [nightly] (every catalog harness calls its bound tool when the model asks, through the gateway)", Ordered, func() {
 	const testNamespace = "e2e-m31b"
@@ -46,21 +45,8 @@ var _ = Describe("M31b: tool calling [nightly] (every catalog harness calls its 
 	})
 	AfterEach(func() { m31DumpOnFailure(testNamespace) })
 
-	for _, tc := range []struct{ harnessType, protocol string }{
-		{"LangGraph", "mcp"},
-		{"CrewAI", "utcp"},
-		{"AutoGen", "utcp"},
-		{"GoogleADK", "mcp"},
-		{"MSAgentFramework", "utcp"},
-		{"ClaudeCode", "mcp"},
-		{"Aider", "utcp"},
-		{"OpenHands", "mcp"},
-		{"SWEAgent", "utcp"},
-		{"Goose", "mcp"},
-		{"Codex", "utcp"},
-		{"QwenCode", "mcp"},
-		{"TrueForge", "utcp"},
-	} {
+	for _, c := range harnessCatalog() {
+		tc := struct{ harnessType, protocol string }{c.Type, c.Tools}
 		It(fmt.Sprintf("%s answers from its %s tool's result", tc.harnessType, tc.protocol), func() {
 			agent := fmt.Sprintf("tools-%s", strings.ToLower(tc.harnessType))
 			applyManifestM15(m31AgentWithTool(testNamespace, agent, "    type: "+tc.harnessType, tc.protocol))

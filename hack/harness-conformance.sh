@@ -24,7 +24,8 @@
 # The harness runs under the platform's sandbox posture (pkg/sandbox.BuildSandboxTemplate): every
 # capability dropped, no privilege escalation, a workspace at /workspace. The posture only a
 # cluster has (gVisor, no service-account token, a NetworkPolicy reaching only the platform) is
-# M25's, M25b's and M31b's: every catalog harness passes them on the kind lane.
+# M25's, M25b's and M31b's: every catalog harness passes them on the kind lane. The harness gets
+# its HarnessClass's defaults.env, from hack/harness-catalog.yaml.
 #
 #   hack/harness-conformance.sh ghcr.io/intutic/harness-langgraph:dev [extra docker run args...]
 #
@@ -54,6 +55,14 @@ MCP_TOKEN=conformance-mcp-token
 UTCP_TOKEN=conformance-utcp-token
 
 reads() { [[ " ${ARC_TOOL_PROTOCOLS} " == *" $1 "* ]]; }
+
+# The env the image's HarnessClass sets (its defaults.env in hack/harness-catalog.yaml), so the
+# harness runs here as it runs in a sandbox: an image the catalog does not list gets none.
+name="${IMAGE##*/harness-}"
+CLASS_ENV=()
+while IFS= read -r kv; do
+  [[ -n "$kv" ]] && CLASS_ENV+=(-e "$kv")
+done < <(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-env "${name%%[:@]*}")
 
 cleanup() {
   docker rm -f "$HARNESS" "$MOCK" "$MCP" "$UTCP" >/dev/null 2>&1 || true
@@ -99,7 +108,7 @@ check() {
     -e AGENTIDP_MODEL_BASE_URL="http://${MOCK}:8000/v1" \
     -e AGENTIDP_MODEL_NAME=mockllm \
     -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" \
-    "${tool_env[@]}" "$@" "$IMAGE" >/dev/null
+    ${CLASS_ENV[@]+"${CLASS_ENV[@]}"} "${tool_env[@]}" "$@" "$IMAGE" >/dev/null
   for _ in $(seq 1 60); do
     if curl -sSf -m 2 "http://127.0.0.1:${PORT}/.well-known/agent-card.json" >/dev/null 2>&1; then break; fi
     sleep 1

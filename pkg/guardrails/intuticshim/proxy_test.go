@@ -77,6 +77,33 @@ func TestProxy_ForwardsAndSwapsCredential(t *testing.T) {
 	}
 }
 
+// A client of Anthropic's or Gemini's API sends its key in its own header or query parameter:
+// none of them reaches the upstream, which gets the platform's key as a Bearer.
+func TestProxy_StripsOtherAPIsKeys(t *testing.T) {
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		for _, h := range []string{"X-Api-Key", "X-Goog-Api-Key", "Api-Key"} {
+			if got := r.Header.Get(h); got != "" {
+				t.Errorf("%s forwarded to upstream = %q", h, got)
+			}
+		}
+		if r.URL.Query().Has("key") || r.URL.Query().Get("alt") != "sse" {
+			t.Errorf("upstream query = %q, want alt=sse alone", r.URL.RawQuery)
+		}
+		_, _ = w.Write([]byte(`{"modelVersion":"mockllm","usageMetadata":{"totalTokenCount":3}}`))
+	})
+	p := NewProxy(upstream.URL, testUpstreamKey, Config{})
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/mockllm:generateContent?alt=sse&key=placeholder",
+		strings.NewReader(`{"contents":[]}`))
+	req.Header.Set("X-Goog-Api-Key", "placeholder")
+	req.Header.Set("X-Api-Key", "placeholder")
+	req.Header.Set("Api-Key", "placeholder")
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
 // A model call takes as long as the model does: the side-call client's deadline (Presidio,
 // nemo-shim, approvals) must not cut it.
 func TestProxy_ModelCallOutlastsTheSideCallTimeout(t *testing.T) {

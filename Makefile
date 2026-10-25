@@ -282,7 +282,7 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate helm-sync check-no-binaries check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync check-pin-sync check-gofmt ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate helm-sync check-no-binaries check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-harness-catalog check-mcp-wire-sync check-pin-sync check-gofmt ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd charts/agent-idp/crds || { \
 		echo "Generated files are out of date. Run 'make manifests generate helm-sync' and commit the diff."; \
 		exit 1; \
@@ -295,6 +295,10 @@ check-gofmt: ## Fail if a tracked Go file is not gofmt-clean, build-tagged ones 
 .PHONY: check-mcp-wire-sync
 check-mcp-wire-sync: ## Fail if the dual-era MCP envelope (mcpwire.go + test) differs between cmd/memory-mcp and images/mock-mcp.
 	hack/check-mcp-wire-sync.sh
+
+.PHONY: check-harness-catalog
+check-harness-catalog: ## Fail if the files generated from hack/harness-catalog.yaml (the chart's harnessClasses, docs/guides/harness-catalog.md) are stale; regenerate with hack/gen-harness-catalog.py.
+	python3 hack/gen-harness-catalog.py --check
 
 .PHONY: check-arc-check
 check-arc-check: ## Fail if docs/rfcs/followups/arc_check.go.txt (the flattened checker sent upstream) is stale; regenerate with hack/gen-arc-check.py.

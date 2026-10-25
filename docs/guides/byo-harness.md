@@ -76,14 +76,25 @@ the agent's own way (`session/cancel`, `turn/interrupt`, an interrupt request) w
 and points the agent's model at the platform and its tools at the shim's localhost MCP server.
 
 The ACP adapter takes any ACP agent from environment variables, so a new one is a `HarnessClass`, not code:
-build an image `FROM ghcr.io/intutic/harness-acp` that also installs the agent, and set in the class's
-`defaults.env`:
+build an image `FROM ghcr.io/intutic/harness-acp-base` that also installs the agent (images/harness-qwencode
+is one), and set in the class's `defaults.env`:
 
 | Variable | Meaning |
 |---|---|
-| `ACP_COMMAND` | the agent's command line |
-| `ACP_BASE_URL_ENV`, `ACP_API_KEY_ENV`, `ACP_MODEL_ENV` | the env vars the agent reads its OpenAI-compatible endpoint, key and model from (default `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`) |
+| `ACP_COMMAND` | the agent's command line (required) |
+| `ACP_HARNESS_NAME` | the name its agent card gives (default `harness-<the command's program>`) |
+| `ACP_PROTOCOL` | the model API the agent speaks: `openai` (default), `anthropic` or `gemini`; the last two get the base URL without `/v1`, which they add themselves |
+| `ACP_BASE_URL_ENV`, `ACP_API_KEY_ENV`, `ACP_MODEL_ENV` | the env vars the agent reads its endpoint, key and model from (by protocol: `OPENAI_*`, `ANTHROPIC_*`, or `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY`, `GEMINI_MODEL`) |
 | `ACP_SYSTEM_FILE` | a file in the working directory the agent reads as standing instructions (`AGENTS.md`); unset, the system message opens the first prompt |
+| `ACP_AUTH_METHOD` | the ACP `authMethod` to authenticate with when the agent asks (default: the first whose id names openai, else its first) |
+| `ACP_CONFIG_TEMPLATE`, `ACP_CONFIG_PATH` | for an agent that reads its endpoint from a file: a template in the image, rendered to `~/...` or a path in the working directory. Each conversation's agent then gets a HOME of its own in the workspace, since its model URL is its session's |
+| `ACP_MCP` | `session` (default): the bound tools' MCP server goes in `session/new`; `config`: the agent ignores that, and the template names `{mcp_url}` |
+| `ACP_PRESTART` | a command started before the agent, for one that needs its own server beside it; it listens on `{port}`, and the agent starts once it does |
+
+The template, `ACP_COMMAND` and `ACP_PRESTART` may name `{base_url}`, `{api_key}`, `{model}`, `{mcp_url}`,
+`{cwd}`, `{home}` and `{port}`. The API key is the platform's placeholder: the guardian holds the real one.
+A task that brings MCP servers of its own restarts the conversation's agent, which loads its session again
+and lists the new tools.
 
 The adapter hands the agent a localhost model URL that adds the session header for it, so an agent that
 cannot send custom headers still has its usage attributed. Check the image as any other:

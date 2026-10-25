@@ -514,3 +514,31 @@ class TaskBriefTest(unittest.TestCase):
         self.assertEqual(seen["header"], "1", "the task's MCP server's headers go with every call")
         self.assertEqual(open(os.path.join(ws, ".skills/demo/SKILL.md")).read(), "# demo")
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(ws), "outside")), "a path that leaves the workspace is not written")
+
+
+class ConversationsTest(unittest.TestCase):
+    class Proc:
+        def __init__(self):
+            self.alive, self.closed, self.last_used = True, False, time.monotonic()
+            self.turn_lock = threading.Lock()
+
+        def close(self):
+            self.alive, self.closed = False, True
+
+    def test_kept_remade_and_restarted_for_new_tools(self):
+        made = []
+        convs = arc_shim.Conversations(lambda c, s: made.append(self.Proc()) or made[-1], 1800, "test")
+        first = convs.get("ctx", "s1")
+        self.assertIs(convs.get("ctx", "s1"), first, "a conversation keeps its process")
+        self.assertIsNot(convs.get("ctx", "s2"), first, "another session is another conversation")
+        first.alive = False
+        second = convs.get("ctx", "s1")
+        self.assertIsNot(second, first, "an exited process is made again")
+        rt = arc_shim.Runtime.from_env("")
+        with second.turn_lock:
+            arc_shim.add_task_tools(rt, [{"name": f"late-{time.monotonic_ns()}", "url": "http://127.0.0.1:9/mcp"}])
+            self.assertIs(convs.get("ctx", "s1"), second, "a process with a turn running is not restarted under it")
+        third = convs.get("ctx", "s1")
+        self.assertTrue(second.closed, "a process started before a task added tools is stopped...")
+        self.assertIsNot(third, second, "...and made again, so the agent lists the new tools")
+        self.assertIs(convs.get("ctx", "s1"), third)

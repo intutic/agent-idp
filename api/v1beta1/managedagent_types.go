@@ -45,8 +45,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="harness.env may not set a name the platform sets itself: any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
 type HarnessSpec struct {
 	// type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
-	// case-insensitively. The built-in classes are LangGraph, CrewAI, AutoGen, GoogleADK,
-	// MSAgentFramework, ClaudeCode, OpenHands, SWEAgent, Goose, Aider, Codex, QwenCode and TrueForge.
+	// case-insensitively. The chart installs the built-in classes (hack/harness-catalog.yaml,
+	// listed in docs/guides/harness-catalog.md); `kubectl get harnessclasses` lists a cluster's.
 	// +kubebuilder:validation:Pattern=`^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$`
 	// +kubebuilder:validation:MaxLength=63
 	// +required

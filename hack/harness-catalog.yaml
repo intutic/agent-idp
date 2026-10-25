@@ -1,0 +1,213 @@
+# The harness catalog: the one list of the harness images this repository builds and the
+# HarnessClass each serves. hack/gen-harness-catalog.py writes the chart's harnessClasses
+# (charts/agent-idp/values.yaml, dev-values.yaml), the README's catalog table and
+# docs/guides/harness-catalog.md from it, and answers the build script, the conformance script,
+# CI's matrix and the e2e matrices (test/e2e/harness_catalog_test.go) from it at run time.
+# `make check-harness-catalog` (in verify-generate) fails when a generated file has drifted.
+#
+# images: what hack/build-harness-images.sh builds, in order (a base before the images FROM it).
+#   name        images/harness-<name>; tagged ghcr.io/intutic/harness-<name>
+#   pins        the hack/versions.env variables passed as --build-arg
+#   context     images (default: every Dockerfile can COPY arc-shim) or root (the Go SDK)
+#   base        true: a base image, passed to every build as --build-arg <NAME>_IMAGE
+#   from        the base this image is FROM: built first when the image is
+#   publishable false: the image contains software whose licence forbids publishing it; CI builds
+#               and checks it, never pushes it, and its class ships disabled
+#   conformance false: not checked on its own (a base image)
+#
+# classes: the HarnessClass objects the chart installs.
+#   class       the HarnessClass name (lowercase); type is spec.harness.type's spelling in docs
+#   image       which entry of images it runs
+#   tier        light (the fast e2e lane, M25), nightly (M25b, coding agents and big images)
+#   tools       the tool protocol M31b binds it over (mcp or utcp)
+#   capabilities  merged over capabilityDefaults
+#   env         the class's defaults.env (the conformance script passes it too)
+#   intutic     the Intutic HarnessType ids (github.com/intutic/intutic) this class serves
+#
+# intutic: every harness Intutic supports, and where it runs here: a class, or a sibling class
+# (a GUI app runs as its headless CLI). docs/guides/harness-catalog.md is this table.
+
+capabilityDefaults:
+  toolCalling: true
+  toolProtocols: [mcp, utcp]
+  kagentBYO: true
+  asyncTasks: true
+  cancel: true
+  inputRequired: true
+
+images:
+  - {name: echo, context: root}
+  - {name: chat}
+  - {name: acp-base, base: true, conformance: false}
+  - {name: langgraph, pins: [LANGGRAPH_VERSION, LANGCHAIN_OPENAI_VERSION]}
+  - {name: crewai, pins: [CREWAI_VERSION]}
+  - {name: autogen, pins: [AUTOGEN_VERSION]}
+  - {name: googleadk, pins: [GOOGLE_ADK_VERSION, LITELLM_PY_VERSION]}
+  - {name: msagentframework, pins: [AGENT_FRAMEWORK_VERSION, AGENT_FRAMEWORK_OPENAI_VERSION]}
+  - {name: claudecode, pins: [CLAUDE_CODE_VERSION], publishable: false}
+  - {name: aider, pins: [AIDER_CHAT_VERSION]}
+  - {name: openhands, pins: [OPENHANDS_SDK_VERSION, LITELLM_PY_VERSION]}
+  - {name: sweagent, pins: [SWE_AGENT_REF, LITELLM_PY_VERSION]}
+  - {name: goose, pins: [GOOSE_VERSION]}
+  - {name: codex, pins: [CODEX_VERSION]}
+  - {name: qwencode, from: acp-base, pins: [QWEN_CODE_VERSION]}
+  - {name: trueforge, pins: [TRUEFORGE_VERSION]}
+
+classes:
+  - class: claudecode
+    type: ClaudeCode
+    image: claudecode
+    note: |
+      claudecode is off and has no image: the image contains Anthropic's Claude Code CLI, which is
+      proprietary, so this project never publishes it. Build it yourself
+      (docs/guides/byo-harness.md, "Claude Code"), push it to your registry, then set enabled and
+      image. dev-values.yaml enables the locally built image for kind and CI.
+    description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [claude-code, claude-desktop]
+  - class: langgraph
+    type: LangGraph
+    image: langgraph
+    description: A LangGraph graph around the agent's model.
+    tier: light
+    tools: mcp
+    intutic: [langgraph]
+  - class: crewai
+    type: CrewAI
+    image: crewai
+    description: A CrewAI crew of one agent.
+    tier: light
+    tools: utcp
+    intutic: [crewai]
+  - class: autogen
+    type: AutoGen
+    image: autogen
+    description: An AutoGen AgentChat assistant.
+    tier: light
+    tools: utcp
+    intutic: [autogen]
+  - class: googleadk
+    type: GoogleADK
+    image: googleadk
+    description: A Google Agent Development Kit agent.
+    tier: light
+    tools: mcp
+    intutic: [google-adk]
+  - class: msagentframework
+    type: MSAgentFramework
+    image: msagentframework
+    description: A Microsoft Agent Framework agent.
+    tier: light
+    tools: utcp
+    intutic: [agent-framework]
+  - class: openhands
+    type: OpenHands
+    image: openhands
+    description: OpenHands, a coding agent, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true}
+    intutic: [openhands]
+  - class: sweagent
+    type: SWEAgent
+    image: sweagent
+    description: SWE-agent, a coding agent, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true}
+  - class: goose
+    type: Goose
+    image: goose
+    description: Goose, a coding agent, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true}
+    intutic: [goose]
+  - class: aider
+    type: Aider
+    image: aider
+    description: Aider, a coding assistant, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true}
+    intutic: [aider]
+  - class: codex
+    type: Codex
+    image: codex
+    description: Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [codex]
+  - class: qwencode
+    type: QwenCode
+    image: qwencode
+    note: |
+      qwencode: Qwen Code, an Agent Client Protocol agent, on the ACP family (images/harness-acp-base).
+      Another ACP agent runs on the same adapter: an image FROM harness-acp-base carrying it, with
+      ACP_COMMAND and the other ACP_* variables of images/arc-shim/arc_acp.py in defaults.env.
+    description: Qwen Code, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true}
+  - class: trueforge
+    type: TrueForge
+    image: trueforge
+    description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [trueforge, trueforge-server]
+
+# Every entry of Intutic's HarnessType (packages/shared-types/src/enums.ts) and its server-side
+# integrations. class: the class that serves it; sibling: a GUI app's headless CLI class; note:
+# what the catalog guide says.
+intutic:
+  - {id: claude-code, name: Claude Code, kind: hook}
+  - {id: cursor, name: Cursor, kind: hook, sibling: cursor, note: "The IDE runs as Cursor's headless CLI (`agent`)."}
+  - {id: windsurf, name: Windsurf, kind: hook, sibling: devin, note: "Windsurf is now Devin Desktop; its headless CLI is Devin for Terminal (`devin`)."}
+  - {id: antigravity, name: Antigravity and Gemini CLI, kind: hook, sibling: antigravity, note: "The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`."}
+  - {id: codex, name: Codex, kind: hook}
+  - {id: openhands, name: OpenHands, kind: hook}
+  - {id: n8n, name: n8n, kind: hook}
+  - {id: cline, name: Cline, kind: hook, note: "The VS Code extension's agent runs as the Cline CLI."}
+  - {id: goose, name: Goose, kind: hook}
+  - {id: open-webui, name: Open WebUI, kind: hook}
+  - {id: openclaw, name: OpenClaw, kind: hook}
+  - {id: pi, name: Pi, kind: hook}
+  - {id: hermes, name: Hermes, kind: hook}
+  - {id: github-copilot, name: GitHub Copilot, kind: hook, note: "Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key)."}
+  - {id: muse-code, name: Muse Code, kind: hook}
+  - {id: grok, name: Grok Build, kind: hook}
+  - {id: opencode, name: OpenCode, kind: hook}
+  - {id: dsh, name: DeepSeek dsh, kind: hook}
+  - {id: aider, name: Aider, kind: none}
+  - {id: roo-code, name: Roo Code, kind: none, note: "Archived upstream (2026-05-15); its CLI is pinned to the last release."}
+  - {id: continue, name: Continue, kind: none, note: "Read-only upstream at 2.0.0; the `cn` CLI is pinned to it."}
+  - {id: claude-desktop, name: Claude Desktop, kind: none, note: "A desktop app with no headless mode: its agent is Claude Code, the `claudecode` class."}
+  - {id: langgraph, name: LangGraph, kind: sdk}
+  - {id: langchain, name: LangChain, kind: sdk}
+  - {id: crewai, name: CrewAI, kind: sdk}
+  - {id: autogen, name: AutoGen, kind: sdk}
+  - {id: ag2, name: AG2, kind: sdk}
+  - {id: google-adk, name: Google ADK, kind: sdk}
+  - {id: openai-agents, name: OpenAI Agents SDK, kind: sdk}
+  - {id: pydantic-ai, name: Pydantic AI, kind: sdk}
+  - {id: smolagents, name: smolagents, kind: sdk}
+  - {id: strands, name: AWS Strands Agents, kind: sdk}
+  - {id: agent-framework, name: Microsoft Agent Framework, kind: sdk}
+  - {id: mastra, name: Mastra, kind: sdk}
+  - {id: vercel-ai-sdk, name: Vercel AI SDK, kind: sdk}
+  - {id: eve, name: eve, kind: sdk}
+  - {id: trueforge, name: TrueForge (embedded), kind: sdk}
+  - {id: ai-sdk-harness, name: AI SDK Harness, kind: sdk}
+  - {id: ai-sdk-workflow, name: AI SDK Workflow, kind: sdk}
+  - {id: xirp, name: Spotify Xirp, kind: delegated, note: "A macOS desktop app that runs Claude Code, Codex and Gemini CLI: each is a class of its own (`claudecode`, `codex`, `gemini`)."}
+  - {id: agentic-orchestrator, name: DoorDash Agentic Orchestrator, kind: delegated}
+  - {id: agentcore-runtime, name: AWS Bedrock AgentCore Runtime, kind: delegated}
+  - {id: trueforge-server, name: TrueForge (server), kind: bridge}
+  - {id: qm, name: QM, kind: integration, note: "A text-screening API, not a harness: the Intutic guardrail provider covers it."}
+  - {id: anthropic-managed-agents, name: Anthropic Managed Agents, kind: integration}
+  - {id: agentcore-gateway, name: AWS Bedrock AgentCore Gateway, kind: integration, note: "An MCP endpoint, not a harness: a RemoteMCPServer ToolBinding targets it."}

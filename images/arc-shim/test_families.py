@@ -15,7 +15,7 @@ import unittest
 import arc_shim
 
 FAKE_ACP = r'''
-import json, sys, threading
+import json, os, sys, threading
 session = "acp-1"
 cancelled = threading.Event()
 def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
@@ -31,6 +31,13 @@ for line in sys.stdin:
         cancelled.set()
     elif method == "session/prompt":
         text = p["prompt"][0]["text"]
+        if text.endswith("what were you started with?"):
+            config = os.path.join(os.environ["HOME"], ".fake", "config.json")
+            seen = {"home": os.environ["HOME"], "argv": sys.argv[1:], "anthropic": os.environ.get("ANTHROPIC_BASE_URL"),
+                    "config": json.load(open(config)) if os.path.exists(config) else None}
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": json.dumps(seen)}})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+            continue
         def run(rid=rid, text=text):
             update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}})
             update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "read file", "kind": "read", "rawInput": {"path": "x"}})
@@ -222,6 +229,62 @@ class FamilyTest(unittest.TestCase):
         thinking = [e for e in self.run_turn(adapter, "x").snapshot()["events"] if e["kind"] == "thinking"]
         self.assertEqual(thinking[0]["text"], "thinking")
         self.check_cancel(adapter)
+
+    def test_acp_configured(self):
+        """A CLI that reads its endpoint from a config file, speaks the Anthropic API and needs a
+        server beside it: the config is rendered into a HOME of the conversation's own, the base
+        URL loses /v1, and the agent starts once the prestart server listens."""
+        root = pathlib.Path(self.tmp.name)
+        template = root / "config.tmpl"
+        template.write_text('{"url": "{base_url}", "model": "{model}", "mcp": "{mcp_url}", "gateway": "http://127.0.0.1:{port}"}')
+        env = {"ACP_PROTOCOL": "anthropic", "ACP_CONFIG_TEMPLATE": str(template), "ACP_CONFIG_PATH": "~/.fake/config.json",
+               "ACP_PRESTART": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1", "ACP_COMMAND": "fake-acp --gateway {port}"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            adapter = self.adapters["acp"](arc_shim.Runtime.from_env(""))
+            task = self.run_turn(adapter, "what were you started with?", context="configured")
+            snap = task.snapshot()
+            self.assertEqual(snap["state"], "completed", snap["error"])
+            import json
+            seen = json.loads(snap["output"])
+            self.assertTrue(seen["home"].startswith(os.path.join(os.environ["AGENTIDP_WORKSPACE"], "configured", ".arc", "home-")),
+                            "the agent's HOME is the conversation's own")
+            self.assertEqual(seen["anthropic"], seen["config"]["url"])
+            self.assertFalse(seen["config"]["url"].endswith("/v1"), "an Anthropic-API CLI adds /v1 itself")
+            self.assertEqual(seen["config"]["mcp"], "", "no tools are bound")
+            port = seen["config"]["gateway"].rsplit(":", 1)[1]
+            self.assertEqual(seen["argv"], ["--gateway", port], "the command and the prestart server share {port}")
+            conv = adapter._conversations.get("configured", "s1")
+            self.assertTrue(conv.alive)
+            prestart = conv.prestart
+            conv.close()
+            prestart.wait(10)
+            self.assertIsNotNone(prestart.poll(), "the prestart server stops with the agent")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_acp_refuses_bad_config(self):
+        for env, want in (({"ACP_PROTOCOL": "grpc"}, "ACP_PROTOCOL"), ({"ACP_MCP": "both"}, "ACP_MCP"),
+                          ({"ACP_COMMAND": ""}, "ACP_COMMAND"),
+                          ({"ACP_CONFIG_TEMPLATE": "/dev/null", "ACP_CONFIG_PATH": "/etc/x"}, "ACP_CONFIG_PATH")):
+            old = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            try:
+                adapter = self.adapters["acp"](arc_shim.Runtime.from_env(""))
+                snap = self.run_turn(adapter, "hello", context="refused").snapshot()
+                self.assertEqual(snap["state"], "failed", env)
+                self.assertIn(want, snap["error"], env)
+            finally:
+                for k, v in old.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
     def test_codex(self):
         adapter = self.check_turn("codex", "codex says: hello")

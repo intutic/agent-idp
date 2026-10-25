@@ -732,8 +732,10 @@ func (p *Proxy) audit(event AuditEvent) {
 // fail-closed credential swap).
 func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 	url := p.UpstreamBaseURL + r.URL.Path
-	if r.URL.RawQuery != "" {
-		url += "?" + r.URL.RawQuery
+	query := r.URL.Query()
+	query.Del("key") // Gemini's API key, as a client may send it: only the placeholder
+	if q := query.Encode(); q != "" {
+		url += "?" + q
 	}
 
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, url, bytes.NewReader(body))
@@ -749,6 +751,11 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 	passthrough := cfg.PassthroughBearer && isBearer && token != "" && token != cfg.PlaceholderBearer
 	if !passthrough {
 		req.Header.Set("Authorization", "Bearer "+p.UpstreamAPIKey)
+	}
+	// Where the other APIs' clients put their key (Anthropic's, Gemini's, Azure OpenAI's):
+	// the placeholder at most, and the upstream takes its key as a Bearer.
+	for _, h := range []string{"X-Api-Key", "X-Goog-Api-Key", "Api-Key"} {
+		req.Header.Del(h)
 	}
 	req.ContentLength = int64(len(body))
 

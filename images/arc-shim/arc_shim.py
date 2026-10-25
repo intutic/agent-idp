@@ -61,7 +61,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 PORT = int(os.environ.get("PORT", "8080"))
 SESSION_HEADER = "X-AgentIDP-Session"
@@ -502,6 +502,14 @@ _local_mcp_url = ""
 
 _tools_listed = threading.Condition()
 _tools_listed_count = 0
+_tools_generation = 0
+
+
+def tools_generation() -> int:
+    """How many times a task has added tools (add_task_tools): an agent process kept per
+    conversation, which listed its tools when it started, is started again when this has moved on
+    since, so a task's MCP servers reach it."""
+    return _tools_generation
 
 
 def local_mcp_listings() -> int:
@@ -1144,6 +1152,45 @@ def turn_env(base: Optional[dict] = None) -> dict:
     return env
 
 
+class Conversations:
+    """The agent processes an adapter keeps, one per conversation (contextId and session): made on
+    a conversation's first turn, made again when its process has exited or a task has added tools
+    since it started (tools_generation: the agent listed its tools when it started), and closed once
+    idle for idle seconds with no turn running. Each resumes its session from the workspace when
+    made again. make(context_id, session_id) answers an object with alive, close(), last_used (a
+    time.monotonic()) and turn_lock."""
+
+    def __init__(self, make: Callable[[str, str], Any], idle: float, name: str):
+        self._make, self._idle = make, idle
+        self._items: dict[str, tuple[Any, int]] = {}
+        self._lock = threading.Lock()
+        threading.Thread(target=self._reap, daemon=True, name=f"{name}-reaper").start()
+
+    def get(self, context_id: str, session_id: str):
+        key = f"{context_id or 'stateless'}\x00{session_id}"
+        with self._lock:
+            conv, generation = self._items.get(key, (None, -1))
+            if conv is not None and conv.alive:
+                if generation == tools_generation() or conv.turn_lock.locked():
+                    return conv
+                conv.close()  # before its successor resumes the same session
+            generation = tools_generation()
+            conv = self._make(context_id, session_id)
+            self._items[key] = (conv, generation)
+            return conv
+
+    def _reap(self) -> None:
+        while True:
+            time.sleep(60)
+            now = time.monotonic()
+            with self._lock:
+                idle = [k for k, (c, _) in self._items.items()
+                        if now - c.last_used > self._idle and not c.turn_lock.locked()]
+                closing = [self._items.pop(k)[0] for k in idle]
+            for conv in closing:
+                conv.close()
+
+
 _task_tools_lock = threading.Lock()
 
 
@@ -1151,7 +1198,7 @@ def add_task_tools(rt: Runtime, tools: list[dict]) -> list[str]:
     """Adds a task's MCP servers ({"name", "url", "headers"}) to the agent's tools, as bindings
     named task_<name>: what bound_tools and the local MCP server offer from then on, in this
     sandbox (one conversation's, for a session-scoped agent). Answers the names it added."""
-    global _tools_cache
+    global _tools_cache, _tools_generation
     added = []
     with _task_tools_lock:
         for t in tools:
@@ -1168,6 +1215,7 @@ def add_task_tools(rt: Runtime, tools: list[dict]) -> list[str]:
         if added:
             with _tools_lock:
                 _tools_cache = None
+            _tools_generation += 1
     return added
 
 

@@ -48,3 +48,19 @@ func TestEstimateCostUSD_UnparseableOrZeroUsageReturnsZero(t *testing.T) {
 		}
 	}
 }
+
+// The breaker counts every API LiteLLM serves, not only OpenAI's.
+func TestEstimateCostUSD_AnthropicAndGeminiUsage(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want float64
+	}{
+		"anthropic messages":     {`{"model":"gpt-4o","usage":{"input_tokens":1500,"output_tokens":500}}`, 2000.0 / 1000 * 0.0025},
+		"gemini generateContent": {`{"modelVersion":"gpt-4o","usageMetadata":{"totalTokenCount":2000}}`, 2000.0 / 1000 * 0.0025},
+	}
+	for name, tc := range cases {
+		if got := EstimateCostUSD([]byte(tc.body)); got != tc.want {
+			t.Errorf("%s: EstimateCostUSD = %v, want %v", name, got, tc.want)
+		}
+	}
+}

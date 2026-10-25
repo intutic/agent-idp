@@ -327,8 +327,8 @@ spec:
                   type:
                     description: |-
                       type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
-                      case-insensitively. The built-in classes are LangGraph, CrewAI, AutoGen, GoogleADK,
-                      MSAgentFramework, ClaudeCode, OpenHands, SWEAgent, Goose, Aider, Codex, QwenCode and TrueForge.
+                      case-insensitively. The chart installs the built-in classes (hack/harness-catalog.yaml,
+                      listed in docs/guides/harness-catalog.md); `kubectl get harnessclasses` lists a cluster's.
                     maxLength: 63
                     pattern: ^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$
                     type: string

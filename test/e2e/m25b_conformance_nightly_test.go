@@ -35,12 +35,12 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M25b is M25's nightly half: the seven coding-agent catalog harnesses (Anthropic's Claude Code
-// CLI, Aider, OpenHands, SWE-agent, Goose, OpenAI's Codex CLI, Qwen Code over ACP) hold the Agent
-// Runtime Contract through the live gateway. They sit in their own lane because each image is
-// hundreds of megabytes to minutes to build
-// (`HARNESS_IMAGES="claudecode aider openhands sweagent goose codex acp trueforge" make harness-images`, then
-// kind load) and a turn is a whole agent run, not one model call — Claude Code's goes to
+// M25b is M25's nightly half: the catalog's nightly tier (hack/harness-catalog.yaml: the coding
+// agents and agent servers, Claude Code, Aider, OpenHands, SWE-agent, Goose, Codex, Qwen Code,
+// TrueForge and those added since) hold the Agent Runtime Contract through the live gateway. They
+// sit in their own lane because each image is hundreds of megabytes to minutes to build
+// (`HARNESS_IMAGES="$(hack/gen-harness-catalog.py images --tier nightly)" make harness-images`,
+// then kind load) and a turn is a whole agent run, not one model call — Claude Code's goes to
 // LiteLLM's Anthropic-format /v1/messages through the same guardian. The "[nightly]" in the
 // container's text is what keeps every spec here, and therefore this BeforeAll, out of e2e-fast.
 var _ = Describe("M25b: conformance [nightly] (the coding-agent catalog harnesses hold the Agent Runtime Contract through the live gateway)", Ordered, func() {
@@ -50,15 +50,9 @@ var _ = Describe("M25b: conformance [nightly] (the coding-agent catalog harnesse
 		policyName      = "conformance-guardrails"
 		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	)
-	agents := []struct{ name, harnessType string }{
-		{"catalog-claudecode", "ClaudeCode"},
-		{"catalog-aider", "Aider"},
-		{"catalog-openhands", "OpenHands"},
-		{"catalog-sweagent", "SWEAgent"},
-		{"catalog-goose", "Goose"},
-		{"catalog-codex", "Codex"},
-		{"catalog-qwencode", "QwenCode"},
-		{"catalog-trueforge", "TrueForge"},
+	var agents []struct{ name, harnessType string }
+	for _, c := range harnessCatalog("nightly") {
+		agents = append(agents, struct{ name, harnessType string }{"catalog-" + c.Class, c.Type})
 	}
 	var (
 		portForward *exec.Cmd

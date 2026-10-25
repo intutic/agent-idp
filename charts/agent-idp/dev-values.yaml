@@ -21,12 +21,14 @@ sandboxPool:
       repository: ghcr.io/intutic/harness-echo
       tag: dev
 
-# The Claude Code harness, built locally (hack/build-harness-images.sh claudecode) and never
-# published: values.yaml leaves it off.
+# BEGIN harness catalog (hack/gen-harness-catalog.py from hack/harness-catalog.yaml: edit the catalog, not this block)
+# The harnesses whose images may not be published, built locally
+# (hack/build-harness-images.sh <image>): values.yaml leaves them off.
 harnessClasses:
   claudecode:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+# END harness catalog
 
 minio:
   enabled: true

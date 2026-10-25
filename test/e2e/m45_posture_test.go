@@ -50,9 +50,8 @@ var _ = Describe("M45: sandbox posture (ARC-19, ARC-20) on the reference harness
 
 var _ = Describe("M45b: sandbox posture [nightly] (ARC-19, ARC-20) on every catalog harness", Ordered, func() {
 	var agents []postureAgent
-	for _, t := range []string{"ClaudeCode", "Aider", "OpenHands", "SWEAgent", "Goose", "Codex", "QwenCode", "TrueForge",
-		"LangGraph", "CrewAI", "AutoGen", "GoogleADK", "MSAgentFramework"} {
-		agents = append(agents, postureAgent{"catalog-" + strings.ToLower(t), "  harness:\n    type: " + t + "\n"})
+	for _, c := range harnessCatalog() {
+		agents = append(agents, postureAgent{"catalog-" + c.Class, "  harness:\n    type: " + c.Type + "\n"})
 	}
 	postureMatrix("e2e-m45b", agents)
 })

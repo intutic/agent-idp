@@ -56,14 +56,12 @@ var _ = Describe("M25: conformance (Agent Runtime Contract holds for every harne
 		{"kagent-routed", "  harness:\n    type: Declarative\n    systemMessage: \"Answer briefly.\"\n"},
 		{"reference-go", "  harness:\n    type: Custom\n    image: ghcr.io/intutic/harness-echo:dev\n  sandbox:\n    enabled: true\n"},
 		{"multiturn-python", "  harness:\n    type: Custom\n    image: ghcr.io/intutic/harness-chat:dev\n  sandbox:\n    enabled: true\n"},
-		// The catalog harnesses (Slice C): a type, no image — its HarnessClass supplies the image
-		// and the webhook sandboxes it. Each image passed cmd/agent-conformance against mockllm
-		// locally before it joined this matrix; here the same check runs through the live gateway.
-		{"catalog-langgraph", "  harness:\n    type: LangGraph\n"},
-		{"catalog-crewai", "  harness:\n    type: CrewAI\n"},
-		{"catalog-autogen", "  harness:\n    type: AutoGen\n"},
-		{"catalog-googleadk", "  harness:\n    type: GoogleADK\n"},
-		{"catalog-msagentframework", "  harness:\n    type: MSAgentFramework\n"},
+	}
+	// The catalog's light tier (hack/harness-catalog.yaml): a type, no image — its HarnessClass
+	// supplies the image and the webhook sandboxes it. Each image passes cmd/agent-conformance
+	// against mockllm in CI; here the same check runs through the live gateway.
+	for _, c := range harnessCatalog("light") {
+		agents = append(agents, struct{ name, harness string }{"catalog-" + c.Class, "  harness:\n    type: " + c.Type + "\n"})
 	}
 	var (
 		portForward *exec.Cmd

@@ -196,33 +196,11 @@ class ClaudeCodeAdapter(arc_shim.Adapter):
 
     def __init__(self, rt):
         super().__init__(rt)
-        self._conversations: dict[str, _Conversation] = {}
-        self._lock = threading.Lock()
-        threading.Thread(target=self._reap, daemon=True, name="claude-reaper").start()
+        self._conversations = arc_shim.Conversations(
+            lambda context_id, session_id: _Conversation(self.rt, context_id, session_id, self._log), IDLE_SECONDS, "claude")
 
     def _log(self, msg: str) -> None:
         print(f"{self.name}: {msg}", flush=True)
 
-    def _conversation(self, context_id: str, session_id: str) -> _Conversation:
-        key = f"{context_id or 'stateless'}\x00{session_id}"
-        with self._lock:
-            conv = self._conversations.get(key)
-            if conv is not None and conv.alive:
-                return conv
-            conv = _Conversation(self.rt, context_id, session_id, self._log)
-            self._conversations[key] = conv
-            return conv
-
     def reply_stream(self, prompt, history, session_id, context_id):
-        yield from self._conversation(context_id, session_id).turn(prompt)
-
-    def _reap(self) -> None:
-        while True:
-            time.sleep(60)
-            now = time.monotonic()
-            with self._lock:
-                idle = [k for k, c in self._conversations.items()
-                        if now - c.last_used > IDLE_SECONDS and not c.turn_lock.locked()]
-                closing = [self._conversations.pop(k) for k in idle]
-            for conv in closing:
-                conv.close()
+        yield from self._conversations.get(context_id, session_id).turn(prompt)

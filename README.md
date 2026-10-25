@@ -174,10 +174,10 @@ kubectl create clusterrolebinding alice-viewer --clusterrole=agentidp-viewer --u
 A `ManagedAgent` names its harness with `spec.harness.type`:
 
 - **`Declarative`**: kagent runs the agent from `systemMessage`, `model` and `tools`; there is no image to build.
-- **A harness class** (`LangGraph`, `CrewAI`, `AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `Codex`,
-  `QwenCode`, `OpenHands`, `SWEAgent`, `Goose`, `Aider`, `TrueForge`, or one you add): a cluster-scoped `HarnessClass`
-  supplies the image and defaults. The chart installs the built-in ones (`harnessClasses` values); `kubectl get
-  harnessclasses` lists what a cluster offers. The coding-agent CLIs run on three protocol-family adapters in
+- **A harness class** (`LangGraph`, `ClaudeCode`, `Codex`, `QwenCode`, ... — every built-in one is in
+  [docs/guides/harness-catalog.md](docs/guides/harness-catalog.md) — or one you add): a cluster-scoped `HarnessClass`
+  supplies the image and defaults. The chart installs the built-in ones (`harnessClasses` values, generated from
+  `hack/harness-catalog.yaml`); `kubectl get harnessclasses` lists what a cluster offers. The coding-agent CLIs run on three protocol-family adapters in
   `images/arc-shim` (Claude Code's stream-json, Codex's app-server, and the Agent Client Protocol, which carries
   Qwen Code and other ACP agents), so another CLI of a family needs an image, not an adapter.
 - **`Custom`** with `spec.harness.image`: your own harness, for one agent.

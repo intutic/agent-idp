@@ -454,12 +454,13 @@ image model-onboard "${ROOT_DIR}/images/model-onboard" \
   --build-arg "REQUESTS_VERSION=${REQUESTS_VERSION}"
 # The catalog harness images (Slice C): images/harness-<type> on images/arc-shim, versions from
 # hack/versions.env, built and loaded by one script so bootstrap, `make harness-images` and CI agree.
-# HARNESS_IMAGES narrows the set (the heavy coding-agent images are minutes each); on GKE it is
+# HARNESS_IMAGES names the set (default: harness-chat and the catalog's light tier, from
+# hack/harness-catalog.yaml; the heavy coding-agent images are minutes each); on GKE it is
 # empty unless set, and the catalog keeps its ghcr.io references.
 # shellcheck disable=SC2086
 if [[ "${TARGET}" != "gke" ]]; then
   KIND_CLUSTER="${CLUSTER_NAME}" BRIDGE_IMAGE="${BRIDGE_IMAGE}" BUILD_BRIDGE=0 \
-    "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat langgraph crewai autogen googleadk msagentframework}
+    "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat $(python3 "${ROOT_DIR}/hack/gen-harness-catalog.py" images --tier light)}
 else
   # The reference Python harness only (M8's GPU nightly runs it against a real model).
   image harness-chat "${ROOT_DIR}/images" -f "${ROOT_DIR}/images/harness-chat/Dockerfile"

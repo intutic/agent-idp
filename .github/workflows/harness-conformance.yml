@@ -12,6 +12,8 @@ on:
       - images/**
       - sdk/**
       - hack/build-harness-images.sh
+      - hack/harness-catalog.yaml
+      - hack/gen-harness-catalog.py
       - hack/harness-conformance.sh
       - hack/versions.env
       - cmd/agent-conformance/**
@@ -22,6 +24,8 @@ on:
       - images/**
       - sdk/**
       - hack/build-harness-images.sh
+      - hack/harness-catalog.yaml
+      - hack/gen-harness-catalog.py
       - hack/harness-conformance.sh
       - hack/versions.env
       - cmd/agent-conformance/**
@@ -31,15 +35,32 @@ on:
 permissions: {}
 
 jobs:
+  # The matrix is the catalog's images (hack/harness-catalog.yaml), less the base images, which
+  # each image built FROM one builds first.
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.catalog.outputs.matrix }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Read the catalog
+        id: catalog
+        run: echo "matrix=$(python3 hack/gen-harness-catalog.py matrix)" >> "$GITHUB_OUTPUT"
+
   conformance:
     name: ${{ matrix.harness }}
+    needs: images
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        harness: [echo, chat, langgraph, crewai, autogen, googleadk, msagentframework, claudecode, aider, openhands, sweagent, goose, codex, acp, trueforge]
+      matrix: ${{ fromJSON(needs.images.outputs.matrix) }}
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

@@ -5,22 +5,42 @@ session the workspace remembers, when the agent can), one `session/prompt` per t
 `session/update` notifications the task's steps, `session/cancel` to cancel.
 
 Configured by environment, so one image serves any ACP agent (a HarnessClass per CLI sets these
-in its defaults.env):
+in its defaults.env; images/harness-acp-base is the image to build FROM):
 
     ACP_COMMAND          the agent's command line (shell words), e.g. "qwen --acp --auth-type openai"
-    ACP_BASE_URL_ENV     the env var the agent reads its OpenAI-compatible base URL from (OPENAI_BASE_URL)
-    ACP_API_KEY_ENV      ... its API key (OPENAI_API_KEY; the platform's placeholder, the guardian holds the key)
-    ACP_MODEL_ENV        ... its model name (OPENAI_MODEL)
+    ACP_HARNESS_NAME     the name the agent card gives (default harness-<the command's program>)
+    ACP_PROTOCOL         the model API the agent speaks: openai (default; base URL ends /v1),
+                         anthropic or gemini (the base URL without /v1: the CLI adds its own path)
+    ACP_BASE_URL_ENV     the env var the agent reads its model's base URL from (by protocol:
+                         OPENAI_BASE_URL, ANTHROPIC_BASE_URL, GOOGLE_GEMINI_BASE_URL)
+    ACP_API_KEY_ENV      ... its API key (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY; the
+                         platform's placeholder: the guardian holds the key)
+    ACP_MODEL_ENV        ... its model name (OPENAI_MODEL, ANTHROPIC_MODEL, GEMINI_MODEL)
     ACP_SYSTEM_FILE      a file in the working directory the agent reads as standing instructions
                          (QWEN.md, AGENTS.md); unset, the system message opens the first prompt
     ACP_AUTH_METHOD      the authMethod id to authenticate with when the agent asks (default: the
-                         first it offers whose id names openai)
+                         first it offers whose id names openai, else its first)
+    ACP_CONFIG_TEMPLATE  a file in the image the agent's own config is rendered from, for a CLI that
+                         reads its model endpoint (or MCP servers) from a file, not its env
+    ACP_CONFIG_PATH      where the rendered config goes: ~/... (the agent's HOME) or relative to its
+                         working directory. With a template, each conversation's agent gets a HOME
+                         of its own in the workspace, since its model URL is its session's
+    ACP_MCP              session (default): the bound tools' MCP server goes in session/new;
+                         config: the CLI ignores that, and the config template names {mcp_url}
+    ACP_PRESTART         a command (shell words) started before the agent, for a CLI that needs a
+                         server of its own beside it (a gateway); its port is {port}, and the
+                         agent starts once something listens there. Stopped with the agent
+
+The template and ACP_PRESTART may name {base_url}, {api_key}, {model}, {mcp_url}, {cwd}, {home}
+and {port}: the agent's model URL, key and model name (as ACP_PROTOCOL forms them), the bound
+tools' MCP URL ("" when none are bound), its working directory and HOME, and a free local port.
 
 The model base URL handed to the agent is a localhost proxy that adds the session header to its
 calls (arc_shim.session_model_url), since an ACP agent has no way to be told to. Bound tools
-reach the agent as one MCP server, the shim's localhost server, over HTTP. Permission requests
-are granted (the platform's sandbox contains the agent); the agent's file system and terminal
-stay its own (the client advertises neither capability).
+reach the agent as one MCP server, the shim's localhost server, over HTTP; a task that adds tools
+restarts the conversation's agent, which loads its session again (arc_shim.Conversations).
+Permission requests are granted (the platform's sandbox contains the agent); the agent's file
+system and terminal stay its own (the client advertises neither capability).
 """
 
 from __future__ import annotations
@@ -28,7 +48,10 @@ from __future__ import annotations
 import os
 import pathlib
 import queue
+import re
 import shlex
+import socket
+import subprocess
 import threading
 import time
 from typing import Iterator
@@ -42,10 +65,40 @@ IDLE_SECONDS = 1800.0
 _START_TIMEOUT = 120.0
 _MCP_READY_TIMEOUT = 30.0
 _OUTPUT_LIMIT = 4000
+# ACP_PROTOCOL: the env vars an agent of that API reads by default, and whether its base URL keeps /v1.
+_PROTOCOLS = {
+    "openai": ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL", True),
+    "anthropic": ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", False),
+    "gemini": ("GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL", False),
+}
+_PLACEHOLDER = re.compile(r"\{(base_url|api_key|model|mcp_url|cwd|home|port)\}")
 
 
 def _clip(text: str) -> str:
     return text if len(text) <= _OUTPUT_LIMIT else text[:_OUTPUT_LIMIT] + "…"
+
+
+def _render(text: str, values: dict[str, str]) -> str:
+    return _PLACEHOLDER.sub(lambda m: values[m.group(1)], text)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _wait_listening(port: int, proc: subprocess.Popen, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"ACP_PRESTART exited ({proc.returncode}) before listening on {port}")
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return
+        except OSError:
+            time.sleep(0.25)
+    raise RuntimeError(f"ACP_PRESTART was not listening on {port} within {timeout:g}s")
 
 
 def _content_text(content) -> str:
@@ -76,21 +129,74 @@ class _Conversation:
         self.last_used = time.monotonic()
         self.loading = False
         self.instructed = False
+        protocol = os.environ.get("ACP_PROTOCOL", "openai")
+        if protocol not in _PROTOCOLS:
+            raise RuntimeError(f"ACP_PROTOCOL={protocol}: not one of {', '.join(_PROTOCOLS)}")
+        url_env, key_env, model_env, keeps_v1 = _PROTOCOLS[protocol]
+        base_url = arc_shim.session_model_url(rt, session_id)
+        if not keeps_v1 and base_url.endswith("/v1"):
+            base_url = base_url[: -len("/v1")]
+        self.mcp_mode = os.environ.get("ACP_MCP", "session")
+        if self.mcp_mode not in ("session", "config"):
+            raise RuntimeError(f"ACP_MCP={self.mcp_mode}: not session or config")
         env = arc_shim.turn_env()  # the starting turn's own variables too
-        env[os.environ.get("ACP_BASE_URL_ENV", "OPENAI_BASE_URL")] = arc_shim.session_model_url(rt, session_id)
-        env[os.environ.get("ACP_API_KEY_ENV", "OPENAI_API_KEY")] = rt.api_key
+        env[os.environ.get("ACP_BASE_URL_ENV", url_env)] = base_url
+        env[os.environ.get("ACP_API_KEY_ENV", key_env)] = rt.api_key
         if rt.model_name:
-            env[os.environ.get("ACP_MODEL_ENV", "OPENAI_MODEL")] = rt.model_name
-        command = shlex.split(os.environ.get("ACP_COMMAND", "qwen --acp --auth-type openai"))
-        self.peer = arc_stdio.Peer(command, env=env, cwd=self.cwd, on_notification=self._notified,
-                                   on_request=self._requested, on_stderr=lambda line: log(f"acp: {line}"))
-        init = self.peer.call("initialize", {"protocolVersion": PROTOCOL_VERSION,
-                                             "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}},
-                              timeout=_START_TIMEOUT)
-        self.capabilities = init.get("agentCapabilities") or {}
-        self.auth_methods = [m.get("id") for m in init.get("authMethods") or [] if isinstance(m, dict)]
-        self._write_instructions()
-        self.acp_session = self._open_session()
+            env[os.environ.get("ACP_MODEL_ENV", model_env)] = rt.model_name
+        template, prestart = os.environ.get("ACP_CONFIG_TEMPLATE", ""), os.environ.get("ACP_PRESTART", "")
+        home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
+        if template:
+            home = self.cwd / ".arc" / f"home-{arc_shim.state_key(session_id)}"
+            home.mkdir(parents=True, exist_ok=True)
+            env["HOME"] = str(home)
+        values = {"base_url": base_url, "api_key": rt.api_key, "model": rt.model_name or "",
+                  "mcp_url": arc_shim.local_mcp_url(rt), "cwd": str(self.cwd), "home": str(home),
+                  "port": str(_free_port())}
+        if template:
+            self._write_config(template, home, values)
+        # Counted before the agent (or its prestart server) can connect to the bound tools.
+        self.listed_before = arc_shim.local_mcp_listings()
+        self.prestart = None
+        try:
+            if prestart:
+                self.prestart = subprocess.Popen([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
+                                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+                _wait_listening(int(values["port"]), self.prestart, _START_TIMEOUT)
+            command = os.environ.get("ACP_COMMAND", "")
+            if not command:
+                raise RuntimeError("ACP_COMMAND is not set: the HarnessClass names the agent's command line")
+            self.peer = arc_stdio.Peer([_render(w, values) for w in shlex.split(command)], env=env, cwd=self.cwd,
+                                       on_notification=self._notified, on_request=self._requested,
+                                       on_stderr=lambda line: log(f"acp: {line}"))
+            init = self.peer.call("initialize", {"protocolVersion": PROTOCOL_VERSION,
+                                                 "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}},
+                                  timeout=_START_TIMEOUT)
+            self.capabilities = init.get("agentCapabilities") or {}
+            self.auth_methods = [m.get("id") for m in init.get("authMethods") or [] if isinstance(m, dict)]
+            self._write_instructions()
+            self.acp_session = self._open_session()
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def alive(self) -> bool:
+        return self.peer.alive and (self.prestart is None or self.prestart.poll() is None)
+
+    def close(self) -> None:
+        if getattr(self, "peer", None) is not None:
+            self.peer.close()
+        if self.prestart is not None:
+            arc_shim._stop_process(self.prestart)
+
+    def _write_config(self, template: str, home: pathlib.Path, values: dict[str, str]) -> None:
+        dest = os.environ.get("ACP_CONFIG_PATH", "")
+        if not dest or os.path.isabs(dest):
+            raise RuntimeError(f"ACP_CONFIG_PATH={dest!r}: name ~/... or a path in the working directory")
+        path = home / dest[2:] if dest.startswith("~/") else self.cwd / dest
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_render(pathlib.Path(template).read_text(), values))
 
     def _write_instructions(self) -> None:
         name = os.environ.get("ACP_SYSTEM_FILE", "")
@@ -100,7 +206,7 @@ class _Conversation:
 
     def _mcp_servers(self) -> list[dict]:
         url = arc_shim.local_mcp_url(self.rt)
-        if not url:
+        if not url or self.mcp_mode == "config":
             return []
         return [{"type": "http", "name": "agentidp", "url": url, "headers": []}]
 
@@ -117,7 +223,7 @@ class _Conversation:
 
     def _open_session(self) -> str:
         session = self._session()
-        if self._mcp_servers():
+        if arc_shim.local_mcp_url(self.rt):
             # The agent connects its MCP servers in the background; its model is offered no bound
             # tool until it has listed them, so the first prompt waits for that (bounded).
             if not arc_shim.wait_local_mcp_listed(self.listed_before, _MCP_READY_TIMEOUT):
@@ -125,7 +231,6 @@ class _Conversation:
         return session
 
     def _session(self) -> str:
-        self.listed_before = arc_shim.local_mcp_listings()
         params = {"cwd": str(self.cwd), "mcpServers": self._mcp_servers()}
         saved = self.session_file.read_text().strip() if self.session_file.exists() else ""
         if saved and self.capabilities.get("loadSession"):
@@ -231,40 +336,18 @@ class _Conversation:
 
 
 class AcpAdapter(arc_shim.Adapter):
-    name = os.environ.get("ACP_HARNESS_NAME", "harness-acp")
+    name = os.environ.get("ACP_HARNESS_NAME") or "harness-" + os.path.basename((shlex.split(os.environ.get("ACP_COMMAND", "")) or ["acp"])[0])
     description = "An Agent Client Protocol agent, one session per contextId, model via the platform."
     version = "0.1.0"
     skills = [{"id": "code", "name": "code", "description": "Agentic coding in the workspace", "tags": ["code", "acp"]}]
 
     def __init__(self, rt):
         super().__init__(rt)
-        self._conversations: dict[str, _Conversation] = {}
-        self._lock = threading.Lock()
-        threading.Thread(target=self._reap, daemon=True, name="acp-reaper").start()
+        self._conversations = arc_shim.Conversations(
+            lambda context_id, session_id: _Conversation(self.rt, context_id, session_id, self._log), IDLE_SECONDS, "acp")
 
     def _log(self, msg: str) -> None:
         print(f"{self.name}: {msg}", flush=True)
 
-    def _conversation(self, context_id: str, session_id: str) -> _Conversation:
-        key = f"{context_id or 'stateless'}\x00{session_id}"
-        with self._lock:
-            conv = self._conversations.get(key)
-            if conv is not None and conv.peer.alive:
-                return conv
-            conv = _Conversation(self.rt, context_id, session_id, self._log)
-            self._conversations[key] = conv
-            return conv
-
     def reply_stream(self, prompt, history, session_id, context_id):
-        yield from self._conversation(context_id, session_id).turn(prompt)
-
-    def _reap(self) -> None:
-        while True:
-            time.sleep(60)
-            now = time.monotonic()
-            with self._lock:
-                idle = [k for k, c in self._conversations.items()
-                        if now - c.last_used > IDLE_SECONDS and not c.turn_lock.locked()]
-                closing = [self._conversations.pop(k) for k in idle]
-            for conv in closing:
-                conv.peer.close()
+        yield from self._conversations.get(context_id, session_id).turn(prompt)

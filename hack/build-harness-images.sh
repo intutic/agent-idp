@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Build the harness images (images/harness-<type>: the thirteen catalog types on arc-shim, the
-# reference harness-chat, and harness-echo, the Go reference that implements the contract
-# without the shim) with the
-# framework versions pinned in hack/versions.env, and optionally load them into a kind cluster.
+# Build the harness images the catalog lists (hack/harness-catalog.yaml: the catalog classes' images
+# on arc-shim, the reference harness-chat, harness-echo, the Go reference that implements the
+# contract without the shim, and the family base images they build FROM) with the versions pinned
+# in hack/versions.env, and optionally load them into a kind cluster.
 #
 #   hack/build-harness-images.sh                 # build every catalog image
-#   hack/build-harness-images.sh langgraph crewai # build a subset
+#   hack/build-harness-images.sh langgraph crewai # build a subset (each with the base it is FROM)
 #   KIND_CLUSTER=agentidp hack/build-harness-images.sh --load langgraph
 #   CHECK=1 hack/build-harness-images.sh langgraph  # also run hack/harness-conformance.sh on each
 #
-# Images are tagged ghcr.io/intutic/harness-<type>:${TAG:-dev}; the build context is images/ so
+# Images are tagged ghcr.io/intutic/harness-<name>:${TAG:-dev}; the build context is images/ so
 # every Dockerfile can COPY arc-shim/arc_shim.py. --provenance=false keeps them loadable into
 # kind (see hack/kind/bootstrap.sh's gotcha).
 set -euo pipefail
@@ -21,38 +21,12 @@ TAG="${TAG:-dev}"
 LOAD=0
 if [[ "${1:-}" == "--load" ]]; then LOAD=1; shift; fi
 
-# build_args_for prints the --build-arg values a type's Dockerfile takes (a case, not an
-# associative array: macOS ships bash 3.2, which bootstrap runs under).
-build_args_for() {
-  case "$1" in
-    chat|echo) ;;
-    claudecode) echo "CLAUDE_CODE_VERSION=${CLAUDE_CODE_VERSION}" ;;
-    codex) echo "CODEX_VERSION=${CODEX_VERSION}" ;;
-    acp) echo "QWEN_CODE_VERSION=${QWEN_CODE_VERSION}" ;;
-    trueforge) echo "TRUEFORGE_VERSION=${TRUEFORGE_VERSION}" ;;
-    langgraph) echo "LANGGRAPH_VERSION=${LANGGRAPH_VERSION} LANGCHAIN_OPENAI_VERSION=${LANGCHAIN_OPENAI_VERSION}" ;;
-    crewai) echo "CREWAI_VERSION=${CREWAI_VERSION}" ;;
-    autogen) echo "AUTOGEN_VERSION=${AUTOGEN_VERSION}" ;;
-    googleadk) echo "GOOGLE_ADK_VERSION=${GOOGLE_ADK_VERSION} LITELLM_PY_VERSION=${LITELLM_PY_VERSION}" ;;
-    msagentframework) echo "AGENT_FRAMEWORK_VERSION=${AGENT_FRAMEWORK_VERSION} AGENT_FRAMEWORK_OPENAI_VERSION=${AGENT_FRAMEWORK_OPENAI_VERSION}" ;;
-    aider) echo "AIDER_CHAT_VERSION=${AIDER_CHAT_VERSION}" ;;
-    openhands) echo "OPENHANDS_SDK_VERSION=${OPENHANDS_SDK_VERSION} LITELLM_PY_VERSION=${LITELLM_PY_VERSION}" ;;
-    sweagent) echo "SWE_AGENT_REF=${SWE_AGENT_REF} LITELLM_PY_VERSION=${LITELLM_PY_VERSION}" ;;
-    goose) echo "GOOSE_VERSION=${GOOSE_VERSION}" ;;
-    *) echo "unknown harness type: $1" >&2; return 1 ;;
-  esac
-}
-# context_for prints a type's build context: images/ (so a Dockerfile can COPY arc-shim), except
-# harness-echo, which builds from the repository root to reach the Go SDK (sdk/go/arc).
-context_for() {
-  case "$1" in
-    echo) echo "${ROOT_DIR}" ;;
-    *) echo "${ROOT_DIR}/images" ;;
-  esac
-}
-ALL=(echo chat langgraph crewai autogen googleadk msagentframework claudecode aider openhands sweagent goose codex acp trueforge)
-TYPES=("$@")
-if [[ ${#TYPES[@]} -eq 0 ]]; then TYPES=("${ALL[@]}"); fi
+CATALOG=(python3 "${ROOT_DIR}/hack/gen-harness-catalog.py")
+if [[ $# -eq 0 ]]; then
+  read -r -a TYPES <<<"$("${CATALOG[@]}" images)"
+else
+  read -r -a TYPES <<<"$("${CATALOG[@]}" with-bases "$@")"
+fi
 
 # Every harness image carries arc-kagent-bridge, the kagent 1.0 byo entrypoint, copied from its own
 # image: built first, from sdk/go/arc/cmd/arc-kagent-bridge (BRIDGE_IMAGE names one already built).
@@ -70,11 +44,13 @@ for t in "${TYPES[@]}"; do
     continue
   fi
   args=(--build-arg "BRIDGE_IMAGE=${BRIDGE_IMAGE}")
-  for kv in $(build_args_for "$t"); do args+=(--build-arg "$kv"); done
+  for kv in $("${CATALOG[@]}" build-args "$t") $(TAG="$TAG" "${CATALOG[@]}" base-args); do args+=(--build-arg "$kv"); done
+  context="${ROOT_DIR}/images"
+  [[ "$("${CATALOG[@]}" context "$t")" == root ]] && context="${ROOT_DIR}"
   image="ghcr.io/intutic/harness-${t}:${TAG}"
   echo "== building ${image}"
-  docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" "${args[@]}" "$(context_for "$t")"
-  if [[ "${CHECK:-0}" == "1" ]]; then
+  docker build --provenance=false -t "${image}" -f "${dir}/Dockerfile" "${args[@]}" "$context"
+  if [[ "${CHECK:-0}" == "1" ]] && "${CATALOG[@]}" checked "$t"; then
     HARNESS_PORT=$port bash "${ROOT_DIR}/hack/harness-conformance.sh" "${image}"
     port=$((port + 1))
   fi

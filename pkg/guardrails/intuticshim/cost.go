@@ -44,28 +44,48 @@ var perTokenUSD = map[string]float64{
 // model errs toward tripping the circuit breaker sooner rather than never.
 const defaultPerTokenUSD = 0.01
 
-// usageResponse is the subset of an OpenAI-compatible chat completion response this
-// package reads to estimate cost — both LiteLLM and every provider it fronts return usage
-// in this shape.
+// usageResponse is the subset of a model response this package reads to estimate cost, in
+// each API LiteLLM serves: OpenAI's chat completions and Responses (usage.total_tokens),
+// Anthropic's Messages (usage.input_tokens and output_tokens) and Gemini's generateContent
+// (usageMetadata.totalTokenCount, the model as modelVersion).
 type usageResponse struct {
-	Model string `json:"model"`
-	Usage struct {
-		TotalTokens int `json:"total_tokens"`
+	Model        string `json:"model"`
+	ModelVersion string `json:"modelVersion"`
+	Usage        struct {
+		TotalTokens  int `json:"total_tokens"`
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
 	} `json:"usage"`
+	UsageMetadata struct {
+		TotalTokenCount int `json:"totalTokenCount"`
+	} `json:"usageMetadata"`
 }
 
-// EstimateCostUSD parses a non-streaming OpenAI-compatible JSON response body and returns
-// an approximate USD cost using perTokenUSD. Returns 0 if the body isn't parseable as a
-// usage-bearing response (e.g. an error response, or a streaming response — see this
-// package's doc for why SSE cost accounting is out of scope for now).
+// EstimateCostUSD parses a non-streaming JSON response body and returns an approximate USD
+// cost using perTokenUSD. Returns 0 if the body isn't parseable as a usage-bearing response
+// (e.g. an error response, or a streaming response — see this package's doc for why SSE cost
+// accounting is out of scope for now).
 func EstimateCostUSD(body []byte) float64 {
 	var resp usageResponse
-	if err := json.Unmarshal(body, &resp); err != nil || resp.Usage.TotalTokens == 0 {
+	if err := json.Unmarshal(body, &resp); err != nil {
 		return 0
+	}
+	tokens := resp.Usage.TotalTokens
+	if tokens == 0 {
+		tokens = resp.Usage.InputTokens + resp.Usage.OutputTokens
+	}
+	if tokens == 0 {
+		tokens = resp.UsageMetadata.TotalTokenCount
+	}
+	if tokens == 0 {
+		return 0
+	}
+	if resp.Model == "" {
+		resp.Model = resp.ModelVersion
 	}
 	rate, ok := perTokenUSD[resp.Model]
 	if !ok {
 		rate = defaultPerTokenUSD
 	}
-	return float64(resp.Usage.TotalTokens) / 1000 * rate
+	return float64(tokens) / 1000 * rate
 }
