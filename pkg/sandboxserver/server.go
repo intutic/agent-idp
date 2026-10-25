@@ -26,22 +26,22 @@ limitations under the License.
 //   - POST /files/upload?sandbox_id=&path= with the file as the body answers {"success": true};
 //   - files are read back with exec (stat, base64), so there is no download call.
 //
-// Each sandbox is a SandboxClaim on the service's warm pool; commands run in its pod through the
-// Kubernetes exec API, so nothing listens inside the sandbox.
+// Each sandbox is a SandboxClaim on the service's warm pool. Commands run through the sandbox's
+// own daemon (pkg/sandboxexec, on the pod's IP, the service's token as its bearer): the server holds
+// no pods/exec, and a command's result is its stdout then its stderr, exactly what TrueForge reads
+// a downloaded file's base64 from.
 package sandboxserver
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
+	"net"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +53,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxexec"
 )
 
 // LabelSandboxService names the SandboxService a claim (and its pod) belongs to.
@@ -62,7 +63,8 @@ const LabelSandboxService = "platform.agentidp.io/sandbox-service"
 const AnnotationSandboxID = "platform.agentidp.io/sandbox-id"
 
 // ContainerName is the sandbox pod's container, and Workdir its working directory: the
-// sandbox's root, which TrueForge discovers with pwd and keeps its files under.
+// sandbox's root, which TrueForge discovers with pwd and keeps its files under. The daemon runs
+// as the container's process.
 const (
 	ContainerName = "sandbox"
 	Workdir       = "/workspace"
@@ -74,8 +76,6 @@ const FieldManager = "agentidp-sandbox-server"
 const (
 	defaultTimeout = 60 * time.Second
 	maxTimeout     = time.Hour
-	// maxOutput bounds a command's result (TrueForge reads files back as base64 through it).
-	maxOutput = 64 << 20
 	// readyWait bounds how long a command waits for a new sandbox to start.
 	readyWait = 3 * time.Minute
 	// bumpEvery bounds how often a sandbox's idle deadline is moved.
@@ -87,16 +87,18 @@ var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 // pathTraversalRE is TrueForge's own rule for an upload path.
 var pathTraversalRE = regexp.MustCompile(`(?:^|[\\/])\.\.(?:[\\/]|$)`)
 
-// Executor runs argv in a pod's container, streaming stdin and collecting output, and answers
-// the exit code (an error only when it could not run).
+// Executor reaches a sandbox's daemon at addr (host:port).
 type Executor interface {
-	Exec(ctx context.Context, namespace, pod, container string, argv []string, stdin io.Reader, out io.Writer) (int, error)
+	Exec(ctx context.Context, addr string, req sandboxexec.ExecRequest) (sandboxexec.ExecResult, error)
+	// Upload writes body to path in the sandbox; a refusal is a *DaemonError with its status.
+	Upload(ctx context.Context, addr, path string, body io.Reader) error
 }
 
 // Server serves one SandboxService.
 type Server struct {
 	Kube      client.Client
 	Exec      Executor
+	Auth      *Authenticator
 	Log       *slog.Logger
 	Namespace string
 	// Service is the SandboxService's name; WarmPool the pool its claims are made from.
@@ -110,7 +112,7 @@ type Server struct {
 	Clock     func() time.Time
 
 	mu     sync.Mutex
-	pods   map[string]string    // claim → pod
+	pods   map[string]string    // claim → its daemon's address
 	bumped map[string]time.Time // claim → last idle-deadline move
 	create sync.Mutex           // serializes the limit check with a create
 }
@@ -125,8 +127,8 @@ func (s *Server) now() time.Time {
 // Handler serves the contract.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /exec", s.handleExec)
-	mux.HandleFunc("POST /files/upload", s.handleUpload)
+	mux.HandleFunc("POST /exec", s.Auth.Wrap(s.handleExec))
+	mux.HandleFunc("POST /files/upload", s.Auth.Wrap(s.handleUpload))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return mux
 }
@@ -176,47 +178,11 @@ type execRequest struct {
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// capped collects output up to maxOutput, then notes the rest was dropped.
-type capped struct {
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	truncated bool
-}
-
-func (c *capped) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if room := maxOutput - c.buf.Len(); room < len(p) {
-		c.buf.Write(p[:max(room, 0)])
-		c.truncated = true
-		return len(p), nil
-	}
-	return c.buf.Write(p)
-}
-
-func (c *capped) String() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.truncated {
-		return c.buf.String() + "\n[output truncated]"
-	}
-	return c.buf.String()
-}
-
-// execArgv is the command as the sandbox runs it: in cwd (relative to the workdir), with env,
-// killed at timeout by the sandbox's own timeout(1), so a timed-out command stops rather than
-// running on unseen.
-func execArgv(req execRequest, timeout time.Duration) []string {
-	cwd := req.Cwd
-	if cwd == "" {
-		cwd = Workdir
-	}
-	argv := []string{"sh", "-c", `cd "$1" && shift && exec "$@"`, "sh", cwd,
-		"timeout", "-s", "KILL", strconv.Itoa(int(timeout.Seconds())), "env"}
-	for _, k := range slices.Sorted(maps.Keys(req.Env)) {
-		argv = append(argv, k+"="+req.Env[k])
-	}
-	return append(argv, "sh", "-c", req.Command)
+// daemonRequest is the command as the daemon runs it: a shell, in cwd, with env, killed (with
+// everything it started) at timeout.
+func daemonRequest(req execRequest, timeout time.Duration) sandboxexec.ExecRequest {
+	return sandboxexec.ExecRequest{Argv: []string{"sh", "-c", req.Command}, Cwd: req.Cwd, Env: req.Env,
+		TimeoutSeconds: int(timeout.Seconds())}
 }
 
 func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
@@ -245,23 +211,26 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	pod, err := s.ensure(r.Context(), claim, req.SandboxID)
+	addr, err := s.ensure(r.Context(), claim, req.SandboxID)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
-	// The sandbox kills the command at timeout; the call itself gets a little longer.
+	// The daemon kills the command at timeout; the call itself gets a little longer.
 	ctx, cancel := context.WithTimeout(r.Context(), timeout+15*time.Second)
 	defer cancel()
-	out := &capped{}
-	code, err := s.Exec.Exec(ctx, s.Namespace, pod, ContainerName, execArgv(req, timeout), nil, out)
+	res, err := s.Exec.Exec(ctx, addr, daemonRequest(req, timeout))
 	if err != nil {
 		s.forget(claim)
 		fail(w, http.StatusBadGateway, "running the command: "+err.Error())
 		return
 	}
+	result := res.Stdout + res.Stderr
+	if res.Truncated {
+		result += "\n[output truncated]"
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "response": map[string]any{"exitCode": code, "result": out.String()}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "response": map[string]any{"exitCode": res.ExitCode, "result": result}})
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
@@ -283,23 +252,22 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	pod, err := s.ensure(r.Context(), claim, id)
+	addr, err := s.ensure(r.Context(), claim, id)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
 	body := &limited{r: r.Body, left: s.MaxUpload}
-	out := &capped{}
-	argv := []string{"sh", "-c", `cd "$1" && mkdir -p -- "$(dirname -- "$2")" && cat > "$2"`, "sh", Workdir, path}
-	code, err := s.Exec.Exec(r.Context(), s.Namespace, pod, ContainerName, argv, body, out)
+	err = s.Exec.Upload(r.Context(), addr, path, body)
+	var refused *DaemonError
 	switch {
 	case body.over:
 		fail(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the file is larger than %d bytes", s.MaxUpload))
+	case errors.As(err, &refused):
+		fail(w, refused.Status, "writing "+path+": "+refused.Msg)
 	case err != nil:
 		s.forget(claim)
 		fail(w, http.StatusBadGateway, "writing the file: "+err.Error())
-	case code != 0:
-		fail(w, http.StatusOK, fmt.Sprintf("writing %s exited %d: %s", path, code, strings.TrimSpace(out.String())))
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
@@ -341,8 +309,8 @@ func (s *Server) newClaim() *unstructured.Unstructured {
 	return u
 }
 
-// ensure answers the pod of claim, making the sandbox if it does not exist, and moves its idle
-// deadline.
+// ensure answers the address of claim's daemon, making the sandbox if it does not exist, and
+// moves its idle deadline.
 func (s *Server) ensure(ctx context.Context, claim, id string) (string, error) {
 	s.mu.Lock()
 	pod, known := s.pods[claim]
@@ -363,7 +331,7 @@ func (s *Server) ensure(ctx context.Context, claim, id string) (string, error) {
 	case live.GetLabels()[LabelSandboxService] != s.Service:
 		return "", &httpError{http.StatusForbidden, "Sandbox does not belong to tenant " + s.Tenant}
 	}
-	pod, err = s.awaitPod(ctx, claim)
+	pod, err = s.awaitDaemon(ctx, claim)
 	if err != nil {
 		return "", err
 	}
@@ -410,8 +378,8 @@ func (s *Server) createClaim(ctx context.Context, claim, id string) (*unstructur
 	return u, nil
 }
 
-// awaitPod waits for claim to be Ready and answers its pod.
-func (s *Server) awaitPod(ctx context.Context, claim string) (string, error) {
+// awaitDaemon waits for claim to be Ready and answers its daemon's address.
+func (s *Server) awaitDaemon(ctx context.Context, claim string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, readyWait)
 	defer cancel()
 	for {
@@ -426,8 +394,8 @@ func (s *Server) awaitPod(ctx context.Context, claim string) (string, error) {
 					return "", err
 				}
 				for _, p := range pods.Items {
-					if p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil {
-						return p.Name, nil
+					if p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil && p.Status.PodIP != "" {
+						return net.JoinHostPort(p.Status.PodIP, strconv.Itoa(sandboxexec.Port)), nil
 					}
 				}
 			}

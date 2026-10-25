@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -33,7 +34,9 @@ import (
 	"k8s.io/utils/ptr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxexec"
 )
 
 // LabelServer marks a SandboxService's server pod (the sandboxes carry LabelSandboxService).
@@ -45,15 +48,48 @@ const DefaultMaxUpload = 256 << 20
 // sandboxUID is the sandboxes' user: a non-root id the image need not know.
 const sandboxUID = 65532
 
+// TokenKey is the key of the token in TokenSecretName's Secret.
+const TokenKey = "token"
+
+const (
+	execBinDir   = "/opt/agentidp"
+	execTokenDir = "/var/run/agentidp/sandbox"
+	apiKeysDir   = "/var/run/agentidp/api-keys"
+)
+
+// Options are what a SandboxService is rendered with.
+type Options struct {
+	// ServerImage is cmd/sandbox-server's image; ExecImage cmd/sandbox-exec's.
+	ServerImage, ExecImage string
+	// GatewayName and GatewayNamespace locate the shared Gateway an exposed service is served on.
+	GatewayName, GatewayNamespace string
+}
+
 // ServerName is the name of a SandboxService's server, its Service and its RBAC.
 func ServerName(svc string) string { return svc + "-sandbox-server" }
 
 // PoolName is the name of a SandboxService's SandboxTemplate and SandboxWarmPool.
 func PoolName(svc string) string { return svc + "-sandboxes" }
 
+// TokenSecretName is the Secret holding the token the server presents to its sandboxes' daemons.
+func TokenSecretName(svc string) string { return svc + "-sandbox-token" }
+
 // URL is the server's in-cluster address.
 func URL(ss *platformv1beta1.SandboxService) string {
 	return "http://" + ServerName(ss.Name) + "." + ss.Namespace + ".svc.cluster.local"
+}
+
+// RoutePath is an exposed service's path on the shared Gateway.
+func RoutePath(namespace, svc string) string { return "/sandbox/" + namespace + "/" + svc }
+
+// ExternalURL is an exposed service's address on the shared Gateway.
+func ExternalURL(o Options, namespace, svc string) string {
+	return "http://" + o.GatewayName + "." + o.GatewayNamespace + ".svc.cluster.local" + RoutePath(namespace, svc) + "/"
+}
+
+// ServiceAccountSubject is a service account's token subject.
+func ServiceAccountSubject(sa platformv1beta1.SandboxServiceAccount) string {
+	return "system:serviceaccount:" + sa.Namespace + ":" + sa.Name
 }
 
 // Objects are what a SandboxService runs as.
@@ -66,6 +102,8 @@ type Objects struct {
 	Service                *corev1.Service
 	ServerNetworkPolicy    *networkingv1.NetworkPolicy
 	SandboxesNetworkPolicy *networkingv1.NetworkPolicy
+	// Route is the Gateway route of an exposed service; nil otherwise.
+	Route *unstructured.Unstructured
 }
 
 func toMap(obj any) (map[string]any, error) {
@@ -96,15 +134,26 @@ func sandboxEgress(cidrs []string) ([]networkingv1.NetworkPolicyEgressRule, erro
 }
 
 // Build renders ss: the sandboxes' SandboxTemplate and zero-replica warm pool (each sandbox a
-// claim on it), the server (its identity, its namespaced RBAC, its Deployment and Service) and
-// the two NetworkPolicies: callers to the server, and the sandboxes' egress.
-func Build(ss *platformv1beta1.SandboxService, image string) (Objects, error) {
+// claim on it, its main process the exec daemon), the server (its identity, its namespaced RBAC,
+// its Deployment and Service), the two NetworkPolicies (callers, and when exposed the Gateway, to
+// the server; only the server to the sandboxes' daemons, and the sandboxes' egress) and, when
+// exposed, its Gateway route. The token Secret (TokenSecretName) is the reconciler's to mint.
+func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	name, pool, ns := ServerName(ss.Name), PoolName(ss.Name), ss.Namespace
-	sandboxLabels := map[string]string{LabelSandboxService: ss.Name}
-	serverLabels := map[string]string{LabelServer: ss.Name}
+	// Fresh maps at every use: the applier stamps its managed label into an object's labels, and a
+	// map shared with a selector would carry it into the selector too (and then select no pod).
+	sandboxLabels := func() map[string]string { return map[string]string{LabelSandboxService: ss.Name} }
+	serverLabels := func() map[string]string { return map[string]string{LabelServer: ss.Name} }
 	egress, err := sandboxEgress(ss.Spec.EgressCIDRs)
 	if err != nil {
 		return Objects{}, err
+	}
+	if ss.Spec.Expose && o.GatewayName == "" {
+		return Objects{}, fmt.Errorf("expose serves the service on the shared Gateway, and this operator runs without one")
+	}
+	tcp, httpPort, daemonPort := corev1.ProtocolTCP, intstr.FromInt32(8080), intstr.FromInt32(sandboxexec.Port)
+	noPrivileges := func() *corev1.SecurityContext {
+		return &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
 	}
 
 	pod := corev1.PodSpec{
@@ -112,23 +161,44 @@ func Build(ss *platformv1beta1.SandboxService, image string) (Objects, error) {
 		SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(sandboxUID)),
 			RunAsGroup: ptr.To(int64(sandboxUID)), FSGroup: ptr.To(int64(sandboxUID)),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		// The daemon is copied in, so the sandbox's own image needs nothing of it.
+		InitContainers: []corev1.Container{{
+			Name: "agentidp-exec", Image: o.ExecImage, Args: []string{"install", execBinDir + "/sandbox-exec"},
+			VolumeMounts:    []corev1.VolumeMount{{Name: "agentidp-bin", MountPath: execBinDir}},
+			SecurityContext: noPrivileges(),
+		}},
 		Containers: []corev1.Container{{
-			Name: ContainerName, Image: ss.Spec.Image, Command: []string{"sleep", "infinity"}, WorkingDir: Workdir,
-			Env:          []corev1.EnvVar{{Name: "HOME", Value: Workdir}},
-			VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: Workdir}, {Name: "tmp", MountPath: "/tmp"}},
-			Resources:    ss.Spec.Resources,
-			SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false),
-				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
+			Name: ContainerName, Image: ss.Spec.Image, Command: []string{execBinDir + "/sandbox-exec", "serve"}, WorkingDir: Workdir,
+			Env: []corev1.EnvVar{{Name: "HOME", Value: Workdir}, {Name: "SANDBOX_EXEC_WORKDIR", Value: Workdir},
+				{Name: "SANDBOX_EXEC_TOKEN_FILE", Value: execTokenDir + "/" + TokenKey},
+				{Name: "SANDBOX_EXEC_MAX_UPLOAD", Value: strconv.Itoa(DefaultMaxUpload)}},
+			Ports: []corev1.ContainerPort{{Name: "exec", ContainerPort: sandboxexec.Port}},
+			VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: Workdir}, {Name: "tmp", MountPath: "/tmp"},
+				{Name: "agentidp-bin", MountPath: execBinDir, ReadOnly: true}, {Name: "agentidp-token", MountPath: execTokenDir, ReadOnly: true}},
+			Resources:       ss.Spec.Resources,
+			SecurityContext: noPrivileges(),
 		}},
 		Volumes: []corev1.Volume{
 			{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: "agentidp-bin", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: "agentidp-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: TokenSecretName(ss.Name), DefaultMode: ptr.To(int32(0o440))}}},
 		},
 	}
 	if ss.Spec.Runtime != "" && ss.Spec.Runtime != "runc" {
 		pod.RuntimeClassName = ptr.To(ss.Spec.Runtime)
 	}
 	podMap, err := toMap(&pod)
+	if err != nil {
+		return Objects{}, err
+	}
+	// Only the server reaches a daemon.
+	daemonIngress := networkingv1.NetworkPolicyIngressRule{
+		From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: serverLabels()}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &daemonPort}},
+	}
+	daemonIngressMap, err := toMap(&daemonIngress)
 	if err != nil {
 		return Objects{}, err
 	}
@@ -144,12 +214,11 @@ func Build(ss *platformv1beta1.SandboxService, image string) (Objects, error) {
 	template.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
 	template.SetName(pool)
 	template.SetNamespace(ns)
-	template.SetLabels(sandboxLabels)
+	template.SetLabels(sandboxLabels())
 	if err := unstructured.SetNestedMap(template.Object, map[string]any{
-		"podTemplate": map[string]any{"metadata": map[string]any{"labels": map[string]any{LabelSandboxService: ss.Name}}, "spec": podMap},
-		"service":     false,
-		// No ingress: commands arrive through the API server, not the network.
-		"networkPolicy": map[string]any{"ingress": []any{}, "egress": egressMaps},
+		"podTemplate":   map[string]any{"metadata": map[string]any{"labels": map[string]any{LabelSandboxService: ss.Name}}, "spec": podMap},
+		"service":       false,
+		"networkPolicy": map[string]any{"ingress": []any{daemonIngressMap}, "egress": egressMaps},
 	}, "spec"); err != nil {
 		return Objects{}, err
 	}
@@ -157,46 +226,65 @@ func Build(ss *platformv1beta1.SandboxService, image string) (Objects, error) {
 	warm.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
 	warm.SetName(pool)
 	warm.SetNamespace(ns)
-	warm.SetLabels(sandboxLabels)
+	warm.SetLabels(sandboxLabels())
 	if err := unstructured.SetNestedMap(warm.Object, map[string]any{
 		"replicas": int64(0), "sandboxTemplateRef": map[string]any{"name": pool}, "updateStrategy": map[string]any{"type": "Recreate"},
 	}, "spec"); err != nil {
 		return Objects{}, err
 	}
 
-	meta := func() metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns, Labels: serverLabels} }
+	meta := func() metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns, Labels: serverLabels()} }
 	sa := &corev1.ServiceAccount{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}, ObjectMeta: meta()}
 	role := &rbacv1.Role{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "Role"}, ObjectMeta: meta(),
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{sandbox.SandboxClaimGVK.Group}, Resources: []string{"sandboxclaims"}, Verbs: []string{"get", "list", "create", "patch"}},
 			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list"}},
-			{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create", "get"}},
 		}}
 	binding := &rbacv1.RoleBinding{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding"}, ObjectMeta: meta(),
 		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: name},
 		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: ns}}}
+
 	env := []corev1.EnvVar{
 		{Name: "SANDBOX_NAMESPACE", Value: ns}, {Name: "SANDBOX_SERVICE", Value: ss.Name}, {Name: "SANDBOX_WARM_POOL", Value: pool},
 		{Name: "SANDBOX_TENANT", Value: ss.Spec.TrueForge.TenantName},
 		{Name: "SANDBOX_MAX", Value: strconv.Itoa(int(ss.Spec.MaxSandboxes))},
 		{Name: "SANDBOX_IDLE_TTL", Value: strconv.Itoa(int(ss.Spec.IdleTTLSeconds))},
 		{Name: "SANDBOX_MAX_UPLOAD", Value: strconv.Itoa(DefaultMaxUpload)},
+		{Name: "SANDBOX_EXEC_TOKEN_FILE", Value: execTokenDir + "/" + TokenKey},
+	}
+	mounts := []corev1.VolumeMount{{Name: "exec-token", MountPath: execTokenDir, ReadOnly: true}}
+	volumes := []corev1.Volume{{Name: "exec-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName: TokenSecretName(ss.Name)}}}}
+	if a := ss.Spec.Auth; a != nil {
+		if a.APIKeySecretRef != "" {
+			env = append(env, corev1.EnvVar{Name: "SANDBOX_API_KEYS_DIR", Value: apiKeysDir})
+			mounts = append(mounts, corev1.VolumeMount{Name: "api-keys", MountPath: apiKeysDir, ReadOnly: true})
+			volumes = append(volumes, corev1.Volume{Name: "api-keys", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: a.APIKeySecretRef}}})
+		}
+		if len(a.ServiceAccounts) > 0 {
+			subjects := make([]string, 0, len(a.ServiceAccounts))
+			for _, s := range a.ServiceAccounts {
+				subjects = append(subjects, ServiceAccountSubject(s))
+			}
+			env = append(env, corev1.EnvVar{Name: "SANDBOX_SERVICE_ACCOUNTS", Value: strings.Join(subjects, ",")})
+		}
 	}
 	dep := &appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: meta(),
 		Spec: appsv1.DeploymentSpec{
 			Replicas: ptr.To(int32(1)),
-			Selector: &metav1.LabelSelector{MatchLabels: serverLabels},
+			Selector: &metav1.LabelSelector{MatchLabels: serverLabels()},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: serverLabels},
+				ObjectMeta: metav1.ObjectMeta{Labels: serverLabels()},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: name,
 					SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true),
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 					Containers: []corev1.Container{{
-						Name: "server", Image: image, Env: env,
+						Name: "server", Image: o.ServerImage, Env: env, VolumeMounts: mounts,
 						Ports:          []corev1.ContainerPort{{Name: "http", ContainerPort: 8080}},
-						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(8080)}}},
+						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: httpPort}}},
 						SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(true),
 							Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
 						Resources: corev1.ResourceRequirements{
@@ -204,40 +292,80 @@ func Build(ss *platformv1beta1.SandboxService, image string) (Objects, error) {
 							Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
 						},
 					}},
+					Volumes: volumes,
 				},
 			},
 		},
 	}
 	svc := &corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}, ObjectMeta: meta(),
-		Spec: corev1.ServiceSpec{Selector: serverLabels, Ports: []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromInt32(8080)}}}}
+		Spec: corev1.ServiceSpec{Selector: serverLabels(), Ports: []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: httpPort}}}}
 
-	tcp, port := corev1.ProtocolTCP, intstr.FromInt32(8080)
-	from := make([]networkingv1.NetworkPolicyPeer, 0, len(ss.Spec.Callers))
+	from := make([]networkingv1.NetworkPolicyPeer, 0, len(ss.Spec.Callers)+1)
 	for _, c := range ss.Spec.Callers {
 		from = append(from, networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{
 			MatchLabels: map[string]string{"kubernetes.io/metadata.name": c}}})
 	}
+	if ss.Spec.Expose {
+		from = append(from, networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": o.GatewayNamespace}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{gateway.PodLabelGatewayName: o.GatewayName}},
+		})
+	}
 	serverNP := &networkingv1.NetworkPolicy{
 		TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"}, ObjectMeta: meta(),
 		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{MatchLabels: serverLabels},
+			PodSelector: metav1.LabelSelector{MatchLabels: serverLabels()},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-			// TrueForge's sandbox client sends no credential: only the callers' namespaces get in.
-			Ingress: []networkingv1.NetworkPolicyIngressRule{{From: from, Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}}}},
-			// The server reaches only the API server (netpolicy.APIServerEgress, rendered beside).
-			Egress: []networkingv1.NetworkPolicyEgressRule{},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: from, Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &httpPort}}}},
+			// The server reaches its sandboxes' daemons, and the API server (netpolicy.APIServerEgress,
+			// rendered beside).
+			Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: sandboxLabels()}}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &daemonPort}},
+			}},
 		},
 	}
 	sandboxesNP := &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
-		ObjectMeta: metav1.ObjectMeta{Name: pool, Namespace: ns, Labels: sandboxLabels},
+		ObjectMeta: metav1.ObjectMeta{Name: pool, Namespace: ns, Labels: sandboxLabels()},
 		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{MatchLabels: sandboxLabels},
+			PodSelector: metav1.LabelSelector{MatchLabels: sandboxLabels()},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-			Ingress:     []networkingv1.NetworkPolicyIngressRule{},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{daemonIngress},
 			Egress:      egress,
 		},
 	}
-	return Objects{Template: template, WarmPool: warm, ServiceAccount: sa, Role: role, RoleBinding: binding, Deployment: dep,
-		Service: svc, ServerNetworkPolicy: serverNP, SandboxesNetworkPolicy: sandboxesNP}, nil
+	objs := Objects{Template: template, WarmPool: warm, ServiceAccount: sa, Role: role, RoleBinding: binding, Deployment: dep,
+		Service: svc, ServerNetworkPolicy: serverNP, SandboxesNetworkPolicy: sandboxesNP}
+	if ss.Spec.Expose {
+		route, err := buildRoute(ss, o)
+		if err != nil {
+			return Objects{}, err
+		}
+		objs.Route = route
+	}
+	return objs, nil
+}
+
+// buildRoute is an exposed service's HTTPRoute on the shared Gateway: RoutePath, rewritten to "/",
+// to the server's Service. The server authenticates its callers itself (auth is required).
+func buildRoute(ss *platformv1beta1.SandboxService, o Options) (*unstructured.Unstructured, error) {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gateway.HTTPRouteGVK)
+	u.SetNamespace(ss.Namespace)
+	u.SetName(ServerName(ss.Name))
+	u.SetLabels(map[string]string{LabelServer: ss.Name})
+	err := unstructured.SetNestedMap(u.Object, map[string]any{
+		"parentRefs": []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": o.GatewayName,
+			"namespace": o.GatewayNamespace}},
+		"rules": []any{map[string]any{
+			"matches": []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": RoutePath(ss.Namespace, ss.Name) + "/"}}},
+			"filters": []any{map[string]any{"type": "URLRewrite", "urlRewrite": map[string]any{
+				"path": map[string]any{"type": "ReplacePrefixMatch", "replacePrefixMatch": "/"}}}},
+			"backendRefs": []any{map[string]any{"name": ServerName(ss.Name), "port": int64(80)}},
+			// A command may run for the whole of its timeout (an hour at most).
+			"timeouts": map[string]any{"request": "3700s"},
+		}},
+	}, "spec")
+	return u, err
 }

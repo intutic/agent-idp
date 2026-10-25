@@ -83,26 +83,30 @@ What it runs:
 - **Lifecycle.** TrueForge names its sandboxes itself and never deletes them. A sandbox starts on
   its first command and is deleted once it has been idle for `idleTTLSeconds`. A command for a
   new sandbox past `maxSandboxes` is refused.
-- **Commands** run through the Kubernetes exec API, so nothing in the sandbox listens on the
-  network. A command past its timeout is killed in the sandbox (`timeout -s KILL`), not just
-  abandoned.
-- **Access.** TrueForge's client sends no credential, so the service admits only pods in
-  `callers`, by NetworkPolicy. It also refuses a sandbox id of any tenant but `tenantName`. Put
-  the service in a namespace of its own: its server may exec into any pod there.
+- **Commands** run through a small daemon in each sandbox (`sandbox-exec`, copied in by an init
+  container, so any image works), which answers only the server, with the service's own token. The
+  server holds no `pods/exec`. A command past its timeout is killed with everything it started. The
+  result is its stdout, then its stderr: TrueForge base64-decodes downloads from it.
+- **Access.** By default the service admits only pods in `callers`, by NetworkPolicy:
+  TrueForge 0.180.0's client sends no credential. With `auth`, a caller must also present a
+  credential as its bearer: one of the keys in `apiKeySecretRef`, or a projected service-account
+  token (audience `agentidp-sandbox`) of one of `serviceAccounts`, which the server checks against
+  the cluster's own issuer. Every sandbox id of a tenant other than `tenantName` is refused.
+- **Outside the cluster.** `expose: true` (which needs `auth`) also serves it on the shared
+  Gateway at `/sandbox/<namespace>/<name>/`; `status.externalURL` is the address.
 - **Metering.** Every running sandbox's seconds go to the usage store as `sandbox_seconds`,
   under the agent `ss-<namespace>-<service>` and billed to `tenantRef`.
 
-Not served: TrueForge's Code Mode, which reaches a sandbox over a NATS bridge whose contract isn't
-documented. Its calls fail with an error. See
-[`docs/roadmap/deferred.md`](../roadmap/deferred.md).
 
 ### Configuring TrueForge to use it
 
 TrueForge 0.180.0 configures its `truefoundry` provider only in TrueFoundry mode, and its client
-sends no credential. Standalone configuration and an optional bearer token are proposed upstream
-([trueforge-upstream-draft.md](../ecosystem/trueforge-upstream-draft.md)). Until they ship, the
-service serves callers inside the cluster only. Exposing it beyond the cluster waits on the token
-(deferred.md).
+sends no credential. Standalone configuration is asked for upstream in
+[truefoundry/trueforge#466](https://github.com/truefoundry/trueforge/issues/466), and an optional
+bearer token in [#1160](https://github.com/truefoundry/trueforge/issues/1160) (patch in
+[trueforge-upstream-draft.md](../ecosystem/trueforge-upstream-draft.md)). Until a TrueForge release
+sends a token, run the service without `auth`, for callers inside the cluster; with it, give
+TrueForge's `authToken` one of the `apiKeySecretRef` keys.
 
 ## Testing
 

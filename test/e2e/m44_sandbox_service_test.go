@@ -256,6 +256,73 @@ var _ = Describe("M44: sandbox service (TrueForge's sandbox provider contract se
 			g.Expect(n).To(BeElementOf("", "0"))
 		}, 2*time.Minute, 5*time.Second).Should(Succeed())
 	})
+
+	It("runs commands through the sandbox's own daemon: its server holds no pods/exec", func() {
+		rules, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "role", "tf-sandbox-server", "-o", "jsonpath={.rules[*].resources}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rules).NotTo(ContainSubstring("pods/exec"))
+		can, _ := utils.Run(exec.Command("kubectl", "auth", "can-i", "create", "pods/exec", "-n", ns,
+			"--as", "system:serviceaccount:"+ns+":tf-sandbox-server"))
+		Expect(strings.TrimSpace(can)).To(Equal("no"))
+	})
+
+	It("requires a credential when it has auth, and serves exposed callers through the Gateway", func() {
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: caller, namespace: %[1]s}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: tfauth-keys, namespace: %[1]s}
+stringData: {forge: m44-api-key-not-real}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: SandboxService
+metadata: {name: tfauth, namespace: %[1]s}
+spec:
+  flavor: TrueForge
+  trueForge: {tenantName: acme}
+  callers: [%[1]s]
+  idleTTLSeconds: 60
+  expose: true
+  auth:
+    apiKeySecretRef: tfauth-keys
+    serviceAccounts: [{namespace: %[1]s, name: caller}]
+`, ns))
+		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "wait", "sandboxservice/tfauth", "--for=condition=Ready", "--timeout=300s"))
+		Expect(err).NotTo(HaveOccurred())
+		saToken, err := utils.Run(exec.Command("kubectl", "-n", ns, "create", "token", "caller", "--audience", "agentidp-sandbox"))
+		Expect(err).NotTo(HaveOccurred())
+		external, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "sandboxservice", "tfauth", "-o", "jsonpath={.status.externalURL}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(external).To(HaveSuffix("/sandbox/" + ns + "/tfauth/"))
+		body := `{"sandbox_id":"acme.5a8c6f3b-2d4e-4f60-9b1c-1d2e3f4a5b6c","command":"echo authed"}`
+		status := func(g Gomega, from, url, bearer string) int {
+			hdr := ""
+			if bearer != "" {
+				hdr = "-H 'Authorization: Bearer " + strings.TrimSpace(bearer) + "'"
+			}
+			out, err := utils.Run(exec.Command("kubectl", "-n", from, "exec", probe, "--", "sh", "-c",
+				fmt.Sprintf(`curl -sS -m 200 -o /dev/null -w '%%{http_code}' -X POST '%sexec' -H 'Content-Type: application/json' %s -d '%s'`, url, hdr, body)))
+			g.Expect(err).NotTo(HaveOccurred(), out)
+			var code int
+			_, _ = fmt.Sscanf(strings.TrimSpace(out), "%d", &code)
+			return code
+		}
+		inCluster := "http://tfauth-sandbox-server." + ns + ".svc.cluster.local/"
+		Eventually(func(g Gomega) {
+			g.Expect(status(g, ns, inCluster, "")).To(Equal(401), "no credential")
+			g.Expect(status(g, ns, inCluster, "wrong")).To(Equal(401), "a wrong credential")
+			g.Expect(status(g, ns, inCluster, "m44-api-key-not-real")).To(Equal(200), "an API key")
+			g.Expect(status(g, ns, inCluster, saToken)).To(Equal(200), "a listed service account's token")
+		}, 5*time.Minute, 10*time.Second).Should(Succeed())
+		By("through the Gateway, from a namespace that is not a caller")
+		Eventually(func(g Gomega) {
+			g.Expect(status(g, outsider, external, "")).To(Equal(401))
+			g.Expect(status(g, outsider, external, "m44-api-key-not-real")).To(Equal(200))
+		}, 3*time.Minute, 10*time.Second).Should(Succeed())
+	})
 })
 
 // M44b: TrueForge's own sandbox client (TFYSandboxProvider from the pinned @truefoundry/

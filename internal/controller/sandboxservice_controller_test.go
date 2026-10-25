@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/sandbox"
@@ -68,6 +70,7 @@ var _ = Describe("SandboxServiceReconciler", func() {
 		ns = "sandboxes-" + randSuffix()
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		r = &SandboxServiceReconciler{Client: k8sClient, Applier: NewApplier(k8sClient, k8sClient.Scheme()), Image: "ghcr.io/intutic/sandbox-server:test",
+			ExecImage: "ghcr.io/intutic/sandbox-exec:test", GatewayName: "agentidp-gateway", GatewayNamespace: "agentidp-system",
 			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
 		ss = &platformv1beta1.SandboxService{
 			ObjectMeta: metav1.ObjectMeta{Name: "tf", Namespace: ns},
@@ -109,10 +112,14 @@ var _ = Describe("SandboxServiceReconciler", func() {
 		Expect(c["name"]).To(Equal(sandboxserver.ContainerName))
 		Expect(c["image"]).To(Equal("python:3.12-slim-bookworm"))
 		Expect(c["workingDir"]).To(Equal(sandboxserver.Workdir))
+		Expect(c["command"]).To(Equal([]any{"/opt/agentidp/sandbox-exec", "serve"}), "the daemon is the sandbox's process")
+		initc := pod["initContainers"].([]any)[0].(map[string]any)
+		Expect(initc["image"]).To(Equal("ghcr.io/intutic/sandbox-exec:test"))
+		Expect(initc["args"]).To(Equal([]any{"install", "/opt/agentidp/sandbox-exec"}))
 		labels, _, _ := unstructured.NestedStringMap(tmpl.Object, "spec", "podTemplate", "metadata", "labels")
 		Expect(labels).To(HaveKeyWithValue(sandboxserver.LabelSandboxService, "tf"))
 		ingress, _, _ := unstructured.NestedSlice(tmpl.Object, "spec", "networkPolicy", "ingress")
-		Expect(ingress).To(BeEmpty())
+		Expect(ingress).To(HaveLen(1), "only the server reaches the daemon")
 
 		pool := &unstructured.Unstructured{}
 		pool.SetGroupVersionKind(sandbox.SandboxWarmPoolGVK)
@@ -121,19 +128,33 @@ var _ = Describe("SandboxServiceReconciler", func() {
 
 		sandboxes := &networkingv1.NetworkPolicy{}
 		get(sandboxes, "tf-sandboxes")
-		Expect(sandboxes.Spec.Ingress).To(BeEmpty())
+		Expect(sandboxes.Spec.Ingress).To(HaveLen(1))
+		Expect(sandboxes.Spec.Ingress[0].From[0].PodSelector.MatchLabels).To(HaveKeyWithValue(sandboxserver.LabelServer, "tf"))
+		Expect(sandboxes.Spec.Ingress[0].Ports[0].Port.IntValue()).To(Equal(9000))
 		Expect(sandboxes.Spec.Egress).To(HaveLen(2), "DNS and the listed networks")
 		Expect(sandboxes.Spec.Egress[1].To[0].IPBlock.CIDR).To(Equal("10.20.0.0/16"))
 
 		server := &networkingv1.NetworkPolicy{}
 		get(server, "tf-sandbox-server")
+		// The applier stamps its managed label on the objects: none may leak into a selector, which
+		// would then select no pod (found live: the server could not reach its sandboxes).
+		for _, sel := range []map[string]string{sandboxes.Spec.PodSelector.MatchLabels, sandboxes.Spec.Ingress[0].From[0].PodSelector.MatchLabels,
+			server.Spec.PodSelector.MatchLabels, server.Spec.Egress[0].To[0].PodSelector.MatchLabels} {
+			Expect(sel).NotTo(HaveKey(platformv1beta1.LabelManaged))
+		}
 		Expect(server.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "trueforge"))
-		Expect(server.Spec.Egress).To(BeEmpty())
+		Expect(server.Spec.Ingress[0].From).To(HaveLen(1), "not exposed: no Gateway ingress")
+		Expect(server.Spec.Egress).To(HaveLen(1), "the sandboxes' daemons")
+		Expect(server.Spec.Egress[0].Ports[0].Port.IntValue()).To(Equal(9000))
+		token := &corev1.Secret{}
+		get(token, "tf-sandbox-token")
+		Expect(token.Data[sandboxserver.TokenKey]).To(HaveLen(43), "a minted 32-byte token")
+		Expect(token.OwnerReferences).To(HaveLen(1))
 		get(&networkingv1.NetworkPolicy{}, "tf-sandbox-server-apiserver")
 
 		role := &rbacv1.Role{}
 		get(role, "tf-sandbox-server")
-		Expect(role.Rules).To(ContainElement(HaveField("Resources", ConsistOf("pods/exec"))))
+		Expect(role.Rules).NotTo(ContainElement(HaveField("Resources", ContainElement("pods/exec"))), "commands go to the daemon, not through pods/exec")
 		get(&corev1.Service{}, "tf-sandbox-server")
 
 		dep := &appsv1.Deployment{}
@@ -192,6 +213,47 @@ var _ = Describe("SandboxServiceReconciler", func() {
 		Expect(mine[0].Tenant).To(Equal("acme-co"))
 		Expect(mine[0].Meter).To(Equal(metering.MeterSandboxSeconds))
 		Expect(mine[0].Value).To(Equal(60.0))
+	})
+
+	It("requires auth to be exposed, and serves an exposed service on the Gateway", func() {
+		ss.Spec.Expose = true
+		Expect(k8sClient.Update(ctx, ss)).NotTo(Succeed(), "exposed without auth")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ss), ss)).To(Succeed())
+		ss.Spec.Expose = true
+		ss.Spec.Auth = &platformv1beta1.SandboxServiceAuth{APIKeySecretRef: "tf-keys",
+			ServiceAccounts: []platformv1beta1.SandboxServiceAccount{{Namespace: "trueforge", Name: "forge"}}}
+		Expect(k8sClient.Update(ctx, ss)).To(Succeed())
+		reconcileOnce()
+
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(gateway.HTTPRouteGVK)
+		get(route, "tf-sandbox-server")
+		match, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+		Expect(fmt.Sprint(match)).To(ContainSubstring("/sandbox/" + ns + "/tf/"))
+		server := &networkingv1.NetworkPolicy{}
+		get(server, "tf-sandbox-server")
+		Expect(server.Spec.Ingress[0].From).To(HaveLen(2), "the callers and the Gateway")
+
+		dep := &appsv1.Deployment{}
+		get(dep, "tf-sandbox-server")
+		env := map[string]string{}
+		for _, e := range dep.Spec.Template.Spec.Containers[0].Env {
+			env[e.Name] = e.Value
+		}
+		Expect(env).To(HaveKeyWithValue("SANDBOX_SERVICE_ACCOUNTS", "system:serviceaccount:trueforge:forge"))
+		Expect(env).To(HaveKey("SANDBOX_API_KEYS_DIR"))
+		dep.Status = appsv1.DeploymentStatus{ObservedGeneration: dep.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		reconcileOnce()
+		Expect(live().Status.ExternalURL).To(Equal("http://agentidp-gateway.agentidp-system.svc.cluster.local/sandbox/" + ns + "/tf/"))
+
+		By("an unexposed service loses its route")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ss), ss)).To(Succeed())
+		ss.Spec.Expose = false
+		Expect(k8sClient.Update(ctx, ss)).To(Succeed())
+		reconcileOnce()
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "tf-sandbox-server"}, route)).NotTo(Succeed())
+		Expect(live().Status.ExternalURL).To(BeEmpty())
 	})
 
 	It("says so when the operator runs without a server image", func() {

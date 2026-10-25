@@ -33,6 +33,7 @@ const (
 )
 
 // SandboxServiceSpec defines the desired state of SandboxService.
+// +kubebuilder:validation:XValidation:rule="!has(self.expose) || !self.expose || (has(self.auth) && ((has(self.auth.apiKeySecretRef) && size(self.auth.apiKeySecretRef) > 0) || (has(self.auth.serviceAccounts) && size(self.auth.serviceAccounts) > 0)))",message="expose needs auth: a service reachable from outside the cluster must require a credential"
 type SandboxServiceSpec struct {
 	// flavor is the sandbox protocol served.
 	// +required
@@ -42,8 +43,9 @@ type SandboxServiceSpec struct {
 	// +required
 	TrueForge SandboxServiceTrueForge `json:"trueForge"`
 
-	// callers are the namespaces whose pods may reach the service. TrueForge's sandbox client
-	// sends no credential, so this is what keeps everyone else out.
+	// callers are the namespaces whose pods may reach the service in the cluster (its
+	// NetworkPolicy). Without auth, this is what keeps everyone else out: TrueForge 0.180.0's
+	// sandbox client sends no credential.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=set
@@ -92,6 +94,42 @@ type SandboxServiceSpec struct {
 	// tenantRef names the platform Tenant the sandboxes' seconds are billed to.
 	// +optional
 	TenantRef string `json:"tenantRef,omitempty"`
+
+	// auth makes callers present a credential as their bearer: one of the API keys, or a projected
+	// service-account token (audience "agentidp-sandbox") of one of the listed accounts.
+	// +optional
+	Auth *SandboxServiceAuth `json:"auth,omitempty"`
+
+	// expose also serves the service on the shared Gateway at /sandbox/<namespace>/<name>/, for
+	// callers outside the cluster (status.externalURL). It needs auth.
+	// +optional
+	Expose bool `json:"expose,omitempty"`
+}
+
+// SandboxServiceAuth is how a SandboxService's callers authenticate.
+type SandboxServiceAuth struct {
+	// apiKeySecretRef names a Secret in this namespace whose every key holds an accepted API key
+	// (a static bearer: what a TrueForge configured with an auth token sends).
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	APIKeySecretRef string `json:"apiKeySecretRef,omitempty"`
+
+	// serviceAccounts are the service accounts whose projected tokens (audience
+	// "agentidp-sandbox") are accepted.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=atomic
+	// +optional
+	ServiceAccounts []SandboxServiceAccount `json:"serviceAccounts,omitempty"`
+}
+
+// SandboxServiceAccount names a service account.
+type SandboxServiceAccount struct {
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Namespace string `json:"namespace"`
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
 }
 
 // SandboxServiceTrueForge configures the TrueForge flavor.
@@ -114,6 +152,10 @@ type SandboxServiceStatus struct {
 	// url is the service's in-cluster address: TrueForge's TRUEFOUNDRY_SANDBOX_SERVER_URL.
 	// +optional
 	URL string `json:"url,omitempty"`
+
+	// externalURL is its address on the shared Gateway, when exposed.
+	// +optional
+	ExternalURL string `json:"externalURL,omitempty"`
 
 	// activeSandboxes is how many sandboxes exist.
 	// +optional

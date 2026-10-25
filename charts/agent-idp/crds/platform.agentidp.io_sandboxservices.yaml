@@ -55,10 +55,43 @@ spec:
           spec:
             description: spec defines the desired state of SandboxService
             properties:
+              auth:
+                description: |-
+                  auth makes callers present a credential as their bearer: one of the API keys, or a projected
+                  service-account token (audience "agentidp-sandbox") of one of the listed accounts.
+                properties:
+                  apiKeySecretRef:
+                    description: |-
+                      apiKeySecretRef names a Secret in this namespace whose every key holds an accepted API key
+                      (a static bearer: what a TrueForge configured with an auth token sends).
+                    maxLength: 253
+                    type: string
+                  serviceAccounts:
+                    description: |-
+                      serviceAccounts are the service accounts whose projected tokens (audience
+                      "agentidp-sandbox") are accepted.
+                    items:
+                      description: SandboxServiceAccount names a service account.
+                      properties:
+                        name:
+                          minLength: 1
+                          type: string
+                        namespace:
+                          minLength: 1
+                          type: string
+                      required:
+                      - name
+                      - namespace
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               callers:
                 description: |-
-                  callers are the namespaces whose pods may reach the service. TrueForge's sandbox client
-                  sends no credential, so this is what keeps everyone else out.
+                  callers are the namespaces whose pods may reach the service in the cluster (its
+                  NetworkPolicy). Without auth, this is what keeps everyone else out: TrueForge 0.180.0's
+                  sandbox client sends no credential.
                 items:
                   type: string
                 maxItems: 32
@@ -74,6 +107,11 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: set
+              expose:
+                description: |-
+                  expose also serves the service on the shared Gateway at /sandbox/<namespace>/<name>/, for
+                  callers outside the cluster (status.externalURL). It needs auth.
+                type: boolean
               flavor:
                 description: flavor is the sandbox protocol served.
                 enum:
@@ -193,6 +231,12 @@ spec:
             - flavor
             - trueForge
             type: object
+            x-kubernetes-validations:
+            - message: 'expose needs auth: a service reachable from outside the cluster
+                must require a credential'
+              rule: '!has(self.expose) || !self.expose || (has(self.auth) && ((has(self.auth.apiKeySecretRef)
+                && size(self.auth.apiKeySecretRef) > 0) || (has(self.auth.serviceAccounts)
+                && size(self.auth.serviceAccounts) > 0)))'
           status:
             description: status defines the observed state of SandboxService
             properties:
@@ -260,6 +304,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              externalURL:
+                description: externalURL is its address on the shared Gateway, when
+                  exposed.
+                type: string
               observedGeneration:
                 description: observedGeneration is the spec generation last rendered.
                 format: int64

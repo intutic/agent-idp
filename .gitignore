@@ -61,6 +61,7 @@ sdk/go/*/cmd/*/arc-kagent-bridge
 /gateway-extproc
 /connector
 /sandbox-server
+/sandbox-exec
 /controller
 /model-onboard
 

@@ -716,10 +716,13 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.SandboxServiceReconciler{
-		Client:          mgr.GetClient(),
-		Applier:         controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
-		Image:           os.Getenv("SANDBOX_SERVER_IMAGE"),
-		APIServerEgress: apiServerEgress,
+		Client:           mgr.GetClient(),
+		Applier:          controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		Image:            os.Getenv("SANDBOX_SERVER_IMAGE"),
+		ExecImage:        os.Getenv("SANDBOX_EXEC_IMAGE"),
+		GatewayName:      os.Getenv("AGENTGATEWAY_NAME"),
+		GatewayNamespace: os.Getenv("AGENTGATEWAY_NAMESPACE"),
+		APIServerEgress:  apiServerEgress,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "sandboxservice")
 		os.Exit(1)

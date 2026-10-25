@@ -191,6 +191,11 @@ sandboxService:
   image:
     repository: ghcr.io/intutic/sandbox-server
     tag: dev
+  # cmd/sandbox-exec: the daemon an init container copies into every sandbox, which runs the
+  # server's commands there (no pods/exec).
+  execImage:
+    repository: ghcr.io/intutic/sandbox-exec
+    tag: dev
 
 guardrails:
   # Informational defaults feeding the shipped "default-guardrails" GuardrailPolicy below —

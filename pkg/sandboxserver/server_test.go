@@ -20,10 +20,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxexec"
 )
 
 const (
@@ -46,33 +49,36 @@ const (
 	claimN = "sbx-6f1d2c6e-0000-4000-8000-00000000a1d9"
 )
 
-// call is one command the fake executor ran.
+// call is one call the fake daemon got.
 type call struct {
-	pod   string
-	argv  []string
-	stdin string
+	addr   string
+	req    sandboxexec.ExecRequest
+	upload string // the upload's path, when it was one
+	body   string
 }
 
 type fakeExec struct {
-	mu    sync.Mutex
-	calls []call
-	out   string
-	code  int
+	mu        sync.Mutex
+	calls     []call
+	stdout    string
+	stderr    string
+	code      int
+	uploadErr error
 }
 
-func (f *fakeExec) Exec(_ context.Context, _, pod, container string, argv []string, stdin io.Reader, out io.Writer) (int, error) {
-	if container != ContainerName {
-		panic("wrong container " + container)
-	}
-	var in []byte
-	if stdin != nil {
-		in, _ = io.ReadAll(stdin)
-	}
+func (f *fakeExec) Exec(_ context.Context, addr string, req sandboxexec.ExecRequest) (sandboxexec.ExecResult, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, call{pod: pod, argv: argv, stdin: string(in)})
+	f.calls = append(f.calls, call{addr: addr, req: req})
 	f.mu.Unlock()
-	_, _ = io.WriteString(out, f.out)
-	return f.code, nil
+	return sandboxexec.ExecResult{ExitCode: f.code, Stdout: f.stdout, Stderr: f.stderr}, nil
+}
+
+func (f *fakeExec) Upload(_ context.Context, addr, path string, body io.Reader) error {
+	raw, _ := io.ReadAll(body)
+	f.mu.Lock()
+	f.calls = append(f.calls, call{addr: addr, upload: path, body: string(raw)})
+	f.mu.Unlock()
+	return f.uploadErr
 }
 
 func newScheme() *runtime.Scheme {
@@ -92,7 +98,7 @@ type harness struct {
 func newHarness(t *testing.T, started bool) *harness {
 	t.Helper()
 	kube := fake.NewClientBuilder().WithScheme(newScheme()).Build()
-	h := &harness{kube: kube, exec: &fakeExec{out: "/workspace\n"}}
+	h := &harness{kube: kube, exec: &fakeExec{stdout: "/workspace\n"}}
 	h.srv = &Server{Kube: kube, Exec: h.exec, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Namespace: ns,
 		Service: "tf-sandboxes", WarmPool: "tf-sandboxes", Tenant: "acme", MaxSandboxes: 2, IdleTTL: 30 * time.Minute, MaxUpload: 1024}
 	h.http = httptest.NewServer(h.srv.Handler())
@@ -124,7 +130,7 @@ func (h *harness) startClaims(ctx context.Context) {
 			_ = h.kube.Update(ctx, c)
 			_ = h.kube.Create(ctx, &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{Name: c.GetName(), Namespace: ns, Labels: map[string]string{sandbox.ClaimUIDLabel: string(uid)}},
-				Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+				Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.7"},
 			})
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -174,26 +180,25 @@ func TestExecCreatesTheSandboxAndRunsTheCommand(t *testing.T) {
 	if policy, _, _ := unstructured.NestedString(claim.Object, "spec", "lifecycle", "shutdownPolicy"); policy != "Delete" {
 		t.Errorf("shutdownPolicy = %q", policy)
 	}
-	got := strings.Join(h.exec.calls[0].argv, " ")
-	want := `sh -c cd "$1" && shift && exec "$@" sh uploads timeout -s KILL 30 env A=1 PATH=mcp-client/bin:/usr/bin sh -c printf '%s\n' "$(pwd)"`
-	if got != want {
-		t.Errorf("argv =\n %s\nwant\n %s", got, want)
-	}
-	if h.exec.calls[0].pod != claimN {
-		t.Errorf("pod = %q", h.exec.calls[0].pod)
+	c := h.exec.calls[0]
+	want := sandboxexec.ExecRequest{Argv: []string{"sh", "-c", `printf '%s\n' "$(pwd)"`}, Cwd: "uploads",
+		Env: map[string]string{"PATH": "mcp-client/bin:/usr/bin", "A": "1"}, TimeoutSeconds: 30}
+	if c.addr != "10.0.0.7:9000" || !reflect.DeepEqual(c.req, want) {
+		t.Errorf("daemon call = %+v, want %+v at 10.0.0.7:9000", c, want)
 	}
 }
 
 func TestExecReportsTheExitCode(t *testing.T) {
 	h := newHarness(t, true)
-	h.exec.out, h.exec.code = "no such file", 1
+	h.exec.stdout, h.exec.stderr, h.exec.code = "partial\n", "stat: no such file\n", 1
 	st, out := h.exec_(t, map[string]any{"sandbox_id": sbID, "command": "stat x"})
 	resp := out["response"].(map[string]any)
-	if st != http.StatusOK || out["success"] != true || resp["exitCode"] != float64(1) || resp["result"] != "no such file" {
+	// stdout then stderr, never interleaved: TrueForge base64-decodes a download from this.
+	if st != http.StatusOK || out["success"] != true || resp["exitCode"] != float64(1) || resp["result"] != "partial\nstat: no such file\n" {
 		t.Errorf("exec = %d %v", st, out)
 	}
-	if got := h.exec.calls[0].argv; got[4] != Workdir || got[8] != "60" {
-		t.Errorf("default cwd and timeout: %v", got)
+	if got := h.exec.calls[0].req; got.Cwd != "" || got.TimeoutSeconds != 60 {
+		t.Errorf("default cwd and timeout: %+v", got)
 	}
 }
 
@@ -249,15 +254,19 @@ func TestMaxSandboxes(t *testing.T) {
 
 func TestUpload(t *testing.T) {
 	h := newHarness(t, true)
-	h.exec.out = ""
 	st, out := h.post(t, "/files/upload?sandbox_id="+sbID+"&path=uploads/a.txt", "application/octet-stream", []byte("hello"))
 	if st != http.StatusOK || out["success"] != true {
 		t.Fatalf("upload = %d %v", st, out)
 	}
-	c := h.exec.calls[0]
-	if c.stdin != "hello" || c.argv[len(c.argv)-1] != "uploads/a.txt" || c.argv[len(c.argv)-2] != Workdir {
-		t.Errorf("upload ran %v with %q", c.argv, c.stdin)
+	if c := h.exec.calls[0]; c.upload != "uploads/a.txt" || c.body != "hello" || c.addr != "10.0.0.7:9000" {
+		t.Errorf("upload = %+v", c)
 	}
+	h.exec.uploadErr = &DaemonError{Status: http.StatusBadRequest, Msg: "bad path"}
+	st, out = h.post(t, "/files/upload?sandbox_id="+sbID+"&path=x", "application/octet-stream", []byte("x"))
+	if st != http.StatusBadRequest || out["success"] != false {
+		t.Errorf("a refused upload = %d %v", st, out)
+	}
+	h.exec.uploadErr = nil
 	if st, _ := h.post(t, "/files/upload?sandbox_id="+sbID+"&path=../etc/passwd", "application/octet-stream", []byte("x")); st != http.StatusBadRequest {
 		t.Errorf("a traversing path = %d", st)
 	}
@@ -284,11 +293,37 @@ func TestASandboxThatNeverStartsAnswers503(t *testing.T) {
 	}
 }
 
-func TestCappedOutput(t *testing.T) {
-	c := &capped{}
-	_, _ = c.Write(bytes.Repeat([]byte("x"), maxOutput-1))
-	_, _ = c.Write([]byte("yz"))
-	if s := c.String(); !strings.HasSuffix(s, "x"+"y"+"\n[output truncated]") {
-		t.Errorf("tail = %q", s[len(s)-30:])
+type fakeTokens map[string]string // token -> subject
+
+func (f fakeTokens) Verify(_ context.Context, token string) (string, error) {
+	if sub, ok := f[token]; ok {
+		return sub, nil
+	}
+	return "", errors.New("invalid token")
+}
+
+func TestAuthentication(t *testing.T) {
+	h := newHarness(t, true)
+	h.srv.Auth = &Authenticator{APIKeys: []string{"key-1"},
+		ServiceAccounts: map[string]bool{"system:serviceaccount:trueforge:forge": true},
+		Tokens:          fakeTokens{"sa-ok": "system:serviceaccount:trueforge:forge", "sa-other": "system:serviceaccount:x:y"}}
+	h.http.Config.Handler = h.srv.Handler()
+	body := `{"sandbox_id":"` + sbID + `","command":"true"}`
+	for bearer, want := range map[string]int{"": 401, "wrong": 401, "sa-other": 401, "key-1": 200, "sa-ok": 200} {
+		req, _ := http.NewRequest(http.MethodPost, h.http.URL+"/exec", strings.NewReader(body))
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("bearer %q: %d, want %d", bearer, resp.StatusCode, want)
+		}
+	}
+	if (&Authenticator{}).Required() || (*Authenticator)(nil).Required() {
+		t.Error("an empty authenticator requires a credential")
 	}
 }

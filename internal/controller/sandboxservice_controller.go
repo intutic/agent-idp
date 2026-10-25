@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"time"
 
@@ -26,12 +28,16 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"github.com/intutic/agent-idp/pkg/sandboxserver"
@@ -40,7 +46,7 @@ import (
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=sandboxservices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=sandboxservices/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=pods/exec,verbs=create;get
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
 
 // sandboxServiceResync recounts a service's sandboxes, which come and go without touching it.
 const sandboxServiceResync = time.Minute
@@ -60,6 +66,10 @@ type SandboxServiceReconciler struct {
 	Applier *Applier
 	// Image is cmd/sandbox-server's image (SANDBOX_SERVER_IMAGE); empty renders nothing and says so.
 	Image string
+	// ExecImage is cmd/sandbox-exec's image (SANDBOX_EXEC_IMAGE), the daemon every sandbox runs.
+	ExecImage string
+	// GatewayName and GatewayNamespace locate the shared Gateway an exposed service is served on.
+	GatewayName, GatewayNamespace string
 	// APIServerEgress lets the server through a default-deny to the API server.
 	APIServerEgress netpolicy.APIServerEgress
 }
@@ -85,9 +95,12 @@ func (r *SandboxServiceReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	setCondition(&ss.Status.Conditions, ss.Generation, "Ready", st, reason, msg)
 	ss.Status.ObservedGeneration = ss.Generation
 	ss.Status.ActiveSandboxes = active
-	ss.Status.URL = ""
+	ss.Status.URL, ss.Status.ExternalURL = "", ""
 	if ready {
 		ss.Status.URL = sandboxserver.URL(ss)
+		if ss.Spec.Expose {
+			ss.Status.ExternalURL = sandboxserver.ExternalURL(r.options(), ss.Namespace, ss.Name)
+		}
 	}
 	if !equality.Semantic.DeepEqual(before, &ss.Status) {
 		if err := r.Client.Status().Update(ctx, ss); err != nil {
@@ -98,12 +111,15 @@ func (r *SandboxServiceReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 }
 
 func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1beta1.SandboxService) (bool, string, string, error) {
-	if r.Image == "" {
-		return false, reasonSandboxServiceNotConfigured, "this operator runs without a sandbox server image (SANDBOX_SERVER_IMAGE)", nil
+	if r.Image == "" || r.ExecImage == "" {
+		return false, reasonSandboxServiceNotConfigured, "this operator runs without the sandbox server and exec images (SANDBOX_SERVER_IMAGE, SANDBOX_EXEC_IMAGE)", nil
 	}
-	objs, err := sandboxserver.Build(ss, r.Image)
+	objs, err := sandboxserver.Build(ss, r.options())
 	if err != nil {
 		return false, reasonSandboxServiceInvalid, err.Error(), nil
+	}
+	if err := r.ensureToken(ctx, ss); err != nil {
+		return false, "", "", err
 	}
 	apiServer, err := r.APIServerEgress.Build(ss.Namespace, sandboxserver.ServerName(ss.Name)+"-apiserver",
 		map[string]string{sandboxserver.LabelServer: ss.Name})
@@ -116,6 +132,9 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 			return false, "", "", fmt.Errorf("applying %s %s: %w", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), err)
 		}
 	}
+	if err := r.reconcileRoute(ctx, ss, objs.Route); err != nil {
+		return false, "", "", err
+	}
 	live := &appsv1.Deployment{}
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(objs.Deployment), live); err != nil {
 		return false, "", "", client.IgnoreNotFound(err)
@@ -124,6 +143,47 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 		return false, reasonSandboxServiceStarting, "sandbox server " + live.Name + " is not available yet", nil
 	}
 	return true, reasonSandboxServiceServing, "", nil
+}
+
+func (r *SandboxServiceReconciler) options() sandboxserver.Options {
+	return sandboxserver.Options{ServerImage: r.Image, ExecImage: r.ExecImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace}
+}
+
+// ensureToken mints the token the server presents to its sandboxes' daemons, once.
+func (r *SandboxServiceReconciler) ensureToken(ctx context.Context, ss *platformv1beta1.SandboxService) error {
+	key := client.ObjectKey{Namespace: ss.Namespace, Name: sandboxserver.TokenSecretName(ss.Name)}
+	if err := r.Client.Get(ctx, key, &corev1.Secret{}); err == nil || !apierrors.IsNotFound(err) {
+		return err
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace,
+		Labels: map[string]string{sandboxserver.LabelServer: ss.Name}},
+		Data: map[string][]byte{sandboxserver.TokenKey: []byte(base64.RawURLEncoding.EncodeToString(raw))}}
+	if err := controllerutil.SetControllerReference(ss, secret, r.Client.Scheme()); err != nil {
+		return err
+	}
+	if err := r.Client.Create(ctx, secret); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	return nil
+}
+
+// reconcileRoute applies an exposed service's Gateway route, and removes one it no longer needs.
+func (r *SandboxServiceReconciler) reconcileRoute(ctx context.Context, ss *platformv1beta1.SandboxService, route *unstructured.Unstructured) error {
+	if route != nil {
+		return r.Applier.Apply(ctx, route, ss)
+	}
+	old := &unstructured.Unstructured{}
+	old.SetGroupVersionKind(gateway.HTTPRouteGVK)
+	old.SetNamespace(ss.Namespace)
+	old.SetName(sandboxserver.ServerName(ss.Name))
+	if err := r.Client.Delete(ctx, old); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return err
+	}
+	return nil
 }
 
 // active counts the service's sandboxes.
