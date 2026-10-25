@@ -1,12 +1,14 @@
-# Draft: TrueForge upstream issue and patch (not sent)
+# TrueForge upstream: the bearer-token issue and patch
 
-> **Status: draft for review. Nothing has been opened or pushed.** TrueForge's CONTRIBUTING.md
-> asks that non-trivial code changes start as an issue and wait for a maintainer's approval
-> before a pull request. So the first step is the issue below. The patch is ready to offer if a
-> maintainer agrees. Patch file:
-> [trueforge-tfy-auth-token.patch](trueforge-tfy-auth-token.patch), against `truefoundry/trueforge` main at `10908803`,
-> identical to v0.180.0 for these files. Its jest tests were **not run locally**: that needs
-> `pnpm install` of the upstream workspace.
+> **Status (2026-10-25):** the issue is open, narrowed to authentication:
+> [truefoundry/trueforge#1160](https://github.com/truefoundry/trueforge/issues/1160). Standalone
+> configuration of the `truefoundry` provider was already asked for in
+> [#466](https://github.com/truefoundry/trueforge/issues/466), so #1160 points there instead of
+> repeating it. TrueForge's CONTRIBUTING.md asks for a maintainer's approval on the issue before a
+> pull request; the PR below waits for it. Patch file:
+> [trueforge-tfy-auth-token.patch](trueforge-tfy-auth-token.patch), against `truefoundry/trueforge`
+> main at `10908803`, identical to v0.180.0 for these files. The text below is the original draft,
+> kept for the record; #1160 is what was sent.
 
 ---
 

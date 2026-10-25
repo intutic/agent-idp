@@ -46,4 +46,5 @@ to anyone outside the maintainers**:
   commercial license from Multica's copyright holder, even with no Multica code shipped.
 
 Until then the connector is built, tested and documented. It is not offered, advertised or
-enabled by default.
+enabled by default. The facts and the two questions are set out for counsel in
+[multica-counsel-brief.md](multica-counsel-brief.md).
