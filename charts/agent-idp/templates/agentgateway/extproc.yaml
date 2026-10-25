@@ -36,10 +36,12 @@ rules:
 # an existing session's spec (contextId is immutable, see api/v1beta1's doc). The M5b
 # session router in the same pod reads sessions (status.endpoint) through the same `get`,
 # and `patch` is its one write: the platform.agentidp.io/last-activity annotation that
-# refreshes a session's idle TTL (metadata only, never spec or status).
+# refreshes a session's idle TTL, and platform.agentidp.io/active-tasks, the tasks it saw start
+# and not end (metadata only, never spec or status). `list` is the task verifier's: once a minute
+# it finds the sessions with active tasks and asks each harness whether they ended.
 - apiGroups: [platform.agentidp.io]
   resources: [agentsessions]
-  verbs: [get, create, patch]
+  verbs: [get, list, create, patch]
 # The session router reads one Secret per kagent 1.0 session: the session's own LiteLLM
 # virtual key (AgentSession.status.liteLLMKeySecretRef), sent as the A2A bearer so the model
 # call is attributed to the session. A deliberate widening of this pod's reach: it can read

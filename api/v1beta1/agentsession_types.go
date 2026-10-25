@@ -114,6 +114,11 @@ type AgentSessionUsage struct {
 
 // AgentSessionStatus defines the observed state of AgentSession.
 type AgentSessionStatus struct {
+	// activeTasks is how many of the session's tasks are running (the session router's
+	// platform.agentidp.io/active-tasks annotation). A session with active tasks is never idle.
+	// +optional
+	ActiveTasks int32 `json:"activeTasks,omitempty"`
+
 	// phase is the coarse-grained session lifecycle phase.
 	// +optional
 	Phase Phase `json:"phase,omitempty"`

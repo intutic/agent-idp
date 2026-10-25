@@ -159,6 +159,9 @@ type Router struct {
 	// idle TTL, and the turn behind it is activity the whole time. Default one minute.
 	Activity         ActivityRecorder
 	ActivityInterval time.Duration
+	// Tasks, when set, is told the states of the tasks every routed reply carried (see
+	// TaskObserver and CheckTasks).
+	Tasks TaskObserver
 }
 
 func (r *Router) readyTimeout() time.Duration {
@@ -296,6 +299,14 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		defer r.keepActive(req.Context(), namespace, session)()
 	}
 	scoped := newScopingWriter(w, session, rpc.Method)
+	if r.Tasks != nil {
+		// Deferred first, so it runs after finish has read the whole reply.
+		defer func() {
+			if seen := scoped.seen(); len(seen) > 0 {
+				r.Tasks.Observe(context.WithoutCancel(req.Context()), namespace, session, seen)
+			}
+		}()
+	}
 	defer scoped.finish()
 	w = scoped
 	if target.Kind == TargetA2AGRPC {

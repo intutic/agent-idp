@@ -77,6 +77,25 @@ type HarnessClassCapabilities struct {
 	// +optional
 	Workspace bool `json:"workspace,omitempty"`
 
+	// asyncTasks says a turn runs as a task (Agent Runtime Contract 0.3, ARC-14): a send that asks
+	// not to wait answers the task at once, and GetTask follows it. A RuntimeConnector needs it.
+	// +optional
+	AsyncTasks bool `json:"asyncTasks,omitempty"`
+
+	// cancel says CancelTask stops a running turn and what it started (ARC-15).
+	// +optional
+	Cancel bool `json:"cancel,omitempty"`
+
+	// inputRequired says a turn can wait for its caller (input-required), for example on an
+	// approval the caller may give, and continues on the caller's next message.
+	// +optional
+	InputRequired bool `json:"inputRequired,omitempty"`
+
+	// eventStream says the harness reports a turn's steps as it runs (§3a "Steps"):
+	// thinking, tool calls and their results, numbered by agentidp.seq.
+	// +optional
+	EventStream bool `json:"eventStream,omitempty"`
+
 	// a2aVersions are the A2A JSON-RPC versions the harness answers: 1.0 (SendMessage) and 0.3
 	// (message/send). Unset means both, as the Agent Runtime Contract asks. A harness that
 	// answers only one still serves clients of both: the gateway translates the other.

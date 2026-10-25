@@ -66,6 +66,25 @@ spec:
                     minItems: 1
                     type: array
                     x-kubernetes-list-type: set
+                  asyncTasks:
+                    description: |-
+                      asyncTasks says a turn runs as a task (Agent Runtime Contract 0.3, ARC-14): a send that asks
+                      not to wait answers the task at once, and GetTask follows it. A RuntimeConnector needs it.
+                    type: boolean
+                  cancel:
+                    description: cancel says CancelTask stops a running turn and what
+                      it started (ARC-15).
+                    type: boolean
+                  eventStream:
+                    description: |-
+                      eventStream says the harness reports a turn's steps as it runs (§3a "Steps"):
+                      thinking, tool calls and their results, numbered by agentidp.seq.
+                    type: boolean
+                  inputRequired:
+                    description: |-
+                      inputRequired says a turn can wait for its caller (input-required), for example on an
+                      approval the caller may give, and continues on the caller's next message.
+                    type: boolean
                   kagentBYO:
                     description: |-
                       kagentBYO says the image carries arc-kagent-bridge (/usr/local/bin/arc-kagent-bridge,

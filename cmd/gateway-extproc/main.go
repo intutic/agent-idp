@@ -143,7 +143,11 @@ func main() {
 			// Every routed turn refreshes the session's idle TTL (the last-activity annotation
 			// the AgentSession reconciler anchors the claim's shutdownTime on).
 			Activity: &controller.GatewayExtProcSessionActivityRecorder{Client: k8sClient},
+			// A task the router sees start keeps its session active until it sees it end; the
+			// verifier asks about each such task once a minute, for the ones no one watched end.
+			Tasks: &controller.GatewayExtProcSessionTaskRecorder{Client: k8sClient},
 		}
+		go (&controller.GatewayExtProcTaskVerifier{Client: k8sClient, Check: router.CheckTasks}).Run(ctx)
 		// Item 3: kagent 1.0 conversations are kagent Sessions reached over A2A gRPC on the kagent
 		// controller; the bridge dials lazily and only matters on that path.
 		if ep := os.Getenv("KAGENT_GRPC_ENDPOINT"); ep != "" {

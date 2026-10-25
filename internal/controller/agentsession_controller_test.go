@@ -43,6 +43,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sessionrouter"
 )
 
 // fakeUsageStore is a UsageStore test double keyed by AgentSession name — real Postgres
@@ -341,6 +342,47 @@ var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func
 		_, err = getClaim(s)
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionSandboxReady).Message).To(ContainSubstring("TTL expired"))
+	})
+
+	It("keeps a session with a task running from going idle, and counts its tasks", func() {
+		ma := sessionScopedAgent("sess-tasks-"+randSuffix(), testWarmPoolName)
+		s := newSession("sess-t-"+randSuffix(), ma)
+		r := &AgentSessionReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: NewApplier(k8sClient, k8sClient.Scheme())}
+		key := types.NamespacedName{Name: s.Name, Namespace: testDefaultNamespace}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		By("a deadline about to pass, with a task the router saw start")
+		soon, err := sandbox.BuildNamedTTLPatch(testDefaultNamespace, sandbox.SessionClaimName(s), time.Now().Add(30*time.Second))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Patch(ctx, soon, client.Apply, //nolint:staticcheck // same rationale as the reconciler's TTL patch
+			client.FieldOwner(ttlFieldManager), client.ForceOwnership)).To(Succeed())
+		recorder := &GatewayExtProcSessionTaskRecorder{Client: k8sClient}
+		recorder.Observe(ctx, testDefaultNamespace, s.Name, []sessionrouter.TaskState{{ID: "t1", State: "working"}, {ID: "t2", State: "submitted"}})
+
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		got := &platformv1beta1.AgentSession{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Status.ActiveTasks).To(BeEquivalentTo(2))
+		claim, err := getClaim(s)
+		Expect(err).NotTo(HaveOccurred())
+		shutdown, _, _ := sandbox.ClaimShutdownTime(claim)
+		Expect(shutdown).To(BeTemporally("~", time.Now().Add(600*time.Second), 5*time.Second), "a running task is activity")
+
+		By("the tasks end: the count drops, the annotation goes, and the deadline stays where it was")
+		recorder.Observe(ctx, testDefaultNamespace, s.Name, []sessionrouter.TaskState{{ID: "t1", State: "completed"}})
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(sessionActiveTasks(got)).To(Equal([]string{"t2"}))
+		recorder.Observe(ctx, testDefaultNamespace, s.Name, []sessionrouter.TaskState{{ID: "t2", State: sessionrouter.StateGone}})
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(got.Annotations).NotTo(HaveKey(platformv1beta1.AnnotationActiveTasks))
+		Expect(got.Status.ActiveTasks).To(BeZero())
+		claim, _ = getClaim(s)
+		shutdown2, _, _ := sandbox.ClaimShutdownTime(claim)
+		Expect(shutdown2).To(Equal(shutdown))
 	})
 
 	It("leaves agent-scoped sessions exactly as before: no claim, no condition", func() {

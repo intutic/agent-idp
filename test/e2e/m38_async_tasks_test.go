@@ -152,7 +152,8 @@ spec:
 `, testNamespace, curlPodNameM15) +
 			agent("chat", "  harness:\n    type: Custom\n    image: "+chat+"\n  sandbox: {enabled: true, scope: session, ttlSeconds: 600}\n") +
 			agent("echo", "  harness:\n    type: Custom\n    image: "+echo+"\n  sandbox: {enabled: true, scope: session, ttlSeconds: 600}\n") +
-			agent("chat-timeout", "  harness:\n    type: Custom\n    image: "+chat+"\n    turnTimeoutSeconds: 5\n  sandbox: {enabled: true, scope: session, ttlSeconds: 600}\n"))
+			agent("chat-timeout", "  harness:\n    type: Custom\n    image: "+chat+"\n    turnTimeoutSeconds: 5\n  sandbox: {enabled: true, scope: session, ttlSeconds: 600}\n") +
+			agent("chat-idle", "  harness:\n    type: Custom\n    image: "+chat+"\n  sandbox: {enabled: true, scope: session, ttlSeconds: 180}\n"))
 		_, err = utils.Run(exec.Command("kubectl", "-n", testNamespace, "wait", "--for=condition=Ready", "pod/"+curlPodNameM15, "--timeout=120s"))
 		Expect(err).NotTo(HaveOccurred())
 	})
@@ -216,6 +217,29 @@ spec:
 			"-o", `jsonpath={.items[*].spec.podTemplate.spec.containers[*].env[?(@.name=="AGENTIDP_TURN_TIMEOUT_SECONDS")].value}`))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.Fields(env)).To(ContainElement("5"))
+	})
+
+	It("a task no one watches keeps its session past the idle TTL, and its end is noticed", func() {
+		contextID := fmt.Sprintf("m38-idle-%d", time.Now().Unix())
+		t := startTask("chat-idle", contextID, "run unattended mockllm-slow-330")
+		session := func(jsonpath string) string {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "agentsessions", "-l", "platform.agentidp.io/agent=chat-idle",
+				"-o", "jsonpath={.items[0]"+jsonpath+"}"))
+			Expect(err).NotTo(HaveOccurred())
+			return out
+		}
+		Eventually(func() string { return session(".status.activeTasks") }, 60*time.Second, 5*time.Second).Should(Equal("1"))
+
+		By("nothing calls for longer than the 180 s idle window: the session stays")
+		time.Sleep(240 * time.Second)
+		Expect(session(".status.endedAt")).To(BeEmpty(), "a running task is activity")
+		Expect(session(".status.activeTasks")).To(Equal("1"))
+
+		By("the turn ends unwatched: the router's check notices, and the session is idle again")
+		Eventually(func() string { return session(".metadata.annotations.platform\\.agentidp\\.io/active-tasks") }, 4*time.Minute, 10*time.Second).Should(BeEmpty())
+		Eventually(func() string { return session(".status.activeTasks") }, 90*time.Second, 5*time.Second).Should(BeEmpty())
+		done := awaitState("chat-idle", t.ID, "completed", 30*time.Second)
+		Expect(statusText(done)).To(ContainSubstring("mockllm-echo: run unattended"))
 	})
 
 	It("M38b [nightly]: a twenty-minute turn completes, its session kept alive past its idle TTL by the client's polling", func() {

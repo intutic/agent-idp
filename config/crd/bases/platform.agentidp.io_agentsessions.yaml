@@ -97,6 +97,12 @@ spec:
           status:
             description: status defines the observed state of AgentSession
             properties:
+              activeTasks:
+                description: |-
+                  activeTasks is how many of the session's tasks are running (the session router's
+                  platform.agentidp.io/active-tasks annotation). A session with active tasks is never idle.
+                format: int32
+                type: integer
               conditions:
                 description: conditions represent the current state of the AgentSession
                   resource.

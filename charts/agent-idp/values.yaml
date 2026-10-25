@@ -686,6 +686,9 @@ sandboxSnapshots:
 # kagentBYO: every image carries arc-kagent-bridge, so on kagent 1.0 an agent with
 # sandbox.enabled: false runs as a kagent byo Harness -- which needs the image pinned by digest
 # (image.digest), and the harness's command (defaults.command) that the bridge runs.
+# asyncTasks and cancel: every image's turns are tasks (ARC-14) that CancelTask ends (ARC-15).
+# eventStream: the family adapters (Claude stream-json, Codex app-server, ACP) and TrueForge
+# report a turn's steps as it runs; the framework images report its answer.
 harnessClasses:
   # claudecode is off and has no image: the image contains Anthropic's Claude Code CLI, which is
   # proprietary, so this project never publishes it. Build it yourself
@@ -695,62 +698,74 @@ harnessClasses:
     enabled: false
     description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
     image: {repository: "", tag: ""}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
   langgraph:
     description: A LangGraph graph around the agent's model.
     image: {repository: ghcr.io/intutic/harness-langgraph, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   crewai:
     description: A CrewAI crew of one agent.
     image: {repository: ghcr.io/intutic/harness-crewai, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   autogen:
     description: An AutoGen AgentChat assistant.
     image: {repository: ghcr.io/intutic/harness-autogen, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   googleadk:
     description: A Google Agent Development Kit agent.
     image: {repository: ghcr.io/intutic/harness-googleadk, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   msagentframework:
     description: A Microsoft Agent Framework agent.
     image: {repository: ghcr.io/intutic/harness-msagentframework, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   openhands:
     description: OpenHands, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-openhands, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   sweagent:
     description: SWE-agent, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-sweagent, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   goose:
     description: Goose, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-goose, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   aider:
     description: Aider, a coding assistant, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-aider, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true}
     defaults: {command: [python3, /app/main.py]}
   codex:
     description: Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-codex, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
   trueforge:
     description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.
     image: {repository: ghcr.io/intutic/harness-trueforge, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
   # qwencode: Qwen Code, an Agent Client Protocol agent, on the ACP family image (harness-acp). Another
   # ACP agent runs on the same adapter: an image carrying it, with ACP_COMMAND and the other ACP_*
@@ -758,7 +773,8 @@ harnessClasses:
   qwencode:
     description: Qwen Code, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-acp, tag: dev}
-    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
 
 testDoubles:

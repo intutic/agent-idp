@@ -151,6 +151,7 @@ func (r *AgentSessionReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 
 	before := session.Status.DeepCopy()
+	session.Status.ActiveTasks = int32(len(sessionActiveTasks(&session)))
 	requeue, result, done, err := r.reconcileRuntime(ctx, &session)
 	if err != nil || done {
 		return result, err
@@ -481,7 +482,7 @@ func (r *AgentSessionReconciler) releaseKagentInstance(ctx context.Context, s *p
 // an empty status write on the terminal path.
 func equalSessionStatus(a, b *platformv1beta1.AgentSessionStatus) bool {
 	if a.SandboxClaimRef != b.SandboxClaimRef || a.SandboxID != b.SandboxID || a.Endpoint != b.Endpoint || a.KagentInstanceID != b.KagentInstanceID ||
-		a.LiteLLMKeySecretRef != b.LiteLLMKeySecretRef ||
+		a.LiteLLMKeySecretRef != b.LiteLLMKeySecretRef || a.ActiveTasks != b.ActiveTasks ||
 		(a.EndedAt == nil) != (b.EndedAt == nil) || (a.StartedAt == nil) != (b.StartedAt == nil) ||
 		len(a.Conditions) != len(b.Conditions) {
 		return false
@@ -610,9 +611,13 @@ func sessionLastActivity(s *platformv1beta1.AgentSession) *time.Time {
 	return latest
 }
 
-// sessionTTLAnchor is the moment the idle window counts from: the session's last activity
-// (sessionLastActivity) when there is any, else its creation.
+// sessionTTLAnchor is the moment the idle window counts from: now while the session has a task
+// running (sessionActiveTasks: a turn sent without waiting runs on with no one watching), else
+// its last activity (sessionLastActivity) when there is any, else its creation.
 func sessionTTLAnchor(s *platformv1beta1.AgentSession) time.Time {
+	if len(sessionActiveTasks(s)) > 0 {
+		return time.Now()
+	}
 	anchor := s.CreationTimestamp.Time
 	if t := sessionLastActivity(s); t != nil && t.After(anchor) {
 		anchor = *t

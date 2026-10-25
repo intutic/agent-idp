@@ -152,6 +152,12 @@ const (
 	// Suspend) it is the last request for the agent: it anchors the idle deadline and, once
 	// newer than the suspension, resumes the Sandbox.
 	AnnotationLastActivity = "platform.agentidp.io/last-activity"
+	// AnnotationActiveTasks, on an AgentSession, lists the tasks the session router saw start
+	// and not yet end (a JSON array of the harness's task ids). While it lists any, the session
+	// is active: a turn sent without waiting runs on with no one watching, and its sandbox must
+	// not be reaped as idle. The router checks each task about once a minute and drops the ones
+	// that ended.
+	AnnotationActiveTasks = "platform.agentidp.io/active-tasks"
 	// AnnotationSandboxTemplateHash, on an agent-scoped SandboxClaim, is the hash of the
 	// per-agent SandboxTemplate's spec the claim's Sandbox was created from. agent-sandbox
 	// never rolls a claimed Sandbox onto a changed template, so the sandbox facet recreates

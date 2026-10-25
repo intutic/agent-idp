@@ -204,6 +204,27 @@ type scopingWriter struct {
 	decided, sse    bool
 	status          int
 	buf             bytes.Buffer
+	// tasks are the states the reply carried, latest per task (TaskObserver).
+	tasks map[string]string
+}
+
+// note records the task states frame carries.
+func (s *scopingWriter) note(frame []byte) {
+	for _, t := range frameTasks(frame, s.method) {
+		if s.tasks == nil {
+			s.tasks = map[string]string{}
+		}
+		s.tasks[t.ID] = t.State
+	}
+}
+
+// seen answers the tasks the reply carried.
+func (s *scopingWriter) seen() []TaskState {
+	out := make([]TaskState, 0, len(s.tasks))
+	for id, st := range s.tasks {
+		out = append(out, TaskState{ID: id, State: st})
+	}
+	return out
 }
 
 func newScopingWriter(w http.ResponseWriter, session, method string) *scopingWriter {
@@ -248,6 +269,7 @@ func (s *scopingWriter) scopeLine(line []byte) []byte {
 	if !ok {
 		return line
 	}
+	s.note(bytes.TrimSpace(data))
 	scoped := scopeResult(bytes.TrimSpace(data), s.session, s.method)
 	return append(append([]byte("data: "), scoped...), '\n')
 }
@@ -270,6 +292,7 @@ func (s *scopingWriter) finish() {
 		}
 		return
 	}
+	s.note(bytes.TrimSpace(s.buf.Bytes()))
 	body := scopeResult(bytes.TrimSpace(s.buf.Bytes()), s.session, s.method)
 	s.Header().Del("Content-Length")
 	s.ResponseWriter.WriteHeader(s.status)
