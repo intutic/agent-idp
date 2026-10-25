@@ -786,6 +786,55 @@ harnessClasses:
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
+  opencode:
+    description: OpenCode, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-opencode, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  gemini:
+    description: Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-gemini, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  # cline: the Cline CLI in print mode, one run per turn (docs/ecosystem/cline-headless.md: its ACP
+  # mode cannot reach the platform's model); each turn carries the conversation so far.
+  cline:
+    description: Cline, a coding agent, as its CLI in print mode, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-cline, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  openclaw:
+    description: OpenClaw, a personal agent, over its Gateway, speaking the Agent Client Protocol, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-openclaw, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  hermes:
+    description: Hermes Agent, Nous Research's agent, speaking the Agent Client Protocol, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-hermes, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  grok:
+    description: Grok Build, xAI's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-grok, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  # copilot is off and has no image: the image contains GitHub's Copilot CLI, which is proprietary,
+  # so this project never publishes it. Build it yourself (docs/guides/byo-harness.md, "Claude
+  # Code", shows how), push it to your registry, then set enabled and image. dev-values.yaml
+  # enables the locally built image for kind and CI.
+  copilot:
+    enabled: false
+    description: GitHub Copilot's coding agent, as its CLI speaking the Agent Client Protocol, on the agent's model.
+    image: {repository: "", tag: ""}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
   trueforge:
     description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.
     image: {repository: ghcr.io/intutic/harness-trueforge, tag: dev}

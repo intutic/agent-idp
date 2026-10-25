@@ -105,8 +105,8 @@ class _Server:
             env = dict(os.environ, HOST="127.0.0.1", PORT=str(PORT), STANDALONE="true",
                        SQLITE_PATH=str(state / "trueforge.db"), OUTBOUND_URL_ALLOWED_HOSTS='["127.0.0.1"]',
                        MODEL_HTTP_HEADERS_TIMEOUT_MS=model_ms, MODEL_HTTP_BODY_TIMEOUT_MS=model_ms)
-            self.proc = subprocess.Popen(["trueforge", "--port", str(PORT)], env=env, cwd=str(WORKSPACE),
-                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+            self.proc = arc_shim.popen_lasting(["trueforge", "--port", str(PORT)], env=env, cwd=str(WORKSPACE),
+                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
             threading.Thread(target=self._relay, args=(self.proc,), daemon=True).start()
             deadline = time.monotonic() + _START_TIMEOUT
             while time.monotonic() < deadline:

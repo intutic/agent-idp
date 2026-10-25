@@ -172,6 +172,27 @@ func checkAsyncTask(ctx context.Context, p taskProbe, prompt string) (string, er
 	return taskID, nil
 }
 
+// checkSecondTurn is ARC-14b, right after ARC-14: a second turn in the same conversation (every
+// probe send carries no contextId) completes with the agent's text, on whatever the harness kept
+// from the first (an agent process kept per conversation must still be there to answer it).
+func checkSecondTurn(ctx context.Context, p taskProbe, prompt string) error {
+	taskID, err := p.send(ctx, "arc-probe-14b", prompt)
+	if err != nil {
+		return err
+	}
+	state, task, err := p.await(ctx, taskID, 2*time.Minute)
+	if err != nil {
+		return err
+	}
+	if state != "completed" {
+		return fmt.Errorf("the second turn (task %s) ended %s, want completed", taskID, state)
+	}
+	if !taskHasText(task, p.v1) {
+		return fmt.Errorf("completed task %s carries no agent text: %.300v", taskID, task)
+	}
+	return nil
+}
+
 // checkCancel is ARC-15: a task cancelled while its turn runs (mockllm holds the model's answer)
 // ends canceled.
 func checkCancel(ctx context.Context, p taskProbe, slowPrompt string) error {
@@ -265,25 +286,29 @@ func checkResubscribe(ctx context.Context, c *http.Client, endpoint string, v1 b
 	return nil
 }
 
-// checkDurableTask is ARC-21: the harness restarts, its workspace kept, and still answers for a
-// task that finished before (contract 0.3, §3a: a harness with a workspace keeps its tasks there).
-func checkDurableTask(ctx context.Context, c *http.Client, endpoint string, p taskProbe, taskID string,
-	restart func(ctx context.Context) error) error {
-	if taskID == "" {
-		return errors.New("no finished task to look for after the restart (ARC-14 failed)")
-	}
+// restartHarness restarts the harness, its workspace kept, and waits for its card again: ARC-21
+// and ARC-21b check what it kept.
+func restartHarness(ctx context.Context, c *http.Client, endpoint string, restart func(ctx context.Context) error) error {
 	if err := restart(ctx); err != nil {
 		return fmt.Errorf("restarting the harness: %w", err)
 	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		if _, err := getJSON(ctx, c, endpoint+".well-known/agent-card.json"); err == nil {
-			break
+			return nil
 		}
 		if time.Now().After(deadline) {
 			return errors.New("the harness did not come back within two minutes of its restart")
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+// checkDurableTask is ARC-21, after restartHarness: the harness still answers for a task that
+// finished before (contract 0.3, §3a: a harness with a workspace keeps its tasks there).
+func checkDurableTask(ctx context.Context, p taskProbe, taskID string) error {
+	if taskID == "" {
+		return errors.New("no finished task to look for after the restart (ARC-14 failed)")
 	}
 	state, _, err := p.get(ctx, taskID)
 	if err != nil {
@@ -291,6 +316,28 @@ func checkDurableTask(ctx context.Context, c *http.Client, endpoint string, p ta
 	}
 	if state != "completed" {
 		return fmt.Errorf("after the restart task %s is %s, want completed", taskID, state)
+	}
+	return nil
+}
+
+// checkTurnAfterRestart is ARC-21b, after restartHarness: the conversation goes on. A turn in
+// the conversation ARC-14's task was in (every probe send carries no contextId) completes with
+// the agent's text, whatever the agent kept of its session across the restart (an agent that
+// resumes a saved session must find what it saved, its model URL included, still good).
+func checkTurnAfterRestart(ctx context.Context, p taskProbe, prompt string) error {
+	taskID, err := p.send(ctx, "arc-probe-21b", prompt)
+	if err != nil {
+		return fmt.Errorf("after the restart: %w", err)
+	}
+	state, task, err := p.await(ctx, taskID, 3*time.Minute)
+	if err != nil {
+		return fmt.Errorf("after the restart: %w", err)
+	}
+	if state != "completed" {
+		return fmt.Errorf("after the restart a new turn (task %s) ended %s, want completed", taskID, state)
+	}
+	if !taskHasText(task, p.v1) {
+		return fmt.Errorf("after the restart, completed task %s carries no agent text: %.300v", taskID, task)
 	}
 	return nil
 }

@@ -1,0 +1,20 @@
+{
+  "gateway": {"mode": "local", "port": {port}, "bind": "loopback", "auth": {"mode": "none"}},
+  "models": {
+    "mode": "merge",
+    "catalogRefresh": {"enabled": false},
+    "providers": {
+      "agentidp": {
+        "baseUrl": "{base_url}",
+        "apiKey": "{api_key}",
+        "api": "openai-completions",
+        "models": [{"id": "{model}", "name": "{model}", "contextWindow": 131072, "maxTokens": 8192}]
+      }
+    }
+  },
+  "agents": {"defaults": {"model": "agentidp/{model}", "workspace": "{cwd}"}},
+  "mcp": {"servers": {"agentidp": {"url": "{mcp_url}", "transport": "streamable-http"}}},
+  "tools": {"toolSearch": false, "codeMode": false},
+  "update": {"checkOnStart": false, "auto": {"enabled": false}},
+  "telemetry": {"enabled": false}
+}

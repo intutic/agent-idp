@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "agentidp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Agent-IDP",
+      "options": {"baseURL": "{base_url}", "apiKey": "{api_key}"},
+      "models": {"{model}": {"name": "{model}", "tool_call": true}}
+    }
+  },
+  "model": "agentidp/{model}",
+  "small_model": "agentidp/{model}",
+  "autoupdate": false,
+  "share": "disabled",
+  "permission": {"edit": "allow", "bash": "allow", "webfetch": "allow"}
+}

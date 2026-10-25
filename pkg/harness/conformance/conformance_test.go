@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -41,7 +42,11 @@ type fakeAgent struct {
 	noCardURL, taskResult, badUnknownCode, v1Card      bool
 	noV1, noV03, v1StreamUnended, v1StreamEndsWithTask bool
 	noTasks                                            bool
-	cardURL, grpcAddr                                  string
+	// oneTurn answers its first task and fails every later one, as a harness whose agent process
+	// dies after a turn does (ARC-14b).
+	oneTurn           bool
+	sends             atomic.Int32
+	cardURL, grpcAddr string
 }
 
 // serveTasks answers ARC-14/17 like the shim: a send that asks not to wait answers task "t",
@@ -64,7 +69,24 @@ func (f *fakeAgent) serveTasks(w http.ResponseWriter, id any, method string, par
 	reply := func(result any) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 	}
+	failedTask := func(taskID string) map[string]any {
+		failed := map[string]any{"id": taskID, "contextId": "c", "status": map[string]any{"state": "failed"}}
+		if v1 {
+			failed["status"] = map[string]any{"state": "TASK_STATE_FAILED"}
+		} else {
+			failed["kind"] = "task"
+		}
+		return failed
+	}
 	switch {
+	case f.oneTurn && (method == "message/send" || method == "SendMessage") && nonBlocking && f.sends.Add(1) > 1:
+		if v1 {
+			reply(map[string]any{"task": failedTask("t2")})
+		} else {
+			reply(failedTask("t2"))
+		}
+	case f.oneTurn && (method == "tasks/get" || method == "GetTask") && params["id"] == "t2":
+		reply(failedTask("t2"))
 	case (method == "message/send" || method == "SendMessage") && nonBlocking:
 		if v1 {
 			reply(map[string]any{"task": task})
@@ -219,8 +241,13 @@ func TestRun(t *testing.T) {
 	}
 
 	rep := run(t, &fakeAgent{noTasks: true}, "")
-	if rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-14,ARC-17" {
+	if rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-14,ARC-14b,ARC-17" {
 		t.Errorf("an agent that keeps no tasks: conformant=%v failed=%v", rep.Conformant(), failed(rep))
+	}
+
+	rep = run(t, &fakeAgent{oneTurn: true}, "")
+	if !rep.Conformant() || strings.Join(failed(rep), ",") != "ARC-14b" {
+		t.Errorf("an agent whose second turn fails: conformant=%v (a SHOULD) failed=%v", rep.Conformant(), failed(rep))
 	}
 
 	rep = run(t, &fakeAgent{noCardURL: true}, "")

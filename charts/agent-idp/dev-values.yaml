@@ -28,6 +28,9 @@ harnessClasses:
   claudecode:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+  copilot:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-copilot, tag: dev}
 # END harness catalog
 
 minio:

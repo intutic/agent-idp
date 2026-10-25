@@ -6,6 +6,7 @@
 # checks only a local run can make:
 #
 #   ARC-11   the harness forwards x-agentidp-session on its model calls (mockllm's request log)
+#   ARC-14b  a second turn in the same conversation completes (checked through the gateway too)
 #   ARC-10   the harness calls a bound tool when its model asks, and answers with the result,
 #            over MCP (2026-07-28, stateless, the only revision mock-mcp speaks) and, in a second
 #            run, over UTCP
@@ -19,6 +20,7 @@
 #            with SSE comments for ARC_HELD (default 45s), as the guardian keeps a held call alive
 #            (only in the MCP run: it takes that long)
 #   ARC-21   with a workspace volume, a task that finished before a restart is answered after it
+#   ARC-21b  and a new turn in the same conversation, after the restart, completes
 #   ARC-19   the image's USER is numeric and not root (sandboxes set runAsNonRoot)
 #
 # The harness runs under the platform's sandbox posture (pkg/sandbox.BuildSandboxTemplate): every

@@ -226,14 +226,21 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 	tasks := taskProbe{c: c, endpoint: endpoint, v1: !opts.speaks("0.3")}
 	taskID, err := checkAsyncTask(ctx, tasks, opts.Prompt)
 	add("ARC-14", Must, "a send that asks not to wait answers a task, which tasks/get then reports completed with the agent's output", err)
+	add("ARC-14b", Should, "a second turn in the same conversation completes", checkSecondTurn(ctx, tasks, opts.Prompt))
 	add("ARC-17", Must, "resubscribing to a task streams it and ends with its final status",
 		checkResubscribe(ctx, c, endpoint, tasks.v1, taskID))
 	if opts.SlowPrompt != "" {
 		add("ARC-15", Must, "a task cancelled while its turn runs ends canceled", checkCancel(ctx, tasks, opts.SlowPrompt))
 	}
 	if opts.Restart != nil {
-		add("ARC-21", Should, "a task that finished before a restart is answered after it, from the workspace",
-			checkDurableTask(ctx, c, endpoint, tasks, taskID, opts.Restart))
+		durable, turn := restartHarness(ctx, c, endpoint, opts.Restart), error(nil)
+		if durable == nil {
+			durable, turn = checkDurableTask(ctx, tasks, taskID), checkTurnAfterRestart(ctx, tasks, opts.Prompt)
+		} else {
+			turn = durable
+		}
+		add("ARC-21", Should, "a task that finished before a restart is answered after it, from the workspace", durable)
+		add("ARC-21b", Should, "after a restart, a new turn in the same conversation completes", turn)
 	}
 	if opts.LongPrompt != "" && opts.LongWithin > 0 {
 		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, "arc-probe-16", opts.LongPrompt, opts.LongWithin))

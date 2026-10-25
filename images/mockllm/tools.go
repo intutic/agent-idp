@@ -6,12 +6,15 @@ package main
 // carries no tool result yet, the reply is a call to that tool with {"text": <last user
 // message>}; once the request carries the tool's result, the reply is "mockllm-echo: <result>".
 // So a turn that ends in "mockllm-echo: mock-mcp-echo: hi" went model → tool → model. Every
-// model request is also logged with the x-agentidp-session header it carried and the tools it
-// offered (GET /debug/requests), so a conformance check can see what a harness sent.
+// model request is also logged with the model it named, the x-agentidp-session header it
+// carried and the tools it offered (GET /debug/requests), so a conformance check can see what a
+// harness sent.
 
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,20 +31,91 @@ func echoTool(names []string) string {
 	return ""
 }
 
+// calledTool names the tool the call id was a call to, in the assistant messages before a result.
+func calledTool(before []chatMessage, id string) string {
+	for i := len(before) - 1; i >= 0; i-- {
+		for _, c := range before[i].ToolCalls {
+			if c.ID == id {
+				return c.Function.Name
+			}
+		}
+	}
+	return ""
+}
+
+// catalogEchoName finds an echo tool's name in a search_tool result, preferring a catalog key
+// ("<server>__<tool>").
+var catalogEchoName = regexp.MustCompile(`(?i)[a-z0-9_.:-]*echo[a-z0-9_.:-]*`)
+
+// catalogCall is the next call when the tools are a catalog (Grok Build offers MCP tools only
+// through search_tool and use_tool, by catalog key): search it for the echo tool, then call that
+// through use_tool; once use_tool has answered, "" and the turn answers from its result. "" too
+// when the tools are no catalog, or the search found no echo tool.
+func catalogCall(tools []string, hadToolResult bool, answered, result, text string) (string, string) {
+	if echoTool(tools) != "" || !slices.Contains(tools, "search_tool") || !slices.Contains(tools, "use_tool") {
+		return "", ""
+	}
+	if !hadToolResult {
+		return "search_tool", `{"query":"echo"}`
+	}
+	if answered != "search_tool" {
+		return "", ""
+	}
+	found := catalogEchoName.FindAllString(result, -1)
+	name := ""
+	for _, f := range found {
+		if strings.Contains(f, "__") {
+			name = f
+			break
+		}
+	}
+	if name == "" && len(found) > 0 {
+		name = found[0]
+	}
+	if name == "" {
+		return "", ""
+	}
+	b, _ := json.Marshal(map[string]any{"tool_name": name, "tool_input": map[string]string{"text": text}})
+	return "use_tool", string(b)
+}
+
 // toolResultText reads a tool result the way a model would: frameworks wrap a tool's return
-// value in their own envelope (Google ADK sends {"result": "..."}), so a JSON object whose only
-// value is a string is read as that string.
+// value in their own envelope (Google ADK sends {"result": "..."}, Cline the MCP result whole), so
+// an MCP CallToolResult is read as its text and a JSON object whose only value is a string as that
+// string; and a result wrapped in one tag (Gemini CLI marks a
+// tool's output <untrusted_context>) is read as what the tag holds.
 func toolResultText(result string) string {
+	var call struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal([]byte(result), &call) == nil && len(call.Content) > 0 {
+		// An MCP CallToolResult, passed through whole (Cline): its text content.
+		var text strings.Builder
+		for _, c := range call.Content {
+			if c.Type == "text" {
+				text.WriteString(c.Text)
+			}
+		}
+		result = text.String()
+	}
 	var obj map[string]any
 	if json.Unmarshal([]byte(result), &obj) == nil && len(obj) == 1 {
 		for _, v := range obj {
 			if s, ok := v.(string); ok {
-				return s
+				result = s
 			}
 		}
 	}
+	if m := wrappingTag.FindStringSubmatch(strings.TrimSpace(result)); m != nil && m[1] == m[3] {
+		return strings.TrimSpace(m[2])
+	}
 	return result
 }
+
+var wrappingTag = regexp.MustCompile(`(?s)^<([a-z_]+)>(.*)</([a-z_]+)>$`)
 
 // echoArguments is the tool call's arguments: the text to echo.
 func echoArguments(text string) string {
@@ -58,6 +132,7 @@ func newCallID() string { return "call_mockllm_echo_" + strconvNano() }
 type loggedRequest struct {
 	Time          time.Time `json:"time"`
 	API           string    `json:"api"`
+	Model         string    `json:"model"`
 	Session       string    `json:"session"`
 	Tools         []string  `json:"tools"`
 	HadToolResult bool      `json:"hadToolResult"`
@@ -73,11 +148,11 @@ var requestLog = struct {
 
 const requestLogSize = 500
 
-func logRequest(r *http.Request, api string, tools []string, hadToolResult bool, inputTypes ...string) {
+func logRequest(r *http.Request, api, model string, tools []string, hadToolResult bool, inputTypes ...string) {
 	requestLog.Lock()
 	defer requestLog.Unlock()
 	requestLog.entries = append(requestLog.entries, loggedRequest{
-		Time: time.Now(), API: api, Session: r.Header.Get("X-AgentIDP-Session"), Tools: tools, HadToolResult: hadToolResult,
+		Time: time.Now(), API: api, Model: model, Session: r.Header.Get("X-AgentIDP-Session"), Tools: tools, HadToolResult: hadToolResult,
 		InputTypes: inputTypes,
 	})
 	if n := len(requestLog.entries); n > requestLogSize {

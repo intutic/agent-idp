@@ -22,6 +22,13 @@ image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) s
 | `Aider` | `aider` | `harness-aider` | Aider, a coding assistant, working in the agent's workspace. | yes |  |
 | `Codex` | `codex` | `harness-codex` | Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace. | yes | yes |
 | `QwenCode` | `qwencode` | `harness-qwencode` | Qwen Code, a coding agent speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
+| `OpenCode` | `opencode` | `harness-opencode` | OpenCode, a coding agent speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
+| `Gemini` | `gemini` | `harness-gemini` | Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
+| `Cline` | `cline` | `harness-cline` | Cline, a coding agent, as its CLI in print mode, working in the agent's workspace. | yes | yes |
+| `OpenClaw` | `openclaw` | `harness-openclaw` | OpenClaw, a personal agent, over its Gateway, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
+| `Hermes` | `hermes` | `harness-hermes` | Hermes Agent, Nous Research's agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
+| `Grok` | `grok` | `harness-grok` | Grok Build, xAI's coding agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
+| `Copilot` | `copilot` | `harness-copilot` (built locally) | GitHub Copilot's coding agent, as its CLI speaking the Agent Client Protocol, on the agent's model. | yes | yes |
 | `TrueForge` | `trueforge` | `harness-trueforge` | TrueForge, TrueFoundry's agent server, with the agent's model and tools. | yes | yes |
 
 ## Intutic's harnesses
@@ -35,20 +42,20 @@ built.
 | Claude Code | hook | `ClaudeCode` |  |
 | Cursor | hook | *in progress* | The IDE runs as Cursor's headless CLI (`agent`). |
 | Windsurf | hook | *in progress* | Windsurf is now Devin Desktop; its headless CLI is Devin for Terminal (`devin`). |
-| Antigravity and Gemini CLI | hook | *in progress* | The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`. |
+| Antigravity and Gemini CLI | hook | `Gemini` | The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`. |
 | Codex | hook | `Codex` |  |
 | OpenHands | hook | `OpenHands` |  |
 | n8n | hook | *in progress* |  |
-| Cline | hook | *in progress* | The VS Code extension's agent runs as the Cline CLI. |
+| Cline | hook | `Cline` | The VS Code extension's agent runs as the Cline CLI. |
 | Goose | hook | `Goose` |  |
 | Open WebUI | hook | *in progress* |  |
-| OpenClaw | hook | *in progress* |  |
+| OpenClaw | hook | `OpenClaw` |  |
 | Pi | hook | *in progress* |  |
-| Hermes | hook | *in progress* |  |
-| GitHub Copilot | hook | *in progress* | Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key). |
+| Hermes | hook | `Hermes` |  |
+| GitHub Copilot | hook | `Copilot` | Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key). |
 | Muse Code | hook | *in progress* |  |
-| Grok Build | hook | *in progress* |  |
-| OpenCode | hook | *in progress* |  |
+| Grok Build | hook | `Grok` |  |
+| OpenCode | hook | `OpenCode` |  |
 | DeepSeek dsh | hook | *in progress* |  |
 | Aider | none | `Aider` |  |
 | Roo Code | none | *in progress* | Archived upstream (2026-05-15); its CLI is pinned to the last release. |
@@ -71,7 +78,7 @@ built.
 | TrueForge (embedded) | sdk | `TrueForge` |  |
 | AI SDK Harness | sdk | *in progress* |  |
 | AI SDK Workflow | sdk | *in progress* |  |
-| Spotify Xirp | delegated | *in progress* | A macOS desktop app that runs Claude Code, Codex and Gemini CLI: each is a class of its own (`claudecode`, `codex`, `gemini`). |
+| Spotify Xirp | delegated | `ClaudeCode`, `Codex`, `Gemini` (siblings) | A macOS desktop app that runs Claude Code, Codex and Gemini CLI, each a class of its own. |
 | DoorDash Agentic Orchestrator | delegated | *in progress* |  |
 | AWS Bedrock AgentCore Runtime | delegated | *in progress* |  |
 | TrueForge (server) | bridge | `TrueForge` |  |

@@ -25,7 +25,8 @@
 #   intutic     the Intutic HarnessType ids (github.com/intutic/intutic) this class serves
 #
 # intutic: every harness Intutic supports, and where it runs here: a class, or a sibling class
-# (a GUI app runs as its headless CLI). docs/guides/harness-catalog.md is this table.
+# (a GUI app runs as its headless CLI; siblings, a list, for an app that runs several).
+# docs/guides/harness-catalog.md is this table.
 
 capabilityDefaults:
   toolCalling: true
@@ -51,6 +52,13 @@ images:
   - {name: goose, pins: [GOOSE_VERSION]}
   - {name: codex, pins: [CODEX_VERSION]}
   - {name: qwencode, from: acp-base, pins: [QWEN_CODE_VERSION]}
+  - {name: opencode, from: acp-base, pins: [OPENCODE_VERSION]}
+  - {name: gemini, from: acp-base, pins: [GEMINI_CLI_VERSION]}
+  - {name: cline, from: acp-base, pins: [CLINE_VERSION]}
+  - {name: openclaw, from: acp-base, pins: [OPENCLAW_VERSION]}
+  - {name: hermes, pins: [HERMES_AGENT_REF, UV_VERSION]}
+  - {name: grok, from: acp-base, pins: [GROK_BUILD_VERSION]}
+  - {name: copilot, from: acp-base, pins: [COPILOT_CLI_VERSION], publishable: false}
   - {name: trueforge, pins: [TRUEFORGE_VERSION]}
 
 classes:
@@ -152,6 +160,70 @@ classes:
     tier: nightly
     tools: mcp
     capabilities: {workspace: true, eventStream: true}
+  - class: opencode
+    type: OpenCode
+    image: opencode
+    description: OpenCode, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [opencode]
+  - class: gemini
+    type: Gemini
+    image: gemini
+    description: Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [antigravity]
+  - class: cline
+    type: Cline
+    image: cline
+    note: |
+      cline: the Cline CLI in print mode, one run per turn (docs/ecosystem/cline-headless.md: its ACP
+      mode cannot reach the platform's model); each turn carries the conversation so far.
+    description: Cline, a coding agent, as its CLI in print mode, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [cline]
+  - class: openclaw
+    type: OpenClaw
+    image: openclaw
+    description: OpenClaw, a personal agent, over its Gateway, speaking the Agent Client Protocol, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [openclaw]
+  - class: hermes
+    type: Hermes
+    image: hermes
+    description: Hermes Agent, Nous Research's agent, speaking the Agent Client Protocol, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [hermes]
+  - class: grok
+    type: Grok
+    image: grok
+    description: Grok Build, xAI's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [grok]
+  - class: copilot
+    type: Copilot
+    image: copilot
+    note: |
+      copilot is off and has no image: the image contains GitHub's Copilot CLI, which is proprietary,
+      so this project never publishes it. Build it yourself (docs/guides/byo-harness.md, "Claude
+      Code", shows how), push it to your registry, then set enabled and image. dev-values.yaml
+      enables the locally built image for kind and CI.
+    description: GitHub Copilot's coding agent, as its CLI speaking the Agent Client Protocol, on the agent's model.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [github-copilot]
   - class: trueforge
     type: TrueForge
     image: trueforge
@@ -204,7 +276,7 @@ intutic:
   - {id: trueforge, name: TrueForge (embedded), kind: sdk}
   - {id: ai-sdk-harness, name: AI SDK Harness, kind: sdk}
   - {id: ai-sdk-workflow, name: AI SDK Workflow, kind: sdk}
-  - {id: xirp, name: Spotify Xirp, kind: delegated, note: "A macOS desktop app that runs Claude Code, Codex and Gemini CLI: each is a class of its own (`claudecode`, `codex`, `gemini`)."}
+  - {id: xirp, name: Spotify Xirp, kind: delegated, siblings: [claudecode, codex, gemini], note: "A macOS desktop app that runs Claude Code, Codex and Gemini CLI, each a class of its own."}
   - {id: agentic-orchestrator, name: DoorDash Agentic Orchestrator, kind: delegated}
   - {id: agentcore-runtime, name: AWS Bedrock AgentCore Runtime, kind: delegated}
   - {id: trueforge-server, name: TrueForge (server), kind: bridge}

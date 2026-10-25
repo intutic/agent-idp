@@ -26,14 +26,18 @@ in its defaults.env; images/harness-acp-base is the image to build FROM):
                          working directory. With a template, each conversation's agent gets a HOME
                          of its own in the workspace, since its model URL is its session's
     ACP_MCP              session (default): the bound tools' MCP server goes in session/new;
-                         config: the CLI ignores that, and the config template names {mcp_url}
+                         config: the CLI refuses that, and the config template names {mcp_url}
+                         (served even with no tools bound, so the template can always name it)
     ACP_PRESTART         a command (shell words) started before the agent, for a CLI that needs a
                          server of its own beside it (a gateway); its port is {port}, and the
                          agent starts once something listens there. Stopped with the agent
+    ACP_PRESTART_READY   a URL the prestart server answers 200 on once it is ready, when listening
+                         is not yet ready (OpenClaw's Gateway binds before its agent is prepared)
 
-The template and ACP_PRESTART may name {base_url}, {api_key}, {model}, {mcp_url}, {cwd}, {home}
+The template, ACP_COMMAND, ACP_PRESTART and ACP_PRESTART_READY may name {base_url}, {api_key}, {model}, {mcp_url}, {cwd}, {home}
 and {port}: the agent's model URL, key and model name (as ACP_PROTOCOL forms them), the bound
-tools' MCP URL ("" when none are bound), its working directory and HOME, and a free local port.
+tools' MCP URL ("" when none are bound, except with ACP_MCP=config), its working directory and
+HOME, and a free local port.
 
 The model base URL handed to the agent is a localhost proxy that adds the session header to its
 calls (arc_shim.session_model_url), since an ACP agent has no way to be told to. Bound tools
@@ -54,6 +58,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.request
 from typing import Iterator
 
 import arc_shim
@@ -88,17 +93,24 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _wait_listening(port: int, proc: subprocess.Popen, timeout: float) -> None:
+def _wait_ready(port: int, ready_url: str, proc: subprocess.Popen, timeout: float) -> None:
+    """Waits until the prestart server answers ready_url with 200, or, with none, listens on port."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"ACP_PRESTART exited ({proc.returncode}) before listening on {port}")
+            raise RuntimeError(f"ACP_PRESTART exited ({proc.returncode}) before it was ready")
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
-            return
-        except OSError:
-            time.sleep(0.25)
-    raise RuntimeError(f"ACP_PRESTART was not listening on {port} within {timeout:g}s")
+            if ready_url:
+                with urllib.request.urlopen(ready_url, timeout=2) as resp:
+                    if resp.status == 200:
+                        return
+            else:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                return
+        except OSError:  # urllib's errors are OSErrors too: not up yet, or not ready
+            pass
+        time.sleep(0.25)
+    raise RuntimeError(f"ACP_PRESTART was not ready ({ready_url or f'listening on {port}'}) within {timeout:g}s")
 
 
 def _content_text(content) -> str:
@@ -151,7 +163,7 @@ class _Conversation:
             home.mkdir(parents=True, exist_ok=True)
             env["HOME"] = str(home)
         values = {"base_url": base_url, "api_key": rt.api_key, "model": rt.model_name or "",
-                  "mcp_url": arc_shim.local_mcp_url(rt), "cwd": str(self.cwd), "home": str(home),
+                  "mcp_url": arc_shim.local_mcp_url(rt, always=self.mcp_mode == "config"), "cwd": str(self.cwd), "home": str(home),
                   "port": str(_free_port())}
         if template:
             self._write_config(template, home, values)
@@ -160,9 +172,9 @@ class _Conversation:
         self.prestart = None
         try:
             if prestart:
-                self.prestart = subprocess.Popen([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
-                                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
-                _wait_listening(int(values["port"]), self.prestart, _START_TIMEOUT)
+                self.prestart = arc_shim.popen_lasting([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
+                                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+                _wait_ready(int(values["port"]), _render(os.environ.get("ACP_PRESTART_READY", ""), values), self.prestart, _START_TIMEOUT)
             command = os.environ.get("ACP_COMMAND", "")
             if not command:
                 raise RuntimeError("ACP_COMMAND is not set: the HarnessClass names the agent's command line")
@@ -223,9 +235,10 @@ class _Conversation:
 
     def _open_session(self) -> str:
         session = self._session()
-        if arc_shim.local_mcp_url(self.rt):
-            # The agent connects its MCP servers in the background; its model is offered no bound
-            # tool until it has listed them, so the first prompt waits for that (bounded).
+        if self.rt.tools and self.mcp_mode == "session":
+            # The agent connects session/new's MCP servers in the background; its model is offered
+            # no bound tool until it has listed them, so the first prompt waits for that (bounded).
+            # One configured from its file lists them when it needs them (OpenClaw: at a prompt).
             if not arc_shim.wait_local_mcp_listed(self.listed_before, _MCP_READY_TIMEOUT):
                 self.log(f"acp: the agent had not listed its bound tools within {_MCP_READY_TIMEOUT:g}s; prompting without waiting further")
         return session
@@ -262,6 +275,7 @@ class _Conversation:
             if options:
                 return {"outcome": {"outcome": "selected", "optionId": options[0].get("optionId")}}
             return {"outcome": {"outcome": "cancelled"}}
+        self.log(f"acp: refusing the agent's {method} request (not a client method this harness serves)")
         raise arc_stdio.RequestError(-32601, f"the harness does not answer {method}")
 
     def turn(self, prompt: str) -> Iterator[arc_shim.TaskEvent]:

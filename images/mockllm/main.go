@@ -29,6 +29,12 @@ type chatMessage struct {
 	Role       string      `json:"role"`
 	Content    messageText `json:"content"`
 	ToolCallID string      `json:"tool_call_id,omitempty"`
+	ToolCalls  []struct {
+		ID       string `json:"id"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	} `json:"tool_calls,omitempty"`
 }
 
 // messageText is an OpenAI chat message's content: a plain string, or (as agent frameworks
@@ -220,7 +226,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// without a tool call with a nudge to call one; the nudge and the answer it follows are read
 	// past, so the model answers from the result again instead of calling the tool anew. Qwen Code
 	// appends a user-role <system-reminder> after a tool result, which is read past the same way.
-	toolResult, hadToolResult := "", false
+	toolResult, hadToolResult, answered := "", false, ""
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role == "system" {
 			continue
@@ -234,10 +240,11 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Messages[i].Role == "tool" {
 			toolResult, hadToolResult = string(req.Messages[i].Content), true
+			answered = calledTool(req.Messages[:i], req.Messages[i].ToolCallID)
 		}
 		break
 	}
-	logRequest(r, "chat.completions", tools, hadToolResult)
+	logRequest(r, "chat.completions", req.Model, tools, hadToolResult)
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
@@ -250,7 +257,11 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeChatToolCall(w, model, name, echoArguments(lastUser), req.Stream)
 		return
 	}
-	if hadToolResult {
+	if name, args := catalogCall(tools, hadToolResult, answered, toolResult, lastUser); name != "" {
+		writeChatToolCall(w, model, name, args, req.Stream)
+		return
+	}
+	if hadToolResult && answered != "search_tool" { // a catalog search that found no echo tool is no answer
 		lastUser = toolResultText(toolResult)
 	}
 
@@ -501,7 +512,7 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		break
 	}
-	logRequest(r, "anthropic.messages", tools, hadToolResult)
+	logRequest(r, "anthropic.messages", req.Model, tools, hadToolResult)
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
@@ -625,7 +636,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	lastUser := lastUserInput(req.Input)
 	tools := responsesToolNames(req.Tools)
 	toolResult, hadToolResult := responsesToolResult(req.Input)
-	logRequest(r, "responses", tools, hadToolResult, responsesInputTypes(req.Input)...)
+	logRequest(r, "responses", req.Model, tools, hadToolResult, responsesInputTypes(req.Input)...)
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}

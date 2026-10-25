@@ -238,7 +238,8 @@ class FamilyTest(unittest.TestCase):
         template = root / "config.tmpl"
         template.write_text('{"url": "{base_url}", "model": "{model}", "mcp": "{mcp_url}", "gateway": "http://127.0.0.1:{port}"}')
         env = {"ACP_PROTOCOL": "anthropic", "ACP_CONFIG_TEMPLATE": str(template), "ACP_CONFIG_PATH": "~/.fake/config.json",
-               "ACP_PRESTART": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1", "ACP_COMMAND": "fake-acp --gateway {port}"}
+               "ACP_PRESTART": f"{sys.executable} -m http.server {{port}} --bind 127.0.0.1", "ACP_COMMAND": "fake-acp --gateway {port}",
+               "ACP_PRESTART_READY": "http://127.0.0.1:{port}/"}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
@@ -309,7 +310,7 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(again._session("ctx", "s1"), adapter._session("ctx", "s1"),
                          "a new adapter resumes the conversation's saved TrueForge session")
         self.assertIn("model-providers", registered,
-                      "a restarted process registers its model proxy again: its port changed")
+                      "a restarted process registers its model provider again, not trusting the old database's")
         for verdict, want in (("approve", "deployed"), ("deny", "not deployed: too risky")):
             task = arc_shim.Task(f"t-{time.monotonic_ns()}", "ctx", "s1", "this needs approval", "m")
             worker = threading.Thread(target=arc_shim._run_task, args=(adapter, arc_shim._Histories(), task, lambda _m: None))

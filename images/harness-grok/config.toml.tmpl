@@ -1,0 +1,23 @@
+# Grok Build's config ($GROK_HOME/config.toml), rendered per conversation by images/arc-shim/arc_acp.py.
+# Every role's model is the platform's: Grok's defaults (grok-4.6, for titles and summaries too)
+# are models the platform's key does not reach.
+[models]
+default = "agentidp"
+web_search = "agentidp"
+image_description = "agentidp"
+session_summary = "agentidp"
+
+[model.agentidp]
+model = "{model}"
+base_url = "{base_url}"
+env_key = "AGENTIDP_GROK_API_KEY"
+api_backend = "chat_completions"
+context_window = 131072
+
+# The bound tools: Grok's ACP mode takes MCP servers from its config, not session/new.
+[mcp_servers.agentidp]
+url = "{mcp_url}"
+enabled = true
+
+[cli]
+auto_update = false

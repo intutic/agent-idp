@@ -85,8 +85,8 @@ class _Conversation:
         saved = self.session_file.read_text().strip() if self.session_file.exists() else ""
         if saved:
             args += ["--resume", saved]
-        self.proc = subprocess.Popen(args, cwd=self.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
+        self.proc = arc_shim.popen_lasting(args, cwd=self.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_stderr, daemon=True).start()
 

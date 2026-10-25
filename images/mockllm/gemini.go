@@ -76,7 +76,7 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	stream := method == "streamGenerateContent"
-	logRequest(r, "gemini.generateContent", tools, hadToolResult)
+	logRequest(r, "gemini.generateContent", model, tools, hadToolResult)
 	if strings.Contains(lastUser, failMarker) {
 		http.Error(w, `{"error":{"code":500,"message":"mockllm: forced upstream failure","status":"INTERNAL"}}`, http.StatusInternalServerError)
 		return
@@ -112,10 +112,14 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// geminiParts reads a content's parts: its text, and the result of a functionResponse in it.
+// geminiParts reads a content's parts: its last text part (Gemini CLI opens a conversation's
+// first message with a part of its own, its session context, before the user's), and the result
+// of a functionResponse in it.
 func geminiParts(parts []geminiPart) (text, result string, isResult bool) {
 	for _, p := range parts {
-		text += p.Text
+		if p.Text != "" {
+			text = p.Text
+		}
 		if p.FunctionResponse != nil {
 			result, isResult = geminiResult(p.FunctionResponse.Response), true
 		}

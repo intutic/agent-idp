@@ -22,6 +22,8 @@ import subprocess
 import threading
 from typing import Any, Callable, Optional
 
+import arc_shim
+
 
 class RequestError(Exception):
     """Raised by an on_request handler to answer the child's request with a JSON-RPC error, or by
@@ -45,8 +47,9 @@ class Peer:
         self._on_notification = on_notification or (lambda m, p: None)
         self._on_request = on_request
         self._on_stderr = on_stderr or (lambda line: None)
-        self._proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
+        # The child outlives the turn that starts it, so it is forked off the shim's lasting thread.
+        self._proc = arc_shim.popen_lasting(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
         self._write_lock = threading.Lock()
         self._lock = threading.Lock()
         self._next_id = 0

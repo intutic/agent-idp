@@ -2,13 +2,18 @@
 timeout, persistence. Standard library only, like the shim: `python3 -m unittest` in this directory
 (make test-images runs it)."""
 
+import http.server
 import json
 import os
 import pathlib
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 
@@ -542,3 +547,62 @@ class ConversationsTest(unittest.TestCase):
         self.assertTrue(second.closed, "a process started before a task added tools is stopped...")
         self.assertIsNot(third, second, "...and made again, so the agent lists the new tools")
         self.assertIs(convs.get("ctx", "s1"), third)
+
+
+class SessionModelProxyTest(unittest.TestCase):
+    def test_one_proxy_with_the_session_in_the_path(self):
+        seen = []
+
+        class Upstream(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                seen.append((self.path, self.headers.get("X-AgentIDP-Session")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        self.addCleanup(up.shutdown)
+        rt = arc_shim.Runtime.from_env("")
+        rt.model_base_url = f"http://127.0.0.1:{up.server_address[1]}/v1"
+        a, b = arc_shim.session_model_url(rt, "sess-a"), arc_shim.session_model_url(rt, "sess-b")
+        self.assertEqual(arc_shim.session_model_url(rt, "sess-a"), a, "a session's URL is the same every time")
+        self.assertEqual(urllib.parse.urlsplit(a).port, urllib.parse.urlsplit(b).port, "one proxy serves every session")
+        self.assertTrue(a.endswith("/s/" + arc_shim.state_key("sess-a") + "/v1"), a)
+        for url in (a, b):
+            urllib.request.urlopen(urllib.request.Request(url + "/chat/completions?x=1", b"{}", method="POST"), timeout=5).read()
+        self.assertEqual(seen, [("/v1/chat/completions?x=1", "sess-a"), ("/v1/chat/completions?x=1", "sess-b")])
+        port = urllib.parse.urlsplit(a).port
+        with self.assertRaises(urllib.error.HTTPError) as unknown:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/s/nobody/v1/chat/completions", b"{}", method="POST"), timeout=5)
+        self.assertEqual(unknown.exception.code, 404)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux's")
+class LastingProcessTest(unittest.TestCase):
+    CHILD = ("import ctypes, signal, sys, time; ctypes.CDLL(None).prctl(1, signal.SIGTERM); "  # PR_SET_PDEATHSIG
+             "print('ready', flush=True); time.sleep(30)")
+
+    def start_from_a_turn(self, popen):
+        """Starts the child from a thread that then ends, as a task's worker thread does."""
+        box = {}
+
+        def turn():
+            box["p"] = popen([sys.executable, "-c", self.CHILD], stdout=subprocess.PIPE, text=True)
+            box["p"].stdout.readline()  # the child has asked for its signal while the thread lives
+
+        t = threading.Thread(target=turn)
+        t.start()
+        t.join()
+        time.sleep(1)
+        self.addCleanup(box["p"].kill)
+        return box["p"]
+
+    def test_a_lasting_process_outlives_the_turn_that_starts_it(self):
+        self.assertIsNotNone(self.start_from_a_turn(subprocess.Popen).poll(),
+                             "the hazard: forked from the turn's thread, the child dies with it")
+        self.assertIsNone(self.start_from_a_turn(arc_shim.popen_lasting).poll(),
+                          "forked from the shim's lasting thread, it lives on")

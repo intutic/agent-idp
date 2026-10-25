@@ -46,6 +46,7 @@ import http.client
 import json
 import os
 import pathlib
+import queue
 import re
 import shutil
 import signal
@@ -134,32 +135,48 @@ def state_key(session_id: str) -> str:
     return hashlib.sha256((session_id or "-").encode()).hexdigest()[:16]
 
 
-_proxies: dict[str, str] = {}
-_proxies_lock = threading.Lock()
 _HOP_HEADERS = {"host", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection"}
+# The session model proxy's port: fixed, so the URL a CLI saves with its session (Hermes does)
+# reaches the proxy again after the harness restarts. Inside the sandbox pod's own network; the
+# guardian has 4000-4001, the exec daemon 9000, Code Mode 4444, the harness 8080 and 9090.
+MODEL_PROXY_PORT_ENV = "ARC_MODEL_PROXY_PORT"
+_model_proxy: dict = {"port": None, "sessions": {}}
+_model_proxy_lock = threading.Lock()
 
 
 def session_model_url(rt: Runtime, session_id: str) -> str:
     """AGENTIDP_MODEL_BASE_URL behind a localhost proxy that adds the session header to every call
     (contract §5), for a CLI that cannot be told to send one: point the CLI at this URL instead.
-    One proxy per session, for the life of the process; streamed answers pass through as they come.
-    A call with no session gets a proxy too, which adds nothing: an agent that only reaches its model
-    on localhost (TrueForge refuses other private hosts) works either way."""
+    One proxy for the process, on ARC_MODEL_PROXY_PORT (default 4010), the session in the path
+    (/s/<state_key>): the same URL for the session in every process, so a CLI that saved it with
+    its session resumes it after a restart. Streamed answers pass through as they come. A call with
+    no session goes through too, with no header added: an agent that only reaches its model on
+    localhost (TrueForge refuses other private hosts) works either way."""
     if not rt.model_base_url:
         return rt.model_base_url
-    with _proxies_lock:
-        url = _proxies.get(session_id)
-        if url is None:
-            upstream = urllib.parse.urlsplit(rt.model_base_url)
-            headers = rt.model_headers(session_id) if session_id else {}
-            server = ThreadingHTTPServer(("127.0.0.1", 0), _model_proxy_handler(upstream, headers))
-            threading.Thread(target=server.serve_forever, daemon=True, name=f"model-proxy-{session_id}").start()
-            url = f"http://127.0.0.1:{server.server_address[1]}{upstream.path}"
-            _proxies[session_id] = url
-        return url
+    upstream = urllib.parse.urlsplit(rt.model_base_url)
+    key = state_key(session_id)
+    with _model_proxy_lock:
+        if _model_proxy["port"] is None:
+            _model_proxy["port"] = _start_model_proxy(upstream)
+        _model_proxy["sessions"][key] = rt.model_headers(session_id) if session_id else {}
+        return f"http://127.0.0.1:{_model_proxy['port']}/s/{key}{upstream.path}"
 
 
-def _model_proxy_handler(upstream, extra: dict[str, str]):
+def _start_model_proxy(upstream) -> int:
+    want = int(os.environ.get(MODEL_PROXY_PORT_ENV, "4010") or 0)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", want), _model_proxy_handler(upstream))
+    except OSError as e:
+        # Another harness on this host has the port (a local run, not a sandbox): a URL that
+        # works until a restart, rather than none.
+        print(f"arc-shim: the model proxy cannot listen on {want} ({e}); a CLI's saved model URL will not outlive a restart", flush=True)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _model_proxy_handler(upstream))
+    threading.Thread(target=server.serve_forever, daemon=True, name="model-proxy").start()
+    return server.server_address[1]
+
+
+def _model_proxy_handler(upstream):
     import http.client
 
     class Handler(BaseHTTPRequestHandler):
@@ -167,6 +184,12 @@ def _model_proxy_handler(upstream, extra: dict[str, str]):
             pass
 
         def _forward(self) -> None:
+            _, s, key, rest = (self.path.split("/", 3) + ["", "", "", ""])[:4]
+            with _model_proxy_lock:
+                extra = _model_proxy["sessions"].get(key) if s == "s" else None
+            if extra is None:
+                self.send_error(404, "not a session's model URL (http://127.0.0.1:<port>/s/<session>/...)")
+                return
             length = int(self.headers.get("Content-Length", 0) or 0)
             body = self.rfile.read(length) if length else None
             headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_HEADERS}
@@ -174,7 +197,7 @@ def _model_proxy_handler(upstream, extra: dict[str, str]):
             conn_cls = http.client.HTTPSConnection if upstream.scheme == "https" else http.client.HTTPConnection
             conn = conn_cls(upstream.netloc)
             try:
-                conn.request(self.command, self.path, body=body, headers=headers)
+                conn.request(self.command, "/" + rest, body=body, headers=headers)
                 resp = conn.getresponse()
                 self.send_response(resp.status, resp.reason)
                 for k, v in resp.getheaders():
@@ -527,15 +550,16 @@ def wait_local_mcp_listed(after: int, timeout: float) -> bool:
         return _tools_listed.wait_for(lambda: _tools_listed_count > after, timeout)
 
 
-def local_mcp_url(rt: Runtime) -> str:
+def local_mcp_url(rt: Runtime, always: bool = False) -> str:
     """The URL of an MCP server on localhost that serves every tool the agent's bindings offer —
     MCP and UTCP alike, narrowed to TOOL_<NAME>_TOOLS, each call presenting its binding's token —
     for a harness whose framework speaks MCP but not UTCP, or cannot be told how to present a
-    token (the coding-agent CLIs). "" when the agent has no tools. Started once, on 127.0.0.1
-    only: nothing outside the sandbox pod reaches it."""
+    token (the coding-agent CLIs). "" when the agent has no tools, unless always (a CLI whose
+    config file must name a server: it lists none until a task adds some). Started once, on
+    127.0.0.1 only: nothing outside the sandbox pod reaches it."""
     global _local_mcp_url
     with _local_mcp_lock:
-        if _local_mcp_url or not rt.tools:
+        if _local_mcp_url or not (rt.tools or always):
             return _local_mcp_url
         server = ThreadingHTTPServer(("127.0.0.1", 0), _local_mcp_handler(rt))
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -966,6 +990,41 @@ class Task:
             # task that never ends.
             t.state, t.error = "failed", "the harness restarted while this task was running"
         return t
+
+
+_spawn_requests: "queue.Queue[tuple]" = queue.Queue()
+_spawner_lock = threading.Lock()
+_spawner_started = False
+
+
+def popen_lasting(args, **kwargs) -> subprocess.Popen:
+    """subprocess.Popen(args, **kwargs) from a thread of the shim's that lives as long as it does,
+    for a process meant to outlive the turn that starts it: a CLI kept per conversation, a server
+    beside it. A child may ask the kernel to signal it when its parent dies (PR_SET_PDEATHSIG: Grok
+    Build does), and the kernel's parent is the thread that forked it, so one started from a task's
+    worker thread is killed when that turn ends."""
+    global _spawner_started
+    with _spawner_lock:
+        if not _spawner_started:
+            threading.Thread(target=_spawner, daemon=True, name="spawner").start()
+            _spawner_started = True
+    done: dict = {}
+    ready = threading.Event()
+    _spawn_requests.put((args, kwargs, done, ready))
+    ready.wait()
+    if "error" in done:
+        raise done["error"]
+    return done["proc"]
+
+
+def _spawner() -> None:
+    while True:
+        args, kwargs, done, ready = _spawn_requests.get()
+        try:
+            done["proc"] = subprocess.Popen(args, **kwargs)
+        except BaseException as e:  # noqa: BLE001 - raised in the caller's thread
+            done["error"] = e
+        ready.set()
 
 
 def _stop_process(proc: subprocess.Popen) -> None:

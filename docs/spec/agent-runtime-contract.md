@@ -1,6 +1,6 @@
 # Agent Runtime Contract
 
-**Version:** 0.3.1 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
+**Version:** 0.3.2 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
 
 This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
 
@@ -47,6 +47,7 @@ A platform MAY answer discovery itself instead of forwarding to the harness. Age
 A turn MAY take a long time: a coding agent's can take an hour. So a turn is a task a client can leave and come back to.
 
 - **ARC-14** — A send that asks not to wait (v0.3 `configuration.blocking: false`; v1.0 `configuration.returnImmediately: true`) MUST be answered at once with the A2A Task the turn runs as (v0.3 `"kind": "task"`; v1.0 `{"task": ...}`). `tasks/get` / `GetTask` MUST then answer for it with its current state, and once it ends `completed`, its answer as an artifact or in its final status message. A stream (ARC-9, ARC-12b) follows a task too.
+- **ARC-14b** — A second turn in the same conversation SHOULD complete as the first did: a harness that keeps an agent process per conversation keeps it alive between turns (contract 0.4.0 makes this a MUST).
 - **ARC-15** — `tasks/cancel` / `CancelTask` on a task that has not ended MUST end it `canceled`, and SHOULD stop the work: a harness that runs a CLI stops that process and everything it started. On a task that has ended it answers `-32002` (task not cancelable). An unknown task id is `-32001`.
 - **ARC-16** — A harness MUST NOT cap a turn at a fixed length of its own, nor a model call within it (a model SDK's default timeout is such a cap). A platform MAY set `AGENTIDP_TURN_TIMEOUT_SECONDS` (§4); a turn that runs longer ends `failed`, saying so, and its subprocesses are stopped.
 - **ARC-17** — `tasks/resubscribe` / `SubscribeToTask` MUST stream the task as it now stands first, then each change, and end with its final status: a client whose stream broke follows the same task again, and resubscribing to a task that already ended replays its end.
@@ -205,12 +206,14 @@ Agent-IDP's e2e suite runs the checker through the live gateway against a kagent
 - **ARC-18** (MUST, §6): mockllm holds a streamed model call (`mockllm-held-45`) with an SSE comment every ten seconds, as the guardian keeps a held call alive, before it answers; the turn completes (`ARC_HELD` sets the length).
 - **ARC-19** (MUST, §6): the local run starts the harness with every capability dropped and `no-new-privileges`, as a non-root user; in a cluster, `--posture` checks the rest (above).
 - **ARC-21** (SHOULD, §3a): the local run mounts a workspace volume, restarts the harness after ARC-14, and asks for that task again: it is still there, completed.
+- **ARC-21b** (SHOULD, §3a): after that restart, a new turn in the same conversation completes with the agent's text. An agent that resumes a session it saved must find what it saved, its model URL included, still good (`arc-shim`'s session model URL is the same in every process for that reason).
 - **ARC-16** (MUST, §3a): with `ARC_LONG=11m`, mockllm holds a turn past the ten-minute cap CLI harnesses used to have (and model SDKs still default to), and it completes. The hold is per turn: every model call of the turn, a retried one included, is answered at the same deadline. It takes that long, so it runs on request (`ARC_LONG=11m make harness-conformance IMAGE=<ref>`); Agent-IDP's nightly lane runs a twenty-minute turn through the gateway (`M38b`).
 
 The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions. A harness whose class declares one A2A version is checked in that version (`-a2a-versions`, `ARC_A2A_VERSIONS=0.3`): its v0.3 checks (ARC-5, 6, 9) or its v1.0 checks (ARC-12, 12b), with the tool and session checks sent in the version it answers.
 
 ## Changes
 
+- **0.3.2** (2026-10-25): two SHOULDs the catalog's new harnesses showed were missing: a second turn in a conversation completes (ARC-14b), and so does a turn after a restart (ARC-21b).
 - **0.3.1** (2026-10-25): a task whose model call is held is `input-required`, and its caller decides the approval on the task (§3a); a harness can ask its caller mid-turn (§3a); a model call held for approval is kept alive, and a harness completes the turn (ARC-18, §6); what a sandbox reaches (ARC-20, §6), and both posture rules checked on a running sandbox (`agent-conformance --posture`). Agent-IDP's sandboxes now require a non-root user (`runAsNonRoot`): an image's `USER` must be numeric.
 
 - **0.3.0** (2026-10-24): the security posture a harness must run under (ARC-19, §6) and durable tasks (ARC-21). Turns are tasks (§3a). A send that asks not to wait answers a task (ARC-14), which can be cancelled (ARC-15) and resubscribed to (ARC-17); no harness caps a turn of its own, and `AGENTIDP_TURN_TIMEOUT_SECONDS` is the platform's bound (ARC-16); a running task reports its steps, numbered, and the model calls held for approval; tasks survive a restart where there is a workspace. Task calls are no longer optional.

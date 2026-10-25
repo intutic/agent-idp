@@ -1,0 +1,17 @@
+model:
+  provider: custom
+  default: "{model}"
+  base_url: "{base_url}"
+  api_key: "{api_key}"
+  # Hermes needs a 64k window and reads it from the provider's /v1/models, which the platform's
+  # model does not report: the window is stated.
+  context_length: 131072
+# The bound tools offered to the model up front: tool search would hide them behind a discovery step.
+tools:
+  tool_search: false
+telemetry:
+  shared_metrics: {enabled: false, send: false}
+updates:
+  check: false
+auth:
+  adopt_external_logins: false

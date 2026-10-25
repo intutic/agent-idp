@@ -49,9 +49,8 @@ def load() -> dict:
             sys.exit(f"harness-catalog.yaml: class {c['class']} must be its type ({c['type']}) in lower case")
     classes = {c["class"] for c in cat["classes"]}
     for e in cat["intutic"]:
-        for key in ("class", "sibling"):
-            if e.get(key) and e[key] not in classes and key == "class":
-                sys.exit(f"harness-catalog.yaml: intutic entry {e['id']} names class {e[key]}, which classes does not list")
+        if e.get("class") and e["class"] not in classes:
+            sys.exit(f"harness-catalog.yaml: intutic entry {e['id']} names class {e['class']}, which classes does not list")
     return cat
 
 
@@ -170,11 +169,11 @@ def guide(cat: dict) -> str:
             "| Intutic harness | Intutic gate kind | Class here | Note |", "|---|---|---|---|"]
     for e in cat["intutic"]:
         cls = e.get("class") or served.get(e["id"])
-        sibling = e.get("sibling")
+        siblings = e.get("siblings") or ([e["sibling"]] if e.get("sibling") else [])
         if cls:
             where = f"`{by_class[cls]['type']}`"
-        elif sibling and sibling in by_class:
-            where = f"`{by_class[sibling]['type']}` (sibling)"
+        elif siblings and all(x in by_class for x in siblings):
+            where = ", ".join(f"`{by_class[x]['type']}`" for x in siblings) + (" (siblings)" if len(siblings) > 1 else " (sibling)")
         elif e["kind"] == "integration" and e.get("note"):
             where = "—"
         else:

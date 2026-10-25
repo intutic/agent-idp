@@ -66,7 +66,7 @@ carries it:
 
 | Family | Adapter | The CLI runs as | Catalog class |
 |---|---|---|---|
-| Agent Client Protocol (ACP) | `arc_acp.py` | `<cli> --acp` (or the CLI's own flag), one process per conversation | `QwenCode` (Qwen Code) |
+| Agent Client Protocol (ACP) | `arc_acp.py` | `<cli> --acp` (or the CLI's own flag), one process per conversation | `QwenCode`, `OpenCode`, `Gemini`, `OpenClaw`, `Hermes`, `Grok`, `Copilot` |
 | Codex app-server | `arc_codex.py` | `codex app-server`, one thread per conversation | `Codex` |
 | Claude Code stream-json | `arc_claude.py` | `claude --input-format stream-json --output-format stream-json` | `ClaudeCode` |
 
@@ -74,6 +74,9 @@ Each keeps the agent's process running between turns and resumes its session fro
 restart; streams the agent's steps (its thinking, tool calls and their results) to the task; cancels a turn
 the agent's own way (`session/cancel`, `turn/interrupt`, an interrupt request) without stopping the agent;
 and points the agent's model at the platform and its tools at the shim's localhost MCP server.
+A CLI whose protocol mode cannot do that gets an adapter of its own: Cline's ACP mode ignores a custom
+endpoint, so the `Cline` class runs its print mode, one run per turn (`images/harness-cline`,
+[cline-headless.md](../ecosystem/cline-headless.md)).
 
 The ACP adapter takes any ACP agent from environment variables, so a new one is a `HarnessClass`, not code:
 build an image `FROM ghcr.io/intutic/harness-acp-base` that also installs the agent (images/harness-qwencode
@@ -88,10 +91,11 @@ is one), and set in the class's `defaults.env`:
 | `ACP_SYSTEM_FILE` | a file in the working directory the agent reads as standing instructions (`AGENTS.md`); unset, the system message opens the first prompt |
 | `ACP_AUTH_METHOD` | the ACP `authMethod` to authenticate with when the agent asks (default: the first whose id names openai, else its first) |
 | `ACP_CONFIG_TEMPLATE`, `ACP_CONFIG_PATH` | for an agent that reads its endpoint from a file: a template in the image, rendered to `~/...` or a path in the working directory. Each conversation's agent then gets a HOME of its own in the workspace, since its model URL is its session's |
-| `ACP_MCP` | `session` (default): the bound tools' MCP server goes in `session/new`; `config`: the agent ignores that, and the template names `{mcp_url}` |
+| `ACP_MCP` | `session` (default): the bound tools' MCP server goes in `session/new`; `config`: the agent refuses that, and the template names `{mcp_url}`, which is served even with no tools bound |
 | `ACP_PRESTART` | a command started before the agent, for one that needs its own server beside it; it listens on `{port}`, and the agent starts once it does |
+| `ACP_PRESTART_READY` | a URL the prestart server answers 200 on once it is ready, for one that listens before it is (`http://127.0.0.1:{port}/readyz`) |
 
-The template, `ACP_COMMAND` and `ACP_PRESTART` may name `{base_url}`, `{api_key}`, `{model}`, `{mcp_url}`,
+The template, `ACP_COMMAND`, `ACP_PRESTART` and `ACP_PRESTART_READY` may name `{base_url}`, `{api_key}`, `{model}`, `{mcp_url}`,
 `{cwd}`, `{home}` and `{port}`. The API key is the platform's placeholder: the guardian holds the real one.
 A task that brings MCP servers of its own restarts the conversation's agent, which loads its session again
 and lists the new tools.

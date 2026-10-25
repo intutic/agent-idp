@@ -6,7 +6,8 @@
 #   docker build -f images/harness-acp-base/Dockerfile images
 ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
 FROM ${BRIDGE_IMAGE} AS bridge
-FROM node:22-bookworm-slim
+# Node 24 (LTS): OpenClaw needs 24.22.1 or later.
+FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY arc-shim/arc_shim.py arc-shim/arc_stdio.py arc-shim/arc_acp.py /app/
