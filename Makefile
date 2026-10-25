@@ -282,7 +282,7 @@ endef
 ##@ Agent-IDP Dev Environment
 
 .PHONY: verify-generate
-verify-generate: manifests generate helm-sync check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync check-pin-sync check-gofmt ## CI drift guard: fail if generated code/manifests are out of date.
+verify-generate: manifests generate helm-sync check-no-binaries check-rbac-sync check-chart-gates check-webhook-sync check-user-roles check-crd-kustomization check-arc-check check-mcp-wire-sync check-pin-sync check-gofmt ## CI drift guard: fail if generated code/manifests are out of date.
 	@git diff --exit-code -- api/ config/crd charts/agent-idp/crds || { \
 		echo "Generated files are out of date. Run 'make manifests generate helm-sync' and commit the diff."; \
 		exit 1; \
@@ -315,6 +315,10 @@ check-webhook-sync: manifests ## Fail if the chart's webhook registrations drift
 .PHONY: check-user-roles
 check-user-roles: manifests ## Fail if a CRD lacks viewer/editor/admin roles in config/rbac or the chart, or they drift (see hack/check-user-roles.py). Requires helm on PATH.
 	python3 hack/check-user-roles.py
+
+.PHONY: check-no-binaries
+check-no-binaries: ## Fail if a compiled executable is tracked (a `go build` inside a package-main module drops one in the source tree).
+	bash hack/check-no-binaries.sh
 
 .PHONY: check-rbac-sync
 check-rbac-sync: manifests ## M13: fail if charts/agent-idp/templates/operator/rbac.yaml drifted from config/rbac/role.yaml (previously silent — see hack/check-rbac-sync.py).

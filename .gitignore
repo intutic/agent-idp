@@ -52,10 +52,15 @@ images/*/mock-mcp
 images/*/harness-echo
 images/*/mockllm
 images/*/nemo-shim
+images/*/mock-multica
+# ...and inside the SDK's command modules (arc-kagent-bridge, 64MB, was committed this way too).
+sdk/go/*/cmd/*/arc-kagent-bridge
 /memory-mcp
 /manager
 /mock-billing
 /gateway-extproc
+/connector
+/sandbox-server
 /controller
 /model-onboard
 
