@@ -360,14 +360,7 @@ func (s *Server) listSessions(ctx context.Context, c *caller, namespace, agent s
 		if agent != "" && as.Spec.AgentRef != agent {
 			continue
 		}
-		sum := SessionSummary{
-			Namespace: as.Namespace, Name: as.Name, Agent: as.Spec.AgentRef, ContextID: as.Spec.ContextID, Phase: as.Status.Phase,
-			StartedAt: as.Status.StartedAt, EndedAt: as.Status.EndedAt, TokensIn: as.Status.Usage.TokensIn, TokensOut: as.Status.Usage.TokensOut,
-		}
-		if as.Status.Usage.USDCost != nil {
-			sum.USDCost = as.Status.Usage.USDCost.String()
-		}
-		out = append(out, sum)
+		out = append(out, sessionSummary(as))
 	}
 	slices.SortFunc(out, func(a, b SessionSummary) int {
 		switch {
@@ -378,6 +371,17 @@ func (s *Server) listSessions(ctx context.Context, c *caller, namespace, agent s
 		}
 	})
 	return out, nil
+}
+
+func sessionSummary(as *platformv1beta1.AgentSession) SessionSummary {
+	sum := SessionSummary{
+		Namespace: as.Namespace, Name: as.Name, Agent: as.Spec.AgentRef, ContextID: as.Spec.ContextID, Phase: as.Status.Phase,
+		StartedAt: as.Status.StartedAt, EndedAt: as.Status.EndedAt, TokensIn: as.Status.Usage.TokensIn, TokensOut: as.Status.Usage.TokensOut,
+	}
+	if as.Status.Usage.USDCost != nil {
+		sum.USDCost = as.Status.Usage.USDCost.String()
+	}
+	return sum
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request, c *caller) {

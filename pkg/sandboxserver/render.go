@@ -42,6 +42,39 @@ import (
 // LabelServer marks a SandboxService's server pod (the sandboxes carry LabelSandboxService).
 const LabelServer = "platform.agentidp.io/sandbox-server"
 
+// LabelNATS marks a SandboxService's Code Mode NATS pod.
+const LabelNATS = "platform.agentidp.io/sandbox-nats"
+
+// NATS's ports: the sandboxes' relays connect to the plain one, as the restricted sandbox user;
+// TrueForge to the WebSocket one, as the trueforge user.
+const (
+	NATSPort          = 4222
+	NATSWebSocketPort = 4223
+)
+
+// NATSPasswordKeys are the keys of NATSSecretName's Secret: each NATS user's password, which
+// only a connection that presents it needs (none does: each listener has its own user).
+var NATSPasswordKeys = [2]string{"trueforge-password", "sandbox-password"}
+
+// natsConfig gives each listener its own user: a connection without credentials on the plain
+// port is a sandbox (requests to Code Mode subjects, and their replies, only), on the WebSocket
+// port TrueForge. The passwords come from the environment.
+const natsConfig = `port: 4222
+http_port: 8222
+authorization {
+  users: [
+    {user: trueforge, password: $TRUEFORGE_PASSWORD, permissions: {publish: ">", subscribe: ">"}}
+    {user: sandbox, password: $SANDBOX_PASSWORD, permissions: {publish: {allow: ["sandbox.bridge.*.mcp"]}, subscribe: {allow: ["_INBOX.>"]}}}
+  ]
+}
+no_auth_user: sandbox
+websocket {
+  port: 4223
+  no_tls: true
+  no_auth_user: trueforge
+}
+`
+
 // DefaultMaxUpload is the largest file an upload may carry.
 const DefaultMaxUpload = 256 << 20
 
@@ -63,6 +96,19 @@ type Options struct {
 	ServerImage, ExecImage string
 	// GatewayName and GatewayNamespace locate the shared Gateway an exposed service is served on.
 	GatewayName, GatewayNamespace string
+	// NATSImage is the NATS server a codeMode service runs.
+	NATSImage string
+}
+
+// NATSName is the name of a codeMode service's NATS: its Deployment, Service, ConfigMap and policy.
+func NATSName(svc string) string { return svc + "-nats" }
+
+// NATSSecretName is the Secret holding its users' passwords.
+func NATSSecretName(svc string) string { return svc + "-nats-users" }
+
+// CodeModeURL is where TrueForge connects for Code Mode.
+func CodeModeURL(ss *platformv1beta1.SandboxService) string {
+	return fmt.Sprintf("ws://%s.%s.svc.cluster.local:%d", NATSName(ss.Name), ss.Namespace, NATSWebSocketPort)
 }
 
 // ServerName is the name of a SandboxService's server, its Service and its RBAC.
@@ -104,6 +150,17 @@ type Objects struct {
 	SandboxesNetworkPolicy *networkingv1.NetworkPolicy
 	// Route is the Gateway route of an exposed service; nil otherwise.
 	Route *unstructured.Unstructured
+	// NATS is a codeMode service's NATS; nil otherwise.
+	NATS *NATSObjects
+}
+
+// NATSObjects are a codeMode service's NATS. Its users' Secret (NATSSecretName) is the
+// reconciler's to mint.
+type NATSObjects struct {
+	Config        *corev1.ConfigMap
+	Deployment    *appsv1.Deployment
+	Service       *corev1.Service
+	NetworkPolicy *networkingv1.NetworkPolicy
 }
 
 func toMap(obj any) (map[string]any, error) {
@@ -122,15 +179,17 @@ func sandboxEgress(cidrs []string) ([]networkingv1.NetworkPolicyEgressRule, erro
 		}
 		peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: c}})
 	}
+	return []networkingv1.NetworkPolicyEgressRule{dnsEgress(), {To: peers}}, nil
+}
+
+// dnsEgress admits the cluster's DNS.
+func dnsEgress() networkingv1.NetworkPolicyEgressRule {
 	tcp, udp, dns := corev1.ProtocolTCP, corev1.ProtocolUDP, intstr.FromInt32(53)
-	return []networkingv1.NetworkPolicyEgressRule{
-		{
-			To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}}}},
-			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-		},
-		{To: peers},
-	}, nil
+	return networkingv1.NetworkPolicyEgressRule{
+		To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
+	}
 }
 
 // Build renders ss: the sandboxes' SandboxTemplate and zero-replica warm pool (each sandbox a
@@ -147,6 +206,21 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	egress, err := sandboxEgress(ss.Spec.EgressCIDRs)
 	if err != nil {
 		return Objects{}, err
+	}
+	natsLabels := func() map[string]string { return map[string]string{LabelNATS: ss.Name} }
+	natsPort, natsWSPort := intstr.FromInt32(NATSPort), intstr.FromInt32(NATSWebSocketPort)
+	if ss.Spec.CodeMode {
+		if o.NATSImage == "" {
+			return Objects{}, fmt.Errorf("codeMode runs a NATS, and this operator has no NATS image (SANDBOX_NATS_IMAGE)")
+		}
+		tcp := corev1.ProtocolTCP
+		if len(ss.Spec.EgressCIDRs) == 0 { // the relay finds the NATS by name
+			egress = append(egress, dnsEgress())
+		}
+		egress = append(egress, networkingv1.NetworkPolicyEgressRule{
+			To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: natsLabels()}}},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &natsPort}},
+		})
 	}
 	if ss.Spec.Expose && o.GatewayName == "" {
 		return Objects{}, fmt.Errorf("expose serves the service on the shared Gateway, and this operator runs without one")
@@ -188,6 +262,10 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	}
 	if ss.Spec.Runtime != "" && ss.Spec.Runtime != "runc" {
 		pod.RuntimeClassName = ptr.To(ss.Spec.Runtime)
+	}
+	if ss.Spec.CodeMode {
+		pod.Containers[0].Env = append(pod.Containers[0].Env, corev1.EnvVar{Name: "SANDBOX_EXEC_NATS_RELAY",
+			Value: fmt.Sprintf("%s.%s.svc.cluster.local:%d", NATSName(ss.Name), ns, NATSPort)})
 	}
 	podMap, err := toMap(&pod)
 	if err != nil {
@@ -337,6 +415,9 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	}
 	objs := Objects{Template: template, WarmPool: warm, ServiceAccount: sa, Role: role, RoleBinding: binding, Deployment: dep,
 		Service: svc, ServerNetworkPolicy: serverNP, SandboxesNetworkPolicy: sandboxesNP}
+	if ss.Spec.CodeMode {
+		objs.NATS = buildNATS(ss, o, natsLabels, sandboxLabels, natsPort, natsWSPort)
+	}
 	if ss.Spec.Expose {
 		route, err := buildRoute(ss, o)
 		if err != nil {
@@ -368,4 +449,72 @@ func buildRoute(ss *platformv1beta1.SandboxService, o Options) (*unstructured.Un
 		}},
 	}, "spec")
 	return u, err
+}
+
+// buildNATS is a codeMode service's NATS: its own server, since a service serves one TrueForge
+// tenant; the sandboxes reach its plain port, the callers' namespaces its WebSocket.
+func buildNATS(ss *platformv1beta1.SandboxService, o Options, natsLabels, sandboxLabels func() map[string]string,
+	natsPort, natsWSPort intstr.IntOrString) *NATSObjects {
+	name, ns, tcp := NATSName(ss.Name), ss.Namespace, corev1.ProtocolTCP
+	meta := func() metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: ns, Labels: natsLabels()} }
+	password := func(key string) *corev1.EnvVarSource {
+		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: NATSSecretName(ss.Name)}, Key: key}}
+	}
+	cm := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: meta(),
+		Data: map[string]string{"nats.conf": natsConfig}}
+	dep := &appsv1.Deployment{
+		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: meta(),
+		Spec: appsv1.DeploymentSpec{
+			Replicas: ptr.To(int32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: natsLabels()},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: natsLabels()},
+				Spec: corev1.PodSpec{
+					AutomountServiceAccountToken: ptr.To(false),
+					SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(sandboxUID)),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+					Containers: []corev1.Container{{
+						Name: "nats", Image: o.NATSImage, Args: []string{"-c", "/etc/nats/nats.conf"},
+						Env: []corev1.EnvVar{{Name: "TRUEFORGE_PASSWORD", ValueFrom: password(NATSPasswordKeys[0])},
+							{Name: "SANDBOX_PASSWORD", ValueFrom: password(NATSPasswordKeys[1])}},
+						Ports: []corev1.ContainerPort{{Name: "client", ContainerPort: NATSPort}, {Name: "websocket", ContainerPort: NATSWebSocketPort}},
+						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+							Path: "/healthz", Port: intstr.FromInt32(8222)}}},
+						VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/nats", ReadOnly: true}},
+						SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false), ReadOnlyRootFilesystem: ptr.To(true),
+							Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+							Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
+						},
+					}},
+					Volumes: []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{Name: name}}}}},
+				},
+			},
+		},
+	}
+	svc := &corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}, ObjectMeta: meta(),
+		Spec: corev1.ServiceSpec{Selector: natsLabels(), Ports: []corev1.ServicePort{
+			{Name: "client", Port: NATSPort, TargetPort: natsPort}, {Name: "websocket", Port: NATSWebSocketPort, TargetPort: natsWSPort}}}}
+	callers := make([]networkingv1.NetworkPolicyPeer, 0, len(ss.Spec.Callers))
+	for _, c := range ss.Spec.Callers {
+		callers = append(callers, networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{"kubernetes.io/metadata.name": c}}})
+	}
+	np := &networkingv1.NetworkPolicy{
+		TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"}, ObjectMeta: meta(),
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: natsLabels()},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			Ingress: []networkingv1.NetworkPolicyIngressRule{
+				{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: sandboxLabels()}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &natsPort}}},
+				{From: callers, Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &natsWSPort}}},
+			},
+			Egress: []networkingv1.NetworkPolicyEgressRule{}, // NATS calls no one
+		},
+	}
+	return &NATSObjects{Config: cm, Deployment: dep, Service: svc, NetworkPolicy: np}
 }

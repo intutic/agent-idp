@@ -81,6 +81,10 @@ agentgateway:
   # every other M15+ prerequisite already turned on here.
   extProc:
     enabled: true
+    # C9: M46's push receiver is a pod on kind's pod network, in a namespace labelled for it.
+    pushNotifications:
+      allowCIDRs: [10.244.0.0/16]
+      allowNamespaceLabels: {platform.agentidp.io/push-receivers: "true"}
   # P8: M35's "remote" agent runs in a namespace carrying this label and serves TLS on 9443
   # (not 8443, which spiffe.gatewayEgressPorts already opens to anywhere).
   externalEgress:

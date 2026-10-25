@@ -78,6 +78,23 @@ const (
 	// PlatformServiceWatchApprovalsProcedure is the fully-qualified name of the PlatformService's
 	// WatchApprovals RPC.
 	PlatformServiceWatchApprovalsProcedure = "/agentidp.platform.v1.PlatformService/WatchApprovals"
+	// PlatformServiceCreateSessionProcedure is the fully-qualified name of the PlatformService's
+	// CreateSession RPC.
+	PlatformServiceCreateSessionProcedure = "/agentidp.platform.v1.PlatformService/CreateSession"
+	// PlatformServiceSendMessageProcedure is the fully-qualified name of the PlatformService's
+	// SendMessage RPC.
+	PlatformServiceSendMessageProcedure = "/agentidp.platform.v1.PlatformService/SendMessage"
+	// PlatformServiceGetTaskProcedure is the fully-qualified name of the PlatformService's GetTask RPC.
+	PlatformServiceGetTaskProcedure = "/agentidp.platform.v1.PlatformService/GetTask"
+	// PlatformServiceCancelTaskProcedure is the fully-qualified name of the PlatformService's
+	// CancelTask RPC.
+	PlatformServiceCancelTaskProcedure = "/agentidp.platform.v1.PlatformService/CancelTask"
+	// PlatformServiceEndSessionProcedure is the fully-qualified name of the PlatformService's
+	// EndSession RPC.
+	PlatformServiceEndSessionProcedure = "/agentidp.platform.v1.PlatformService/EndSession"
+	// PlatformServiceGetSessionUsageProcedure is the fully-qualified name of the PlatformService's
+	// GetSessionUsage RPC.
+	PlatformServiceGetSessionUsageProcedure = "/agentidp.platform.v1.PlatformService/GetSessionUsage"
 )
 
 // PlatformServiceClient is a client for the agentidp.platform.v1.PlatformService service.
@@ -96,6 +113,23 @@ type PlatformServiceClient interface {
 	// WatchApprovals streams the approvals the caller may watch in one namespace: every current
 	// one first, then each change, until the caller hangs up.
 	WatchApprovals(context.Context, *connect.Request[platformpb.WatchApprovalsRequest]) (*connect.ServerStreamForClient[platformpb.ApprovalEvent], error)
+	// CreateSession opens a conversation with an agent, owned by the caller, who must be allowed
+	// to create agentsessions in its namespace. The conversation's sandbox starts at once.
+	CreateSession(context.Context, *connect.Request[platformpb.CreateSessionRequest]) (*connect.Response[platformpb.Session], error)
+	// SendMessage sends one turn to a conversation through the platform's gateway, as the caller
+	// (the gateway's guardrails, metering and ownership apply), and streams its task: its states,
+	// its steps and its answer, until it ends or waits for input. The caller's token must be one
+	// the gateway accepts (kubectl create token <serviceaccount> --audience agentidp-gateway).
+	SendMessage(context.Context, *connect.Request[platformpb.SendMessageRequest]) (*connect.ServerStreamForClient[platformpb.TaskEvent], error)
+	// GetTask reports one of a conversation's tasks.
+	GetTask(context.Context, *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error)
+	// CancelTask stops a running task and what it started.
+	CancelTask(context.Context, *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error)
+	// EndSession ends a conversation: its sandbox goes, its record and usage stay. The caller owns
+	// the conversation or may delete agentsessions in its namespace.
+	EndSession(context.Context, *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.Session], error)
+	// GetSessionUsage is a conversation's metered usage, under the agent's model.
+	GetSessionUsage(context.Context, *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.SessionUsage], error)
 }
 
 // NewPlatformServiceClient constructs a client for the agentidp.platform.v1.PlatformService
@@ -163,20 +197,62 @@ func NewPlatformServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(platformServiceMethods.ByName("WatchApprovals")),
 			connect.WithClientOptions(opts...),
 		),
+		createSession: connect.NewClient[platformpb.CreateSessionRequest, platformpb.Session](
+			httpClient,
+			baseURL+PlatformServiceCreateSessionProcedure,
+			connect.WithSchema(platformServiceMethods.ByName("CreateSession")),
+			connect.WithClientOptions(opts...),
+		),
+		sendMessage: connect.NewClient[platformpb.SendMessageRequest, platformpb.TaskEvent](
+			httpClient,
+			baseURL+PlatformServiceSendMessageProcedure,
+			connect.WithSchema(platformServiceMethods.ByName("SendMessage")),
+			connect.WithClientOptions(opts...),
+		),
+		getTask: connect.NewClient[platformpb.TaskRequest, platformpb.Task](
+			httpClient,
+			baseURL+PlatformServiceGetTaskProcedure,
+			connect.WithSchema(platformServiceMethods.ByName("GetTask")),
+			connect.WithClientOptions(opts...),
+		),
+		cancelTask: connect.NewClient[platformpb.TaskRequest, platformpb.Task](
+			httpClient,
+			baseURL+PlatformServiceCancelTaskProcedure,
+			connect.WithSchema(platformServiceMethods.ByName("CancelTask")),
+			connect.WithClientOptions(opts...),
+		),
+		endSession: connect.NewClient[platformpb.SessionRequest, platformpb.Session](
+			httpClient,
+			baseURL+PlatformServiceEndSessionProcedure,
+			connect.WithSchema(platformServiceMethods.ByName("EndSession")),
+			connect.WithClientOptions(opts...),
+		),
+		getSessionUsage: connect.NewClient[platformpb.SessionRequest, platformpb.SessionUsage](
+			httpClient,
+			baseURL+PlatformServiceGetSessionUsageProcedure,
+			connect.WithSchema(platformServiceMethods.ByName("GetSessionUsage")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // platformServiceClient implements PlatformServiceClient.
 type platformServiceClient struct {
-	getMe          *connect.Client[platformpb.GetMeRequest, platformpb.User]
-	listNamespaces *connect.Client[platformpb.ListNamespacesRequest, platformpb.ListNamespacesResponse]
-	listAgents     *connect.Client[platformpb.ListAgentsRequest, platformpb.ListAgentsResponse]
-	getAgent       *connect.Client[platformpb.GetAgentRequest, platformpb.AgentDetail]
-	listSessions   *connect.Client[platformpb.ListSessionsRequest, platformpb.ListSessionsResponse]
-	listTenants    *connect.Client[platformpb.ListTenantsRequest, platformpb.ListTenantsResponse]
-	listApprovals  *connect.Client[platformpb.ListApprovalsRequest, platformpb.ListApprovalsResponse]
-	decideApproval *connect.Client[platformpb.DecideApprovalRequest, platformpb.Approval]
-	watchApprovals *connect.Client[platformpb.WatchApprovalsRequest, platformpb.ApprovalEvent]
+	getMe           *connect.Client[platformpb.GetMeRequest, platformpb.User]
+	listNamespaces  *connect.Client[platformpb.ListNamespacesRequest, platformpb.ListNamespacesResponse]
+	listAgents      *connect.Client[platformpb.ListAgentsRequest, platformpb.ListAgentsResponse]
+	getAgent        *connect.Client[platformpb.GetAgentRequest, platformpb.AgentDetail]
+	listSessions    *connect.Client[platformpb.ListSessionsRequest, platformpb.ListSessionsResponse]
+	listTenants     *connect.Client[platformpb.ListTenantsRequest, platformpb.ListTenantsResponse]
+	listApprovals   *connect.Client[platformpb.ListApprovalsRequest, platformpb.ListApprovalsResponse]
+	decideApproval  *connect.Client[platformpb.DecideApprovalRequest, platformpb.Approval]
+	watchApprovals  *connect.Client[platformpb.WatchApprovalsRequest, platformpb.ApprovalEvent]
+	createSession   *connect.Client[platformpb.CreateSessionRequest, platformpb.Session]
+	sendMessage     *connect.Client[platformpb.SendMessageRequest, platformpb.TaskEvent]
+	getTask         *connect.Client[platformpb.TaskRequest, platformpb.Task]
+	cancelTask      *connect.Client[platformpb.TaskRequest, platformpb.Task]
+	endSession      *connect.Client[platformpb.SessionRequest, platformpb.Session]
+	getSessionUsage *connect.Client[platformpb.SessionRequest, platformpb.SessionUsage]
 }
 
 // GetMe calls agentidp.platform.v1.PlatformService.GetMe.
@@ -224,6 +300,36 @@ func (c *platformServiceClient) WatchApprovals(ctx context.Context, req *connect
 	return c.watchApprovals.CallServerStream(ctx, req)
 }
 
+// CreateSession calls agentidp.platform.v1.PlatformService.CreateSession.
+func (c *platformServiceClient) CreateSession(ctx context.Context, req *connect.Request[platformpb.CreateSessionRequest]) (*connect.Response[platformpb.Session], error) {
+	return c.createSession.CallUnary(ctx, req)
+}
+
+// SendMessage calls agentidp.platform.v1.PlatformService.SendMessage.
+func (c *platformServiceClient) SendMessage(ctx context.Context, req *connect.Request[platformpb.SendMessageRequest]) (*connect.ServerStreamForClient[platformpb.TaskEvent], error) {
+	return c.sendMessage.CallServerStream(ctx, req)
+}
+
+// GetTask calls agentidp.platform.v1.PlatformService.GetTask.
+func (c *platformServiceClient) GetTask(ctx context.Context, req *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error) {
+	return c.getTask.CallUnary(ctx, req)
+}
+
+// CancelTask calls agentidp.platform.v1.PlatformService.CancelTask.
+func (c *platformServiceClient) CancelTask(ctx context.Context, req *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error) {
+	return c.cancelTask.CallUnary(ctx, req)
+}
+
+// EndSession calls agentidp.platform.v1.PlatformService.EndSession.
+func (c *platformServiceClient) EndSession(ctx context.Context, req *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.Session], error) {
+	return c.endSession.CallUnary(ctx, req)
+}
+
+// GetSessionUsage calls agentidp.platform.v1.PlatformService.GetSessionUsage.
+func (c *platformServiceClient) GetSessionUsage(ctx context.Context, req *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.SessionUsage], error) {
+	return c.getSessionUsage.CallUnary(ctx, req)
+}
+
 // PlatformServiceHandler is an implementation of the agentidp.platform.v1.PlatformService service.
 type PlatformServiceHandler interface {
 	// GetMe is the authenticated caller, as TokenReview reports it.
@@ -240,6 +346,23 @@ type PlatformServiceHandler interface {
 	// WatchApprovals streams the approvals the caller may watch in one namespace: every current
 	// one first, then each change, until the caller hangs up.
 	WatchApprovals(context.Context, *connect.Request[platformpb.WatchApprovalsRequest], *connect.ServerStream[platformpb.ApprovalEvent]) error
+	// CreateSession opens a conversation with an agent, owned by the caller, who must be allowed
+	// to create agentsessions in its namespace. The conversation's sandbox starts at once.
+	CreateSession(context.Context, *connect.Request[platformpb.CreateSessionRequest]) (*connect.Response[platformpb.Session], error)
+	// SendMessage sends one turn to a conversation through the platform's gateway, as the caller
+	// (the gateway's guardrails, metering and ownership apply), and streams its task: its states,
+	// its steps and its answer, until it ends or waits for input. The caller's token must be one
+	// the gateway accepts (kubectl create token <serviceaccount> --audience agentidp-gateway).
+	SendMessage(context.Context, *connect.Request[platformpb.SendMessageRequest], *connect.ServerStream[platformpb.TaskEvent]) error
+	// GetTask reports one of a conversation's tasks.
+	GetTask(context.Context, *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error)
+	// CancelTask stops a running task and what it started.
+	CancelTask(context.Context, *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error)
+	// EndSession ends a conversation: its sandbox goes, its record and usage stay. The caller owns
+	// the conversation or may delete agentsessions in its namespace.
+	EndSession(context.Context, *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.Session], error)
+	// GetSessionUsage is a conversation's metered usage, under the agent's model.
+	GetSessionUsage(context.Context, *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.SessionUsage], error)
 }
 
 // NewPlatformServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -303,6 +426,42 @@ func NewPlatformServiceHandler(svc PlatformServiceHandler, opts ...connect.Handl
 		connect.WithSchema(platformServiceMethods.ByName("WatchApprovals")),
 		connect.WithHandlerOptions(opts...),
 	)
+	platformServiceCreateSessionHandler := connect.NewUnaryHandler(
+		PlatformServiceCreateSessionProcedure,
+		svc.CreateSession,
+		connect.WithSchema(platformServiceMethods.ByName("CreateSession")),
+		connect.WithHandlerOptions(opts...),
+	)
+	platformServiceSendMessageHandler := connect.NewServerStreamHandler(
+		PlatformServiceSendMessageProcedure,
+		svc.SendMessage,
+		connect.WithSchema(platformServiceMethods.ByName("SendMessage")),
+		connect.WithHandlerOptions(opts...),
+	)
+	platformServiceGetTaskHandler := connect.NewUnaryHandler(
+		PlatformServiceGetTaskProcedure,
+		svc.GetTask,
+		connect.WithSchema(platformServiceMethods.ByName("GetTask")),
+		connect.WithHandlerOptions(opts...),
+	)
+	platformServiceCancelTaskHandler := connect.NewUnaryHandler(
+		PlatformServiceCancelTaskProcedure,
+		svc.CancelTask,
+		connect.WithSchema(platformServiceMethods.ByName("CancelTask")),
+		connect.WithHandlerOptions(opts...),
+	)
+	platformServiceEndSessionHandler := connect.NewUnaryHandler(
+		PlatformServiceEndSessionProcedure,
+		svc.EndSession,
+		connect.WithSchema(platformServiceMethods.ByName("EndSession")),
+		connect.WithHandlerOptions(opts...),
+	)
+	platformServiceGetSessionUsageHandler := connect.NewUnaryHandler(
+		PlatformServiceGetSessionUsageProcedure,
+		svc.GetSessionUsage,
+		connect.WithSchema(platformServiceMethods.ByName("GetSessionUsage")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/agentidp.platform.v1.PlatformService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case PlatformServiceGetMeProcedure:
@@ -323,6 +482,18 @@ func NewPlatformServiceHandler(svc PlatformServiceHandler, opts ...connect.Handl
 			platformServiceDecideApprovalHandler.ServeHTTP(w, r)
 		case PlatformServiceWatchApprovalsProcedure:
 			platformServiceWatchApprovalsHandler.ServeHTTP(w, r)
+		case PlatformServiceCreateSessionProcedure:
+			platformServiceCreateSessionHandler.ServeHTTP(w, r)
+		case PlatformServiceSendMessageProcedure:
+			platformServiceSendMessageHandler.ServeHTTP(w, r)
+		case PlatformServiceGetTaskProcedure:
+			platformServiceGetTaskHandler.ServeHTTP(w, r)
+		case PlatformServiceCancelTaskProcedure:
+			platformServiceCancelTaskHandler.ServeHTTP(w, r)
+		case PlatformServiceEndSessionProcedure:
+			platformServiceEndSessionHandler.ServeHTTP(w, r)
+		case PlatformServiceGetSessionUsageProcedure:
+			platformServiceGetSessionUsageHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -366,4 +537,28 @@ func (UnimplementedPlatformServiceHandler) DecideApproval(context.Context, *conn
 
 func (UnimplementedPlatformServiceHandler) WatchApprovals(context.Context, *connect.Request[platformpb.WatchApprovalsRequest], *connect.ServerStream[platformpb.ApprovalEvent]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("agentidp.platform.v1.PlatformService.WatchApprovals is not implemented"))
+}
+
+func (UnimplementedPlatformServiceHandler) CreateSession(context.Context, *connect.Request[platformpb.CreateSessionRequest]) (*connect.Response[platformpb.Session], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentidp.platform.v1.PlatformService.CreateSession is not implemented"))
+}
+
+func (UnimplementedPlatformServiceHandler) SendMessage(context.Context, *connect.Request[platformpb.SendMessageRequest], *connect.ServerStream[platformpb.TaskEvent]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("agentidp.platform.v1.PlatformService.SendMessage is not implemented"))
+}
+
+func (UnimplementedPlatformServiceHandler) GetTask(context.Context, *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentidp.platform.v1.PlatformService.GetTask is not implemented"))
+}
+
+func (UnimplementedPlatformServiceHandler) CancelTask(context.Context, *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentidp.platform.v1.PlatformService.CancelTask is not implemented"))
+}
+
+func (UnimplementedPlatformServiceHandler) EndSession(context.Context, *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.Session], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentidp.platform.v1.PlatformService.EndSession is not implemented"))
+}
+
+func (UnimplementedPlatformServiceHandler) GetSessionUsage(context.Context, *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.SessionUsage], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("agentidp.platform.v1.PlatformService.GetSessionUsage is not implemented"))
 }

@@ -2037,6 +2037,528 @@ func (x *ApprovalEvent) GetApproval() *Approval {
 	return nil
 }
 
+type CreateSessionRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Namespace string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Agent     string                 `protobuf:"bytes,2,opt,name=agent,proto3" json:"agent,omitempty"`
+	// context_id names the conversation (A2A contextId); empty picks a new one.
+	ContextId     string `protobuf:"bytes,3,opt,name=context_id,json=contextId,proto3" json:"context_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateSessionRequest) Reset() {
+	*x = CreateSessionRequest{}
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateSessionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateSessionRequest) ProtoMessage() {}
+
+func (x *CreateSessionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateSessionRequest.ProtoReflect.Descriptor instead.
+func (*CreateSessionRequest) Descriptor() ([]byte, []int) {
+	return file_agentidp_platform_v1_platform_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *CreateSessionRequest) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *CreateSessionRequest) GetAgent() string {
+	if x != nil {
+		return x.Agent
+	}
+	return ""
+}
+
+func (x *CreateSessionRequest) GetContextId() string {
+	if x != nil {
+		return x.ContextId
+	}
+	return ""
+}
+
+// SessionRequest names a conversation by its AgentSession.
+type SessionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Session       string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionRequest) Reset() {
+	*x = SessionRequest{}
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRequest) ProtoMessage() {}
+
+func (x *SessionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRequest.ProtoReflect.Descriptor instead.
+func (*SessionRequest) Descriptor() ([]byte, []int) {
+	return file_agentidp_platform_v1_platform_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *SessionRequest) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *SessionRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+type SendMessageRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Namespace string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Session   string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
+	Text      string                 `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	// task_id continues a task that waits for input (its scoped id, as TaskEvent reports it).
+	TaskId string `protobuf:"bytes,4,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	// data is sent as a data part beside the text, e.g. {"agentidp.approval": {"verdict": "approve"}}.
+	Data          *structpb.Struct `protobuf:"bytes,5,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SendMessageRequest) Reset() {
+	*x = SendMessageRequest{}
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SendMessageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SendMessageRequest) ProtoMessage() {}
+
+func (x *SendMessageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SendMessageRequest.ProtoReflect.Descriptor instead.
+func (*SendMessageRequest) Descriptor() ([]byte, []int) {
+	return file_agentidp_platform_v1_platform_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *SendMessageRequest) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *SendMessageRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *SendMessageRequest) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *SendMessageRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *SendMessageRequest) GetData() *structpb.Struct {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+type TaskRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Session       string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
+	TaskId        string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TaskRequest) Reset() {
+	*x = TaskRequest{}
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskRequest) ProtoMessage() {}
+
+func (x *TaskRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskRequest.ProtoReflect.Descriptor instead.
+func (*TaskRequest) Descriptor() ([]byte, []int) {
+	return file_agentidp_platform_v1_platform_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *TaskRequest) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *TaskRequest) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *TaskRequest) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+// Task is one turn of a conversation.
+type Task struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// id is the task's id as the platform scopes it to its conversation.
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// state is submitted, working, input-required, completed, canceled, failed or rejected.
+	State string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	// text is the task's status message, or its answer once completed.
+	Text string `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	// metadata is the task's own (agentidp.approvals: the model calls it waits on).
+	Metadata      *structpb.Struct `protobuf:"bytes,4,opt,name=metadata,proto3" json:"metadata,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Task) Reset() {
+	*x = Task{}
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Task) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Task) ProtoMessage() {}
+
+func (x *Task) ProtoReflect() protoreflect.Message {
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Task.ProtoReflect.Descriptor instead.
+func (*Task) Descriptor() ([]byte, []int) {
+	return file_agentidp_platform_v1_platform_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *Task) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Task) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *Task) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *Task) GetMetadata() *structpb.Struct {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+// TaskEvent is one step of a streamed turn.
+type TaskEvent struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	TaskId string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	State  string                 `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	// kind is what the step is: status, text, thinking, tool-use, tool-result, log or artifact.
+	Kind string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	Text string `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
+	// seq numbers the turn's steps (agentidp.seq), when the harness reports them.
+	Seq int64 `protobuf:"varint,5,opt,name=seq,proto3" json:"seq,omitempty"`
+	// final marks the stream's last event: the task ended, or waits for input.
+	Final         bool             `protobuf:"varint,6,opt,name=final,proto3" json:"final,omitempty"`
+	Metadata      *structpb.Struct `protobuf:"bytes,7,opt,name=metadata,proto3" json:"metadata,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TaskEvent) Reset() {
+	*x = TaskEvent{}
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TaskEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TaskEvent) ProtoMessage() {}
+
+func (x *TaskEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TaskEvent.ProtoReflect.Descriptor instead.
+func (*TaskEvent) Descriptor() ([]byte, []int) {
+	return file_agentidp_platform_v1_platform_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *TaskEvent) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *TaskEvent) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *TaskEvent) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *TaskEvent) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *TaskEvent) GetSeq() int64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *TaskEvent) GetFinal() bool {
+	if x != nil {
+		return x.Final
+	}
+	return false
+}
+
+func (x *TaskEvent) GetMetadata() *structpb.Struct {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+type SessionUsage struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Namespace string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Session   string                 `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
+	// model is the agent's model, which every token was used on.
+	Model          string `protobuf:"bytes,3,opt,name=model,proto3" json:"model,omitempty"`
+	TokensIn       int64  `protobuf:"varint,4,opt,name=tokens_in,json=tokensIn,proto3" json:"tokens_in,omitempty"`
+	TokensOut      int64  `protobuf:"varint,5,opt,name=tokens_out,json=tokensOut,proto3" json:"tokens_out,omitempty"`
+	UsdCost        string `protobuf:"bytes,6,opt,name=usd_cost,json=usdCost,proto3" json:"usd_cost,omitempty"`
+	SandboxSeconds int64  `protobuf:"varint,7,opt,name=sandbox_seconds,json=sandboxSeconds,proto3" json:"sandbox_seconds,omitempty"`
+	A2ACalls       int64  `protobuf:"varint,8,opt,name=a2a_calls,json=a2aCalls,proto3" json:"a2a_calls,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SessionUsage) Reset() {
+	*x = SessionUsage{}
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionUsage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionUsage) ProtoMessage() {}
+
+func (x *SessionUsage) ProtoReflect() protoreflect.Message {
+	mi := &file_agentidp_platform_v1_platform_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionUsage.ProtoReflect.Descriptor instead.
+func (*SessionUsage) Descriptor() ([]byte, []int) {
+	return file_agentidp_platform_v1_platform_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *SessionUsage) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *SessionUsage) GetSession() string {
+	if x != nil {
+		return x.Session
+	}
+	return ""
+}
+
+func (x *SessionUsage) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *SessionUsage) GetTokensIn() int64 {
+	if x != nil {
+		return x.TokensIn
+	}
+	return 0
+}
+
+func (x *SessionUsage) GetTokensOut() int64 {
+	if x != nil {
+		return x.TokensOut
+	}
+	return 0
+}
+
+func (x *SessionUsage) GetUsdCost() string {
+	if x != nil {
+		return x.UsdCost
+	}
+	return ""
+}
+
+func (x *SessionUsage) GetSandboxSeconds() int64 {
+	if x != nil {
+		return x.SandboxSeconds
+	}
+	return 0
+}
+
+func (x *SessionUsage) GetA2ACalls() int64 {
+	if x != nil {
+		return x.A2ACalls
+	}
+	return 0
+}
+
 var File_agentidp_platform_v1_platform_proto protoreflect.FileDescriptor
 
 const file_agentidp_platform_v1_platform_proto_rawDesc = "" +
@@ -2213,7 +2735,49 @@ const file_agentidp_platform_v1_platform_proto_rawDesc = "" +
 	"\n" +
 	"TYPE_ADDED\x10\x01\x12\x11\n" +
 	"\rTYPE_MODIFIED\x10\x02\x12\x10\n" +
-	"\fTYPE_DELETED\x10\x032\xf8\x06\n" +
+	"\fTYPE_DELETED\x10\x03\"i\n" +
+	"\x14CreateSessionRequest\x12\x1c\n" +
+	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x14\n" +
+	"\x05agent\x18\x02 \x01(\tR\x05agent\x12\x1d\n" +
+	"\n" +
+	"context_id\x18\x03 \x01(\tR\tcontextId\"H\n" +
+	"\x0eSessionRequest\x12\x1c\n" +
+	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x18\n" +
+	"\asession\x18\x02 \x01(\tR\asession\"\xa6\x01\n" +
+	"\x12SendMessageRequest\x12\x1c\n" +
+	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x18\n" +
+	"\asession\x18\x02 \x01(\tR\asession\x12\x12\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text\x12\x17\n" +
+	"\atask_id\x18\x04 \x01(\tR\x06taskId\x12+\n" +
+	"\x04data\x18\x05 \x01(\v2\x17.google.protobuf.StructR\x04data\"^\n" +
+	"\vTaskRequest\x12\x1c\n" +
+	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x18\n" +
+	"\asession\x18\x02 \x01(\tR\asession\x12\x17\n" +
+	"\atask_id\x18\x03 \x01(\tR\x06taskId\"u\n" +
+	"\x04Task\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x12\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text\x123\n" +
+	"\bmetadata\x18\x04 \x01(\v2\x17.google.protobuf.StructR\bmetadata\"\xbf\x01\n" +
+	"\tTaskEvent\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x12\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04text\x18\x04 \x01(\tR\x04text\x12\x10\n" +
+	"\x03seq\x18\x05 \x01(\x03R\x03seq\x12\x14\n" +
+	"\x05final\x18\x06 \x01(\bR\x05final\x123\n" +
+	"\bmetadata\x18\a \x01(\v2\x17.google.protobuf.StructR\bmetadata\"\xf9\x01\n" +
+	"\fSessionUsage\x12\x1c\n" +
+	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x18\n" +
+	"\asession\x18\x02 \x01(\tR\asession\x12\x14\n" +
+	"\x05model\x18\x03 \x01(\tR\x05model\x12\x1b\n" +
+	"\ttokens_in\x18\x04 \x01(\x03R\btokensIn\x12\x1d\n" +
+	"\n" +
+	"tokens_out\x18\x05 \x01(\x03R\ttokensOut\x12\x19\n" +
+	"\busd_cost\x18\x06 \x01(\tR\ausdCost\x12'\n" +
+	"\x0fsandbox_seconds\x18\a \x01(\x03R\x0esandboxSeconds\x12\x1b\n" +
+	"\ta2a_calls\x18\b \x01(\x03R\ba2aCalls2\xf7\n" +
+	"\n" +
 	"\x0fPlatformService\x12G\n" +
 	"\x05GetMe\x12\".agentidp.platform.v1.GetMeRequest\x1a\x1a.agentidp.platform.v1.User\x12k\n" +
 	"\x0eListNamespaces\x12+.agentidp.platform.v1.ListNamespacesRequest\x1a,.agentidp.platform.v1.ListNamespacesResponse\x12_\n" +
@@ -2224,7 +2788,15 @@ const file_agentidp_platform_v1_platform_proto_rawDesc = "" +
 	"\vListTenants\x12(.agentidp.platform.v1.ListTenantsRequest\x1a).agentidp.platform.v1.ListTenantsResponse\x12h\n" +
 	"\rListApprovals\x12*.agentidp.platform.v1.ListApprovalsRequest\x1a+.agentidp.platform.v1.ListApprovalsResponse\x12]\n" +
 	"\x0eDecideApproval\x12+.agentidp.platform.v1.DecideApprovalRequest\x1a\x1e.agentidp.platform.v1.Approval\x12d\n" +
-	"\x0eWatchApprovals\x12+.agentidp.platform.v1.WatchApprovalsRequest\x1a#.agentidp.platform.v1.ApprovalEvent0\x01B8Z6github.com/intutic/agent-idp/pkg/platformpb;platformpbb\x06proto3"
+	"\x0eWatchApprovals\x12+.agentidp.platform.v1.WatchApprovalsRequest\x1a#.agentidp.platform.v1.ApprovalEvent0\x01\x12Z\n" +
+	"\rCreateSession\x12*.agentidp.platform.v1.CreateSessionRequest\x1a\x1d.agentidp.platform.v1.Session\x12Z\n" +
+	"\vSendMessage\x12(.agentidp.platform.v1.SendMessageRequest\x1a\x1f.agentidp.platform.v1.TaskEvent0\x01\x12H\n" +
+	"\aGetTask\x12!.agentidp.platform.v1.TaskRequest\x1a\x1a.agentidp.platform.v1.Task\x12K\n" +
+	"\n" +
+	"CancelTask\x12!.agentidp.platform.v1.TaskRequest\x1a\x1a.agentidp.platform.v1.Task\x12Q\n" +
+	"\n" +
+	"EndSession\x12$.agentidp.platform.v1.SessionRequest\x1a\x1d.agentidp.platform.v1.Session\x12[\n" +
+	"\x0fGetSessionUsage\x12$.agentidp.platform.v1.SessionRequest\x1a\".agentidp.platform.v1.SessionUsageB8Z6github.com/intutic/agent-idp/pkg/platformpb;platformpbb\x06proto3"
 
 var (
 	file_agentidp_platform_v1_platform_proto_rawDescOnce sync.Once
@@ -2239,7 +2811,7 @@ func file_agentidp_platform_v1_platform_proto_rawDescGZIP() []byte {
 }
 
 var file_agentidp_platform_v1_platform_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_agentidp_platform_v1_platform_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
+var file_agentidp_platform_v1_platform_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_agentidp_platform_v1_platform_proto_goTypes = []any{
 	(ApprovalEvent_Type)(0),        // 0: agentidp.platform.v1.ApprovalEvent.Type
 	(*GetMeRequest)(nil),           // 1: agentidp.platform.v1.GetMeRequest
@@ -2271,66 +2843,88 @@ var file_agentidp_platform_v1_platform_proto_goTypes = []any{
 	(*DecideApprovalRequest)(nil),  // 27: agentidp.platform.v1.DecideApprovalRequest
 	(*WatchApprovalsRequest)(nil),  // 28: agentidp.platform.v1.WatchApprovalsRequest
 	(*ApprovalEvent)(nil),          // 29: agentidp.platform.v1.ApprovalEvent
-	nil,                            // 30: agentidp.platform.v1.User.ExtraEntry
-	nil,                            // 31: agentidp.platform.v1.Anomaly.AttributionEntry
-	(*timestamppb.Timestamp)(nil),  // 32: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),        // 33: google.protobuf.Struct
+	(*CreateSessionRequest)(nil),   // 30: agentidp.platform.v1.CreateSessionRequest
+	(*SessionRequest)(nil),         // 31: agentidp.platform.v1.SessionRequest
+	(*SendMessageRequest)(nil),     // 32: agentidp.platform.v1.SendMessageRequest
+	(*TaskRequest)(nil),            // 33: agentidp.platform.v1.TaskRequest
+	(*Task)(nil),                   // 34: agentidp.platform.v1.Task
+	(*TaskEvent)(nil),              // 35: agentidp.platform.v1.TaskEvent
+	(*SessionUsage)(nil),           // 36: agentidp.platform.v1.SessionUsage
+	nil,                            // 37: agentidp.platform.v1.User.ExtraEntry
+	nil,                            // 38: agentidp.platform.v1.Anomaly.AttributionEntry
+	(*timestamppb.Timestamp)(nil),  // 39: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),        // 40: google.protobuf.Struct
 }
 var file_agentidp_platform_v1_platform_proto_depIdxs = []int32{
-	30, // 0: agentidp.platform.v1.User.extra:type_name -> agentidp.platform.v1.User.ExtraEntry
+	37, // 0: agentidp.platform.v1.User.extra:type_name -> agentidp.platform.v1.User.ExtraEntry
 	7,  // 1: agentidp.platform.v1.Usage.member_reported:type_name -> agentidp.platform.v1.ClusterUsage
-	32, // 2: agentidp.platform.v1.Condition.last_transition_time:type_name -> google.protobuf.Timestamp
+	39, // 2: agentidp.platform.v1.Condition.last_transition_time:type_name -> google.protobuf.Timestamp
 	6,  // 3: agentidp.platform.v1.AgentSummary.usage_24h:type_name -> agentidp.platform.v1.Usage
 	6,  // 4: agentidp.platform.v1.AgentSummary.usage_30d:type_name -> agentidp.platform.v1.Usage
-	32, // 5: agentidp.platform.v1.AgentSummary.created:type_name -> google.protobuf.Timestamp
+	39, // 5: agentidp.platform.v1.AgentSummary.created:type_name -> google.protobuf.Timestamp
 	9,  // 6: agentidp.platform.v1.ListAgentsResponse.agents:type_name -> agentidp.platform.v1.AgentSummary
-	32, // 7: agentidp.platform.v1.Anomaly.bucket_start:type_name -> google.protobuf.Timestamp
-	31, // 8: agentidp.platform.v1.Anomaly.attribution:type_name -> agentidp.platform.v1.Anomaly.AttributionEntry
+	39, // 7: agentidp.platform.v1.Anomaly.bucket_start:type_name -> google.protobuf.Timestamp
+	38, // 8: agentidp.platform.v1.Anomaly.attribution:type_name -> agentidp.platform.v1.Anomaly.AttributionEntry
 	9,  // 9: agentidp.platform.v1.AgentDetail.summary:type_name -> agentidp.platform.v1.AgentSummary
 	8,  // 10: agentidp.platform.v1.AgentDetail.conditions:type_name -> agentidp.platform.v1.Condition
-	33, // 11: agentidp.platform.v1.AgentDetail.card:type_name -> google.protobuf.Struct
+	40, // 11: agentidp.platform.v1.AgentDetail.card:type_name -> google.protobuf.Struct
 	15, // 12: agentidp.platform.v1.AgentDetail.sessions:type_name -> agentidp.platform.v1.Session
 	13, // 13: agentidp.platform.v1.AgentDetail.anomalies:type_name -> agentidp.platform.v1.Anomaly
-	32, // 14: agentidp.platform.v1.Session.started_at:type_name -> google.protobuf.Timestamp
-	32, // 15: agentidp.platform.v1.Session.ended_at:type_name -> google.protobuf.Timestamp
+	39, // 14: agentidp.platform.v1.Session.started_at:type_name -> google.protobuf.Timestamp
+	39, // 15: agentidp.platform.v1.Session.ended_at:type_name -> google.protobuf.Timestamp
 	15, // 16: agentidp.platform.v1.ListSessionsResponse.sessions:type_name -> agentidp.platform.v1.Session
 	18, // 17: agentidp.platform.v1.Tenant.quotas:type_name -> agentidp.platform.v1.TenantQuotas
 	8,  // 18: agentidp.platform.v1.Tenant.conditions:type_name -> agentidp.platform.v1.Condition
 	6,  // 19: agentidp.platform.v1.Tenant.usage_24h:type_name -> agentidp.platform.v1.Usage
 	6,  // 20: agentidp.platform.v1.Tenant.usage_30d:type_name -> agentidp.platform.v1.Usage
 	19, // 21: agentidp.platform.v1.ListTenantsResponse.tenants:type_name -> agentidp.platform.v1.Tenant
-	32, // 22: agentidp.platform.v1.ApprovalDecision.decided_at:type_name -> google.protobuf.Timestamp
+	39, // 22: agentidp.platform.v1.ApprovalDecision.decided_at:type_name -> google.protobuf.Timestamp
 	22, // 23: agentidp.platform.v1.Approval.subject:type_name -> agentidp.platform.v1.ApprovalSubject
-	32, // 24: agentidp.platform.v1.Approval.expires_at:type_name -> google.protobuf.Timestamp
+	39, // 24: agentidp.platform.v1.Approval.expires_at:type_name -> google.protobuf.Timestamp
 	23, // 25: agentidp.platform.v1.Approval.decisions:type_name -> agentidp.platform.v1.ApprovalDecision
-	32, // 26: agentidp.platform.v1.Approval.created:type_name -> google.protobuf.Timestamp
+	39, // 26: agentidp.platform.v1.Approval.created:type_name -> google.protobuf.Timestamp
 	24, // 27: agentidp.platform.v1.ListApprovalsResponse.approvals:type_name -> agentidp.platform.v1.Approval
 	0,  // 28: agentidp.platform.v1.ApprovalEvent.type:type_name -> agentidp.platform.v1.ApprovalEvent.Type
 	24, // 29: agentidp.platform.v1.ApprovalEvent.approval:type_name -> agentidp.platform.v1.Approval
-	3,  // 30: agentidp.platform.v1.User.ExtraEntry.value:type_name -> agentidp.platform.v1.StringList
-	1,  // 31: agentidp.platform.v1.PlatformService.GetMe:input_type -> agentidp.platform.v1.GetMeRequest
-	4,  // 32: agentidp.platform.v1.PlatformService.ListNamespaces:input_type -> agentidp.platform.v1.ListNamespacesRequest
-	10, // 33: agentidp.platform.v1.PlatformService.ListAgents:input_type -> agentidp.platform.v1.ListAgentsRequest
-	12, // 34: agentidp.platform.v1.PlatformService.GetAgent:input_type -> agentidp.platform.v1.GetAgentRequest
-	16, // 35: agentidp.platform.v1.PlatformService.ListSessions:input_type -> agentidp.platform.v1.ListSessionsRequest
-	20, // 36: agentidp.platform.v1.PlatformService.ListTenants:input_type -> agentidp.platform.v1.ListTenantsRequest
-	25, // 37: agentidp.platform.v1.PlatformService.ListApprovals:input_type -> agentidp.platform.v1.ListApprovalsRequest
-	27, // 38: agentidp.platform.v1.PlatformService.DecideApproval:input_type -> agentidp.platform.v1.DecideApprovalRequest
-	28, // 39: agentidp.platform.v1.PlatformService.WatchApprovals:input_type -> agentidp.platform.v1.WatchApprovalsRequest
-	2,  // 40: agentidp.platform.v1.PlatformService.GetMe:output_type -> agentidp.platform.v1.User
-	5,  // 41: agentidp.platform.v1.PlatformService.ListNamespaces:output_type -> agentidp.platform.v1.ListNamespacesResponse
-	11, // 42: agentidp.platform.v1.PlatformService.ListAgents:output_type -> agentidp.platform.v1.ListAgentsResponse
-	14, // 43: agentidp.platform.v1.PlatformService.GetAgent:output_type -> agentidp.platform.v1.AgentDetail
-	17, // 44: agentidp.platform.v1.PlatformService.ListSessions:output_type -> agentidp.platform.v1.ListSessionsResponse
-	21, // 45: agentidp.platform.v1.PlatformService.ListTenants:output_type -> agentidp.platform.v1.ListTenantsResponse
-	26, // 46: agentidp.platform.v1.PlatformService.ListApprovals:output_type -> agentidp.platform.v1.ListApprovalsResponse
-	24, // 47: agentidp.platform.v1.PlatformService.DecideApproval:output_type -> agentidp.platform.v1.Approval
-	29, // 48: agentidp.platform.v1.PlatformService.WatchApprovals:output_type -> agentidp.platform.v1.ApprovalEvent
-	40, // [40:49] is the sub-list for method output_type
-	31, // [31:40] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	40, // 30: agentidp.platform.v1.SendMessageRequest.data:type_name -> google.protobuf.Struct
+	40, // 31: agentidp.platform.v1.Task.metadata:type_name -> google.protobuf.Struct
+	40, // 32: agentidp.platform.v1.TaskEvent.metadata:type_name -> google.protobuf.Struct
+	3,  // 33: agentidp.platform.v1.User.ExtraEntry.value:type_name -> agentidp.platform.v1.StringList
+	1,  // 34: agentidp.platform.v1.PlatformService.GetMe:input_type -> agentidp.platform.v1.GetMeRequest
+	4,  // 35: agentidp.platform.v1.PlatformService.ListNamespaces:input_type -> agentidp.platform.v1.ListNamespacesRequest
+	10, // 36: agentidp.platform.v1.PlatformService.ListAgents:input_type -> agentidp.platform.v1.ListAgentsRequest
+	12, // 37: agentidp.platform.v1.PlatformService.GetAgent:input_type -> agentidp.platform.v1.GetAgentRequest
+	16, // 38: agentidp.platform.v1.PlatformService.ListSessions:input_type -> agentidp.platform.v1.ListSessionsRequest
+	20, // 39: agentidp.platform.v1.PlatformService.ListTenants:input_type -> agentidp.platform.v1.ListTenantsRequest
+	25, // 40: agentidp.platform.v1.PlatformService.ListApprovals:input_type -> agentidp.platform.v1.ListApprovalsRequest
+	27, // 41: agentidp.platform.v1.PlatformService.DecideApproval:input_type -> agentidp.platform.v1.DecideApprovalRequest
+	28, // 42: agentidp.platform.v1.PlatformService.WatchApprovals:input_type -> agentidp.platform.v1.WatchApprovalsRequest
+	30, // 43: agentidp.platform.v1.PlatformService.CreateSession:input_type -> agentidp.platform.v1.CreateSessionRequest
+	32, // 44: agentidp.platform.v1.PlatformService.SendMessage:input_type -> agentidp.platform.v1.SendMessageRequest
+	33, // 45: agentidp.platform.v1.PlatformService.GetTask:input_type -> agentidp.platform.v1.TaskRequest
+	33, // 46: agentidp.platform.v1.PlatformService.CancelTask:input_type -> agentidp.platform.v1.TaskRequest
+	31, // 47: agentidp.platform.v1.PlatformService.EndSession:input_type -> agentidp.platform.v1.SessionRequest
+	31, // 48: agentidp.platform.v1.PlatformService.GetSessionUsage:input_type -> agentidp.platform.v1.SessionRequest
+	2,  // 49: agentidp.platform.v1.PlatformService.GetMe:output_type -> agentidp.platform.v1.User
+	5,  // 50: agentidp.platform.v1.PlatformService.ListNamespaces:output_type -> agentidp.platform.v1.ListNamespacesResponse
+	11, // 51: agentidp.platform.v1.PlatformService.ListAgents:output_type -> agentidp.platform.v1.ListAgentsResponse
+	14, // 52: agentidp.platform.v1.PlatformService.GetAgent:output_type -> agentidp.platform.v1.AgentDetail
+	17, // 53: agentidp.platform.v1.PlatformService.ListSessions:output_type -> agentidp.platform.v1.ListSessionsResponse
+	21, // 54: agentidp.platform.v1.PlatformService.ListTenants:output_type -> agentidp.platform.v1.ListTenantsResponse
+	26, // 55: agentidp.platform.v1.PlatformService.ListApprovals:output_type -> agentidp.platform.v1.ListApprovalsResponse
+	24, // 56: agentidp.platform.v1.PlatformService.DecideApproval:output_type -> agentidp.platform.v1.Approval
+	29, // 57: agentidp.platform.v1.PlatformService.WatchApprovals:output_type -> agentidp.platform.v1.ApprovalEvent
+	15, // 58: agentidp.platform.v1.PlatformService.CreateSession:output_type -> agentidp.platform.v1.Session
+	35, // 59: agentidp.platform.v1.PlatformService.SendMessage:output_type -> agentidp.platform.v1.TaskEvent
+	34, // 60: agentidp.platform.v1.PlatformService.GetTask:output_type -> agentidp.platform.v1.Task
+	34, // 61: agentidp.platform.v1.PlatformService.CancelTask:output_type -> agentidp.platform.v1.Task
+	15, // 62: agentidp.platform.v1.PlatformService.EndSession:output_type -> agentidp.platform.v1.Session
+	36, // 63: agentidp.platform.v1.PlatformService.GetSessionUsage:output_type -> agentidp.platform.v1.SessionUsage
+	49, // [49:64] is the sub-list for method output_type
+	34, // [34:49] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_agentidp_platform_v1_platform_proto_init() }
@@ -2345,7 +2939,7 @@ func file_agentidp_platform_v1_platform_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agentidp_platform_v1_platform_proto_rawDesc), len(file_agentidp_platform_v1_platform_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   31,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

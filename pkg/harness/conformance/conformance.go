@@ -131,6 +131,11 @@ type Options struct {
 	// CLI caps the contract used to allow completes within LongWithin.
 	LongPrompt string
 	LongWithin time.Duration
+	// HeldPrompt and HeldWithin, when set, enable ARC-18: a turn whose model call is held the way
+	// the platform's guardian holds one for approval (mockllm's "mockllm-held-<seconds>": a
+	// streamed call kept alive with SSE comments, then answered) completes within HeldWithin.
+	HeldPrompt string
+	HeldWithin time.Duration
 	// Restart, when set, restarts the harness (its workspace kept), which enables ARC-21: a task
 	// that finished before the restart is still answered, completed, after it.
 	Restart func(ctx context.Context) error
@@ -231,7 +236,11 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 			checkDurableTask(ctx, c, endpoint, tasks, taskID, opts.Restart))
 	}
 	if opts.LongPrompt != "" && opts.LongWithin > 0 {
-		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, opts.LongPrompt, opts.LongWithin))
+		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, "arc-probe-16", opts.LongPrompt, opts.LongWithin))
+	}
+	if opts.HeldPrompt != "" && opts.HeldWithin > 0 {
+		add("ARC-18", Must, "a turn whose model call is held for approval, and kept alive, completes",
+			checkLongTurn(ctx, tasks, "arc-probe-18", opts.HeldPrompt, opts.HeldWithin))
 	}
 
 	if opts.ModelLogURL != "" {

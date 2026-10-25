@@ -191,9 +191,10 @@ A class or Custom harness runs in agent-sandbox. On kagent 1.0 it can run in kag
 [docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
 
 A turn is an A2A task (contract 0.3): a client can send without waiting, follow the task's steps by stream or poll,
-cancel it, and come back to it after a restart. A product that runs agents for its users uses the platform through
-that and the Kubernetes API ([docs/guides/products-on-the-platform.md](docs/guides/products-on-the-platform.md)). Two
-are built in:
+cancel it, have its updates pushed to a webhook, approve what it waits on from the task itself, and come back to it
+after a restart ([docs/guides/async-tasks-and-approvals.md](docs/guides/async-tasks-and-approvals.md)). A product that
+runs agents for its users uses the platform through that, the platform API's conversations and the Kubernetes API
+([docs/guides/products-on-the-platform.md](docs/guides/products-on-the-platform.md)). Two are built in:
 
 - **Multica**: a `RuntimeConnector` serves Multica's runtime protocol from a platform agent, so a Multica board's
   tasks run on the platform ([docs/guides/multica-runtime.md](docs/guides/multica-runtime.md); internal use until

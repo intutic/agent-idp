@@ -128,6 +128,9 @@ func unscopeRequest(body []byte, session string) ([]byte, error) {
 // taskId or referenceTaskIds field anywhere, a v0.3 Task's id ("kind": "task"), a v1.0 Task's id
 // under a "task" key, and the Task a v1.0 GetTask or CancelTask returns as its bare result.
 func scopeResult(frame []byte, session, method string) []byte {
+	if session == "" { // an agent's own tasks (the agent path): nothing to scope
+		return frame
+	}
 	envelope, err := decodeObject(frame)
 	if err != nil {
 		return frame

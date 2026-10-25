@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -88,6 +89,49 @@ var _ = Describe("SandboxServiceReconciler", func() {
 		Expect(got.Runtime).To(Equal("gvisor"))
 		Expect(got.MaxSandboxes).To(Equal(int32(20)))
 		Expect(got.IdleTTLSeconds).To(Equal(int32(1800)))
+	})
+
+	It("runs Code Mode's NATS with codeMode: its users' passwords minted, the sandboxes relaying to it, and none of it without codeMode", func() {
+		r.NATSImage = "nats:test"
+		ss.Spec.CodeMode = true
+		Expect(k8sClient.Update(ctx, ss)).To(Succeed())
+		reconcileOnce()
+
+		users := &corev1.Secret{}
+		get(users, "tf-nats-users")
+		for _, k := range sandboxserver.NATSPasswordKeys {
+			Expect(users.Data[k]).To(HaveLen(32), k)
+		}
+		dep := &appsv1.Deployment{}
+		get(dep, "tf-nats")
+		Expect(dep.Spec.Template.Spec.Containers[0].Image).To(Equal("nats:test"))
+		cm := &corev1.ConfigMap{}
+		get(cm, "tf-nats")
+		Expect(cm.Data["nats.conf"]).To(ContainSubstring("no_auth_user: sandbox"))
+		np := &networkingv1.NetworkPolicy{}
+		get(np, "tf-nats")
+		Expect(np.Spec.Ingress[0].Ports[0].Port.IntValue()).To(Equal(sandboxserver.NATSPort))
+		Expect(np.Spec.Ingress[0].From[0].PodSelector.MatchLabels).To(HaveKeyWithValue(sandboxserver.LabelSandboxService, "tf"))
+		Expect(np.Spec.Ingress[1].Ports[0].Port.IntValue()).To(Equal(sandboxserver.NATSWebSocketPort))
+		Expect(np.Spec.Ingress[1].From[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", "trueforge"))
+
+		tmpl := &unstructured.Unstructured{}
+		tmpl.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		get(tmpl, "tf-sandboxes")
+		containers, _, _ := unstructured.NestedSlice(tmpl.Object, "spec", "podTemplate", "spec", "containers")
+		Expect(containers[0].(map[string]any)["env"]).To(ContainElement(HaveKeyWithValue("name", "SANDBOX_EXEC_NATS_RELAY")))
+		sandboxes := &networkingv1.NetworkPolicy{}
+		get(sandboxes, "tf-sandboxes")
+		last := sandboxes.Spec.Egress[len(sandboxes.Spec.Egress)-1]
+		Expect(last.To[0].PodSelector.MatchLabels).To(HaveKeyWithValue(sandboxserver.LabelNATS, "tf"))
+
+		By("codeMode off removes the NATS")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ss), ss)).To(Succeed())
+		ss.Spec.CodeMode = false
+		Expect(k8sClient.Update(ctx, ss)).To(Succeed())
+		reconcileOnce()
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "tf-nats"}, &appsv1.Deployment{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "tf-nats-users"}, &corev1.Secret{}))).To(BeTrue())
 	})
 
 	It("refuses a tenant name a sandbox id could not carry", func() {

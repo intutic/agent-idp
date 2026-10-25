@@ -158,6 +158,11 @@ const (
 	// not be reaped as idle. The router checks each task about once a minute and drops the ones
 	// that ended.
 	AnnotationActiveTasks = "platform.agentidp.io/active-tasks"
+	// AnnotationPushTasks, on an AgentSession or a ManagedAgent, lists the tasks the gateway
+	// delivers push notifications for (a JSON array of the harness's task ids); their callbacks,
+	// which carry the receivers' credentials, are in the Secret agentidp-push-<session>, or
+	// agentidp-push-agent-<agent>, that the object owns.
+	AnnotationPushTasks = "platform.agentidp.io/push-tasks"
 	// AnnotationSandboxTemplateHash, on an agent-scoped SandboxClaim, is the hash of the
 	// per-agent SandboxTemplate's spec the claim's Sandbox was created from. agent-sandbox
 	// never rolls a claimed Sandbox onto a changed template, so the sandbox facet recreates

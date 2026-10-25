@@ -120,8 +120,8 @@ var _ = Describe("RuntimeConnectorReconciler", func() {
 		Expect(ready().Reason).To(Equal(reasonConnectorStarting))
 
 		dep := deployment()
-		Expect(*dep.Spec.Replicas).To(Equal(int32(1)))
-		Expect(dep.Spec.Strategy.Type).To(Equal(appsv1.RecreateDeploymentStrategyType))
+		Expect(*dep.Spec.Replicas).To(Equal(int32(1)), "spec.replicas defaults to one")
+		Expect(dep.Spec.Strategy.Type).NotTo(Equal(appsv1.RecreateDeploymentStrategyType), "replicas share the daemon id, so they roll")
 		pod := dep.Spec.Template.Spec
 		Expect(pod.ServiceAccountName).To(Equal("board-connector"))
 		c := pod.Containers[0]

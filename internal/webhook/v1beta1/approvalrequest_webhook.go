@@ -18,8 +18,11 @@ package v1beta1
 
 import (
 	"context"
+	"strings"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -37,9 +40,14 @@ var approvalrequestlog = logf.Log.WithName("approvalrequest-resource")
 // api/v1beta1/approvalrequest_types.go). This webhook exists purely for the one thing CEL
 // genuinely cannot see: the admission request's own authenticated UserInfo, needed to pin
 // decision.by and stop an approver from impersonating another identity.
-func SetupApprovalRequestStatusWebhookWithManager(mgr ctrl.Manager) error {
+//
+// delegate, when set, is the one identity that may record a decision for someone else: the
+// gateway's ext-proc, for a service account that sent its verdict on the task waiting for it
+// (internal/controller.GatewayExtProcApprovalDecider). Such a decision is accepted only for a
+// service account that Kubernetes itself lets update approvalrequests/status there.
+func SetupApprovalRequestStatusWebhookWithManager(mgr ctrl.Manager, delegate string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &platformv1beta1.ApprovalRequest{}).
-		WithValidator(&ApprovalRequestStatusValidator{}).
+		WithValidator(&ApprovalRequestStatusValidator{Delegate: delegate, Reviews: mgr.GetClient()}).
 		Complete()
 }
 
@@ -60,7 +68,12 @@ func SetupApprovalRequestStatusWebhookWithManager(mgr ctrl.Manager) error {
 // also change phase, and a phase-changing write must never also touch decisions — every
 // legitimate write is cleanly one or the other, so this single structural rule enforces
 // "approvers never write phase" for free, without needing to know who the caller is.
-type ApprovalRequestStatusValidator struct{}
+type ApprovalRequestStatusValidator struct {
+	// Delegate may record a service account's decision for it (SetupApprovalRequestStatusWebhookWithManager).
+	Delegate string
+	// Reviews creates the SubjectAccessReviews a delegated decision is checked with.
+	Reviews client.Client
+}
 
 // ValidateCreate implements webhook.CustomValidator. Live traffic never reaches this: the
 // ValidatingWebhookConfiguration this type's marker generates scopes to
@@ -128,10 +141,34 @@ func (v *ApprovalRequestStatusValidator) ValidateUpdate(ctx context.Context, old
 	}
 	newDecision := newObj.Status.Decisions[len(newObj.Status.Decisions)-1]
 	if newDecision.By != req.UserInfo.Username {
-		return nil, denyf("status.decisions[].by (%q) must match the authenticated user (%q) — impersonation is denied",
-			newDecision.By, req.UserInfo.Username)
+		if ok, err := v.delegated(ctx, req.UserInfo.Username, newObj, newDecision.By); err != nil || !ok {
+			return nil, denyf("status.decisions[].by (%q) must match the authenticated user (%q) — impersonation is denied",
+				newDecision.By, req.UserInfo.Username)
+		}
 	}
 	return nil, nil
+}
+
+// delegated reports a decision the delegate recorded for a service account that may decide
+// approvals in ar's namespace itself.
+func (v *ApprovalRequestStatusValidator) delegated(ctx context.Context, requester string, ar *platformv1beta1.ApprovalRequest, by string) (bool, error) {
+	const saPrefix = "system:serviceaccount:"
+	if v.Delegate == "" || requester != v.Delegate || v.Reviews == nil || !strings.HasPrefix(by, saPrefix) {
+		return false, nil
+	}
+	saNamespace, _, _ := strings.Cut(strings.TrimPrefix(by, saPrefix), ":")
+	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+		User:   by,
+		Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + saNamespace, "system:authenticated"},
+		ResourceAttributes: &authorizationv1.ResourceAttributes{
+			Namespace: ar.Namespace, Verb: "update", Group: platformv1beta1.GroupVersion.Group,
+			Resource: "approvalrequests", Subresource: "status", Name: ar.Name,
+		},
+	}}
+	if err := v.Reviews.Create(ctx, review); err != nil {
+		return false, err
+	}
+	return review.Status.Allowed, nil
 }
 
 // ValidateDelete implements webhook.CustomValidator. Never reached live, for the same

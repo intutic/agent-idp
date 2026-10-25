@@ -128,6 +128,7 @@ spec:
         - {name: CONNECTOR_IMAGE, value: "{{ .Values.runtimeConnector.image.repository }}:{{ .Values.runtimeConnector.image.tag }}"}
         - {name: SANDBOX_SERVER_IMAGE, value: "{{ .Values.sandboxService.image.repository }}:{{ .Values.sandboxService.image.tag }}"}
         - {name: SANDBOX_EXEC_IMAGE, value: "{{ .Values.sandboxService.execImage.repository }}:{{ .Values.sandboxService.execImage.tag }}"}
+        - {name: SANDBOX_NATS_IMAGE, value: {{ .Values.sandboxService.natsImage | quote }}}
         {{- if .Values.guardrails.presidio.enabled }}
         - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
         - {name: PRESIDIO_ANONYMIZER_URL, value: "http://presidio-anonymizer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
@@ -177,6 +178,9 @@ spec:
         # M5b: the session router listens next to the ext-proc; sandbox.scope=session agents'
         # gateway backends point here (see internal/controller/gateway_agentgateway.go).
         - {name: SESSION_ROUTER_ADDR, value: "agentidp-gateway-extproc.{{ .Release.Namespace }}.svc.cluster.local:8080"}
+        # C5: the ext-proc may record an approval verdict a service account sends on its task,
+        # which the ApprovalRequest webhook accepts after checking that account's own rights.
+        - {name: GATEWAY_EXTPROC_SERVICE_ACCOUNT, value: "system:serviceaccount:{{ .Release.Namespace }}:agentidp-gateway-extproc"}
         # The ext-proc pods' labels (templates/agentgateway/extproc.yaml): with the gateway proxy's
         # own deployer label they are the only pods a sandboxed harness admits ingress from.
         - {name: GATEWAY_EXTPROC_POD_LABELS, value: "app=agentidp-gateway-extproc"}

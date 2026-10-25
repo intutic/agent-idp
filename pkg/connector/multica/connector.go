@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +49,7 @@ type Runtime struct {
 
 // Turns runs turns of agents (pkg/connector's Turns).
 type Turns interface {
-	Start(ctx context.Context, endpoint, contextID, text string) (Turn, error)
+	Start(ctx context.Context, endpoint, contextID, text string, data map[string]any) (Turn, error)
 }
 
 // Turn is a running turn.
@@ -79,6 +81,8 @@ type Connector struct {
 	DeviceName  string
 	Runtimes    []Runtime
 	Concurrency int
+	// AllowRemoteMCP hands a task's remote MCP servers (its agent's mcp_config) to its turn.
+	AllowRemoteMCP bool
 
 	// Intervals (defaults in parentheses): Poll, the claim poll (5 s); Heartbeat (15 s); Status,
 	// the cancel poll of a running task (5 s); Flush, how often answer text is sent (2 s);
@@ -117,11 +121,21 @@ func (c *Connector) Run(ctx context.Context) error {
 	work, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
 	go c.heartbeats(ctx, ids)
+	// The server's wake claims at once; the poll catches anything a dropped connection missed.
+	wake := make(chan struct{}, 1)
+	go c.API.Wake(ctx, ids, func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	})
 	poll := time.NewTicker(or(c.Poll, 5*time.Second))
 	defer poll.Stop()
 	for {
 		c.claim(ctx, work, ids)
 		select {
+		case <-wake:
+			continue
 		case <-ctx.Done():
 			c.Log.Info("stopping: ending the running tasks")
 			stop()
@@ -256,7 +270,140 @@ func Prompt(t *Task, is *Issue) string {
 		b.WriteString(s)
 		b.WriteString("\n")
 	}
+	if t.Kind == "comment" && strings.TrimSpace(t.TriggerCommentContent) != "" {
+		author := t.TriggerAuthorName
+		if author == "" {
+			author = "someone"
+		}
+		fmt.Fprintf(&b, "\nA new comment on the issue, from %s:\n%s\n", author, strings.TrimSpace(t.TriggerCommentContent))
+	}
+	if skills := skillFiles(t.Agent.Skills); len(skills) > 0 {
+		b.WriteString("\nYour skills are in your workspace under .skills/ (read a skill's SKILL.md when it applies):\n")
+		for _, sk := range t.Agent.Skills {
+			if name := skillDir(sk.Name); name != "" {
+				fmt.Fprintf(&b, "- %s: %s\n", name, skillDescription(sk.Content))
+			}
+		}
+	}
+	if len(t.Repos) > 0 {
+		b.WriteString("\nThe workspace's repositories (cloned under repos/ in your workspace where the platform can reach them):\n")
+		for _, r := range t.Repos {
+			if r.Description != "" {
+				fmt.Fprintf(&b, "- %s (%s)\n", r.URL, r.Description)
+			} else {
+				fmt.Fprintf(&b, "- %s\n", r.URL)
+			}
+		}
+	}
 	return b.String()
+}
+
+// TaskKey is the data part a task's turn carries for its harness (Agent Runtime Contract 0.3,
+// §3a): files to write into the workspace, repositories to clone into it, environment variables
+// for the turn's processes, and MCP servers for its tools.
+const TaskKey = "agentidp.task"
+
+// TaskData is t's data part for its turn: the agent's skills as files under .skills/, the
+// workspace's repositories, the agent's environment, and, when the connector allows remote MCP,
+// the agent's remote MCP servers.
+func TaskData(t *Task, allowRemoteMCP bool) map[string]any {
+	data := map[string]any{}
+	if files := skillFiles(t.Agent.Skills); len(files) > 0 {
+		data["files"] = files
+	}
+	if len(t.Repos) > 0 {
+		repos := make([]any, 0, len(t.Repos))
+		for _, r := range t.Repos {
+			repos = append(repos, map[string]any{"url": r.URL})
+		}
+		data["repos"] = repos
+	}
+	if len(t.Agent.CustomEnv) > 0 {
+		env := map[string]any{}
+		for k, v := range t.Agent.CustomEnv {
+			env[k] = v
+		}
+		data["env"] = env
+	}
+	if allowRemoteMCP && t.Agent.MCPConfig != nil {
+		var tools []any
+		for _, name := range sortedKeys(t.Agent.MCPConfig.Servers) {
+			srv := t.Agent.MCPConfig.Servers[name]
+			if (srv.Type != "http" && srv.Type != "streamable-http" && srv.Type != "") || !strings.HasPrefix(srv.URL, "http") {
+				continue // a local (stdio) server runs nowhere here
+			}
+			headers := map[string]any{}
+			for k, v := range srv.Headers {
+				headers[k] = v
+			}
+			tools = append(tools, map[string]any{"name": name, "url": srv.URL, "headers": headers})
+		}
+		if len(tools) > 0 {
+			data["tools"] = tools
+		}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	return map[string]any{TaskKey: data}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// skillDir is a skill's directory name under .skills/: its name, kept to safe characters.
+func skillDir(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteRune('-')
+		}
+	}
+	return strings.Trim(b.String(), ".-")
+}
+
+// skillFiles are the skills' files: each SKILL.md and its supporting files, under .skills/<name>/
+// (a path that leaves the skill is dropped).
+func skillFiles(skills []Skill) []any {
+	var out []any
+	for _, sk := range skills {
+		dir := skillDir(sk.Name)
+		if dir == "" || sk.Content == "" {
+			continue
+		}
+		out = append(out, map[string]any{"path": ".skills/" + dir + "/SKILL.md", "content": sk.Content})
+		for _, f := range sk.Files {
+			clean := path.Clean("/" + f.Path)
+			if f.Path == "" || strings.Contains(f.Path, "..") || clean == "/" {
+				continue
+			}
+			out = append(out, map[string]any{"path": ".skills/" + dir + clean, "content": f.Content})
+		}
+	}
+	return out
+}
+
+// skillDescription is a SKILL.md's front-matter description, or its first line.
+func skillDescription(content string) string {
+	for line := range strings.SplitSeq(content, "\n") {
+		if d, ok := strings.CutPrefix(strings.TrimSpace(line), "description:"); ok {
+			d = strings.Trim(strings.TrimSpace(d), `"'`)
+			if len(d) > 160 {
+				d = d[:160] + "…"
+			}
+			return d
+		}
+	}
+	return "see its SKILL.md"
 }
 
 // workDir is the session's working directory the connector reports: the harness's workspace
@@ -313,7 +460,7 @@ func (c *Connector) run(ctx context.Context, t *Task, rt Runtime) func() {
 	if err := c.API.Session(report, t.ID, ctxID, workDir); err != nil {
 		log.Warn("reporting the session", "err", err)
 	}
-	turn, err := c.Turns.Start(ctx, rt.Endpoint, ctxID, Prompt(t, issue))
+	turn, err := c.Turns.Start(ctx, rt.Endpoint, ctxID, Prompt(t, issue), TaskData(t, c.AllowRemoteMCP))
 	if err != nil {
 		if ctx.Err() != nil {
 			// Stopped while the send waited (a cold sandbox, say): no turn ever started.

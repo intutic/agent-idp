@@ -57,7 +57,7 @@ class _Conversation:
         base = rt.model_base_url
         if base.endswith("/v1"):
             base = base[: -len("/v1")]  # the CLI appends /v1/messages itself
-        env = dict(os.environ)
+        env = arc_shim.turn_env()  # the starting turn's own variables too
         env.pop("ANTHROPIC_API_KEY", None)
         env.update({
             "ANTHROPIC_BASE_URL": base,

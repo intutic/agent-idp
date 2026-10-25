@@ -15,8 +15,11 @@
 #            ARC_GRPC_PORT (the Go SDK's switch) and publishes it
 #   ARC-15   a task cancelled mid-turn ends canceled (mockllm holds the turn: mockllm-slow-60)
 #   ARC-16   with ARC_LONG set (a duration, e.g. 11m), a turn the model holds that long completes
+#   ARC-18   a turn whose model call is held for approval completes: mockllm answers a streamed call
+#            with SSE comments for ARC_HELD (default 45s), as the guardian keeps a held call alive
 #            (only in the MCP run: it takes that long)
 #   ARC-21   with a workspace volume, a task that finished before a restart is answered after it
+#   ARC-19   the image's USER is numeric and not root (sandboxes set runAsNonRoot)
 #
 # The harness runs under the platform's sandbox posture (pkg/sandbox.BuildSandboxTemplate): every
 # capability dropped, no privilege escalation, a workspace at /workspace. The posture only a
@@ -71,6 +74,14 @@ docker run -d --rm --name "$MCP" --network "$NET" --network-alias mock-mcp -e MO
 docker run -d --rm --name "$UTCP" --network "$NET" --network-alias mock-utcp -e MOCK_UTCP_TOKEN="$UTCP_TOKEN" \
   -e MOCK_UTCP_BASE_URL=http://mock-utcp:8080 "$MOCK_UTCP_IMAGE" >/dev/null
 
+# ARC-19: sandboxes set runAsNonRoot, which the kubelet verifies only for a numeric, non-zero USER.
+docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull -q "$IMAGE" >/dev/null
+user="$(docker image inspect -f '{{.Config.User}}' "$IMAGE")"
+case "${user%%:*}" in
+  '' | 0 | *[!0-9]*) echo "  FAIL ARC-19 MUST   the image runs as a numeric non-root USER — USER is \"${user}\""; exit 1 ;;
+  *) echo "  PASS ARC-19 MUST   the image runs as a numeric non-root USER (${user})" ;;
+esac
+
 # check runs the harness bound to the echo tool over protocol, then the checker against it.
 check() {
   local protocol="$1" tool_env=() flags=(-url "http://127.0.0.1:${PORT}/" -timeout 3m -grpc-addr "127.0.0.1:${GRPC_PORT}")
@@ -95,6 +106,9 @@ check() {
   done
   flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo"
     -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60" -restart-cmd "docker restart $HARNESS")
+  # ARC-18 in the MCP run: a model call held as the guardian holds one for approval (mockllm
+  # keeps the stream alive with SSE comments every 10 s, then answers).
+  [[ "$protocol" == mcp ]] && flags+=(-held "${ARC_HELD:-45s}" -timeout 6m)
   if [[ -n "${ARC_LONG:-}" && "$protocol" == mcp ]]; then
     flags+=(-long "$ARC_LONG" -timeout 30m)
   fi

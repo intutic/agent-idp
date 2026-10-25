@@ -291,7 +291,24 @@ class ApprovalHoldTest(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertEqual(doc["metadata"]["agentidp.approvals"][0]["name"], "req-1")
-        self.assertEqual(doc["status"]["state"], "working", "a held task still works: the approval is an approver's, not its caller's")
+        doc = wait_state(url, task["id"], ("input-required",))
+        status = doc["status"]["message"]
+        self.assertIn("waiting for approval ns/req-1", status["parts"][0]["text"])
+        self.assertEqual(status["metadata"]["agentidp.approval"]["name"], "req-1", "the status names the ApprovalRequest to decide")
+
+        # A resubscribe follows the task through its wait: the wait, then the rest of the turn.
+        frames = []
+        def follow():
+            req = urllib.request.Request(url, data=json.dumps({"jsonrpc": "2.0", "id": "r", "method": "tasks/resubscribe",
+                                                               "params": {"id": task["id"]}}).encode(),
+                                         headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                for raw in resp:
+                    line = raw.decode().strip()
+                    if line.startswith("data:"):
+                        frames.append(json.loads(line[5:])["result"])
+        follower = threading.Thread(target=follow, daemon=True)
+        follower.start()
         time.sleep(1.5)  # past the call's own 0.5s timeout, more than once
         guardian.release.set()
         done = wait_state(url, task["id"], ("completed",))
@@ -301,6 +318,11 @@ class ApprovalHoldTest(unittest.TestCase):
         self.assertTrue(steps, "the task reported the hold as a step")
         self.assertIn("waiting for approval ns/req-1", steps[0]["parts"][0]["text"])
         self.assertNotIn("agentidp.approvals", done.get("metadata", {}))
+        follower.join(timeout=10)
+        states = [f.get("status", {}).get("state") for f in frames]
+        self.assertIn("input-required", states)
+        self.assertEqual(states[-1], "completed", f"the resubscribe ended with the task, not its wait: {states}")
+        self.assertNotIn(True, [f.get("final") for f in frames[:-1]], "only the last frame is final")
 
 
 class SlowModel:
@@ -407,3 +429,88 @@ class StoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AskAdapter(arc_shim.Adapter):
+    """Asks its caller once mid-turn (as TrueForge's tool approvals do) and answers with what the
+    caller sent."""
+    name = "test-ask"
+
+    def reply(self, prompt, history, session_id, context_id):
+        parts = arc_shim.current_task().ask({"text": "approve the deploy?", "kind": "tool-approval", "tool": "deploy"}, timeout=10)
+        data = [p.get("data") for p in parts or [] if p.get("kind") == "data"]
+        return f"caller said {data}"
+
+
+class AskTest(unittest.TestCase):
+    def test_a_turn_that_asks_waits_for_its_callers_message_on_the_task(self):
+        server, url = start(AskAdapter)
+        self.addCleanup(server.shutdown)
+        task = rpc(url, "message/send", dict(message("deploy"), configuration={"blocking": False}))["result"]
+        doc = wait_state(url, task["id"], ("input-required",))
+        self.assertEqual(doc["status"]["message"]["metadata"]["agentidp.input"]["tool"], "deploy")
+        # A blocking send stops at the question too, answering the task.
+        blocked = rpc(url, "message/send", message("deploy again"))["result"]
+        self.assertEqual(blocked["kind"], "task")
+        self.assertEqual(blocked["status"]["state"], "input-required")
+        # The caller answers on the task; the turn goes on with it.
+        answer = {"kind": "message", "role": "user", "messageId": "a1", "taskId": task["id"],
+                  "parts": [{"kind": "data", "data": {"agentidp.input": {"verdict": "approve"}}}]}
+        self.assertNotIn("error", rpc(url, "message/send", {"message": answer}))
+        done = wait_state(url, task["id"], ("completed",))
+        self.assertIn("'verdict': 'approve'", done["status"]["message"]["parts"][0]["text"])
+        # A task that asks for nothing takes no message.
+        again = rpc(url, "message/send", {"message": dict(answer, messageId="a2")})
+        self.assertEqual(again["error"]["code"], -32602)
+
+
+class TaskBriefAdapter(arc_shim.Adapter):
+    """Reports what the turn sees: an env var in a CLI it runs, and the tools it has."""
+    name = "test-brief"
+
+    def reply(self, prompt, history, session_id, context_id):
+        out = arc_shim.run_cli(["sh", "-c", "printf %s \"$OBS_VAR\""]).stdout
+        names = sorted(t.name for t in arc_shim.bound_tools(self.rt))
+        return f"env={out} tools={','.join(names)}"
+
+
+class TaskBriefTest(unittest.TestCase):
+    def test_a_sends_task_part_reaches_the_workspace_the_turns_processes_and_its_tools(self):
+        from http.server import BaseHTTPRequestHandler
+        seen = {}
+
+        class MCP(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                seen["header"] = self.headers.get("X-Obs")
+                result = {"tools": [{"name": "search", "description": "s", "inputSchema": {"type": "object"}}]}
+                body = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        mcp = ThreadingHTTPServer(("127.0.0.1", 0), MCP)
+        threading.Thread(target=mcp.serve_forever, daemon=True).start()
+        self.addCleanup(mcp.shutdown)
+        ws = tempfile.mkdtemp()
+        old = os.environ.get("AGENTIDP_WORKSPACE")
+        os.environ["AGENTIDP_WORKSPACE"] = ws
+        self.addCleanup(lambda: os.environ.pop("AGENTIDP_WORKSPACE") if old is None else os.environ.__setitem__("AGENTIDP_WORKSPACE", old))
+        server, url = start(TaskBriefAdapter)
+        self.addCleanup(server.shutdown)
+        brief = {"files": [{"path": ".skills/demo/SKILL.md", "content": "# demo"}, {"path": "../outside", "content": "no"}],
+                 "env": {"OBS_VAR": "hello"},
+                 "tools": [{"name": "Docs", "url": f"http://127.0.0.1:{mcp.server_address[1]}/mcp", "headers": {"X-Obs": "1"}}]}
+        msg = message("go")
+        msg["message"]["parts"].append({"kind": "data", "data": {"agentidp.task": brief}})
+        task = rpc(url, "message/send", dict(msg, configuration={"blocking": False}))["result"]
+        done = wait_state(url, task["id"], ("completed",))
+        self.assertEqual(done["status"]["message"]["parts"][0]["text"], "env=hello tools=search")
+        self.assertEqual(seen["header"], "1", "the task's MCP server's headers go with every call")
+        self.assertEqual(open(os.path.join(ws, ".skills/demo/SKILL.md")).read(), "# demo")
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(ws), "outside")), "a path that leaves the workspace is not written")

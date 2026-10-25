@@ -95,6 +95,9 @@ type Server struct {
 	// HTTPClient calls ApprovalsAPIURL. Defaults to a client with approvalsAPITimeout when
 	// nil.
 	HTTPClient *http.Client
+	// Verdicts, when set, records the approval verdicts callers send on their tasks
+	// (verdict.go); unset, such a send goes on to the agent like any other.
+	Verdicts Verdicts
 
 	// Decisions receives one record per verdict that changed, blocked or held traffic, in
 	// either direction (Slice G decision logs; usage-ingest keeps the ones the agent's
@@ -299,6 +302,11 @@ func (s *Server) handleRequestBody(ctx context.Context, state *streamState, body
 		return forbiddenResponse(err.Error())
 	}
 	state.session = sessionHeaderValue
+	// A verdict on a task that waits for an approval is the platform's to record, as the
+	// caller's decision: it never reaches the agent (verdict.go).
+	if resp, ok := s.answerVerdict(ctx, state, body); ok {
+		return resp
+	}
 	sessionHeaderKey, agentHeaderKey, agentHeaderValue := "", "", ""
 	if sessionHeaderValue != "" && !state.external {
 		sessionHeaderKey = SessionHeader

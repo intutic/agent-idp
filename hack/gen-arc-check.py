@@ -22,7 +22,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 LIB_DIR = ROOT / "pkg" / "harness" / "conformance"
 # grpc.go holds ARC-13, the one check that needs packages outside the standard library; the
 # flattened checker leaves it out (conformance.go skips ARC-13 when it is absent).
-LIB_EXCLUDE = {"grpc.go"}
+# posture.go holds ARC-19 and ARC-20's in-cluster checks, which need a Kubernetes client: the
+# flattened checker leaves it out too, with cmd/agent-conformance/posture.go.
+LIB_EXCLUDE = {"grpc.go", "posture.go"}
 CLI = ROOT / "cmd" / "agent-conformance" / "main.go"
 OUT = ROOT / "docs" / "rfcs" / "followups" / "arc_check.go.txt"
 MODULE_PKG = "github.com/intutic/agent-idp/pkg/harness/conformance"

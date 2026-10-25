@@ -87,12 +87,17 @@ var _ = Describe("GatewayReconciler", func() {
 		Expect(routeRewrite(ma)).To(Equal("/"), "the router bridges a kagent agent's sessions; only a translated upstream gets the agent path")
 	})
 
-	It("routes a sandboxed agent whose class declares one A2A version through the router, and one whose class declares both straight to its sandbox", func() {
-		r.SessionRouterHost, r.SessionRouterPort = "agentidp-gateway-extproc.agentidp-system.svc.cluster.local", 8080
+	It("routes a sandboxed agent through the router's agent path, and straight to its sandbox only without a router when it speaks both A2A versions", func() {
 		for _, tc := range []struct {
 			versions []string
+			noRouter bool
 			router   bool
-		}{{[]string{"0.3"}, true}, {[]string{"1.0"}, true}, {nil, false}, {[]string{"0.3", "1.0"}, false}} {
+		}{{[]string{"0.3"}, false, true}, {[]string{"1.0"}, false, true}, {nil, false, true}, {[]string{"0.3", "1.0"}, false, true},
+			{nil, true, false}, {[]string{"0.3", "1.0"}, true, false}} {
+			r.SessionRouterHost, r.SessionRouterPort = "agentidp-gateway-extproc.agentidp-system.svc.cluster.local", 8080
+			if tc.noRouter {
+				r.SessionRouterHost, r.SessionRouterPort = "", 0
+			}
 			class := &platformv1beta1.HarnessClass{
 				ObjectMeta: metav1.ObjectMeta{Name: "versioned-" + randSuffix()},
 				Spec: platformv1beta1.HarnessClassSpec{

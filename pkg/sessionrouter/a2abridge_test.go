@@ -239,7 +239,7 @@ func TestBridge_UnknownInstanceIs503AndOtherMethodsAreMethodNotFound(t *testing.
 	}
 
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"tasks/pushNotificationConfig/get","params":{}}`))
+	r.ServeHTTP(rec, grpcRequest(`{"jsonrpc":"2.0","id":3,"method":"agent/getAuthenticatedExtendedCard","params":{}}`))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32601`) {
 		t.Fatalf("an unbridged method: status %d body %s", rec.Code, rec.Body.String())
 	}

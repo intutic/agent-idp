@@ -18,6 +18,11 @@ limitations under the License.
 // (docs/spec/agent-runtime-contract.md). It exits 1 when any MUST requirement fails.
 //
 //	agent-conformance --url http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/team-a/planner/
+//
+// With --posture it checks a running sandbox in the cluster its kubeconfig names instead: the
+// posture its pod runs under (ARC-19) and what it can reach (ARC-20).
+//
+//	agent-conformance --posture team-a/planner-session-1a2b-sandbox --refuse 10.244.1.7:8080
 package main
 
 import (
@@ -32,6 +37,10 @@ import (
 
 	"github.com/intutic/agent-idp/pkg/harness/conformance"
 )
+
+// runPosture runs the in-cluster checks when --posture asks (posture.go; the flattened
+// standard-library checker has none), answering the exit code and whether it ran.
+var runPosture func(timeout time.Duration) (int, bool)
 
 func main() {
 	url := flag.String("url", "", "agent base URL (ending in /), e.g. its gateway endpoint")
@@ -51,9 +60,16 @@ func main() {
 		"a shell command that restarts the harness with its workspace kept (docker restart <name>): checks ARC-21, a finished task outlives the restart")
 	long := flag.Duration("long", 0,
 		"checks ARC-16 with mockllm holding the model's answer this long (e.g. 11m, past the old ten-minute CLI cap); give -timeout room for it")
+	held := flag.Duration("held", 0,
+		"checks ARC-18 with mockllm holding the model call this long as the guardian holds one for approval (a streamed call kept alive with SSE comments)")
 	flag.Parse()
+	if runPosture != nil {
+		if code, ran := runPosture(*timeout); ran {
+			os.Exit(code)
+		}
+	}
 	if *url == "" {
-		fmt.Fprintln(os.Stderr, "--url is required")
+		fmt.Fprintln(os.Stderr, "--url or --posture is required")
 		os.Exit(2)
 	}
 	if *expectedURL == "" {
@@ -81,6 +97,10 @@ func main() {
 	if *long > 0 {
 		opts.LongPrompt = fmt.Sprintf("agent-runtime-contract long turn mockllm-slow-%d", int(long.Seconds()))
 		opts.LongWithin = *long + 3*time.Minute
+	}
+	if *held > 0 {
+		opts.HeldPrompt = fmt.Sprintf("agent-runtime-contract held call mockllm-held-%d", int(held.Seconds()))
+		opts.HeldWithin = *held + 3*time.Minute
 	}
 	if *tokenFile != "" {
 		token, err := os.ReadFile(*tokenFile)

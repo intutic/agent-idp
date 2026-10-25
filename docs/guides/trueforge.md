@@ -37,9 +37,18 @@ a hibernation. Its adapter (`images/arc-shim/arc_trueforge.py`) wires it to the 
 - **Turns.** A turn's events (text, reasoning, tool calls and results) become the task's steps.
   Cancelling the task cancels the turn.
 
+- **Tool approvals.** With `TRUEFORGE_REQUIRE_APPROVAL` in the class's or agent's harness env
+  (TrueForge's selectors for the bound tools, comma-separated: `@all`, `@write`, `@destructive`, or
+  tool names), a turn that wants such a tool stops. The task is `input-required`, its status naming
+  the tool calls (`agentidp.input`). The caller answers on the task with
+  `{"agentidp.input": {"verdict": "approve" | "deny", "reason"}}`, and the turn resumes with
+  TrueForge's own `user.tool_approval`. An unanswered question fails the turn after
+  `TRUEFORGE_APPROVAL_WAIT_SECONDS` (default an hour).
+
 TrueForge's own sandbox, web search, user questions and generative UI are off: the agent already
-runs in the platform's sandbox, and a task's caller answers nothing mid-turn. A model call held
-for approval waits at the guardian and shows on the task (Agent Runtime Contract 0.3, §3a).
+runs in the platform's sandbox. A model call held for approval waits at the guardian, and the task
+is `input-required` until an approver decides
+([async-tasks-and-approvals.md](async-tasks-and-approvals.md)).
 
 ## The platform as TrueForge's sandbox
 
@@ -71,8 +80,8 @@ that takes four settings:
 - `TRUEFOUNDRY_SANDBOX_ENABLED=true`;
 - `TRUEFOUNDRY_SANDBOX_PROVIDER=truefoundry`;
 - `TRUEFOUNDRY_SANDBOX_SERVER_URL=<status.url>`;
-- `TRUEFOUNDRY_SANDBOX_SETTINGS='{"nats_bridge_url":"unused"}'`. The field is required and is
-  used only by Code Mode, which isn't served.
+- `TRUEFOUNDRY_SANDBOX_SETTINGS='{"nats_bridge_url":"<status.codeModeURL>"}'` with `codeMode: true`
+  (below), or any value without it: the field is required, and only Code Mode uses it.
 
 What it runs:
 
@@ -96,6 +105,20 @@ What it runs:
   Gateway at `/sandbox/<namespace>/<name>/`; `status.externalURL` is the address.
 - **Metering.** Every running sandbox's seconds go to the usage store as `sandbox_seconds`,
   under the agent `ss-<namespace>-<service>` and billed to `tenantRef`.
+- **Code Mode.** With `codeMode: true` the service runs its own NATS server, one per service and
+  so one per TrueForge tenant. TrueForge connects to its WebSocket (`status.codeModeURL`, its
+  `nats_bridge_url`) and serves each session's tool calls on a subject of its own. Code a sandbox
+  runs reaches the same NATS at `ws://localhost:4444`, through a relay in the sandbox's daemon, to
+  NATS's plain port. Each port has its own user:
+  - **TrueForge, on the WebSocket port**, connects without a credential (TrueForge's client sends
+    none) and may do anything. Only pods in `callers` reach that port.
+  - **A sandbox, on the plain port**, may only send requests on `sandbox.bridge.*.mcp` and read the
+    replies.
+
+  Code Mode is for a TrueForge running in the cluster: its NATS side carries no credential, so it
+  is never served on the Gateway. The relay reads nothing of the protocol. The one detail of
+  TrueForge's that it relies on is the request subject; a TrueForge bump is gated on M44's Code
+  Mode spec, like any pin.
 
 
 ### Configuring TrueForge to use it
@@ -111,12 +134,16 @@ TrueForge's `authToken` one of the `apiKeySecretRef` keys.
 ## Testing
 
 - **TrueForge as a harness:** conformance on the pinned image (`hack/harness-conformance.sh`,
-  ARC-1 to ARC-21), and the catalog matrix (M30, M25b).
+  ARC-1 to ARC-21), the catalog matrix (M30, M25b), and **M43** (nightly): a tool approval asked
+  of the task's caller, approved and denied on the task.
 - **The sandbox service:**
   - unit tests in `pkg/sandboxserver` cover the contract, tenancy, limits, uploads and timeouts;
   - envtest covers the render, readiness and metering;
   - **M44** (fast lane) drives the contract from a caller namespace: sandbox start, env, cwd and
     exit codes, an upload read back as TrueForge reads files, a kill at timeout, no egress,
-    another tenant refused, a non-caller blocked, billing, and idle deletion;
+    another tenant refused, a non-caller blocked, billing, and idle deletion; and Code Mode: a
+    sandbox's request through its relay gets the reply of a responder on TrueForge's side, while a
+    subscription to other sessions' subjects is refused, and a non-caller doesn't reach TrueForge's
+    side;
   - **M44b** (nightly) runs TrueForge's own `TFYSandboxProvider` from the pinned
     `@truefoundry/trueforge-core` against the service.

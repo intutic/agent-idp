@@ -39,7 +39,8 @@ sequenceDiagram
   task on the same issue continues that conversation, and with `sandbox.scope: session`, the same
   sandbox and workspace too.
 - **The prompt** is the Multica agent's instructions, then the issue's identifier, title and
-  description. The description is read with the task's own token.
+  description (read with the task's own token), then a triggering comment, the agent's skills and
+  the workspace's repositories (below).
 - **Steps** become `progress` entries, such as "Calling: run_tests". The answer becomes
   `messages` and the task's output.
 - **Cancel.** A cancel in Multica cancels the platform turn, and the connector acknowledges it.
@@ -110,21 +111,37 @@ The connector registers under the RuntimeConnector's uid. A restarted connector 
 same runtimes, and a deleted and recreated one as new runtimes. Rotating the token in the Secret
 restarts the connector.
 
-## What it does not do (yet)
+## What a task brings
 
-The connector advertises no Multica capability, so the server sends it nothing beyond the basic
-task flow. It does not use:
+The connector announces no Multica capability, and claims tasks as a plain HTTP client. The server
+hands such a client everything inline (recorded in
+[multica-runtime-protocol.md](../ecosystem/multica-runtime-protocol.md#the-second-run-what-a-claimed-task-carries)),
+and the connector passes it to the turn: in its prompt, and in a data part `agentidp.task` that
+the harness applies before the turn (arc-shim; Agent Runtime Contract 0.3, §3a).
 
-- Multica's WebSocket wake-ups and RPC frames: it polls instead, which the server serves the same;
-- mid-run follow-up comments (`task-supplement-v1`);
-- Multica skills bundles;
-- the workspace's repositories: an agent clones what it needs through its own egress policy;
-- per-task MCP configuration: the agent's tools are its ToolBindings.
+| From Multica | On the platform |
+|---|---|
+| the agent's skills | written to `.skills/<name>/` in the workspace (each `SKILL.md` and its files), and listed in the prompt |
+| the workspace's repositories | listed in the prompt; cloned shallow into `repos/` through the agent's egress proxy when its image has git and the host is allowed |
+| the agent's custom environment | set on the processes the turn starts (a coding CLI started for the conversation keeps the first turn's) |
+| the agent's MCP config | with `spec.allowRemoteMCP`, its remote (http) servers become the turn's tools, headers included; local (stdio) servers are skipped. The guardian's egress allowlist still decides what the sandbox reaches |
+| a comment on the issue | the issue's next task (`kind: comment`): the comment is in its prompt, and it continues the issue's conversation, so the agent has the earlier turns |
+| a task to claim | the server's WebSocket wake claims at once; the 5-second poll catches anything a dropped connection missed |
 
-[`docs/roadmap/deferred.md`](../roadmap/deferred.md) records each one and what would start it.
-The protocol record ([multica-runtime-protocol.md](../ecosystem/multica-runtime-protocol.md)) is
-what the implementation follows. A behaviour it doesn't describe is observed first, then
-recorded, then built.
+Custom arguments (`custom_args`) are a CLI's flags on the user's own machine and are not applied.
+A comment posted while a task runs is not delivered mid-run (Multica's `task-supplement-v1`
+answered nothing in the record); it becomes the next task once the running one ends.
+
+**Several replicas.** `spec.replicas` runs that many connector processes under one daemon id.
+They register the same runtimes and claim independently: Multica hands each task to one claim,
+and a re-registration leaves running tasks with the process that runs them.
+
+**Admission.** A RuntimeConnector is refused when a runtime's agent cannot serve it: one sandbox
+for every conversation (it needs `sandbox.scope: session`, or a kagent agent), or a HarnessClass
+without `capabilities.asyncTasks`. An agent that doesn't exist yet is a warning.
+
+The protocol record is what the implementation follows. A behaviour it doesn't describe is
+observed first, then recorded, then built.
 
 ## Testing
 

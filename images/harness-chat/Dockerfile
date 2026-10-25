@@ -14,7 +14,8 @@ COPY --from=workspace --chown=nonroot:nonroot /workspace /workspace
 WORKDIR /app
 COPY arc-shim/arc_shim.py /app/arc_shim.py
 COPY harness-chat/main.py /app/main.py
-USER nonroot:nonroot
+# Numeric, so the sandbox's runAsNonRoot can verify it (distroless's nonroot is 65532).
+USER 65532:65532
 EXPOSE 8080
 # stdout is block-buffered off a TTY; without this no log line reaches `kubectl logs`.
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app

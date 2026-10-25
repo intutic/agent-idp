@@ -76,7 +76,7 @@ class _Conversation:
         self.last_used = time.monotonic()
         self.loading = False
         self.instructed = False
-        env = dict(os.environ)
+        env = arc_shim.turn_env()  # the starting turn's own variables too
         env[os.environ.get("ACP_BASE_URL_ENV", "OPENAI_BASE_URL")] = arc_shim.session_model_url(rt, session_id)
         env[os.environ.get("ACP_API_KEY_ENV", "OPENAI_API_KEY")] = rt.api_key
         if rt.model_name:

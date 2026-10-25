@@ -131,12 +131,56 @@ daemon's headers, no WebSocket) and found:
 - the record has no call that unregisters a runtime. Registering again under the same `daemon_id`
   and runtime name is how a daemon comes back.
 
+## The second run: what a claimed task carries
+
+2026-10-25, internal testing only: the same published images, self-hosted again with telemetry
+off, against a test account; no Multica CLI. A plain HTTP client of ours registered a runtime of
+type `agentidp` and claimed tasks itself, and the agent, its workspace and its issues were set up
+through the server's HTTP API (`POST /api/agents?workspace_id=`, `PATCH /api/workspaces/<id>`,
+`POST /api/issues?workspace_id=`, `POST /api/issues/<issue>/comments?workspace_id=`), every
+exchange through the same logging proxy. An agent with a custom environment variable, a custom
+argument and an MCP configuration, in a workspace with one repository, was given an issue; a
+comment was posted while its task ran; then the agent was mentioned in a second comment.
+
+**A task claimed without capabilities** (no `X-Client-Capabilities`, which is how the connector
+claims) carries, besides the fields above:
+
+| Field | Meaning |
+|---|---|
+| `agent.custom_env` | the agent's environment variables, `{"NAME": "value"}`, values in clear |
+| `agent.custom_args` | the agent's extra command-line arguments, `["--flag"]` |
+| `agent.mcp_config` | `{"mcpServers": {"<name>": {"type": "http", "url", "headers": {...}}}}` |
+| `agent.skills` | `[{"id", "name", "content", "files": [{"path", "content"}]}]`: each skill's `SKILL.md` (front matter `name`, `description`) and its supporting files. The server adds its own (`multica-platform`; `multica-working-on-issues` on a comment's task) |
+| `repos` | the workspace's repositories, `[{"url", "description"}]` |
+| `kind` | `direct` (an assignment) or `comment` |
+| `trigger_comment_id`, `trigger_comment_content`, `trigger_summary`, `trigger_author_name`, `trigger_author_type`, `trigger_thread_id` | on a `comment` task: the comment it answers |
+| `delivered_comment_ids` | the comments the task delivers |
+
+A client that announces `skill-bundles-v1` gets `agent.skill_refs` instead of `agent.skills`
+(`{"id", "source", "name", "hash", "size_bytes", "file_count", "files": [{"path", "sha256"}]}`,
+the content fetched elsewhere); the connector announces nothing and reads `skills`.
+
+**Follow-ups.** A comment posted while a task ran was not delivered through `supplements/claim`
+(empty answers, with `task-supplement-v1` on `start`). Once the task completed, the comment
+became the issue's next task, `kind: comment`, carrying it as above. No claimed task carried a
+prior session: a later task on the same issue names the issue, and continuity is the runtime's.
+
+**`start`** answers the task without the agent's fields; the claim is where they are.
+
+**Two processes, one daemon id.** While one process ran a task it had claimed and started, a
+second registered the same runtime under the same `daemon_id`: the server answered the same
+runtime id, the first task stayed `running` (`GET status`) and completed normally, and the
+second process's claim was handed a different task. Registering again does not take a runtime's
+running tasks from the process that runs them.
+
 ## Connector use
 
-The connector (`pkg/connector/multica`) speaks HTTP only. It registers its runtimes with the
-daemon's body shape, its `daemon_id` the RuntimeConnector's own uid (so a restarted connector
-registers the same runtimes again); heartbeats each runtime every 15 seconds; and polls
-`tasks/claim` every 5 seconds while it has room. It sends none of the daemon's `X-Client-*` headers
+The connector (`pkg/connector/multica`) speaks HTTP, and listens on the WebSocket for
+`daemon:task_available` only. It registers its runtimes with the daemon's body shape, its
+`daemon_id` the RuntimeConnector's own uid (so a restarted connector, or a second replica,
+registers the same runtimes); heartbeats each runtime every 15 seconds; and claims on each wake
+and every 5 seconds while it has room. It reads the claim's `kind`, `trigger_*` fields, `repos`
+and the agent's `custom_env`, `mcp_config` and `skills` (above). It sends none of the daemon's `X-Client-*` headers
 and advertises no capability (`"capabilities": []` on `start`), so the server offers it nothing it
 does not do. For each task it calls `start`; reads the issue with the task's token; reports
 `session`; runs the turn on the platform; reports `progress` for the turn's steps and `messages`

@@ -123,6 +123,11 @@ type Options struct {
 	// CLI caps the contract used to allow completes within LongWithin.
 	LongPrompt string
 	LongWithin time.Duration
+	// HeldPrompt and HeldWithin, when set, enable ARC-18: a turn whose model call is held the way
+	// the platform's guardian holds one for approval (mockllm's "mockllm-held-<seconds>": a
+	// streamed call kept alive with SSE comments, then answered) completes within HeldWithin.
+	HeldPrompt string
+	HeldWithin time.Duration
 	// Restart, when set, restarts the harness (its workspace kept), which enables ARC-21: a task
 	// that finished before the restart is still answered, completed, after it.
 	Restart func(ctx context.Context) error
@@ -223,7 +228,11 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 			checkDurableTask(ctx, c, endpoint, tasks, taskID, opts.Restart))
 	}
 	if opts.LongPrompt != "" && opts.LongWithin > 0 {
-		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, opts.LongPrompt, opts.LongWithin))
+		add("ARC-16", Must, "a turn longer than ten minutes completes", checkLongTurn(ctx, tasks, "arc-probe-16", opts.LongPrompt, opts.LongWithin))
+	}
+	if opts.HeldPrompt != "" && opts.HeldWithin > 0 {
+		add("ARC-18", Must, "a turn whose model call is held for approval, and kept alive, completes",
+			checkLongTurn(ctx, tasks, "arc-probe-18", opts.HeldPrompt, opts.HeldWithin))
 	}
 
 	if opts.ModelLogURL != "" {
@@ -856,9 +865,10 @@ func checkCancel(ctx context.Context, p taskProbe, slowPrompt string) error {
 }
 
 // checkLongTurn is ARC-16: a turn that takes longer than the CLI caps the contract used to allow
-// (mockllm holds the model's answer past them) still completes.
-func checkLongTurn(ctx context.Context, p taskProbe, prompt string, within time.Duration) error {
-	taskID, err := p.send(ctx, "arc-probe-16", prompt)
+// (mockllm holds the model's answer past them) still completes. ARC-18 is the same turn with the
+// model call held as the guardian holds one for approval.
+func checkLongTurn(ctx context.Context, p taskProbe, probe, prompt string, within time.Duration) error {
+	taskID, err := p.send(ctx, probe, prompt)
 	if err != nil {
 		return err
 	}
@@ -867,7 +877,7 @@ func checkLongTurn(ctx context.Context, p taskProbe, prompt string, within time.
 		return err
 	}
 	if state != "completed" {
-		return fmt.Errorf("long task %s ended %s, want completed", taskID, state)
+		return fmt.Errorf("task %s ended %s, want completed", taskID, state)
 	}
 	return nil
 }
@@ -1100,6 +1110,10 @@ func streamResults(ctx context.Context, c *http.Client, endpoint string, body ma
 	return readSSEResults(resp, id)
 }
 
+// runPosture runs the in-cluster checks when --posture asks (posture.go; the flattened
+// standard-library checker has none), answering the exit code and whether it ran.
+var runPosture func(timeout time.Duration) (int, bool)
+
 func main() {
 	url := flag.String("url", "", "agent base URL (ending in /), e.g. its gateway endpoint")
 	expectedURL := flag.String("expect-card-url", "", "URL the agent card must advertise (default: --url)")
@@ -1118,9 +1132,16 @@ func main() {
 		"a shell command that restarts the harness with its workspace kept (docker restart <name>): checks ARC-21, a finished task outlives the restart")
 	long := flag.Duration("long", 0,
 		"checks ARC-16 with mockllm holding the model's answer this long (e.g. 11m, past the old ten-minute CLI cap); give -timeout room for it")
+	held := flag.Duration("held", 0,
+		"checks ARC-18 with mockllm holding the model call this long as the guardian holds one for approval (a streamed call kept alive with SSE comments)")
 	flag.Parse()
+	if runPosture != nil {
+		if code, ran := runPosture(*timeout); ran {
+			os.Exit(code)
+		}
+	}
 	if *url == "" {
-		fmt.Fprintln(os.Stderr, "--url is required")
+		fmt.Fprintln(os.Stderr, "--url or --posture is required")
 		os.Exit(2)
 	}
 	if *expectedURL == "" {
@@ -1148,6 +1169,10 @@ func main() {
 	if *long > 0 {
 		opts.LongPrompt = fmt.Sprintf("agent-runtime-contract long turn mockllm-slow-%d", int(long.Seconds()))
 		opts.LongWithin = *long + 3*time.Minute
+	}
+	if *held > 0 {
+		opts.HeldPrompt = fmt.Sprintf("agent-runtime-contract held call mockllm-held-%d", int(held.Seconds()))
+		opts.HeldWithin = *held + 3*time.Minute
 	}
 	if *tokenFile != "" {
 		token, err := os.ReadFile(*tokenFile)

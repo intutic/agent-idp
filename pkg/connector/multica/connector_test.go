@@ -143,9 +143,10 @@ type fakeTurns struct {
 	blockStart bool
 	prompts    []string
 	ctxIDs     []string
+	data       []map[string]any
 }
 
-func (f *fakeTurns) Start(ctx context.Context, _, contextID, text string) (Turn, error) {
+func (f *fakeTurns) Start(ctx context.Context, _, contextID, text string, data map[string]any) (Turn, error) {
 	if f.blockStart {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -154,6 +155,7 @@ func (f *fakeTurns) Start(ctx context.Context, _, contextID, text string) (Turn,
 	defer f.mu.Unlock()
 	f.prompts = append(f.prompts, text)
 	f.ctxIDs = append(f.ctxIDs, contextID)
+	f.data = append(f.data, data)
 	return f.turn, nil
 }
 

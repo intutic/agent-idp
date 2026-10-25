@@ -323,7 +323,69 @@ spec:
 			g.Expect(status(g, outsider, external, "m44-api-key-not-real")).To(Equal(200))
 		}, 3*time.Minute, 10*time.Second).Should(Succeed())
 	})
+
+	It("serves Code Mode: a sandbox's requests reach TrueForge's side of the service's NATS, and nothing else", func() {
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: SandboxService
+metadata: {name: tfcode, namespace: %[1]s}
+spec:
+  flavor: TrueForge
+  trueForge: {tenantName: acme}
+  callers: [%[1]s]
+  idleTTLSeconds: 120
+  image: %[2]s
+  codeMode: true
+`, ns, natsBoxImage))
+		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "wait", "sandboxservice/tfcode", "--for=condition=Ready", "--timeout=300s"))
+		Expect(err).NotTo(HaveOccurred())
+		codeURL, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "sandboxservice", "tfcode", "-o", "jsonpath={.status.codeModeURL}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(codeURL).To(Equal("ws://tfcode-nats." + ns + ".svc.cluster.local:4223"))
+
+		By("TrueForge's side: a responder for every session's Code Mode subject, from a caller namespace")
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata: {name: code-mode-responder, namespace: %[1]s}
+spec:
+  containers:
+  - {name: nats, image: %[2]s, command: ["nats", "--server", "%[3]s", "reply", "sandbox.bridge.*.mcp", "{\"ok\":true,\"result\":\"tools for m44\"}"]}
+`, ns, natsBoxImage, codeURL))
+		_, err = utils.Run(exec.Command("kubectl", "-n", ns, "wait", "--for=condition=Ready", "pod/code-mode-responder", "--timeout=180s"))
+		Expect(err).NotTo(HaveOccurred())
+
+		codeExec := func(g Gomega, command string) (int, string) {
+			body, _ := json.Marshal(map[string]any{"sandbox_id": "acme.7c9d0e1f-2a3b-4c5d-8e6f-7a8b9c0d1e2f", "command": command, "timeout": 30})
+			c := exec.Command("kubectl", "-n", ns, "exec", "-i", probe, "--", "sh", "-c",
+				`curl -sS -m 200 -X POST http://tfcode-sandbox-server.`+ns+`.svc.cluster.local/exec -H 'Content-Type: application/json' --data-binary @-`)
+			c.Stdin = strings.NewReader(string(body))
+			out, err := utils.Run(c)
+			g.Expect(err).NotTo(HaveOccurred(), out)
+			var v map[string]any
+			g.Expect(json.Unmarshal([]byte(out), &v)).To(Succeed(), out)
+			return result(v)
+		}
+		By("the sandbox's side: through its relay on localhost:4444, a request gets TrueForge's reply")
+		Eventually(func(g Gomega) {
+			code, out := codeExec(g, `nats --server ws://localhost:4444 request sandbox.bridge.m44.mcp '{"op":"list_tools","server":"x"}'`)
+			g.Expect(code).To(Equal(0), out)
+			g.Expect(out).To(ContainSubstring("tools for m44"))
+		}, 5*time.Minute, 10*time.Second).Should(Succeed())
+		By("and it may not listen to other sessions' subjects")
+		Eventually(func(g Gomega) {
+			_, out := codeExec(g, `timeout 5 nats --server ws://localhost:4444 sub 'sandbox.bridge.>' 2>&1`)
+			g.Expect(out).To(ContainSubstring("Permissions Violation"))
+		}, time.Minute, 5*time.Second).Should(Succeed())
+		By("a namespace that is not a caller does not reach TrueForge's side")
+		out, _ := utils.Run(exec.Command("kubectl", "-n", outsider, "exec", probe, "--", "sh", "-c",
+			"curl -sS -m 8 -o /dev/null -w '%{http_code}' http://tfcode-nats."+ns+".svc.cluster.local:4223/ || echo blocked"))
+		Expect(out).To(ContainSubstring("blocked"))
+	})
 })
+
+// natsBoxImage plays both sides of TrueForge's Code Mode in M44: its NATS CLI speaks WebSocket.
+const natsBoxImage = "natsio/nats-box:0.18.1"
 
 // M44b: TrueForge's own sandbox client (TFYSandboxProvider from the pinned @truefoundry/
 // trueforge-core in harness-trueforge) against a SandboxService: it creates a sandbox, discovers

@@ -104,6 +104,14 @@ type SandboxServiceSpec struct {
 	// callers outside the cluster (status.externalURL). It needs auth.
 	// +optional
 	Expose bool `json:"expose,omitempty"`
+
+	// codeMode serves TrueForge's Code Mode: a NATS the service runs, which TrueForge connects to
+	// over a WebSocket (status.codeModeURL, its sandbox provider's nats_bridge_url) and each
+	// sandbox's code reaches on localhost:4444. Only the callers' namespaces reach the TrueForge
+	// side, which carries no credential, so Code Mode is for a TrueForge in the cluster; the
+	// sandboxes' side may only make requests and read their replies.
+	// +optional
+	CodeMode bool `json:"codeMode,omitempty"`
 }
 
 // SandboxServiceAuth is how a SandboxService's callers authenticate.
@@ -156,6 +164,10 @@ type SandboxServiceStatus struct {
 	// externalURL is its address on the shared Gateway, when exposed.
 	// +optional
 	ExternalURL string `json:"externalURL,omitempty"`
+
+	// codeModeURL is the NATS WebSocket TrueForge's Code Mode connects to, with codeMode.
+	// +optional
+	CodeModeURL string `json:"codeModeURL,omitempty"`
 
 	// activeSandboxes is how many sandboxes exist.
 	// +optional

@@ -196,6 +196,9 @@ sandboxService:
   execImage:
     repository: ghcr.io/intutic/sandbox-exec
     tag: dev
+  # The NATS server a codeMode SandboxService runs for TrueForge's Code Mode (pinned in
+  # hack/versions.env as NATS_IMAGE).
+  natsImage: nats:2.11.6-alpine
 
 guardrails:
   # Informational defaults feeding the shipped "default-guardrails" GuardrailPolicy below —
@@ -317,6 +320,15 @@ agentgateway:
     enabled: false
     image: {repository: ghcr.io/intutic/gateway-extproc, tag: dev}
     resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 128Mi}}
+    # pushNotifications (C9): the ext-proc delivers A2A push notifications for the agents
+    # behind the gateway. It calls a callback over https on the public internet only, unless
+    # its address is in allowCIDRs (receivers inside the cluster or a private network, which
+    # may then be http); egress to those is opened too. A receiver that is a pod is reached by
+    # its namespace (allowNamespaceLabels, a namespace's labels): a NetworkPolicy's ipBlock does
+    # not apply to pod addresses everywhere.
+    pushNotifications:
+      allowCIDRs: []
+      allowNamespaceLabels: {}
 
   # inboundAuth (P7): who may call an agent. mode jwt requires a caller's JWT, from one of the
   # issuers below, on every agent's A2A route: agentgateway validates it (401 without one),
@@ -687,6 +699,9 @@ sandboxSnapshots:
 # sandbox.enabled: false runs as a kagent byo Harness -- which needs the image pinned by digest
 # (image.digest), and the harness's command (defaults.command) that the bridge runs.
 # asyncTasks and cancel: every image's turns are tasks (ARC-14) that CancelTask ends (ARC-15).
+# inputRequired: a task whose model call the guardian holds is input-required, naming the
+# ApprovalRequest, and a verdict sent on it decides it (arc-shim; the Go SDK keeps such a task
+# working, since a2a-go ends an execution at input-required).
 # eventStream: the family adapters (Claude stream-json, Codex app-server, ACP) and TrueForge
 # report a turn's steps as it runs; the framework images report its answer.
 harnessClasses:
@@ -699,73 +714,73 @@ harnessClasses:
     description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
     image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
   langgraph:
     description: A LangGraph graph around the agent's model.
     image: {repository: ghcr.io/intutic/harness-langgraph, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   crewai:
     description: A CrewAI crew of one agent.
     image: {repository: ghcr.io/intutic/harness-crewai, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   autogen:
     description: An AutoGen AgentChat assistant.
     image: {repository: ghcr.io/intutic/harness-autogen, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   googleadk:
     description: A Google Agent Development Kit agent.
     image: {repository: ghcr.io/intutic/harness-googleadk, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   msagentframework:
     description: A Microsoft Agent Framework agent.
     image: {repository: ghcr.io/intutic/harness-msagentframework, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   openhands:
     description: OpenHands, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-openhands, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   sweagent:
     description: SWE-agent, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-sweagent, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   goose:
     description: Goose, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-goose, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   aider:
     description: Aider, a coding assistant, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-aider, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true}
+      asyncTasks: true, cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
   codex:
     description: Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-codex, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
   trueforge:
     description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.
     image: {repository: ghcr.io/intutic/harness-trueforge, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
   # qwencode: Qwen Code, an Agent Client Protocol agent, on the ACP family image (harness-acp). Another
   # ACP agent runs on the same adapter: an image carrying it, with ACP_COMMAND and the other ACP_*
@@ -774,7 +789,7 @@ harnessClasses:
     description: Qwen Code, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-acp, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
 
 testDoubles:

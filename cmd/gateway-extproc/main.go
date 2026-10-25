@@ -27,13 +27,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -41,8 +45,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/leaderelection"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -127,6 +135,8 @@ func main() {
 		// M18/D15: optional — unset preserves this hook's pre-M18 HOLD behavior exactly
 		// (see gatewayextproc.Server.ApprovalsAPIURL's own doc).
 		ApprovalsAPIURL: os.Getenv("APPROVALS_API_URL"),
+		// C5: a service account's verdict sent on its waiting task decides the approval.
+		Verdicts: &controller.GatewayExtProcApprovalDecider{Client: k8sClient, Issuer: clusterIssuer(cfg)},
 	})
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
@@ -148,6 +158,15 @@ func main() {
 			Tasks: &controller.GatewayExtProcSessionTaskRecorder{Client: k8sClient},
 		}
 		go (&controller.GatewayExtProcTaskVerifier{Client: k8sClient, Check: router.CheckTasks}).Run(ctx)
+		// C9: push notifications, delivered by one replica (a Lease); any replica answers the
+		// push-config calls. PUSH_ALLOW_CIDRS names the cluster-side receivers it may call.
+		allow, err := parseCIDRs(os.Getenv("PUSH_ALLOW_CIDRS"))
+		if err != nil {
+			log.Fatalf("gateway-extproc: PUSH_ALLOW_CIDRS: %v", err)
+		}
+		router.Push = &sessionrouter.Push{Store: &controller.GatewayExtProcPushStore{Client: k8sClient}, AllowCIDRs: allow,
+			Leading: leadPushDelivery(ctx, cfg)}
+		go router.Push.Run(ctx, router, 15*time.Second)
 		// Item 3: kagent 1.0 conversations are kagent Sessions reached over A2A gRPC on the kagent
 		// controller; the bridge dials lazily and only matters on that path.
 		if ep := os.Getenv("KAGENT_GRPC_ENDPOINT"); ep != "" {
@@ -221,4 +240,81 @@ func registerProviders() {
 			return &nemoshim.NemoShim{}
 		})
 	}
+}
+
+// clusterIssuer answers the cluster's service-account token issuer, from its OpenID discovery
+// document, once it has read it.
+func clusterIssuer(cfg *rest.Config) func(ctx context.Context) (string, error) {
+	var (
+		mu     sync.Mutex
+		issuer string
+	)
+	return func(ctx context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if issuer != "" {
+			return issuer, nil
+		}
+		cs, err := kubernetes.NewForConfig(cfg)
+		if err != nil {
+			return "", err
+		}
+		raw, err := cs.Discovery().RESTClient().Get().AbsPath("/.well-known/openid-configuration").DoRaw(ctx)
+		if err != nil {
+			return "", err
+		}
+		var doc struct {
+			Issuer string `json:"issuer"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil || doc.Issuer == "" {
+			return "", fmt.Errorf("the cluster's OpenID discovery document names no issuer: %v", err)
+		}
+		issuer = doc.Issuer
+		return issuer, nil
+	}
+}
+
+// parseCIDRs reads a comma-separated list of CIDRs.
+func parseCIDRs(list string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for c := range strings.SplitSeq(list, ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// leadPushDelivery runs for the Lease that makes one replica the one delivering push
+// notifications, and answers whether this replica holds it. Without POD_NAMESPACE (outside a
+// cluster) this replica always delivers.
+func leadPushDelivery(ctx context.Context, cfg *rest.Config) func() bool {
+	ns := os.Getenv("POD_NAMESPACE")
+	if ns == "" {
+		return nil
+	}
+	id, _ := os.Hostname()
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		log.Fatalf("gateway-extproc: building the push lease client: %v", err)
+	}
+	var leading atomic.Bool
+	lock := &resourcelock.LeaseLock{LeaseMeta: metav1.ObjectMeta{Name: "agentidp-gateway-push", Namespace: ns},
+		Client: cs.CoordinationV1(), LockConfig: resourcelock.ResourceLockConfig{Identity: id}}
+	go leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
+		Lock: lock, LeaseDuration: 30 * time.Second, RenewDeadline: 20 * time.Second, RetryPeriod: 5 * time.Second, ReleaseOnCancel: true,
+		Callbacks: leaderelection.LeaderCallbacks{
+			OnStartedLeading: func(context.Context) {
+				leading.Store(true)
+				log.Print("gateway-extproc: delivering push notifications")
+			},
+			OnStoppedLeading: func() { leading.Store(false) },
+		},
+	})
+	return leading.Load
 }

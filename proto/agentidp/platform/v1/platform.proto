@@ -40,6 +40,24 @@ service PlatformService {
   // WatchApprovals streams the approvals the caller may watch in one namespace: every current
   // one first, then each change, until the caller hangs up.
   rpc WatchApprovals(WatchApprovalsRequest) returns (stream ApprovalEvent);
+
+  // CreateSession opens a conversation with an agent, owned by the caller, who must be allowed
+  // to create agentsessions in its namespace. The conversation's sandbox starts at once.
+  rpc CreateSession(CreateSessionRequest) returns (Session);
+  // SendMessage sends one turn to a conversation through the platform's gateway, as the caller
+  // (the gateway's guardrails, metering and ownership apply), and streams its task: its states,
+  // its steps and its answer, until it ends or waits for input. The caller's token must be one
+  // the gateway accepts (kubectl create token <serviceaccount> --audience agentidp-gateway).
+  rpc SendMessage(SendMessageRequest) returns (stream TaskEvent);
+  // GetTask reports one of a conversation's tasks.
+  rpc GetTask(TaskRequest) returns (Task);
+  // CancelTask stops a running task and what it started.
+  rpc CancelTask(TaskRequest) returns (Task);
+  // EndSession ends a conversation: its sandbox goes, its record and usage stay. The caller owns
+  // the conversation or may delete agentsessions in its namespace.
+  rpc EndSession(SessionRequest) returns (Session);
+  // GetSessionUsage is a conversation's metered usage, under the agent's model.
+  rpc GetSessionUsage(SessionRequest) returns (SessionUsage);
 }
 
 message GetMeRequest {}
@@ -252,4 +270,71 @@ message ApprovalEvent {
   }
   Type type = 1;
   Approval approval = 2;
+}
+
+message CreateSessionRequest {
+  string namespace = 1;
+  string agent = 2;
+  // context_id names the conversation (A2A contextId); empty picks a new one.
+  string context_id = 3;
+}
+
+// SessionRequest names a conversation by its AgentSession.
+message SessionRequest {
+  string namespace = 1;
+  string session = 2;
+}
+
+message SendMessageRequest {
+  string namespace = 1;
+  string session = 2;
+  string text = 3;
+  // task_id continues a task that waits for input (its scoped id, as TaskEvent reports it).
+  string task_id = 4;
+  // data is sent as a data part beside the text, e.g. {"agentidp.approval": {"verdict": "approve"}}.
+  google.protobuf.Struct data = 5;
+}
+
+message TaskRequest {
+  string namespace = 1;
+  string session = 2;
+  string task_id = 3;
+}
+
+// Task is one turn of a conversation.
+message Task {
+  // id is the task's id as the platform scopes it to its conversation.
+  string id = 1;
+  // state is submitted, working, input-required, completed, canceled, failed or rejected.
+  string state = 2;
+  // text is the task's status message, or its answer once completed.
+  string text = 3;
+  // metadata is the task's own (agentidp.approvals: the model calls it waits on).
+  google.protobuf.Struct metadata = 4;
+}
+
+// TaskEvent is one step of a streamed turn.
+message TaskEvent {
+  string task_id = 1;
+  string state = 2;
+  // kind is what the step is: status, text, thinking, tool-use, tool-result, log or artifact.
+  string kind = 3;
+  string text = 4;
+  // seq numbers the turn's steps (agentidp.seq), when the harness reports them.
+  int64 seq = 5;
+  // final marks the stream's last event: the task ended, or waits for input.
+  bool final = 6;
+  google.protobuf.Struct metadata = 7;
+}
+
+message SessionUsage {
+  string namespace = 1;
+  string session = 2;
+  // model is the agent's model, which every token was used on.
+  string model = 3;
+  int64 tokens_in = 4;
+  int64 tokens_out = 5;
+  string usd_cost = 6;
+  int64 sandbox_seconds = 7;
+  int64 a2a_calls = 8;
 }

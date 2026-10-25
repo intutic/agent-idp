@@ -20,7 +20,8 @@ limitations under the License.
 //	sandbox-exec serve            serve on :9000, the sandbox's main process
 //
 // serve reads SANDBOX_EXEC_TOKEN_FILE (the service's token), SANDBOX_EXEC_WORKDIR (default
-// /workspace) and SANDBOX_EXEC_MAX_UPLOAD (bytes).
+// /workspace) and SANDBOX_EXEC_MAX_UPLOAD (bytes). With SANDBOX_EXEC_NATS_RELAY (the service's
+// NATS, host:port) it also relays TrueForge Code Mode from localhost:4444.
 package main
 
 import (
@@ -90,6 +91,20 @@ func serve() error {
 		defer cancel()
 		_ = srv.Shutdown(shut)
 	}()
+	if upstream := os.Getenv("SANDBOX_EXEC_NATS_RELAY"); upstream != "" {
+		relay := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", sandboxexec.CodeModePort),
+			Handler: (&sandboxexec.NATSRelay{Upstream: upstream}).Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			<-ctx.Done()
+			_ = relay.Close()
+		}()
+		go func() {
+			if err := relay.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("sandbox-exec: Code Mode relay: %v", err)
+			}
+		}()
+		log.Printf("sandbox-exec relaying Code Mode from %s to %s", relay.Addr, upstream)
+	}
 	log.Printf("sandbox-exec serving on %s, workdir %s", srv.Addr, workdir)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err

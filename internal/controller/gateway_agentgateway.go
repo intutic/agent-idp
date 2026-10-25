@@ -107,13 +107,15 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.Outcome{Status: metav1.ConditionUnknown, Reason: "WaitingForHarnessEndpoint"}, nil
 	}
 
-	// An agent-scoped upstream that speaks one A2A version (a class that declares a2aVersions)
-	// goes through the session router, which translates the other.
+	// An agent-scoped upstream goes through the session router's agent path too: the router
+	// translates the A2A version it does not speak (a class that declares a2aVersions), and
+	// answers the push-config calls, which the platform delivers, not the sandbox. Only with no
+	// router configured does an upstream that speaks both versions get the gateway straight.
 	versions, err := a2aUpstreamVersions(ctx, r.Client, ma)
 	if err != nil {
 		return subreconcilers.Outcome{}, err
 	}
-	translated := !r.viaSessionRouter(ma) && !speaksBoth(versions)
+	translated := !r.viaSessionRouter(ma) && (r.SessionRouterHost != "" || !speaksBoth(versions))
 	rewriteTo := "/"
 	if translated {
 		rewriteTo = sessionrouter.AgentPath(ma.Namespace, ma.Name)

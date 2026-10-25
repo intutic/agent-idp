@@ -26,7 +26,9 @@ Your container must:
   tools the model may be offered), and call a bound tool when its model asks;
 - run each turn as a task (contract 0.3, §3a): a send that asks not to wait answers the task at once, which
   `GetTask` reports on, `CancelTask` ends and `SubscribeToTask` replays; cap no turn itself, and fail one that runs
-  past `AGENTIDP_TURN_TIMEOUT_SECONDS` when that is set.
+  past `AGENTIDP_TURN_TIMEOUT_SECONDS` when that is set;
+- run as a numeric non-root `USER` (`USER 65532:65532`), with no capability and nothing to install at run time:
+  sandboxes set `runAsNonRoot`, which the kubelet can verify only for a numeric user (contract §6, ARC-19).
 
 It never receives a model credential: the base URL is a platform proxy that holds it.
 

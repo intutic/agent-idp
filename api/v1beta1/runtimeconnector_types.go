@@ -70,12 +70,29 @@ type RuntimeConnectorSpec struct {
 	// +required
 	Runtimes []ConnectorRuntime `json:"runtimes"`
 
-	// concurrency is how many tasks the connector runs at once, across its runtimes.
+	// concurrency is how many tasks each replica of the connector runs at once, across its
+	// runtimes.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=64
 	// +kubebuilder:default=4
 	// +optional
 	Concurrency int32 `json:"concurrency,omitempty"`
+
+	// replicas is how many connector processes serve the runtimes. They share one daemon id
+	// (the object's), register the same runtimes and claim tasks independently: the server hands
+	// each task to one claim, and registering again leaves a running task with the process that
+	// runs it.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=8
+	// +kubebuilder:default=1
+	// +optional
+	Replicas int32 `json:"replicas,omitempty"`
+
+	// allowRemoteMCP hands a task's remote MCP servers (its agent's mcp_config, http servers
+	// only, with their headers) to its turn as tools. The agent's guardrail egress allowlist
+	// still decides which of them its sandbox reaches.
+	// +optional
+	AllowRemoteMCP bool `json:"allowRemoteMCP,omitempty"`
 }
 
 // ConnectorRuntime is one runtime a connector registers.

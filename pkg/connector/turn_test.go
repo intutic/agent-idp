@@ -96,7 +96,7 @@ func TestTurnFollowsStepsAndAnswer(t *testing.T) {
 	})
 	turns := &Turns{TokenFile: tokenFile(t, "gw-token"), RetryWait: 10 * time.Millisecond}
 	ctx := context.Background()
-	turn, err := turns.Start(ctx, url, "ctx-1", "fix the build")
+	turn, err := turns.Start(ctx, url, "ctx-1", "fix the build", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestTurnCancel(t *testing.T) {
 	})
 	turns := &Turns{TokenFile: tokenFile(t, "gw-token"), RetryWait: 10 * time.Millisecond}
 	ctx := context.Background()
-	turn, err := turns.Start(ctx, url, "ctx-2", "wait")
+	turn, err := turns.Start(ctx, url, "ctx-2", "wait", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,10 +179,23 @@ func TestTurnCancel(t *testing.T) {
 func TestTurnWithoutToken(t *testing.T) {
 	url, unauthorized := agent(t, "gw-token", func(context.Context, *a2asrv.ExecutorContext, func(a2a.Event, error) bool) {})
 	turns := &Turns{TokenFile: tokenFile(t, "wrong")}
-	if _, err := turns.Start(context.Background(), url, "ctx-3", "hi"); err == nil {
+	if _, err := turns.Start(context.Background(), url, "ctx-3", "hi", nil); err == nil {
 		t.Error("a turn started with the wrong gateway token")
 	}
 	if unauthorized.Load() == 0 {
 		t.Error("the agent saw no unauthorized call")
+	}
+}
+
+func TestAnApprovalWaitIsNoEnd(t *testing.T) {
+	f := &follower{onStep: func(Step) {}, onText: func(string) {}}
+	waiting := a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: &a2a.Message{
+		Parts: a2a.ContentParts{a2a.NewTextPart("waiting for approval ns/ar-1")}, Metadata: map[string]any{"agentidp.approval": map[string]any{"name": "ar-1"}}}}
+	if _, done := f.end(waiting); done {
+		t.Error("a task waiting for its approver ended the turn")
+	}
+	asking := a2a.TaskStatus{State: a2a.TaskStateInputRequired, Message: &a2a.Message{Parts: a2a.ContentParts{a2a.NewTextPart("which branch?")}}}
+	if r, done := f.end(asking); !done || r.Message != "which branch?" {
+		t.Errorf("a task asking its caller: %+v %v", r, done)
 	}
 }

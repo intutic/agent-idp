@@ -3,7 +3,9 @@
 A product that runs agents for its users (a task board, a chat app, an agent framework's own
 server) can use Agent-IDP as its backend: the platform runs the agents in sandboxes, holds the
 model keys, enforces guardrails and meters usage, and the product talks to them. It needs three
-things, all of which the platform already has; there is no separate product API.
+things, all of which the platform has: the Kubernetes API to run agents, A2A through the gateway
+(or the platform API's conversations, which go through it) to talk to them, and the sessions'
+usage.
 
 ## 1. Run an agent: the Kubernetes API
 
@@ -43,11 +45,15 @@ session (and, with `scope: session`, the same sandbox). Turns are tasks (Agent R
   step (the agent's thinking, its tool calls and their results, numbered by `agentidp.seq`), then
   its end; or poll `GetTask`;
 - stop it with `CancelTask`;
-- a step of kind `status` naming an approval, and `agentidp.approvals` in the task's metadata,
-  mean a model call waits on a person's approval (an `ApprovalRequest`); the task stays working
-  until an approver decides.
+- a task that is `input-required`, its status naming an `ApprovalRequest` (`agentidp.approval`),
+  waits on a person's approval; an approver decides it, through the console or the platform API, or
+  by sending its verdict on the task;
+- have its updates pushed to a webhook (`tasks/pushNotificationConfig/set`, or
+  `configuration.pushNotificationConfig` on the send).
 
-A stream, a resubscription or a poll keeps a session alive past its idle TTL while its task runs.
+A running task keeps its session alive past its idle TTL, watched or not. The platform API offers
+the same as conversations (`CreateSession`, `SendMessage`, `GetTask`, `CancelTask`, `EndSession`,
+`GetSessionUsage`): see [async-tasks-and-approvals.md](async-tasks-and-approvals.md).
 
 ## 3. Read what happened: sessions and usage
 

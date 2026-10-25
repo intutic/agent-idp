@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func call(t *testing.T, ts *httptest.Server, method, path, token string, body any) (int, map[string]any) {
@@ -88,5 +94,56 @@ func TestRuntimeFlow(t *testing.T) {
 	_, got := call(t, ts, "GET", "/mock/tasks/"+taskID, "", nil)
 	if got["cancel_acked"] != true || len(got["usage"].([]any)) != 1 || got["late"].([]any)[0] != "usage" {
 		t.Errorf("task = %v", got)
+	}
+}
+
+func TestCommentTasksTheirFieldsAndTheWake(t *testing.T) {
+	s := &server{token: "mul_test", workspace: "ws", runtimes: map[string]*runtime{}, issues: map[string]*issue{}, tasks: map[string]*task{}}
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	_, reg := call(t, ts, "POST", "/api/daemon/register", "mul_test", map[string]any{"workspace_id": "ws", "daemon_id": "d1",
+		"runtimes": []any{map[string]any{"name": "rt", "type": "agentidp"}}})
+	rtID := reg["runtimes"].([]any)[0].(map[string]any)["id"].(string)
+
+	// A WebSocket listening for the runtime: the upgrade by hand, as the double serves it.
+	conn, err := net.Dial("tcp", strings.TrimPrefix(ts.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "GET /api/daemon/ws?runtime_ids=%s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer mul_test\r\nUpgrade: websocket\r\n"+
+		"Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", rtID)
+	br := bufio.NewReader(conn)
+	if status, _ := br.ReadString('\n'); !strings.Contains(status, "101") {
+		t.Fatalf("upgrade: %q", status)
+	}
+	for line, _ := br.ReadString('\n'); line != "\r\n"; line, _ = br.ReadString('\n') {
+	}
+
+	_, first := call(t, ts, "POST", "/mock/tasks", "", map[string]any{"runtime": "rt", "title": "T", "repos": []any{map[string]any{"url": "https://example.com/r"}},
+		"agent": map[string]any{"custom_env": map[string]any{"A": "1"}}})
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(br, head); err != nil || head[0] != 0x81 {
+		t.Fatalf("frame header %v %v", head, err)
+	}
+	payload := make([]byte, head[1])
+	_, _ = io.ReadFull(br, payload)
+	if !strings.Contains(string(payload), `"type":"daemon:task_available"`) || !strings.Contains(string(payload), rtID) {
+		t.Errorf("frame %s", payload)
+	}
+
+	_, second := call(t, ts, "POST", "/mock/tasks", "", map[string]any{"runtime": "rt", "issue_id": first["issue_id"], "comment": "and the README", "comment_author": "ann"})
+	if second["issue_id"] != first["issue_id"] {
+		t.Errorf("a comment task is on its issue: %v", second)
+	}
+	_, claimed := call(t, ts, "POST", "/api/daemon/tasks/claim", "mul_test", map[string]any{"daemon_id": "d1", "max_tasks": 5, "runtime_ids": []string{rtID}})
+	tasks := claimed["tasks"].([]any)
+	one, two := tasks[0].(map[string]any), tasks[1].(map[string]any)
+	if one["kind"] != "direct" || one["agent"].(map[string]any)["custom_env"].(map[string]any)["A"] != "1" || len(one["repos"].([]any)) != 1 {
+		t.Errorf("first %v", one)
+	}
+	if two["kind"] != "comment" || two["trigger_comment_content"] != "and the README" || two["trigger_author_name"] != "ann" {
+		t.Errorf("second %v", two)
 	}
 }

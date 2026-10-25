@@ -58,10 +58,17 @@ spec:
           spec:
             description: spec defines the desired state of RuntimeConnector
             properties:
+              allowRemoteMCP:
+                description: |-
+                  allowRemoteMCP hands a task's remote MCP servers (its agent's mcp_config, http servers
+                  only, with their headers) to its turn as tools. The agent's guardrail egress allowlist
+                  still decides which of them its sandbox reaches.
+                type: boolean
               concurrency:
                 default: 4
-                description: concurrency is how many tasks the connector runs at once,
-                  across its runtimes.
+                description: |-
+                  concurrency is how many tasks each replica of the connector runs at once, across its
+                  runtimes.
                 format: int32
                 maximum: 64
                 minimum: 1
@@ -80,6 +87,17 @@ spec:
                 maxLength: 2048
                 pattern: ^https?://[^/?#\s]+(/[^?#\s]*)?$
                 type: string
+              replicas:
+                default: 1
+                description: |-
+                  replicas is how many connector processes serve the runtimes. They share one daemon id
+                  (the object's), register the same runtimes and claim tasks independently: the server hands
+                  each task to one claim, and registering again leaves a running task with the process that
+                  runs it.
+                format: int32
+                maximum: 8
+                minimum: 1
+                type: integer
               runtimes:
                 description: |-
                   runtimes are the runtimes the connector registers, each served by one ManagedAgent in

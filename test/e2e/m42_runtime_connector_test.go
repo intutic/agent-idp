@@ -274,6 +274,75 @@ var _ = Describe("M42: runtime connector (Multica's runtime protocol served by a
 		Expect(u["input_tokens"]).To(BeNumerically(">", 0))
 	})
 
+	It("hands the agent its skills, the workspace's repositories and a follow-up comment, from two replicas", func() {
+		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "patch", "runtimeconnector", "board", "--type=merge", "-p", `{"spec":{"replicas":2}}`))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "deploy", "board-connector", "-o", "jsonpath={.status.availableReplicas}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("2"))
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+
+		var first struct {
+			TaskID  string `json:"task_id"`
+			IssueID string `json:"issue_id"`
+		}
+		Eventually(func(g Gomega) {
+			body, _ := json.Marshal(map[string]any{"runtime": runtimeName, "title": "Use your skills", "description": "skills please",
+				"repos": []any{map[string]any{"url": "https://example.com/acme/widgets"}},
+				"agent": map[string]any{"custom_env": map[string]any{"OBS_VAR": "hi"},
+					"skills": []any{map[string]any{"name": "release-notes", "content": "---\nname: release-notes\ndescription: Write release notes.\n---\nsteps"}}}})
+			g.Expect(json.Unmarshal([]byte(mock.curl(g, "POST", "/mock/tasks", string(body))), &first)).To(Succeed())
+			g.Expect(first.TaskID).NotTo(BeEmpty())
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		done := mock.awaitTask(first.TaskID, 5*time.Minute, func(g Gomega, t multicaTask) { g.Expect(t.Status).To(Equal("completed"), "%+v", t) })
+		Expect(done.Output).To(ContainSubstring("release-notes: Write release notes."), "the agent is told its skills")
+		Expect(done.Output).To(ContainSubstring("https://example.com/acme/widgets"), "and the workspace's repositories")
+
+		By("a comment on the issue is its next task, in the same conversation")
+		var second struct {
+			TaskID string `json:"task_id"`
+		}
+		Eventually(func(g Gomega) {
+			body, _ := json.Marshal(map[string]any{"runtime": runtimeName, "issue_id": first.IssueID, "comment": "also update the changelog", "comment_author": "ann"})
+			g.Expect(json.Unmarshal([]byte(mock.curl(g, "POST", "/mock/tasks", string(body))), &second)).To(Succeed())
+			g.Expect(second.TaskID).NotTo(BeEmpty())
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		again := mock.awaitTask(second.TaskID, 5*time.Minute, func(g Gomega, t multicaTask) { g.Expect(t.Status).To(Equal("completed"), "%+v", t) })
+		Expect(again.Output).To(ContainSubstring("A new comment on the issue, from ann:"))
+		Expect(again.Output).To(ContainSubstring("also update the changelog"))
+		Expect(again.Session["session_id"]).To(Equal(done.Session["session_id"]), "a follow-up continues the issue's conversation")
+
+		_, err = utils.Run(exec.Command("kubectl", "-n", ns, "patch", "runtimeconnector", "board", "--type=merge", "-p", `{"spec":{"replicas":1}}`))
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("refuses a runtime whose agent cannot serve it", func() {
+		cmd := exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: shared, namespace: %[1]s}
+spec:
+  harness: {type: Custom, image: %[2]s}
+  sandbox: {enabled: true}
+  model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: mockllm-key}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: RuntimeConnector
+metadata: {name: refused, namespace: %[1]s}
+spec:
+  type: Multica
+  endpoint: %[3]s
+  workspaceID: %[4]s
+  credentialsSecretRef: multica-token
+  runtimes: [{name: refused, agentRef: shared}]
+`, ns, e2eImage("harness-chat"), mockMulticaURL, mockMulticaWorkspace))
+		out, err := utils.Run(cmd)
+		Expect(err).To(HaveOccurred())
+		Expect(out + err.Error()).To(ContainSubstring("needs sandbox.scope: session"))
+	})
+
 	It("cancels the turn of a task cancelled at Multica, and acknowledges the cancel", func() {
 		taskID, _ := mock.queue(runtimeName, "Hold", "hold this turn mockllm-slow-120")
 		mock.awaitTask(taskID, 3*time.Minute, func(g Gomega, t multicaTask) {

@@ -70,6 +70,8 @@ type SandboxServiceReconciler struct {
 	ExecImage string
 	// GatewayName and GatewayNamespace locate the shared Gateway an exposed service is served on.
 	GatewayName, GatewayNamespace string
+	// NATSImage is the NATS server a codeMode service runs (SANDBOX_NATS_IMAGE).
+	NATSImage string
 	// APIServerEgress lets the server through a default-deny to the API server.
 	APIServerEgress netpolicy.APIServerEgress
 }
@@ -95,11 +97,14 @@ func (r *SandboxServiceReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	setCondition(&ss.Status.Conditions, ss.Generation, "Ready", st, reason, msg)
 	ss.Status.ObservedGeneration = ss.Generation
 	ss.Status.ActiveSandboxes = active
-	ss.Status.URL, ss.Status.ExternalURL = "", ""
+	ss.Status.URL, ss.Status.ExternalURL, ss.Status.CodeModeURL = "", "", ""
 	if ready {
 		ss.Status.URL = sandboxserver.URL(ss)
 		if ss.Spec.Expose {
 			ss.Status.ExternalURL = sandboxserver.ExternalURL(r.options(), ss.Namespace, ss.Name)
+		}
+		if ss.Spec.CodeMode {
+			ss.Status.CodeModeURL = sandboxserver.CodeModeURL(ss)
 		}
 	}
 	if !equality.Semantic.DeepEqual(before, &ss.Status) {
@@ -135,6 +140,18 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 	if err := r.reconcileRoute(ctx, ss, objs.Route); err != nil {
 		return false, "", "", err
 	}
+	if err := r.reconcileNATS(ctx, ss, objs.NATS); err != nil {
+		return false, "", "", err
+	}
+	if objs.NATS != nil {
+		nats := &appsv1.Deployment{}
+		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(objs.NATS.Deployment), nats); err != nil {
+			return false, "", "", client.IgnoreNotFound(err)
+		}
+		if nats.Status.AvailableReplicas < 1 {
+			return false, reasonSandboxServiceStarting, "Code Mode's NATS " + nats.Name + " is not available yet", nil
+		}
+	}
 	live := &appsv1.Deployment{}
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(objs.Deployment), live); err != nil {
 		return false, "", "", client.IgnoreNotFound(err)
@@ -146,7 +163,53 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 }
 
 func (r *SandboxServiceReconciler) options() sandboxserver.Options {
-	return sandboxserver.Options{ServerImage: r.Image, ExecImage: r.ExecImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace}
+	return sandboxserver.Options{ServerImage: r.Image, ExecImage: r.ExecImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
+		NATSImage: r.NATSImage}
+}
+
+// reconcileNATS runs a codeMode service's NATS, its users' passwords minted once; without codeMode
+// it removes them.
+func (r *SandboxServiceReconciler) reconcileNATS(ctx context.Context, ss *platformv1beta1.SandboxService, nats *sandboxserver.NATSObjects) error {
+	name := sandboxserver.NATSName(ss.Name)
+	if nats == nil {
+		for _, obj := range []client.Object{&appsv1.Deployment{}, &corev1.Service{}, &corev1.ConfigMap{}, &networkingv1.NetworkPolicy{}, &corev1.Secret{}} {
+			obj.SetNamespace(ss.Namespace)
+			obj.SetName(name)
+			if _, ok := obj.(*corev1.Secret); ok {
+				obj.SetName(sandboxserver.NATSSecretName(ss.Name))
+			}
+			if err := r.Client.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+		}
+		return nil
+	}
+	key := client.ObjectKey{Namespace: ss.Namespace, Name: sandboxserver.NATSSecretName(ss.Name)}
+	if err := r.Client.Get(ctx, key, &corev1.Secret{}); apierrors.IsNotFound(err) {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace,
+			Labels: map[string]string{sandboxserver.LabelNATS: ss.Name}}, Data: map[string][]byte{}}
+		for _, k := range sandboxserver.NATSPasswordKeys {
+			raw := make([]byte, 24)
+			if _, err := rand.Read(raw); err != nil {
+				return err
+			}
+			secret.Data[k] = []byte(base64.RawURLEncoding.EncodeToString(raw))
+		}
+		if err := controllerutil.SetControllerReference(ss, secret, r.Client.Scheme()); err != nil {
+			return err
+		}
+		if err := r.Client.Create(ctx, secret); err != nil && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	for _, obj := range []client.Object{nats.Config, nats.NetworkPolicy, nats.Service, nats.Deployment} {
+		if err := r.Applier.Apply(ctx, obj, ss); err != nil {
+			return fmt.Errorf("applying %s %s: %w", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), err)
+		}
+	}
+	return nil
 }
 
 // ensureToken mints the token the server presents to its sandboxes' daemons, once.

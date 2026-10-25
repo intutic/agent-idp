@@ -134,6 +134,9 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	if automount {
 		t.Error("automountServiceAccountToken must be false")
 	}
+	if nonRoot, _, _ := unstructured.NestedBool(u.Object, "spec", "podTemplate", "spec", "securityContext", "runAsNonRoot"); !nonRoot {
+		t.Error("runAsNonRoot must be true (ARC-19)")
+	}
 
 	runtimeClass, found, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "spec", "runtimeClassName")
 	if !found || runtimeClass != "gvisor" {

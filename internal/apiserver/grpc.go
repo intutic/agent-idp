@@ -366,3 +366,91 @@ func structOf(v any) (*structpb.Struct, error) {
 	out := &structpb.Struct{}
 	return out, out.UnmarshalJSON(raw)
 }
+
+func (p *platformService) CreateSession(ctx context.Context, req *connect.Request[platformpb.CreateSessionRequest]) (*connect.Response[platformpb.Session], error) {
+	c, err := callerFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := p.s.createSession(ctx, c, req.Msg.GetNamespace(), req.Msg.GetAgent(), req.Msg.GetContextId())
+	if err != nil {
+		return nil, connectError(err)
+	}
+	return connect.NewResponse(sessionPB(out)), nil
+}
+
+func (p *platformService) SendMessage(ctx context.Context, req *connect.Request[platformpb.SendMessageRequest], stream *connect.ServerStream[platformpb.TaskEvent]) error {
+	c, err := callerFrom(ctx)
+	if err != nil {
+		return err
+	}
+	var data map[string]any
+	if req.Msg.GetData() != nil {
+		data = req.Msg.GetData().AsMap()
+	}
+	err = p.s.sendMessage(ctx, c, req.Msg.GetNamespace(), req.Msg.GetSession(), req.Msg.GetText(), req.Msg.GetTaskId(), data, func(ev TaskEvent) error {
+		return stream.Send(&platformpb.TaskEvent{TaskId: ev.TaskID, State: ev.State, Kind: ev.Kind, Text: ev.Text, Seq: ev.Seq, Final: ev.Final,
+			Metadata: structPB(ev.Metadata)})
+	})
+	if err != nil {
+		return connectError(err)
+	}
+	return nil
+}
+
+func (p *platformService) GetTask(ctx context.Context, req *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error) {
+	return p.task(ctx, req.Msg, "tasks/get")
+}
+
+func (p *platformService) CancelTask(ctx context.Context, req *connect.Request[platformpb.TaskRequest]) (*connect.Response[platformpb.Task], error) {
+	return p.task(ctx, req.Msg, "tasks/cancel")
+}
+
+func (p *platformService) task(ctx context.Context, msg *platformpb.TaskRequest, method string) (*connect.Response[platformpb.Task], error) {
+	c, err := callerFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t, err := p.s.taskCall(ctx, c, msg.GetNamespace(), msg.GetSession(), method, msg.GetTaskId())
+	if err != nil {
+		return nil, connectError(err)
+	}
+	return connect.NewResponse(&platformpb.Task{Id: t.ID, State: t.State, Text: t.Text, Metadata: structPB(t.Metadata)}), nil
+}
+
+func (p *platformService) EndSession(ctx context.Context, req *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.Session], error) {
+	c, err := callerFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out, err := p.s.endSession(ctx, c, req.Msg.GetNamespace(), req.Msg.GetSession())
+	if err != nil {
+		return nil, connectError(err)
+	}
+	return connect.NewResponse(sessionPB(out)), nil
+}
+
+func (p *platformService) GetSessionUsage(ctx context.Context, req *connect.Request[platformpb.SessionRequest]) (*connect.Response[platformpb.SessionUsage], error) {
+	c, err := callerFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := p.s.sessionUsage(ctx, c, req.Msg.GetNamespace(), req.Msg.GetSession())
+	if err != nil {
+		return nil, connectError(err)
+	}
+	return connect.NewResponse(&platformpb.SessionUsage{Namespace: u.Namespace, Session: u.Session, Model: u.Model, TokensIn: u.TokensIn,
+		TokensOut: u.TokensOut, UsdCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls}), nil
+}
+
+// structPB is m as a Struct, or nil (a value Struct cannot hold is dropped).
+func structPB(m map[string]any) *structpb.Struct {
+	if len(m) == 0 {
+		return nil
+	}
+	s, err := structpb.NewStruct(m)
+	if err != nil {
+		return nil
+	}
+	return s
+}

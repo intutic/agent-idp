@@ -186,6 +186,9 @@ func ToA2A(card *platformv1beta1.AgentCard) A2ACard {
 			// session router bridges kagent 1.0 instances to SSE and relays sandboxed harnesses' own
 			// streams (ARC-9). An External agent streams if its card says it does.
 			Streaming: streaming,
+			// The gateway's session router delivers push notifications for every agent the
+			// platform runs (C9); an External agent's own card says whether it does.
+			PushNotifications: st.Remote == nil,
 			Extensions: []A2AExtension{{
 				URI:         ExtensionURI,
 				Description: "Agent-IDP governance twin: ownership, policies, permissions, cost, and risk",

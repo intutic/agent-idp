@@ -39,6 +39,11 @@ summary.
    types, comments or test fixtures are in the repository, and no Multica binary is in any image.
 5. **2026-10-25.** The observation stack, the Multica images and the downloaded CLI were deleted from
    the machine.
+6. **2026-10-25, a second observation.** To record what a claimed task carries beyond the basic
+   flow, the same published images were self-hosted again, internal testing only, telemetry off,
+   against a test account; no Multica CLI. A client of ours played the runtime and recorded the
+   server's answers through the same proxy. The record grew ("The second run" in the protocol
+   record), the connector was extended from it, and the stack and images were deleted again.
 
 The same person did the scoping research (step 1) and wrote the implementation (step 4).
 

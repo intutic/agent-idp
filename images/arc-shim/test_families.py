@@ -128,10 +128,20 @@ class H(BaseHTTPRequestHandler):
         if self.path.endswith("/cancel"):
             cancelled.set(); return self.reply(200, {})
         if self.path.endswith("/turns"):
-            text = body["input"][0]["content"]
+            first = body["input"][0]
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
             def ev(e): self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n"); self.wfile.flush()
             ev({"type": "turn.created", "id": "t1"})
+            if first["type"] == "user.tool_approval":
+                ok = first["approval"]["status"] == "allow" and first["tool_call_id"] == "c9" and first["thread_id"] == "th"
+                ev({"type": "model.message.delta", "content": "deployed" if ok else "not deployed: " + first["approval"].get("reason", "")})
+                ev({"type": "turn.done", "state": {"status": "done", "required_actions": []}}); return
+            text = first["content"]
+            if "needs approval" in text:
+                ev({"type": "model.message", "tool_calls": [{"id": "c9", "function": {"name": "deploy", "arguments": "{\"env\":\"prod\"}"}}]})
+                ev({"type": "tool.approval_required", "id": "e1", "thread_id": "th", "tool_calls": [{"id": "c9", "source_event_id": "e0"}]})
+                ev({"type": "turn.done", "state": {"status": "done", "output": None, "required_actions": [
+                    {"type": "tool.approval_required", "id": "e1", "thread_id": "th", "tool_calls": [{"id": "c9", "source_event_id": "e0"}]}]}}); return
             ev({"type": "model.message", "tool_calls": [{"id": "c1", "function": {"name": "echo", "arguments": "{}"}}]})
             ev({"type": "tool.response", "tool_call_id": "c1", "content": "tool says hi"})
             if "slow" in text:
@@ -237,6 +247,21 @@ class FamilyTest(unittest.TestCase):
                          "a new adapter resumes the conversation's saved TrueForge session")
         self.assertIn("model-providers", registered,
                       "a restarted process registers its model proxy again: its port changed")
+        for verdict, want in (("approve", "deployed"), ("deny", "not deployed: too risky")):
+            task = arc_shim.Task(f"t-{time.monotonic_ns()}", "ctx", "s1", "this needs approval", "m")
+            worker = threading.Thread(target=arc_shim._run_task, args=(adapter, arc_shim._Histories(), task, lambda _m: None))
+            worker.start()
+            deadline = time.monotonic() + 10
+            while task.snapshot()["state"] != "input-required":
+                self.assertLess(time.monotonic(), deadline, f"the turn never asked: {task.snapshot()}")
+                time.sleep(0.05)
+            asking = task.snapshot()["asking"]
+            self.assertEqual(asking["toolCalls"][0]["tool"], "deploy", "the caller is asked about the tool call TrueForge wants")
+            self.assertTrue(task.answer([{"kind": "data", "data": {"agentidp.input": {"verdict": verdict, "reason": "too risky"}}}]))
+            worker.join(15)
+            snap = task.snapshot()
+            self.assertEqual(snap["state"], "completed", snap["error"])
+            self.assertEqual(snap["output"], want)
         adapter.server.proc.terminate()
 
 

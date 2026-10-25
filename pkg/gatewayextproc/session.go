@@ -89,7 +89,9 @@ type SessionBroker interface {
 type a2aRequestEnvelope struct {
 	Method string `json:"method"`
 	Params struct {
-		ID      string `json:"id"`
+		ID string `json:"id"`
+		// TaskID names the task of a push-config call (v1.0, and v0.3's set).
+		TaskID  string `json:"taskId"`
 		Message struct {
 			ContextID string `json:"contextId"`
 		} `json:"message"`
@@ -103,10 +105,15 @@ var sendMethods = map[string]bool{
 	"SendMessage": true, "SendStreamingMessage": true,
 }
 
-// taskMethods address a task by params.id, in A2A v0.3 and v1.0.
+// taskMethods address a task by params.id, in A2A v0.3 and v1.0, or (the push-config calls)
+// by params.taskId.
 var taskMethods = map[string]bool{
 	"tasks/get": true, "tasks/cancel": true, "tasks/resubscribe": true,
 	"GetTask": true, "CancelTask": true, "SubscribeToTask": true,
+	"tasks/pushNotificationConfig/set": true, "tasks/pushNotificationConfig/get": true,
+	"tasks/pushNotificationConfig/list": true, "tasks/pushNotificationConfig/delete": true,
+	"CreateTaskPushNotificationConfig": true, "GetTaskPushNotificationConfig": true,
+	"ListTaskPushNotificationConfigs": true, "DeleteTaskPushNotificationConfig": true,
 }
 
 // extractContextID reads params.message.contextId from an A2A send (any version).
@@ -142,7 +149,11 @@ func scopedTaskSession(body []byte) (session string, ok bool) {
 	if err := json.Unmarshal(body, &req); err != nil || !taskMethods[req.Method] {
 		return "", false
 	}
-	rest, found := strings.CutPrefix(req.Params.ID, scopedTaskIDPrefix)
+	id := req.Params.ID
+	if req.Params.TaskID != "" {
+		id = req.Params.TaskID
+	}
+	rest, found := strings.CutPrefix(id, scopedTaskIDPrefix)
 	if !found {
 		return "", false
 	}

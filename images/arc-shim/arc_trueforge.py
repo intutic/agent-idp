@@ -16,8 +16,12 @@ hibernation), and drives it:
     cancels the session's running turn.
 
 TrueForge's own sandbox, web search, user questions and generative UI are off: the platform's
-sandbox contains the agent, the sandbox has no route out, and a task's caller answers nothing
-mid-turn. Model calls held for approval are the guardian's (contract 0.3, §3a).
+sandbox contains the agent and has no route out. Model calls held for approval are the
+guardian's (contract 0.3, §3a). TrueForge's own tool approvals are the task's caller's: with
+TRUEFORGE_REQUIRE_APPROVAL set (the bound tools' selectors TrueForge reads: "@all", "@write",
+"@destructive" or tool names, comma-separated), a turn that wants such a tool stops; the task is
+input-required, its status asking (agentidp.input: the tool calls), and the caller's message on
+the task with {"agentidp.input": {"verdict": "approve" | "deny", "reason"}} resumes it.
 """
 
 from __future__ import annotations
@@ -38,6 +42,9 @@ WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 PORT = int(os.environ.get("TRUEFORGE_PORT", "8791"))
 BASE = f"http://127.0.0.1:{PORT}"
 TOOLS_SERVER = "agentidp-tools"
+REQUIRE_APPROVAL = [t.strip() for t in os.environ.get("TRUEFORGE_REQUIRE_APPROVAL", "").split(",") if t.strip()]
+# How long a turn waits for its caller to answer an approval TrueForge asks for.
+APPROVAL_WAIT = float(os.environ.get("TRUEFORGE_APPROVAL_WAIT_SECONDS", "3600"))
 MODEL = "agent-model"
 _START_TIMEOUT = 120.0
 _OUTPUT_LIMIT = 4000
@@ -164,7 +171,11 @@ class TrueForgeAdapter(arc_shim.Adapter):
             self._create("mcp-servers", {"type": "remote", "name": TOOLS_SERVER, "url": url,
                                          "description": "The tools the platform bound to this agent."})
             self._tools_registered = True
-        return [{"name": TOOLS_SERVER, "preload": True}]
+        # Approval is the agent spec's, per server it uses (TrueForge's McpServer reference).
+        ref = {"name": TOOLS_SERVER, "preload": True}
+        if REQUIRE_APPROVAL:
+            ref["require_approval_for_tools"] = REQUIRE_APPROVAL
+        return [ref]
 
     def _session(self, context_id: str, session_id: str) -> str:
         key = f"{context_id or 'stateless'}\x00{session_id}"
@@ -216,15 +227,47 @@ class TrueForgeAdapter(arc_shim.Adapter):
 
         remove = task.on_cancel(cancel) if task is not None else (lambda: None)
         try:
-            yield from self._turn(sid, prompt, task)
+            items = [{"type": "user.message", "content": prompt}]
+            while items:
+                # A turn that ends wanting approvals is resumed by the next, with the caller's
+                # decisions as its input.
+                items = yield from self._turn(sid, items, task)
         finally:
             remove()
 
-    def _turn(self, sid: str, prompt: str, task) -> Iterator[arc_shim.TaskEvent]:
-        body = json.dumps({"input": [{"type": "user.message", "content": prompt}], "stream": True}).encode()
+    def _approvals(self, actions: list[dict], calls: dict, task) -> list[dict]:
+        """Asks the task's caller about the tool calls TrueForge wants approved, and answers the
+        resuming turn's input: one decision per call."""
+        pending = []
+        for action in actions:
+            if action.get("type") != "tool.approval_required":
+                raise RuntimeError(f"TrueForge stopped the turn for {action.get('type')}, which this harness does not answer")
+            for ref in action.get("tool_calls") or []:
+                call = calls.get(ref.get("id"), {})
+                pending.append({"id": ref.get("id"), "thread_id": action.get("thread_id"), "tool": call.get("tool"), "input": call.get("input")})
+        if task is None or not pending:
+            raise RuntimeError("TrueForge wants a tool call approved and no one is asked")
+        names = ", ".join(p["tool"] or p["id"] for p in pending)
+        parts = task.ask({"kind": "tool-approval", "text": f"approve {names}?",
+                          "toolCalls": [{"id": p["id"], "tool": p["tool"], "input": p["input"]} for p in pending]}, timeout=APPROVAL_WAIT)
+        if parts is None:
+            task.check()
+            raise RuntimeError(f"no one answered the approval of {names} within {APPROVAL_WAIT:g}s")
+        answer = next((p["data"].get("agentidp.input") for p in parts if isinstance(p.get("data"), dict) and "agentidp.input" in p["data"]), None)
+        verdict = str((answer or {}).get("verdict", "")).lower()
+        if verdict not in ("approve", "deny"):
+            raise RuntimeError('the approval\'s answer needs {"agentidp.input": {"verdict": "approve" or "deny"}}')
+        decision = {"status": "allow"} if verdict == "approve" else {"status": "deny", "reason": (answer or {}).get("reason") or "denied by the task's caller"}
+        return [{"type": "user.tool_approval", "thread_id": p["thread_id"], "tool_call_id": p["id"], "approval": decision} for p in pending]
+
+    def _turn(self, sid: str, items: list[dict], task):
+        """Streams one TrueForge turn as the task's steps; answers the next turn's input when the
+        turn stopped for approvals, else nothing."""
+        body = json.dumps({"input": items, "stream": True}).encode()
         req = urllib.request.Request(f"{BASE}/api/v1/sessions/{sid}/turns", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
         streamed = False
+        calls: dict = {}
         try:
             resp = urllib.request.urlopen(req, timeout=None)
         except urllib.error.HTTPError as e:
@@ -248,20 +291,22 @@ class TrueForgeAdapter(arc_shim.Adapter):
                 elif kind == "model.message":
                     for call in ev.get("tool_calls") or []:
                         fn = call.get("function") or {}
-                        yield arc_shim.TaskEvent("tool-use", fn.get("name") or call.get("name", ""),
-                                                 {"tool": fn.get("name") or call.get("name"), "id": call.get("id"),
-                                                  "input": fn.get("arguments") or call.get("arguments")})
+                        use = {"tool": fn.get("name") or call.get("name"), "id": call.get("id"), "input": fn.get("arguments") or call.get("arguments")}
+                        calls[call.get("id")] = use
+                        yield arc_shim.TaskEvent("tool-use", use["tool"] or "", use)
                 elif kind == "tool.response":
                     yield arc_shim.TaskEvent("tool-result", _clip(ev.get("content", "")), {"id": ev.get("tool_call_id")})
                 elif kind == "turn.done":
                     state = ev.get("state") or {}
                     status = state.get("status")
                     if status == "done":
+                        if state.get("required_actions"):
+                            return self._approvals(state["required_actions"], calls, task)
                         if not streamed:
                             text = _text((state.get("output") or {}).get("content"))
                             if text:
                                 yield arc_shim.TaskEvent("text", text)
-                        return
+                        return []
                     if status == "cancelled":
                         raise arc_shim.Canceled("the turn was cancelled")
                     raise RuntimeError(state.get("message") or f"TrueForge ended the turn {status}")

@@ -98,6 +98,14 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+              codeMode:
+                description: |-
+                  codeMode serves TrueForge's Code Mode: a NATS the service runs, which TrueForge connects to
+                  over a WebSocket (status.codeModeURL, its sandbox provider's nats_bridge_url) and each
+                  sandbox's code reaches on localhost:4444. Only the callers' namespaces reach the TrueForge
+                  side, which carries no credential, so Code Mode is for a TrueForge in the cluster; the
+                  sandboxes' side may only make requests and read their replies.
+                type: boolean
               egressCIDRs:
                 description: |-
                   egressCIDRs are the networks the sandboxes may reach (with DNS when any are listed); none
@@ -244,6 +252,10 @@ spec:
                 description: activeSandboxes is how many sandboxes exist.
                 format: int32
                 type: integer
+              codeModeURL:
+                description: codeModeURL is the NATS WebSocket TrueForge's Code Mode
+                  connects to, with codeMode.
+                type: string
               conditions:
                 description: 'conditions: Ready (the server runs).'
                 items:

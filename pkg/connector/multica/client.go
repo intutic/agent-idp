@@ -139,6 +139,43 @@ type Agent struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Instructions string `json:"instructions"`
+	// CustomEnv, CustomArgs and MCPConfig are what the agent's owner configured; Skills its
+	// skills, inline (the claim carries them to a client that announces no skill bundles).
+	CustomEnv  map[string]string `json:"custom_env"`
+	CustomArgs []string          `json:"custom_args"`
+	MCPConfig  *MCPConfig        `json:"mcp_config"`
+	Skills     []Skill           `json:"skills"`
+}
+
+// MCPConfig is an agent's MCP servers.
+type MCPConfig struct {
+	Servers map[string]MCPServer `json:"mcpServers"`
+}
+
+// MCPServer is one of them; the connector hands on only remote (http) ones.
+type MCPServer struct {
+	Type    string            `json:"type"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers"`
+}
+
+// Skill is one of an agent's skills: its SKILL.md and its supporting files.
+type Skill struct {
+	Name    string      `json:"name"`
+	Content string      `json:"content"`
+	Files   []SkillFile `json:"files"`
+}
+
+// SkillFile is a skill's supporting file, by its path under the skill.
+type SkillFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// Repo is one of the workspace's repositories.
+type Repo struct {
+	URL         string `json:"url"`
+	Description string `json:"description"`
 }
 
 // Task is a claimed task (the fields the connector reads).
@@ -155,6 +192,13 @@ type Task struct {
 	MaxAttempts     int    `json:"max_attempts"`
 	// DispatchedAt is the claim's own time, which start must echo verbatim.
 	DispatchedAt string `json:"dispatched_at"`
+	// Kind is "direct" (an assignment) or "comment", whose Trigger* fields are the comment the
+	// task answers.
+	Kind                  string `json:"kind"`
+	TriggerCommentContent string `json:"trigger_comment_content"`
+	TriggerAuthorName     string `json:"trigger_author_name"`
+	// Repos are the workspace's repositories.
+	Repos []Repo `json:"repos"`
 }
 
 // Claim claims up to maxTasks tasks of the runtimes.

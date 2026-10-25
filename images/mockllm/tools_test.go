@@ -273,3 +273,38 @@ func TestChatReadsPastSystemReminders(t *testing.T) {
 		t.Errorf("after the tool result and a reminder, content = %v", msg["content"])
 	}
 }
+
+func TestHeldMarkerKeepsAStreamAliveThenAnswers(t *testing.T) {
+	heldKeepalive = 100 * time.Millisecond
+	defer func() { heldKeepalive = 10 * time.Second }()
+	start := time.Now()
+	raw := func(body string) string {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		req.Header.Set("X-AgentIDP-Session", "held-"+t.Name())
+		handleChatCompletions(rec, req)
+		return rec.Body.String()
+	}
+	body := raw(`{"stream":true,"messages":[{"role":"user","content":"wait mockllm-held-1"}]}`)
+	if time.Since(start) < time.Second || !strings.HasPrefix(body, ": mockllm: held for approval\n\n") ||
+		!strings.Contains(body, "mockllm-echo: wait mockllm-held-1") || !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Errorf("after %s: %q", time.Since(start), body)
+	}
+	// Unstreamed, it is a slow call: no comment.
+	if body := raw(`{"messages":[{"role":"user","content":"again mockllm-held-2"}]}`); strings.Contains(body, "held for approval") {
+		t.Errorf("unstreamed: %q", body)
+	}
+}
+
+func TestPushReceiver(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/push/m46", strings.NewReader(`{"kind":"task","id":"t1"}`))
+	req.Header.Set("X-A2A-Notification-Token", "tok")
+	handlePush(rec, req)
+	rec = httptest.NewRecorder()
+	handleDebugPush(rec, httptest.NewRequest(http.MethodGet, "/debug/push", nil))
+	if !strings.Contains(rec.Body.String(), `"path":"/push/m46"`) || !strings.Contains(rec.Body.String(), `"token":"tok"`) ||
+		!strings.Contains(rec.Body.String(), `"id":"t1"`) {
+		t.Errorf("recorded %s", rec.Body.String())
+	}
+}

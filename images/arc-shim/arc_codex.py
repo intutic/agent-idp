@@ -63,7 +63,7 @@ class _Conversation:
         self.last_used = time.monotonic()
         home = WORKSPACE / ".arc" / "codex"  # threads (rollouts) live with the workspace
         home.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ)
+        env = arc_shim.turn_env()  # the starting turn's own variables too
         env.update({"CODEX_HOME": str(home), _KEY_ENV: rt.api_key})
         provider = {"name": "Agent-IDP", "base_url": rt.model_base_url, "env_key": _KEY_ENV, "wire_api": "responses"}
         headers = rt.model_headers(session_id)

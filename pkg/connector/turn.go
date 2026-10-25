@@ -103,14 +103,18 @@ type Turn struct {
 	turns *Turns
 }
 
-// Start sends text to the agent at endpoint in conversation contextID without waiting, and
-// answers the task the turn runs as.
-func (t *Turns) Start(ctx context.Context, endpoint, contextID, text string) (*Turn, error) {
+// Start sends text (and data, a data part, when set) to the agent at endpoint in conversation
+// contextID without waiting, and answers the task the turn runs as.
+func (t *Turns) Start(ctx context.Context, endpoint, contextID, text string, data map[string]any) (*Turn, error) {
 	c, err := t.client(ctx, endpoint)
 	if err != nil {
 		return nil, err
 	}
-	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
+	parts := a2a.ContentParts{a2a.NewTextPart(text)}
+	if data != nil {
+		parts = append(parts, a2a.NewDataPart(data))
+	}
+	msg := a2a.NewMessage(a2a.MessageRoleUser, parts...)
 	msg.ContextID = contextID
 	res, err := c.SendMessage(ctx, &a2a.SendMessageRequest{Message: msg, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
 	if err != nil {
@@ -209,10 +213,17 @@ func replyOf(task *a2a.Task) string {
 	return b.String()
 }
 
-// end answers the result of a task in state st, or false while it runs.
+// end answers the result of a task in state st, or false while it runs. A task that waits for
+// an approval (its status names the ApprovalRequest, agentidp.approval) still runs: an approver
+// decides it, not the connector, and the turn goes on.
 func (f *follower) end(st a2a.TaskStatus) (Result, bool) {
 	if !st.State.Terminal() && st.State != a2a.TaskStateInputRequired && st.State != a2a.TaskStateAuthRequired {
 		return Result{}, false
+	}
+	if st.State == a2a.TaskStateInputRequired && st.Message != nil {
+		if _, approval := st.Message.Metadata["agentidp.approval"]; approval {
+			return Result{}, false
+		}
 	}
 	r := Result{State: st.State, Reply: f.reply}
 	if st.Message != nil {
@@ -226,8 +237,9 @@ func (f *follower) end(st a2a.TaskStatus) (Result, bool) {
 
 // Follow follows the turn until it ends, reporting each step and the answer's text as it comes;
 // a broken stream is followed again, the task as it now stands first (Agent Runtime Contract
-// 0.3, ARC-17), so nothing is reported twice or missed. A turn that ends asking for input ends
-// the follow too: a product's task has no one to answer it.
+// 0.3, ARC-17), so nothing is reported twice or missed. A turn that waits for an approval is
+// followed through the wait; one that asks its caller for input ends the follow: a product's
+// task has no one to answer it.
 func (t *Turn) Follow(ctx context.Context, onStep func(Step), onText func(string)) (Result, error) {
 	f := &follower{onStep: onStep, onText: onText}
 	wait, maxRetries := t.turns.RetryWait, t.turns.MaxRetries

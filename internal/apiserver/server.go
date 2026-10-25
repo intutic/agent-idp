@@ -111,6 +111,17 @@ type Server struct {
 	// DexURL, when set, is the bundled Dex's in-cluster address, served under /dex/.
 	DexURL string
 
+	// The conversations API (conversations.go): Client is the operator's own client, for what
+	// the API writes on a caller's behalf once the caller's rights are checked; Sessions opens
+	// conversations as the gateway does; GatewayURL is the shared Gateway every turn goes
+	// through, with the caller's own token, which GatewayAudience names (a service-account token
+	// for it is accepted here too). GatewayClient defaults to one with no deadline.
+	Client          client.Client
+	Sessions        SessionBroker
+	GatewayURL      string
+	GatewayAudience string
+	GatewayClient   *http.Client
+
 	tokens   sync.Map // token → cachedUser
 	mu       sync.Mutex
 	kube     kubernetes.Interface
@@ -174,6 +185,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/tenants", s.authed(s.handleTenants))
 	mux.HandleFunc("GET /api/v1/approvals", s.authed(s.handleApprovals))
 	mux.HandleFunc("POST /api/v1/approvals/{namespace}/{name}/decision", s.authed(s.handleDecision))
+	mux.HandleFunc("POST /api/v1/sessions", s.authed(s.handleCreateSession))
+	mux.HandleFunc("POST /api/v1/sessions/{namespace}/{name}/messages", s.authed(s.handleSendMessage))
+	mux.HandleFunc("GET /api/v1/sessions/{namespace}/{name}/tasks/{task}", s.authed(s.handleTask("tasks/get")))
+	mux.HandleFunc("POST /api/v1/sessions/{namespace}/{name}/tasks/{task}/cancel", s.authed(s.handleTask("tasks/cancel")))
+	mux.HandleFunc("POST /api/v1/sessions/{namespace}/{name}/end", s.authed(s.handleEndSession))
+	mux.HandleFunc("GET /api/v1/sessions/{namespace}/{name}/usage", s.authed(s.handleSessionUsage))
 	path, grpcHandler := s.grpcHandler()
 	mux.Handle(path, grpcHandler)
 	mux.Handle(grpcreflect.NewHandlerV1(grpcreflect.NewStaticReflector(platformpbconnect.PlatformServiceName)))
@@ -194,6 +211,7 @@ func (s *Server) Handler() http.Handler {
 type caller struct {
 	user   *User
 	client client.WithWatch
+	token  string // the bearer it authenticated with, which a turn carries to the gateway
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, c *caller)
@@ -231,7 +249,7 @@ func (s *Server) callerFor(r *http.Request) (*caller, error) {
 	if err != nil {
 		return nil, &requestError{status: http.StatusInternalServerError, msg: "building the caller's client: " + err.Error()}
 	}
-	return &caller{user: user, client: c}, nil
+	return &caller{user: user, client: c, token: token}, nil
 }
 
 // requestError is a failure the API itself decides (bad input, conflict, no token), as
@@ -272,6 +290,16 @@ func (s *Server) authenticate(ctx context.Context, token string) (*User, error) 
 	}, metav1CreateOptions())
 	if err != nil {
 		return nil, fmt.Errorf("TokenReview: %w", err)
+	}
+	if !review.Status.Authenticated && s.GatewayAudience != "" {
+		// A service-account token for the gateway: one token for both, since every turn the API
+		// sends goes through the gateway with it.
+		review, err = kube.AuthenticationV1().TokenReviews().Create(ctx, &authenticationv1.TokenReview{
+			Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: []string{s.GatewayAudience}},
+		}, metav1CreateOptions())
+		if err != nil {
+			return nil, fmt.Errorf("TokenReview: %w", err)
+		}
 	}
 	if !review.Status.Authenticated {
 		if review.Status.Error != "" {

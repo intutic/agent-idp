@@ -1,6 +1,6 @@
 # Agent Runtime Contract
 
-**Version:** 0.3.0 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
+**Version:** 0.3.1 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
 
 This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
 
@@ -52,8 +52,10 @@ A turn MAY take a long time: a coding agent's can take an hour. So a turn is a t
 - **ARC-17** — `tasks/resubscribe` / `SubscribeToTask` MUST stream the task as it now stands first, then each change, and end with its final status: a client whose stream broke follows the same task again, and resubscribing to a task that already ended replays its end.
 - **Steps.** While a task runs, a harness SHOULD report what it does: answer text as updates of the task's reply artifact, and each other step (thinking, a tool call and its result, a status line, a log line) as a `working` status update whose message carries the step as a data part `{"agentidp.event": {"kind", "text", "data"}}`. Every step carries metadata `"agentidp.event"` (its kind: `text`, `thinking`, `tool-use`, `tool-result`, `status`, `log`) and `"agentidp.seq"` (1, 2, ...), and a task's `history` lists its non-text steps in order, so a client that comes back late, or polls, misses nothing and can tell what it has already seen.
 - **Durability.** A harness with a workspace (`AGENTIDP_WORKSPACE`) SHOULD keep its tasks there, so a finished task stays answerable after a restart or a hibernation; a task that was running when the harness stopped ends `failed`, saying why.
-- **Held calls.** A platform MAY hold a model call for a person's approval (Agent-IDP's guardian, for a guardrail whose action is `approve`). The call waits until an approver decides or the approval expires; a call the harness makes again after its own timeout rejoins the same approval, so a harness SHOULD retry a call that times out while it is held rather than fail its turn. While a task's call is held the harness SHOULD say so on the task: a `status` step naming the approval when the hold starts, and the pending approvals in the task's metadata (`"agentidp.approvals"`), read from `GET /agentidp/v1/holds?session=<session>` at the model endpoint's host. The task stays `working`, not `input-required`: the approval is an approver's to give, not the task's caller's, so the task asks its caller for nothing.
-- Push notification methods are the platform's to answer, not the harness's: a harness answers them `-32003` (push notifications not supported).
+- **Held calls.** A platform MAY hold a model call for a person's approval (Agent-IDP's guardian, for a guardrail whose action is `approve`). The call waits until an approver decides or the approval expires; a call the harness makes again after its own timeout rejoins the same approval, so a harness SHOULD retry a call that times out while it is held rather than fail its turn. While a task's call is held the harness SHOULD say so on the task: a `status` step naming the approval when the hold starts, and the pending approvals in the task's metadata (`"agentidp.approvals"`), read from `GET /agentidp/v1/holds?session=<session>` at the model endpoint's host. While a hold is pending the task SHOULD be `input-required`, its status message naming the approval (`"agentidp.approval": {"namespace", "name", "rule", "reason", "expiresAt"}`), and `working` again once none is; a stream that follows the task ends at `input-required` (A2A), and a resubscribe follows it through the wait to its end. A harness whose A2A library ends a task's execution at `input-required` (a2a-go) keeps it `working` instead; its HarnessClass leaves `capabilities.inputRequired` off.
+- **Deciding a held call.** The caller decides it on the task: a message with the task's `taskId` and a data part `{"agentidp.approval": {"namespace", "name", "verdict": "approve" | "deny", "comment"}}`. The platform records it as the caller's decision when the caller may decide approvals there (Agent-IDP: a service account of the cluster with `update` on `approvalrequests/status`; people decide through the platform API's `SendMessage` with the same data, `DecideApproval`, or the console) and answers the task, still `input-required` until the request is decided. The message never reaches the harness.
+- **Asking the caller.** A harness whose agent asks for something mid-turn (TrueForge's tool approvals) puts the task in `input-required` with the question in its status message's metadata (`"agentidp.input"`); the caller's message on the task (`taskId`) carries the answer, and the turn goes on. A message on a task that asks for nothing is `-32602`.
+- Push notification methods are the platform's to answer, not the harness's (a sandbox has no route out): a harness answers them `-32003` (push notifications not supported). Agent-IDP's gateway answers them for every agent it runs (`tasks/pushNotificationConfig/*`, `*TaskPushNotificationConfig*`, and `configuration.pushNotificationConfig` on a send), follows the task and POSTs each event to the callback, with its token (`A2A-Notification-Token`, and `X-A2A-Notification-Token` for v0.3) and its credentials, until the task ends. A callback is https on the public internet, or an address the operator allows (`agentgateway.extProc.pushNotifications.allowCIDRs`), and the agent's card says `capabilities.pushNotifications: true`.
 
 Minimal exchange ([examples/](examples/)), in v1.0 and in v0.3:
 
@@ -168,7 +170,9 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 ## 6. Security posture expected of a harness
 
 - Model and tool calls go only to the addresses in §4; platforms MAY enforce this with network policy and egress control, and a conforming harness MUST work under it.
+- **ARC-18** — A harness MUST complete a turn whose model call the platform holds for approval. A held call that asked for a stream is answered, within twenty seconds, with its 200 and event-stream headers, then an SSE comment (`: ...`) every 15 seconds until a person decides, then the model's events, or an SSE error event if the call was denied: the harness's client reads past the comments and keeps the connection while they come. A call that did not ask for a stream is answered when the hold ends, so its client must wait as long as the turn may (ARC-16).
 - **ARC-19** — A harness MUST work with every Linux capability dropped and privilege escalation off, as a non-root user, with no Kubernetes service-account token, and under a sandboxing runtime (Agent-IDP: gVisor). It MUST NOT need to install anything, update itself or reach a telemetry endpoint at run time: the image carries what it runs, and its non-model traffic stays off.
+- **ARC-20** — A harness MUST work when its sandbox reaches only the platform: the cluster's DNS and the addresses in §4. Agent-IDP's sandboxes do not reach the Kubernetes API, the internet or another tenant's pods.
 
 ## 7. Conformance
 
@@ -181,19 +185,33 @@ go run ./cmd/agent-conformance --url http://<gateway>/a2a/<namespace>/<agent>/ -
 
 (`--token-file` carries the caller's token Agent-IDP's gateway requires; a harness reached directly needs none.)
 
+The posture of a running sandbox is checked in its cluster, with the kubeconfig's rights to read pods and RuntimeClasses and to run a pod in the sandbox's namespace:
+
+```sh
+go run ./cmd/agent-conformance --posture <namespace>/<sandbox-pod> --refuse <another-tenant-pod-ip>:<port>
+```
+
+- **ARC-19** (MUST, §6), read from the pod: a RuntimeClass whose handler is gVisor (`runsc`) or Kata; no service-account token; every container non-root, with every capability dropped and privilege escalation off; no Secret and no literal credential in the harness's environment (the guardian's key is the platform's).
+- **ARC-20** (MUST, §6): a probe pod, selected by exactly the NetworkPolicies that select the sandbox and under its RuntimeClass, resolves a name through the cluster's DNS and does not connect to the Kubernetes API, an address on the internet, or each `--refuse` address.
+
+Agent-IDP's e2e suite runs it on both reference harnesses (`M45:`) and on every catalog harness in the nightly lane (`M45b:`), with a listener in a namespace that has no policy of its own as the other tenant.
+
 Agent-IDP's e2e suite runs the checker through the live gateway against a kagent-routed agent, both reference harnesses (`harness-echo`, `harness-chat`; sandboxed) and the five light catalog harnesses (`M25:`), and against the seven coding-agent catalog harnesses in the nightly lane (`M25b:`). Before an image joins either matrix it passes the same checker locally (`make harness-conformance IMAGE=<ref>`; CI `harness-conformance.yml`), where the test doubles make three more requirements checkable (mock-mcp, like `memory-mcp`, speaks only MCP 2026-07-28):
 
 - **ARC-10** (MUST for a harness that calls its tools): bound to mock-mcp's echo tool, and in a second run to mock-utcp's, the harness calls the tool when its model (mockllm) asks and answers with the result.
 - **ARC-10b** (SHOULD): the model is offered only the tools `TOOL_<NAME>_TOOLS` allows; mock-mcp also serves a `reverse` tool the binding leaves out.
 - **ARC-11** (MUST, §5): the harness's model calls carry the `x-agentidp-session` header it was called with, read back from mockllm's request log.
 - **ARC-15** (MUST, §3a): mockllm holds a turn (`mockllm-slow-60` in the prompt) long enough for the checker to cancel its task mid-turn.
-- **ARC-19** (MUST, §6): the local run starts the harness with every capability dropped and `no-new-privileges`; Agent-IDP's matrices run every catalog harness under gVisor, with no service-account token, behind a NetworkPolicy that reaches only the platform.
+- **ARC-18** (MUST, §6): mockllm holds a streamed model call (`mockllm-held-45`) with an SSE comment every ten seconds, as the guardian keeps a held call alive, before it answers; the turn completes (`ARC_HELD` sets the length).
+- **ARC-19** (MUST, §6): the local run starts the harness with every capability dropped and `no-new-privileges`, as a non-root user; in a cluster, `--posture` checks the rest (above).
 - **ARC-21** (SHOULD, §3a): the local run mounts a workspace volume, restarts the harness after ARC-14, and asks for that task again: it is still there, completed.
 - **ARC-16** (MUST, §3a): with `ARC_LONG=11m`, mockllm holds a turn past the ten-minute cap CLI harnesses used to have (and model SDKs still default to), and it completes. The hold is per turn: every model call of the turn, a retried one included, is answered at the same deadline. It takes that long, so it runs on request (`ARC_LONG=11m make harness-conformance IMAGE=<ref>`); Agent-IDP's nightly lane runs a twenty-minute turn through the gateway (`M38b`).
 
 The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions. A harness whose class declares one A2A version is checked in that version (`-a2a-versions`, `ARC_A2A_VERSIONS=0.3`): its v0.3 checks (ARC-5, 6, 9) or its v1.0 checks (ARC-12, 12b), with the tool and session checks sent in the version it answers.
 
 ## Changes
+
+- **0.3.1** (2026-10-25): a task whose model call is held is `input-required`, and its caller decides the approval on the task (§3a); a harness can ask its caller mid-turn (§3a); a model call held for approval is kept alive, and a harness completes the turn (ARC-18, §6); what a sandbox reaches (ARC-20, §6), and both posture rules checked on a running sandbox (`agent-conformance --posture`). Agent-IDP's sandboxes now require a non-root user (`runAsNonRoot`): an image's `USER` must be numeric.
 
 - **0.3.0** (2026-10-24): the security posture a harness must run under (ARC-19, §6) and durable tasks (ARC-21). Turns are tasks (§3a). A send that asks not to wait answers a task (ARC-14), which can be cancelled (ARC-15) and resubscribed to (ARC-17); no harness caps a turn of its own, and `AGENTIDP_TURN_TIMEOUT_SECONDS` is the platform's bound (ARC-16); a running task reports its steps, numbered, and the model calls held for approval; tasks survive a restart where there is a workspace. Task calls are no longer optional.
 

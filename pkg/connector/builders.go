@@ -106,10 +106,10 @@ func Build(rc *platformv1beta1.RuntimeConnector, o Options) (Objects, error) {
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
 		ObjectMeta: meta(),
 		Spec: appsv1.DeploymentSpec{
-			// One connector per RuntimeConnector: its daemon id is the object's, and two
-			// processes under one id would race each other's registrations.
-			Replicas: ptr.To(int32(1)),
-			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
+			// spec.replicas processes under the object's daemon id: registering again keeps a
+			// running task with the process that runs it, and each task goes to one claim
+			// (multica-runtime-protocol.md), so they roll like any Deployment.
+			Replicas: ptr.To(max(rc.Spec.Replicas, 1)),
 			Selector: &metav1.LabelSelector{MatchLabels: PodLabels(rc.Name)},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: PodLabels(rc.Name),

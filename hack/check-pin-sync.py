@@ -24,6 +24,7 @@ COPIES = {
     "OTEL_COLLECTOR_IMAGE": ["charts/agent-idp/values.yaml", "test/e2e/m16_telemetry_test.go"],
     "MILVUS_IMAGE": ["charts/agent-idp/values.yaml"],
     "QDRANT_IMAGE": ["charts/agent-idp/values.yaml"],
+    "NATS_IMAGE": ["charts/agent-idp/values.yaml"],
     "PD_SIDECAR_IMAGE": ["internal/controller/modelpool_disaggregation.go"],
     "SANDBOX_SERVICE_IMAGE": ["api/v1beta1/sandboxservice_types.go"],
 }

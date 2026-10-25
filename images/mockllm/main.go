@@ -13,6 +13,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -113,20 +114,28 @@ const failMarker = "mockllm-fail-500"
 // gave up on and retried still waits out the same deadline. Calls within the marker's length after
 // the deadline are that turn's later calls and are answered at once; a call after that starts a
 // new turn.
-var slowMarker = regexp.MustCompile(`mockllm-slow-([0-9]+)`)
+//
+// "mockllm-held-<seconds>" is the same turn, answered the way the platform's guardian answers a
+// call it holds for approval (ARC-18): a call that asks for a stream gets its 200 and
+// event-stream headers at once, then an SSE comment every heldKeepalive until the deadline, then
+// its events. A harness whose client cannot read past comments, or drops a stream that is quiet
+// in between, fails it.
+var slowMarker = regexp.MustCompile(`mockllm-(slow|held)-([0-9]+)`)
+
+var heldKeepalive = 10 * time.Second // a var for tests
 
 var slowTurns = struct {
 	sync.Mutex
 	deadlines map[string]time.Time
 }{deadlines: map[string]time.Time{}}
 
-// holdIfSlow waits out a slow marker in text; false when the caller went away first.
-func holdIfSlow(r *http.Request, text string) bool {
+// holdIfSlow waits out a slow or held marker in text; false when the caller went away first.
+func holdIfSlow(w http.ResponseWriter, r *http.Request, text string, stream bool) bool {
 	m := slowMarker.FindStringSubmatch(text)
 	if m == nil {
 		return true
 	}
-	secs, _ := strconv.Atoi(m[1])
+	secs, _ := strconv.Atoi(m[2])
 	now := time.Now()
 	key := r.Header.Get("X-AgentIDP-Session") + "\x00" + m[0]
 	hold := time.Duration(min(secs, 1800)) * time.Second
@@ -142,11 +151,27 @@ func holdIfSlow(r *http.Request, text string) bool {
 		}
 	}
 	slowTurns.Unlock()
-	select {
-	case <-time.After(time.Until(deadline)):
-		return true
-	case <-r.Context().Done():
-		return false
+	var tick <-chan time.Time
+	if m[1] == "held" && stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		t := time.NewTicker(heldKeepalive)
+		defer t.Stop()
+		tick = t.C
+	}
+	for {
+		select {
+		case <-time.After(time.Until(deadline)):
+			return true
+		case <-r.Context().Done():
+			return false
+		case <-tick:
+			_, _ = io.WriteString(w, ": mockllm: held for approval\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
 	}
 }
 
@@ -210,7 +235,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 	logRequest(r, "chat.completions", tools, hadToolResult)
-	if !holdIfSlow(r, lastUser) {
+	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
 
@@ -384,6 +409,8 @@ func main() {
 	mux.HandleFunc("/v1/embeddings", handleEmbeddings)
 	mux.HandleFunc("/v1/models", handleModels)
 	mux.HandleFunc("/debug/requests", handleDebugRequests)
+	mux.HandleFunc("POST /push/", handlePush)
+	mux.HandleFunc("GET /debug/push", handleDebugPush)
 	mux.HandleFunc("/healthz", handleHealthz)
 	// A logged 404, so a client that speaks an API this double lacks names the path it wanted.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -468,7 +495,7 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		break
 	}
 	logRequest(r, "anthropic.messages", tools, hadToolResult)
-	if !holdIfSlow(r, lastUser) {
+	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
 	if name := echoTool(tools); name != "" && !hadToolResult {
@@ -592,7 +619,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	tools := responsesToolNames(req.Tools)
 	toolResult, hadToolResult := responsesToolResult(req.Input)
 	logRequest(r, "responses", tools, hadToolResult, responsesInputTypes(req.Input)...)
-	if !holdIfSlow(r, lastUser) {
+	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
 	if name := echoTool(tools); name != "" && !hadToolResult {
@@ -668,4 +695,30 @@ func responsesInputTypes(raw json.RawMessage) []string {
 		out = append(out, t)
 	}
 	return out
+}
+
+// pushed is every push notification mockllm received as an A2A push receiver (POST /push/<name>),
+// for the specs of the platform's push delivery: the path, the token and credentials it
+// carried, and the event.
+var pushed = struct {
+	sync.Mutex
+	got []map[string]any
+}{}
+
+func handlePush(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var event any
+	_ = json.Unmarshal(body, &event)
+	pushed.Lock()
+	pushed.got = append(pushed.got, map[string]any{"path": r.URL.Path, "token": r.Header.Get("X-A2A-Notification-Token"),
+		"authorization": r.Header.Get("Authorization"), "event": event})
+	pushed.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func handleDebugPush(w http.ResponseWriter, _ *http.Request) {
+	pushed.Lock()
+	defer pushed.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"pushed": pushed.got})
 }

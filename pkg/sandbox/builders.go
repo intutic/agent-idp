@@ -174,7 +174,10 @@ func BuildSandboxTemplate(
 	podSpec := map[string]any{
 		"containers":                   []any{container},
 		"automountServiceAccountToken": false,
+		// Agent Runtime Contract ARC-19: a harness runs as a non-root user (its image's numeric
+		// USER; the kubelet refuses a root or non-numeric one).
 		"securityContext": map[string]any{
+			"runAsNonRoot":   true,
 			"seccompProfile": map[string]any{jsonKeyType: "RuntimeDefault"},
 		},
 	}

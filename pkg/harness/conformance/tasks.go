@@ -208,9 +208,10 @@ func checkCancel(ctx context.Context, p taskProbe, slowPrompt string) error {
 }
 
 // checkLongTurn is ARC-16: a turn that takes longer than the CLI caps the contract used to allow
-// (mockllm holds the model's answer past them) still completes.
-func checkLongTurn(ctx context.Context, p taskProbe, prompt string, within time.Duration) error {
-	taskID, err := p.send(ctx, "arc-probe-16", prompt)
+// (mockllm holds the model's answer past them) still completes. ARC-18 is the same turn with the
+// model call held as the guardian holds one for approval.
+func checkLongTurn(ctx context.Context, p taskProbe, probe, prompt string, within time.Duration) error {
+	taskID, err := p.send(ctx, probe, prompt)
 	if err != nil {
 		return err
 	}
@@ -219,7 +220,7 @@ func checkLongTurn(ctx context.Context, p taskProbe, prompt string, within time.
 		return err
 	}
 	if state != "completed" {
-		return fmt.Errorf("long task %s ended %s, want completed", taskID, state)
+		return fmt.Errorf("task %s ended %s, want completed", taskID, state)
 	}
 	return nil
 }

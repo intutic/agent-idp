@@ -162,6 +162,9 @@ type Router struct {
 	// Tasks, when set, is told the states of the tasks every routed reply carried (see
 	// TaskObserver and CheckTasks).
 	Tasks TaskObserver
+	// Push, when set, answers the push-config methods and delivers the notifications (push.go);
+	// unset, they are answered as not supported.
+	Push *Push
 }
 
 func (r *Router) readyTimeout() time.Duration {
@@ -292,6 +295,11 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	scope := PushScope{Namespace: namespace, Agent: agent, Session: session}
+	if _, ok := pushOps[rpc.Method]; ok {
+		r.answerPush(w, req, rpc, body, scope)
+		return
+	}
 	if r.Activity != nil {
 		// The request is activity whether or not the upstream answers well; a failing turn
 		// still means someone is using the session.
@@ -299,14 +307,8 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		defer r.keepActive(req.Context(), namespace, session)()
 	}
 	scoped := newScopingWriter(w, session, rpc.Method)
-	if r.Tasks != nil {
-		// Deferred first, so it runs after finish has read the whole reply.
-		defer func() {
-			if seen := scoped.seen(); len(seen) > 0 {
-				r.Tasks.Observe(context.WithoutCancel(req.Context()), namespace, session, seen)
-			}
-		}()
-	}
+	// Deferred first, so it runs after finish has read the whole reply.
+	defer r.afterReply(req, body, rpc.Method, scope, scoped)
 	defer scoped.finish()
 	w = scoped
 	if target.Kind == TargetA2AGRPC {
@@ -345,6 +347,20 @@ func (r *Router) serveAgent(w http.ResponseWriter, req *http.Request, namespace,
 	_ = json.Unmarshal(body, &rpc)
 	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	req.URL.Path, req.URL.RawPath = rest, ""
+	scope := PushScope{Namespace: namespace, Agent: name}
+	if _, ok := pushOps[rpc.Method]; ok {
+		if t, err := r.Resolver.ResolveAgent(req.Context(), namespace, name); err != nil || t.Agent == "" {
+			writeJSONRPCErrorID(w, http.StatusNotFound, rpc.ID, -32000, fmt.Sprintf("session router: no agent %s/%s", namespace, name))
+			return
+		}
+		r.answerPush(w, req, rpc, body, scope)
+		return
+	}
+	// An agent's own task ids pass as they are; the reply is read for the tasks it carries.
+	watched := newScopingWriter(w, "", rpc.Method)
+	defer r.afterReply(req, body, rpc.Method, scope, watched)
+	defer watched.finish()
+	w = watched
 
 	deadline := time.Now().Add(r.readyTimeout())
 	for {
@@ -495,4 +511,32 @@ func WriteJSONRPCError(w http.ResponseWriter, status, code int, message string) 
 		"jsonrpc": "2.0", "id": nil,
 		"error": map[string]any{"code": code, "message": message},
 	})
+}
+
+// answerPush answers a push-config call, or says the platform delivers none.
+func (r *Router) answerPush(w http.ResponseWriter, req *http.Request, rpc jsonrpcRequest, body []byte, scope PushScope) {
+	if r.Push == nil {
+		writeJSONRPCErrorID(w, http.StatusOK, rpc.ID, pushNotSupported, "push notifications are not configured on this platform")
+		return
+	}
+	r.servePush(w, req, rpc.ID, rpc.Method, body, scope)
+}
+
+// pushNotSupported is A2A's PushNotificationNotSupportedError.
+const pushNotSupported = -32003
+
+// afterReply tells Tasks what a session's reply carried, and keeps the push config a send
+// carried for the task it started.
+func (r *Router) afterReply(req *http.Request, body []byte, method string, scope PushScope, w *scopingWriter) {
+	seen := w.seen()
+	if len(seen) == 0 {
+		return
+	}
+	ctx := context.WithoutCancel(req.Context())
+	if r.Tasks != nil && scope.Session != "" {
+		r.Tasks.Observe(ctx, scope.Namespace, scope.Session, seen)
+	}
+	if doc, ok := inlinePush(body); ok && r.Push != nil {
+		r.pushInline(ctx, doc, method, scope, seen)
+	}
 }

@@ -20,7 +20,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
@@ -74,6 +76,34 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 		err := k8sClient.Status().Update(ctx, ar)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("must match the authenticated user"))
+	})
+
+	It("accepts the delegate's decision for a service account that may decide there, and no other", func() {
+		ar := newRequest(uniqueName("ar-delegated"))
+		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
+		DeferCleanup(func() { deleteAndWait(ar) })
+		ar.Status.Phase = platformv1beta1.ApprovalPhasePending
+		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("approver"), Namespace: testNamespace}, Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{platformv1beta1.GroupVersion.Group}, Resources: []string{"approvalrequests/status"}, Verbs: []string{"update"}}}}
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name, Namespace: testNamespace},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "ops", Namespace: testNamespace}}})).To(Succeed())
+
+		// This suite's client is the delegate (the ext-proc, live).
+		ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
+			By: "system:serviceaccount:" + testNamespace + ":intern", Verdict: "Approve", DecidedAt: metav1.Now(),
+		})
+		err := k8sClient.Status().Update(ctx, ar)
+		Expect(err).To(HaveOccurred(), "a service account that may not decide")
+		Expect(err.Error()).To(ContainSubstring("must match the authenticated user"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ar), ar)).To(Succeed())
+		ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
+			By: "system:serviceaccount:" + testNamespace + ":ops", Verdict: "Approve", DecidedAt: metav1.Now(),
+		})
+		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
 	})
 
 	It("denies a decision on an already-terminal request", func() {

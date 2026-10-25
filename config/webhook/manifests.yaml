@@ -175,6 +175,26 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-platform-agentidp-io-v1beta1-runtimeconnector
+  failurePolicy: Fail
+  name: vruntimeconnector-v1beta1.kb.io
+  rules:
+  - apiGroups:
+    - platform.agentidp.io
+    apiVersions:
+    - v1beta1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - runtimeconnectors
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-platform-agentidp-io-v1beta1-telemetrypolicy
   failurePolicy: Fail
   name: vtelemetrypolicy-v1beta1.kb.io

@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -253,6 +255,17 @@ func main() {
 		platformAPI = &apiserver.Server{
 			Config: mgr.GetConfig(), Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper(),
 			Addr: apiAddr, CertDir: apiCertPath, Console: console.FS(), DexURL: apiDexURL,
+		}
+		// The conversations API: uncached, so a session it just opened reads back at once.
+		if gw, gwNS := os.Getenv("AGENTGATEWAY_NAME"), os.Getenv("AGENTGATEWAY_NAMESPACE"); gw != "" && gwNS != "" {
+			direct, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme(), Mapper: mgr.GetRESTMapper()})
+			if err != nil {
+				setupLog.Error(err, "Failed to build the platform API's client")
+				os.Exit(1)
+			}
+			platformAPI.Client, platformAPI.Sessions = direct, &controller.GatewayExtProcSessionBroker{Client: direct}
+			platformAPI.GatewayURL = fmt.Sprintf("http://%s.%s.svc.cluster.local", gw, gwNS)
+			platformAPI.GatewayAudience = os.Getenv("GATEWAY_AUTH_AUDIENCE")
 		}
 		if apiOIDC.IssuerURL != "" {
 			platformAPI.OIDC = &apiOIDC
@@ -720,6 +733,7 @@ func main() {
 		Applier:          controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
 		Image:            os.Getenv("SANDBOX_SERVER_IMAGE"),
 		ExecImage:        os.Getenv("SANDBOX_EXEC_IMAGE"),
+		NATSImage:        os.Getenv("SANDBOX_NATS_IMAGE"),
 		GatewayName:      os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace: os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		APIServerEgress:  apiServerEgress,
@@ -758,7 +772,9 @@ func main() {
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1beta1.SetupApprovalRequestStatusWebhookWithManager(mgr); err != nil {
+		// The ext-proc records the verdicts service accounts send on their tasks; the webhook
+		// checks each one's own rights (GATEWAY_EXTPROC_SERVICE_ACCOUNT, its username).
+		if err := webhookv1beta1.SetupApprovalRequestStatusWebhookWithManager(mgr, os.Getenv("GATEWAY_EXTPROC_SERVICE_ACCOUNT")); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "ApprovalRequest")
 			os.Exit(1)
 		}
@@ -767,6 +783,10 @@ func main() {
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		if err := webhookv1beta1.SetupAgentWorkflowWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "AgentWorkflow")
+			os.Exit(1)
+		}
+		if err := webhookv1beta1.SetupRuntimeConnectorWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "RuntimeConnector")
 			os.Exit(1)
 		}
 	}

@@ -34,9 +34,11 @@ import (
 
 // M39: a model call held for approval inside a task (Agent Runtime Contract 0.3, §3a). A
 // session-scoped harness-chat agent under a GuardrailPolicy that holds any call carrying a
-// secret: the task stays working and says it waits on an ApprovalRequest (a status step, and
-// metadata "agentidp.approvals"); an approval given after the old 30-second cap still lets the
-// held call through, and the task completes; a denial fails it. One ApprovalRequest per hold.
+// secret: the task is input-required and its status names the ApprovalRequest it waits on (and
+// a status step, and metadata "agentidp.approvals"). The task's caller, a service account, sends
+// its verdict on the task: refused while it has no right to decide, recorded as its own decision
+// once it has, and the held call goes through, after the old 30-second cap, and the task
+// completes. A denial made out of band fails it. One ApprovalRequest per hold.
 var _ = Describe("M39: approvals inside tasks (a held model call shows on its task, waits past the old 30s cap for its approver, and resumes or fails with the decision)", Ordered, func() {
 	const (
 		testNamespace   = "e2e-m39"
@@ -46,6 +48,22 @@ var _ = Describe("M39: approvals inside tasks (a held model call shows on its ta
 
 	post := func(agent, body string) (int, string) {
 		return gatewayRPC(gatewayEndpoint, testNamespace, agent, body, false)
+	}
+	contexts := map[string]string{}
+	contextOf := func(agent string) string {
+		if contexts[agent] == "" {
+			contexts[agent] = fmt.Sprintf("m39-%s-%d", agent, time.Now().Unix())
+		}
+		return contexts[agent]
+	}
+	// verdict sends the caller's verdict on the task, as a data part, and answers the reply.
+	verdict := func(agent, id, name, v string) string {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"v","method":"message/send","params":{"message":{"kind":"message","role":"user","messageId":"v-%d",`+
+			`"taskId":"%s","contextId":"%s","parts":[{"kind":"data","data":{"agentidp.approval":{"namespace":"%s","name":"%s","verdict":"%s"}}}]}}}`,
+			time.Now().UnixNano(), id, contextOf(agent), testNamespace, name, v)
+		status, reply := post(agent, body)
+		Expect(status).To(Equal(200), reply)
+		return reply
 	}
 	type taskDoc struct {
 		ID     string `json:"id"`
@@ -69,8 +87,8 @@ var _ = Describe("M39: approvals inside tasks (a held model call shows on its ta
 		return v.Result, reply
 	}
 	start := func(agent string) string {
-		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"nb","method":"message/send","params":{"configuration":{"blocking":false},"message":{"kind":"message","role":"user","messageId":"m-%d","contextId":"m39-%s-%d","parts":[{"kind":"text","text":"%s"}]}}}`,
-			time.Now().UnixNano(), agent, time.Now().Unix(), secretPrompt)
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"nb","method":"message/send","params":{"configuration":{"blocking":false},"message":{"kind":"message","role":"user","messageId":"m-%d","contextId":"%s","parts":[{"kind":"text","text":"%s"}]}}}`,
+			time.Now().UnixNano(), contextOf(agent), secretPrompt)
 		var id string
 		Eventually(func(g Gomega) {
 			status, reply := post(agent, body)
@@ -89,7 +107,7 @@ var _ = Describe("M39: approvals inside tasks (a held model call shows on its ta
 		var name string
 		Eventually(func(g Gomega) {
 			t, reply := getTask(agent, id)
-			g.Expect(t.Status.State).To(Equal("working"), "a held task still works: %s", reply)
+			g.Expect(t.Status.State).To(Equal("input-required"), "a held task waits for its approver: %s", reply)
 			pending, _ := t.Metadata["agentidp.approvals"].([]any)
 			g.Expect(pending).To(HaveLen(1), reply)
 			name, _ = pending[0].(map[string]any)["name"].(string)
@@ -185,12 +203,33 @@ spec:
 	It("an approval given after the old 30s cap lets the held call through, and the task completes", func() {
 		id := start("approved")
 		name := waitsOnApproval("approved", id)
+		By("the caller's verdict is refused while it may not decide approvals here")
+		Expect(verdict("approved", id, name, "approve")).To(ContainSubstring("may not decide approvals in " + testNamespace))
 		By("leaving it undecided past 30 seconds: the hold lasts as long as its request's 600s TTL")
 		Consistently(func(g Gomega) {
 			t, reply := getTask("approved", id)
-			g.Expect(t.Status.State).To(Equal("working"), reply)
+			g.Expect(t.Status.State).To(Equal("input-required"), reply)
 		}, 45*time.Second, 5*time.Second).Should(Succeed())
-		decide(name, "Approve")
+		By("given the right, the caller's verdict on the task is its own decision")
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: m39-approver, namespace: %[1]s}
+rules: [{apiGroups: [platform.agentidp.io], resources: [approvalrequests/status], verbs: [update]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: m39-approver, namespace: %[1]s}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: m39-approver}
+subjects: [{kind: ServiceAccount, name: %[2]s, namespace: %[3]s}]
+`, testNamespace, gatewayCaller, gatewayCallerNamespace))
+		var reply string
+		Eventually(func() string { reply = verdict("approved", id, name, "approve"); return reply }, time.Minute, 5*time.Second).
+			Should(ContainSubstring("is recorded"))
+		Expect(reply).To(ContainSubstring(`"input-required"`))
+		by, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "approvalrequest", name, "-o", "jsonpath={.status.decisions[0].by}"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(by).To(Equal("system:serviceaccount:" + gatewayCallerNamespace + ":" + gatewayCaller))
 		done := awaitEnd("approved", id, "completed")
 		Expect(done.Metadata).NotTo(HaveKey("agentidp.approvals"))
 		Expect(requestsFor("approved")).To(HaveLen(1), "one hold, one ApprovalRequest")

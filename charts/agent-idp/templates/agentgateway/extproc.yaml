@@ -65,6 +65,58 @@ rules:
 # gateway, which validates workloads' tokens with them (pkg/gatewayextproc's JWKSRelay).
 - nonResourceURLs: [/openid/v1/jwks]
   verbs: [get]
+# C5: a service account's approval verdict sent on its waiting task. The hook reads the
+# ApprovalRequest, checks the caller's own rights with a SubjectAccessReview, and appends the
+# caller's decision; the ApprovalRequest webhook re-checks those rights before it lets this pod
+# record a decision for anyone (GATEWAY_EXTPROC_SERVICE_ACCOUNT on the operator). The issuer
+# the verdict's caller must come from is the cluster's discovery document.
+- apiGroups: [platform.agentidp.io]
+  resources: [approvalrequests]
+  verbs: [get]
+- apiGroups: [platform.agentidp.io]
+  resources: [approvalrequests/status]
+  verbs: [update]
+- apiGroups: [authorization.k8s.io]
+  resources: [subjectaccessreviews]
+  verbs: [create]
+- nonResourceURLs: [/.well-known/openid-configuration]
+  verbs: [get]
+# C9: push notifications. A task's callbacks carry their receivers' credentials, so they are in a
+# Secret the conversation (or the agent) owns, agentidp-push-<session> or
+# agentidp-push-agent-<agent>, which the router creates, updates and deletes; it lists the
+# tasks with callbacks on the owner's platform.agentidp.io/push-tasks annotation (patch, above).
+- apiGroups: [""]
+  resources: [secrets]
+  verbs: [create, update, delete]
+---
+# C9: one replica delivers push notifications, the holder of this Lease.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentidp-gateway-extproc-push
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [get, create, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentidp-gateway-extproc-push
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentidp-gateway-extproc-push
+subjects:
+- kind: ServiceAccount
+  name: agentidp-gateway-extproc
+  namespace: {{ .Release.Namespace }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -105,6 +157,9 @@ spec:
         # the upstream every sandbox.scope=session agent's backend points at.
         ports: [{containerPort: 50051, name: extproc}, {containerPort: 8080, name: session-router}]
         env:
+        - name: POD_NAMESPACE
+          valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+        - {name: PUSH_ALLOW_CIDRS, value: {{ join "," .Values.agentgateway.extProc.pushNotifications.allowCIDRs | quote }}}
         # M18/D15: always set — ApprovalsAPIServer is unconditionally part of the operator
         # Deployment (see internal/controller/approvalsapi.go), unlike Presidio/Nemo below,
         # which stay conditional on their own values gates.
@@ -196,6 +251,23 @@ spec:
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: {{ .Values.kagent.namespace }}}
     ports: [{protocol: TCP, port: 8083}]
+  # C9: push notifications to callbacks on the public internet (https), and to the receivers
+  # allowCIDRs names (any port).
+  - to:
+    - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8]}
+    ports: [{protocol: TCP, port: 443}]
+  {{- with .Values.agentgateway.extProc.pushNotifications.allowCIDRs }}
+  - to:
+    {{- range . }}
+    - ipBlock: {cidr: {{ . }}}
+    {{- end }}
+  {{- end }}
+  {{- with .Values.agentgateway.extProc.pushNotifications.allowNamespaceLabels }}
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          {{- toYaml . | nindent 10 }}
+  {{- end }}
 {{- end }}
 ---
 # Wires every request through the shared Gateway to this hook — see pkg/gatewayextproc's

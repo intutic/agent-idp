@@ -47,6 +47,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -77,6 +78,8 @@ class Tool:
     token: str = ""
     protocol: str = "mcp"
     allowed: list[str] = field(default_factory=list)
+    # headers are sent on every call: a task's own MCP server's (add_task_tools).
+    headers: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -421,6 +424,7 @@ class _MCPClient:
         extra = {"MCP-Protocol-Version": MCP_PROTOCOL_VERSION, "Mcp-Method": method}
         if method == "tools/call":
             extra["Mcp-Name"] = mcp_header_value(params.get("name", ""))
+        extra.update(self.binding.headers)
         reply, _ = _http_json(self.binding.url, self.binding.token,
                               {"jsonrpc": "2.0", "id": self._id(), "method": method, "params": params}, extra=extra)
         return self._result(method, reply)
@@ -784,6 +788,10 @@ class Task:
         self.cancel_requested = False
         self.timed_out = False
         self.approvals: list[dict] = []
+        self.env: dict = {}  # the turn's own environment variables (agentidp.task "env")
+        self.brief: dict = {}  # what the send's agentidp.task data part carried
+        self._asking: Optional[dict] = None  # what the turn asks its caller (ask), while it waits
+        self._answer: Optional[list[dict]] = None
         self.on_change: Optional[Callable[["Task"], None]] = None
         self._cond = threading.Condition()
         self._procs: set[subprocess.Popen] = set()
@@ -792,14 +800,50 @@ class Task:
     # -- the turn's side -----------------------------------------------------------------------
 
     def set_approvals(self, pending: list[dict]) -> None:
+        """Records the model calls the guardian holds for the task: while any is pending the task
+        waits for input (an approver's verdict), and works again once none is."""
         with self._cond:
             self.approvals = list(pending)
+            if self.state in _TERMINAL:
+                return
+            waiting = "input-required" if self.approvals or self._asking is not None else "working"
+            if self.state != waiting and self.state != "submitted":
+                self.state = waiting
+                self._changed()
+
+    def ask(self, question: dict, timeout: Optional[float] = None) -> Optional[list[dict]]:
+        """Stops the turn for its caller's input: the task is input-required, with question as
+        its status metadata ("agentidp.input"), until the caller sends a message on the task;
+        answers that message's parts (None when the task ended or timeout passed first). How a
+        harness whose own agent asks for something (TrueForge's tool approvals) asks the task's
+        caller."""
+        with self._cond:
+            if self.state in _TERMINAL:
+                return None
+            self._asking, self._answer = dict(question), None
+            self.state = "input-required"
+            self._changed()
+            self._cond.wait_for(lambda: self._answer is not None or self.state in _TERMINAL, timeout)
+            answer, self._asking, self._answer = self._answer, None, None
+            if self.state not in _TERMINAL:
+                self.state = "input-required" if self.approvals else "working"
+                self._changed()
+            return answer
+
+    def answer(self, parts: list[dict]) -> bool:
+        """Hands a caller's message to the turn that asks for it; False when none asks."""
+        with self._cond:
+            if self._asking is None or self.state in _TERMINAL:
+                return False
+            self._answer = list(parts)
+            self._cond.notify_all()
+            return True
 
     def emit(self, ev: TaskEvent) -> None:
         with self._cond:
             if self.state in _TERMINAL:
                 return
-            self.state = "working"
+            self.state = "input-required" if self.approvals or self._asking is not None else "working"
             self.events.append({"seq": len(self.events) + 1, "kind": ev.kind, "text": ev.text,
                                 "data": ev.data, "ts": _now()})
             if ev.kind == "text" and ev.text:
@@ -892,7 +936,7 @@ class Task:
             return {"id": self.id, "contextId": self.context_id, "state": self.state, "prompt": self.prompt,
                     "messageId": self.message_id, "output": "".join(self.output), "events": list(self.events),
                     "error": self.error, "created": self.created, "updated": self.updated,
-                    "approvals": list(self.approvals)}
+                    "approvals": list(self.approvals), "asking": dict(self._asking) if self._asking else None}
 
     def _changed(self) -> None:
         self.updated = _now()
@@ -1007,6 +1051,8 @@ def run_cli(args: list[str], cwd=None, env: Optional[dict] = None, on_line: Opti
     (or its turn timeout) stops it and everything it started; stdout is handed to on_line line by
     line as it is printed, and returned whole with stderr. Raises Canceled when stopped."""
     task = current_task()
+    if task is not None and task.env:
+        env = dict(env if env is not None else os.environ, **task.env)
     proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     if task is not None:
@@ -1062,9 +1108,11 @@ _HOLD_POLL = 2.0
 def _watch_holds(rt: Runtime, task: Task) -> None:
     """While task runs, reports the model calls the guardian holds for its session: a status step
     when one starts waiting for a person's approval and when it stops, and the pending ones in
-    the task's metadata ("agentidp.approvals"). The task stays working: the approval is an
-    approver's to give (ApprovalRequest, DecideApproval), not the task's caller's, so the task
-    asks its caller for nothing."""
+    the task's metadata ("agentidp.approvals"). While one is pending the task is input-required,
+    its status naming the ApprovalRequest ("agentidp.approval"): an approver decides it
+    (DecideApproval, or a message on the task carrying {"agentidp.approval": {"namespace",
+    "name", "verdict"}}, which the platform's gateway records as the caller's decision), and the
+    held call, and the task, go on."""
     pending: dict[tuple, dict] = {}
     while task.state not in _TERMINAL:
         now = {(h.get("namespace"), h.get("name")): h for h in holds(rt, task.session_id)}
@@ -1082,6 +1130,110 @@ def _watch_holds(rt: Runtime, task: Task) -> None:
             task._cond.wait_for(lambda: task.state in _TERMINAL, _HOLD_POLL)
 
 
+TASK_KEY = "agentidp.task"
+
+
+def turn_env(base: Optional[dict] = None) -> dict:
+    """The environment for a process the current turn starts: base (default os.environ) with the
+    turn's own variables (a send's agentidp.task "env"). A process that outlives the turn (a CLI
+    kept per conversation) keeps those of the turn that started it."""
+    env = dict(base if base is not None else os.environ)
+    task = current_task()
+    if task is not None:
+        env.update(task.env)
+    return env
+
+
+_task_tools_lock = threading.Lock()
+
+
+def add_task_tools(rt: Runtime, tools: list[dict]) -> list[str]:
+    """Adds a task's MCP servers ({"name", "url", "headers"}) to the agent's tools, as bindings
+    named task_<name>: what bound_tools and the local MCP server offer from then on, in this
+    sandbox (one conversation's, for a session-scoped agent). Answers the names it added."""
+    global _tools_cache
+    added = []
+    with _task_tools_lock:
+        for t in tools:
+            name = "task_" + re.sub(r"[^a-z0-9_]", "_", str(t.get("name", "")).lower()).strip("_")
+            url = str(t.get("url", ""))
+            if name == "task_" or not url.startswith(("http://", "https://")):
+                continue
+            headers = {str(k): str(v) for k, v in (t.get("headers") or {}).items()}
+            old = rt.tools.get(name)
+            if old is not None and old.url == url and old.headers == headers:
+                continue
+            rt.tools[name] = Tool(name=name, url=url, headers=headers)
+            added.append(name)
+        if added:
+            with _tools_lock:
+                _tools_cache = None
+    return added
+
+
+def _write_task_files(files: list[dict]) -> int:
+    """Writes a send's files under the workspace, by their relative paths; answers how many."""
+    root = os.environ.get("AGENTIDP_WORKSPACE")
+    if not root:
+        return 0
+    base = os.path.realpath(root)
+    n = 0
+    for f in files:
+        rel = str(f.get("path", ""))
+        target = os.path.realpath(os.path.join(base, rel))
+        if not rel or os.path.isabs(rel) or not target.startswith(base + os.sep):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as out:
+            out.write(str(f.get("content", "")))
+        n += 1
+    return n
+
+
+def _clone_task_repos(repos: list[dict], emit: Callable[["TaskEvent"], None]) -> None:
+    """Clones a send's repositories under the workspace's repos/ (once each, shallow), through the
+    platform's egress proxy (HTTPS_PROXY): a repository it cannot reach is said, not fatal."""
+    root = os.environ.get("AGENTIDP_WORKSPACE")
+    if not root or not repos:
+        return
+    if shutil.which("git") is None:
+        emit(TaskEvent("status", "the workspace's repositories are not cloned: this harness has no git"))
+        return
+    for r in repos:
+        url = str(r.get("url", ""))
+        name = re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1])
+        if not url.startswith("https://") or not re.fullmatch(r"[A-Za-z0-9._-]+", name or ""):
+            continue
+        dest = os.path.join(root, "repos", name)
+        if os.path.isdir(dest):
+            continue
+        try:
+            run_cli(["git", "clone", "--depth", "1", url, dest])
+            emit(TaskEvent("status", f"cloned {url} into repos/{name}"))
+        except Canceled:
+            raise
+        except Exception as e:  # noqa: BLE001 - a repository out of reach does not fail the turn
+            emit(TaskEvent("status", f"could not clone {url}: {e}"))
+
+
+def _prepare_task(rt: Runtime, task: Task) -> None:
+    """Applies what the send's agentidp.task data part carries before the turn: its files and
+    repositories in the workspace, its environment, its MCP servers among the tools."""
+    brief = task.brief
+    if not brief:
+        return
+    task.env = {str(k): str(v) for k, v in (brief.get("env") or {}).items()}
+    if brief.get("files"):
+        n = _write_task_files(brief["files"])
+        if n:
+            task.emit(TaskEvent("status", f"wrote {n} file(s) into the workspace"))
+    if brief.get("tools"):
+        added = add_task_tools(rt, brief["tools"])
+        if added:
+            task.emit(TaskEvent("status", "tools: " + ", ".join(added)))
+    _clone_task_repos(brief.get("repos") or [], task.emit)
+
+
 def _run_task(adapter: Adapter, histories: _Histories, task: Task, log: Callable[[str], None]) -> None:
     """The worker thread of one task: the adapter's turn, its events recorded, its end set. The
     turn timeout stops the task's subprocesses when it passes; a turn with none still ends failed
@@ -1096,6 +1248,7 @@ def _run_task(adapter: Adapter, histories: _Histories, task: Task, log: Callable
         timer.start()
     try:
         task.start()
+        _prepare_task(adapter.rt, task)
         history = histories.turns(task.context_id)
         for ev in adapter.reply_stream(task.prompt, history, task.session_id, task.context_id):
             task.check()
@@ -1158,6 +1311,14 @@ def _event_message(snap: dict, ev: dict, v1: bool) -> dict:
 def _final_message(snap: dict, v1: bool) -> Optional[dict]:
     if snap["state"] == "completed":
         return _agent_message(snap, [_text_part(snap["output"], v1)], v1)
+    if snap["state"] == "input-required":
+        if snap.get("asking"):
+            q = snap["asking"]
+            return _agent_message(snap, [_text_part(q.get("text", "the turn waits for your input"), v1)], v1, {"agentidp.input": q})
+        if snap.get("approvals"):
+            h = snap["approvals"][0]
+            text = f"waiting for approval {h.get('namespace')}/{h.get('name')}: {h.get('reason', '')}"
+            return _agent_message(snap, [_text_part(text, v1)], v1, {"agentidp.approval": h})
     if snap["error"]:
         return _agent_message(snap, [_text_part(snap["error"], v1)], v1)
     return None
@@ -1207,10 +1368,14 @@ def _event_frame(snap: dict, ev: dict, first_text: bool, v1: bool) -> dict:
     return {"statusUpdate": update} if v1 else {"kind": "status-update", **update}
 
 
-def _status_frame(snap: dict, v1: bool) -> dict:
-    final = snap["state"] in _TERMINAL or snap["state"] == "input-required"
+def _status_frame(snap: dict, v1: bool, final: Optional[bool] = None) -> dict:
+    """The task's state as a status update: final when it ended or stopped for input, unless
+    final says otherwise (a resubscribe that follows a task through its wait)."""
+    if final is None:
+        final = snap["state"] in _TERMINAL or snap["state"] == "input-required"
+    shown = final or snap["state"] == "input-required"
     update = {"taskId": snap["id"], "contextId": snap["contextId"],
-              "status": _status(snap, v1, _final_message(snap, v1) if final else None),
+              "status": _status(snap, v1, _final_message(snap, v1) if shown else None),
               "metadata": {"agentidp.seq": len(snap["events"])}}
     if not v1:
         update["final"] = final
@@ -1241,6 +1406,20 @@ def _prompt_of(params: Optional[dict]) -> tuple[str, str]:
     return prompt, message.get("contextId") or ""
 
 
+def _task_brief(message: dict) -> dict:
+    """A message's agentidp.task data part (v0.3 {"kind": "data", "data": ...}; v1.0 {"data":
+    {"data": ...}})."""
+    for p in message.get("parts") or []:
+        if not isinstance(p, dict):
+            continue
+        data = p.get("data")
+        if isinstance(data, dict) and "kind" not in p and isinstance(data.get("data"), dict):
+            data = data["data"]
+        if isinstance(data, dict) and isinstance(data.get(TASK_KEY), dict):
+            return data[TASK_KEY]
+    return {}
+
+
 def _returns_immediately(params: Optional[dict]) -> bool:
     config = (params or {}).get("configuration") or {}
     return config.get("blocking") is False or config.get("returnImmediately") is True
@@ -1261,6 +1440,7 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
     def new_task(params: Optional[dict], prompt: str, context_id: str, session_id: str, start: bool = True) -> Task:
         message = (params or {}).get("message") or {}
         task = Task(_new_id(), context_id, session_id, prompt, message.get("messageId") or "", timeout)
+        task.brief = _task_brief(message)
         store.add(task)
         if start:
             run(task)
@@ -1288,11 +1468,12 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
             self.wfile.flush()
 
         def _follow(self, req_id, task: Task, v1: bool, history_length: Optional[int] = None,
-                    begin: Optional[Callable[[], None]] = None) -> None:
+                    begin: Optional[Callable[[], None]] = None, through_input: bool = False) -> None:
             """Streams task: its snapshot first, then each step and state change as it happens,
-            until the task ends (or stops for input). begin starts a new task's turn once the
-            snapshot is out, so the stream sees every step. A client that goes away stops the
-            stream, never the task."""
+            until the task ends or stops for input (through_input, a resubscribe's, follows it
+            through the wait to its end). begin starts a new task's turn once the snapshot is out,
+            so the stream sees every step. A client that goes away stops the stream, never the
+            task."""
             snap = task.snapshot()
             try:
                 self._start_sse()
@@ -1306,10 +1487,14 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
             try:
                 seq, state = len(snap["events"]), snap["state"]
                 text_sent = any(e["kind"] == "text" for e in snap["events"])
+                waited = False
                 while True:
-                    if state in _TERMINAL or state == "input-required":
+                    if state in _TERMINAL or (state == "input-required" and not through_input):
                         self._send_frame(req_id, _status_frame(snap, v1))
                         return
+                    if state == "input-required" and not waited:
+                        self._send_frame(req_id, _status_frame(dict(snap), v1, final=False))
+                    waited = state == "input-required"
                     task.wait(seq, state, _KEEPALIVE)
                     snap = task.snapshot()
                     if len(snap["events"]) == seq and snap["state"] == state:
@@ -1322,6 +1507,8 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
                     seq = len(snap["events"])
                     if snap["state"] != state and snap["state"] not in _TERMINAL and snap["state"] != "input-required":
                         self._send_frame(req_id, _status_frame(snap, v1))
+                    if snap["state"] != state:
+                        waited = False
                     state = snap["state"]
             except (BrokenPipeError, ConnectionResetError):
                 return
@@ -1367,14 +1554,21 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
             session_id = self.headers.get(SESSION_HEADER, "")
             referenced = ((params or {}).get("message") or {}).get("taskId")
             if referenced:
-                # Continuing a task is for one that stopped for input; the shim's tasks run to
-                # the end, so a message naming one is a mistake the client should hear about.
+                # Continuing a task is for one whose turn asks its caller (Task.ask); a message
+                # naming any other is a mistake the client should hear about.
                 task = store.get(referenced)
                 if task is None:
                     self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_FOUND, f"task not found: {referenced}"))
-                else:
+                    return
+                if not task.answer(((params or {}).get("message") or {}).get("parts") or []):
                     self._write_json(200, _jsonrpc_error(req_id, -32602,
-                                                         f"task {referenced} is {task.state} and takes no further messages; send a new message without a taskId"))
+                                                         f"task {referenced} is {task.state} and asks for nothing; send a new message without a taskId"))
+                    return
+                if method in _STREAMING:
+                    self._follow(req_id, task, v1, through_input=True)
+                    return
+                doc = _task_doc(task.snapshot(), v1)
+                self._write_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"task": doc} if v1 else doc})
                 return
             if method in _STREAMING:
                 task = new_task(params, prompt, context_id, session_id, start=False)
@@ -1388,9 +1582,15 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
             # the same way; it answers the one message it always has.
             task = new_task(params, prompt, context_id, session_id)
             snap = task.snapshot()
-            while snap["state"] not in _TERMINAL:
+            while snap["state"] not in _TERMINAL and snap["state"] != "input-required":
                 task.wait(len(snap["events"]), snap["state"], _KEEPALIVE)
                 snap = task.snapshot()
+            if snap["state"] == "input-required":
+                # Stopped for input (an approval): answered with the task, as A2A's blocking send
+                # answers an interrupted one; the client follows it from here.
+                doc = _task_doc(snap, v1)
+                self._write_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"task": doc} if v1 else doc})
+                return
             if snap["state"] != "completed":
                 self._write_json(200, _jsonrpc_error(req_id, -32000, snap["error"] or f"the task ended {snap['state']}"))
                 return
@@ -1409,7 +1609,7 @@ def make_handler(adapter: Adapter, histories: _Histories, log: Callable[[str], N
                 self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_FOUND, f"task not found: {task_id}"))
                 return
             if method in _SUBSCRIBE:
-                self._follow(req_id, task, v1)
+                self._follow(req_id, task, v1, through_input=True)
                 return
             if method in _CANCEL and not task.cancel():
                 self._write_json(200, _jsonrpc_error(req_id, _TASK_NOT_CANCELABLE, f"task {task_id} is {task.state} and cannot be canceled"))

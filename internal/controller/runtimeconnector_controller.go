@@ -58,6 +58,7 @@ const (
 	reasonConnectorNotConfigured   = "NotConfigured"
 	reasonConnectorAgentNotFound   = "AgentNotFound"
 	reasonConnectorAgentNotReady   = "AgentNotReady"
+	reasonConnectorAgentUnsuitable = "AgentUnsuitable"
 	reasonConnectorNoCredentials   = "CredentialsNotFound"
 	reasonConnectorStarting        = "Starting"
 	reasonConnectorRunning         = "Running"
@@ -135,6 +136,11 @@ func (r *RuntimeConnectorReconciler) render(ctx context.Context, rc *platformv1b
 			}
 			return false, "", "", err
 		}
+		if problem, err := connector.AgentProblem(ctx, r.Client, ma); err != nil {
+			return false, "", "", err
+		} else if problem != "" {
+			return false, reasonConnectorAgentUnsuitable, fmt.Sprintf("runtime %q: %s", rt.Name, problem), nil
+		}
 		if ma.Status.Endpoint == "" {
 			return false, reasonConnectorAgentNotReady, fmt.Sprintf("runtime %q: ManagedAgent %s has no endpoint yet", rt.Name, rt.AgentRef), nil
 		}
@@ -157,6 +163,7 @@ func (r *RuntimeConnectorReconciler) render(ctx context.Context, rc *platformv1b
 	cfg, err := json.Marshal(map[string]any{
 		"type": rc.Spec.Type, "namespace": rc.Namespace, "name": rc.Name, "endpoint": rc.Spec.Endpoint,
 		"workspaceID": rc.Spec.WorkspaceID, "daemonID": string(rc.UID), "runtimes": runtimes, "concurrency": concurrency,
+		"allowRemoteMCP": rc.Spec.AllowRemoteMCP,
 	})
 	if err != nil {
 		return false, "", "", err

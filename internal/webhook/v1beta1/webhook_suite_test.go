@@ -153,10 +153,13 @@ var _ = BeforeSuite(func() {
 	err = SetupTelemetryPolicyWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupApprovalRequestStatusWebhookWithManager(mgr)
+	err = SetupApprovalRequestStatusWebhookWithManager(mgr, envtestAdminUsername) // the delegate: see the delegated-decision spec
 	Expect(err).NotTo(HaveOccurred())
 
 	err = SetupAgentWorkflowWebhookWithManager(mgr)
+	Expect(err).NotTo(HaveOccurred())
+
+	err = SetupRuntimeConnectorWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
 	err = SetupMemoryBindingWebhookWithManager(mgr)

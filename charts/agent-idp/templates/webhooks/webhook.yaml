@@ -138,6 +138,20 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1beta1-runtimeconnector
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vruntimeconnector-v1beta1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1beta1]
+    operations: [CREATE, UPDATE]
+    resources: [runtimeconnectors]
+  sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
       path: /validate-platform-agentidp-io-v1beta1-memorybinding
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
   name: vmemorybinding-v1beta1.kb.io

@@ -53,6 +53,8 @@ type Config struct {
 	DaemonID    string                               `json:"daemonID"`
 	Runtimes    []multica.Runtime                    `json:"runtimes"`
 	Concurrency int                                  `json:"concurrency"`
+	// AllowRemoteMCP hands a task's remote MCP servers to its turn.
+	AllowRemoteMCP bool `json:"allowRemoteMCP,omitempty"`
 }
 
 func loadConfig(getenv func(string) string) (Config, string, string, error) {
@@ -84,8 +86,8 @@ func loadConfig(getenv func(string) string) (Config, string, string, error) {
 // turns adapts connector.Turns to multica.Turns.
 type turns struct{ *connector.Turns }
 
-func (t turns) Start(ctx context.Context, endpoint, contextID, text string) (multica.Turn, error) {
-	turn, err := t.Turns.Start(ctx, endpoint, contextID, text)
+func (t turns) Start(ctx context.Context, endpoint, contextID, text string, data map[string]any) (multica.Turn, error) {
+	turn, err := t.Turns.Start(ctx, endpoint, contextID, text, data)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +146,8 @@ func run(log *slog.Logger) error {
 		DeviceName:  "agentidp " + cfg.Namespace + "/" + cfg.Name,
 		Runtimes:    cfg.Runtimes,
 		Concurrency: cfg.Concurrency,
+
+		AllowRemoteMCP: cfg.AllowRemoteMCP,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
