@@ -20,7 +20,10 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
+	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -71,10 +74,23 @@ var _ = Describe("M42b: runtime connector failures [nightly] (a connector stoppe
 
 	It("fails the task it was running when it stopped, cancels its turn, and serves on after its restart", func() {
 		before := runtimeID()
-		taskID, issueID := mock.queue(runtimeName, "Hold", "hold this turn mockllm-slow-300")
-		mock.awaitTask(taskID, 3*time.Minute, func(g Gomega, t multicaTask) {
-			g.Expect(t.Session).NotTo(BeEmpty(), "the turn has started")
-		})
+		taskID, _ := mock.queue(runtimeName, "Hold", "hold this turn mockllm-slow-300")
+		// The turn has started once the connector logs its A2A task (the gateway's scoped id,
+		// "agentidp:<session>:<task>").
+		var a2aTask string
+		Eventually(func(g Gomega) {
+			logs, err := utils.Run(exec.Command("kubectl", "-n", ns, "logs", "deploy/board-connector"))
+			g.Expect(err).NotTo(HaveOccurred())
+			for _, line := range utils.GetNonEmptyLines(logs) {
+				var l struct {
+					Msg, Task, A2ATask string
+				}
+				if json.Unmarshal([]byte(line), &l) == nil && l.Msg == "task running" && l.Task == taskID {
+					a2aTask = l.A2ATask
+				}
+			}
+			g.Expect(a2aTask).To(ContainSubstring(":"), logs)
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
 		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "delete", "pod", "-l", "platform.agentidp.io/runtime-connector=board", "--wait=false"))
 		Expect(err).NotTo(HaveOccurred())
 		failed := mock.awaitTask(taskID, 2*time.Minute, func(g Gomega, t multicaTask) {
@@ -83,21 +99,22 @@ var _ = Describe("M42b: runtime connector failures [nightly] (a connector stoppe
 		Expect(failed.Error).To(ContainSubstring("connector stopped"))
 		Expect(failed.FailReason).To(Equal("agent_error.process_failure"))
 
-		By("the turn was cancelled, not left running: the harness's own task record says so")
-		// harness-chat keeps its tasks in its workspace (contract 0.3, §3a); distroless, so python.
-		read := `import glob, json
-for f in glob.glob("/workspace/.arc/tasks/*.json"):
-    d = json.load(open(f))
-    print(d["state"], d["contextId"])`
+		By("the turn was cancelled, not left running: the harness itself says so")
+		inner := a2aTask[strings.LastIndex(a2aTask, ":")+1:]
+		// Asked in the sandbox, of the harness itself (harness-chat is distroless: python).
+		get := fmt.Sprintf(`import json, urllib.request
+body = json.dumps({"jsonrpc": "2.0", "id": "1", "method": "tasks/get", "params": {"id": %q}}).encode()
+req = urllib.request.Request("http://127.0.0.1:8080/", data=body, headers={"Content-Type": "application/json"})
+print(json.load(urllib.request.urlopen(req, timeout=10))["result"]["status"]["state"])`, inner)
 		Eventually(func(g Gomega) {
 			pods, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "pods", "-l", "agents.x-k8s.io/claim-uid", "-o", "name"))
 			g.Expect(err).NotTo(HaveOccurred())
-			var states string
+			var states []string
 			for _, pod := range utils.GetNonEmptyLines(pods) {
-				out, _ := utils.Run(exec.Command("kubectl", "-n", ns, "exec", pod, "--", "python3", "-c", read))
-				states += out
+				out, _ := utils.Run(exec.Command("kubectl", "-n", ns, "exec", pod, "-c", "harness", "--", "python3", "-c", get))
+				states = append(states, strings.TrimSpace(out))
 			}
-			g.Expect(states).To(ContainSubstring("canceled multica-" + issueID))
+			g.Expect(states).To(ContainElement("canceled"))
 		}, 2*time.Minute, 5*time.Second).Should(Succeed())
 
 		By("the restarted connector registers the same runtime and serves the next task")
