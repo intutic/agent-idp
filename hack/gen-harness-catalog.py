@@ -12,6 +12,7 @@
     hack/gen-harness-catalog.py checked NAME     # exit 0 when conformance checks the image
     hack/gen-harness-catalog.py class-env NAME   # the env the class running image NAME sets (KEY=VALUE lines)
     hack/gen-harness-catalog.py class-command NAME  # the command the class running image NAME starts (a line per word)
+    hack/gen-harness-catalog.py class-bridge NAME   # the bridge image and a2aPort of the class running image NAME, if it has one
     hack/gen-harness-catalog.py matrix           # CI's conformance matrix (JSON)
 
 Generated: the harnessClasses block of charts/agent-idp/values.yaml and dev-values.yaml, and
@@ -130,6 +131,10 @@ def values_block(cat: dict) -> str:
         if c.get("env"):
             defaults["env"] = [{"name": k, "value": str(v)} for k, v in c["env"].items()]
         lines.append(f"    defaults: {flow(defaults)}")
+        if c.get("a2aPort"):
+            lines.append(f"    a2aPort: {c['a2aPort']}")
+        if c.get("bridge"):
+            lines.append(f"    bridge: {{image: {{repository: {flow(REGISTRY + '/harness-' + c['bridge'])}, tag: dev}}}}")
     lines.append(END)
     return "\n".join(lines)
 
@@ -229,7 +234,9 @@ def main(argv: list[str]) -> int:
             if n not in byname:
                 print(f"unknown harness image: {n}", file=sys.stderr)
                 return 1
-            for want in (byname[n].get("from"), n):
+            # Its base, the bridge a class running it serves the contract through, then itself.
+            bridges = [c["bridge"] for c in cat["classes"] if c["image"] == n and c.get("bridge")]
+            for want in (byname[n].get("from"), *bridges, n):
                 if want and want not in out:
                     out.append(want)
         print(" ".join(out))
@@ -248,6 +255,13 @@ def main(argv: list[str]) -> int:
         for c in cat["classes"]:
             if c["image"] == argv[1]:
                 print("\n".join(c.get("command", DEFAULT_COMMAND)))
+                break
+        return 0
+    if argv and argv[0] == "class-bridge":
+        # The bridge the class running image NAME serves the contract through: "<image> <a2aPort>".
+        for c in cat["classes"]:
+            if c["image"] == argv[1] and c.get("bridge"):
+                print(f"{REGISTRY}/harness-{c['bridge']}:{os.environ.get('TAG', 'dev')} {c['a2aPort']}")
                 break
         return 0
     if argv and argv[0] == "class-env":

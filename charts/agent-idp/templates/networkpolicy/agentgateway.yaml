@@ -55,9 +55,9 @@ spec:
   egress:
   # Port 8080 matches pkg/harness.Port — the per-agent A2A Service port for both
   # kagent-owned (BYO/Declarative) agent Services and sandboxed agents' headless Services,
-  # in whichever tenant namespace the ManagedAgent lives.
+  # in whichever tenant namespace the ManagedAgent lives — and each class's a2aPort.
   - ports:
-    - {protocol: TCP, port: 8080}
+    {{- include "agent-idp.harnessA2APorts" . | nindent 4 }}
     {{- if .Values.spiffe.enabled }}
     # M21: SPIFFE mTLS upstreams for credentialSource=spiffe ToolBindings (values.yaml's
     # spiffe.gatewayEgressPorts), wherever the tool lives.

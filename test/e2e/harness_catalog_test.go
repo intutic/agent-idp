@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 
@@ -41,7 +42,21 @@ type catalogClass struct {
 }
 
 // harnessCatalog answers the catalog's classes, in its order; tiers narrows them to those tiers.
+// E2E_SKIP_HARNESS_CLASSES (comma-separated class names) leaves out classes whose images a cluster
+// does not have: Open WebUI's image (several GB) is built and checked in CI and loaded into a
+// laptop's kind cluster only when asked.
 func harnessCatalog(tiers ...string) []catalogClass {
+	skip := skippedHarnessClasses()
+	var kept []catalogClass
+	for _, c := range harnessCatalogAll(tiers...) {
+		if !skip[c.Class] {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+func harnessCatalogAll(tiers ...string) []catalogClass {
 	dir, err := utils.GetProjectDir()
 	if err != nil {
 		panic(err)
@@ -68,4 +83,15 @@ func harnessCatalog(tiers ...string) []catalogClass {
 		}
 	}
 	return out
+}
+
+// skippedHarnessClasses are the classes E2E_SKIP_HARNESS_CLASSES names (see harnessCatalog).
+func skippedHarnessClasses() map[string]bool {
+	skip := map[string]bool{}
+	for _, name := range strings.Split(os.Getenv("E2E_SKIP_HARNESS_CLASSES"), ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			skip[name] = true
+		}
+	}
+	return skip
 }

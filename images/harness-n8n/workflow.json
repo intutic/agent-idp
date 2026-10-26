@@ -1,0 +1,140 @@
+[
+ {
+  "id": "agentidpchat0001",
+  "name": "agentidp",
+  "active": false,
+  "nodes": [
+   {
+    "id": "n1",
+    "name": "Chat",
+    "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+    "typeVersion": 1.3,
+    "position": [
+     0,
+     0
+    ],
+    "webhookId": "agentidp",
+    "parameters": {
+     "public": true,
+     "mode": "webhook",
+     "options": {
+      "responseMode": "lastNode"
+     }
+    }
+   },
+   {
+    "id": "n2",
+    "name": "Agent",
+    "type": "@n8n/n8n-nodes-langchain.agent",
+    "typeVersion": 2.2,
+    "position": [
+     300,
+     0
+    ],
+    "parameters": {
+     "options": {
+      "systemMessage": "={{ $env.AGENTIDP_SYSTEM_MESSAGE || 'You are a helpful assistant built with n8n. Answer concisely.' }}"
+     }
+    }
+   },
+   {
+    "id": "n3",
+    "name": "Model",
+    "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+    "typeVersion": 1.2,
+    "position": [
+     300,
+     200
+    ],
+    "parameters": {
+     "model": {
+      "__rl": true,
+      "mode": "id",
+      "value": "={{ $env.AGENTIDP_MODEL_NAME }}"
+     },
+     "options": {}
+    },
+    "credentials": {
+     "openAiApi": {
+      "id": "agentidpmodel01",
+      "name": "agentidp"
+     }
+    }
+   },
+   {
+    "id": "n4",
+    "name": "Memory",
+    "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+    "typeVersion": 1.3,
+    "position": [
+     450,
+     200
+    ],
+    "parameters": {}
+   },
+   {
+    "id": "n5",
+    "name": "Tools",
+    "type": "@n8n/n8n-nodes-langchain.mcpClientTool",
+    "typeVersion": 1.2,
+    "position": [
+     600,
+     200
+    ],
+    "parameters": {
+     "endpointUrl": "={{ $env.ARC_N8N_MCP_URL }}",
+     "serverTransport": "httpStreamable"
+    }
+   }
+  ],
+  "connections": {
+   "Chat": {
+    "main": [
+     [
+      {
+       "node": "Agent",
+       "type": "main",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Model": {
+    "ai_languageModel": [
+     [
+      {
+       "node": "Agent",
+       "type": "ai_languageModel",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Memory": {
+    "ai_memory": [
+     [
+      {
+       "node": "Agent",
+       "type": "ai_memory",
+       "index": 0
+      }
+     ]
+    ]
+   },
+   "Tools": {
+    "ai_tool": [
+     [
+      {
+       "node": "Agent",
+       "type": "ai_tool",
+       "index": 0
+      }
+     ]
+    ]
+   }
+  },
+  "settings": {
+   "executionOrder": "v1"
+  }
+ }
+]

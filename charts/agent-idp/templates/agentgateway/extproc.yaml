@@ -245,7 +245,9 @@ spec:
     matchLabels: {app: agentidp-gateway-extproc}
   policyTypes: [Egress]
   egress:
-  - ports: [{protocol: TCP, port: 8080}]
+  # The session router reaches each session's sandbox on the port its class serves the contract on.
+  - ports:
+    {{- include "agent-idp.harnessA2APorts" . | nindent 4 }}
   # Item 3: A2A gRPC to the kagent controller for kagent 1.0 sessions.
   - to:
     - namespaceSelector:

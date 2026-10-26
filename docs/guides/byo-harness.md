@@ -96,6 +96,13 @@ resuming its own session), and `RooCode` (one process over Roo's stdin stream, i
 stream's `start` command). An agent whose session cannot outlive a restart keeps the conversation in
 `arc_shim.Transcript`, a file in the workspace, and hands it to the agent when it starts again.
 
+A harness that is a server of its own runs it on localhost and drives its API: `Agentico` (DoorDash's
+Agentic Orchestrator, one `agentico server` per conversation, its supervisor's permission requests and
+questions asked of the task's caller), `N8n` (an AI Agent workflow through its chat webhook) and
+`OpenWebUI` (its chat completions, the bound tools as an MCP tool server). One whose model URL is set
+once, in a credential or a connection, gets one from `arc_shim.session_model_url(rt, session, key=...)`
+and moves it to each turn's session.
+
 The ACP adapter takes any ACP agent from environment variables, so a new one is a `HarnessClass`, not code:
 build an image `FROM ghcr.io/intutic/harness-acp-base` that also installs the agent (images/harness-qwencode
 is one), and set in the class's `defaults.env`:
@@ -166,8 +173,11 @@ spec:
     # a2aVersions: ["0.3"]    # only for an image that answers one A2A version; the gateway
     #                         # translates the other, so clients still get both
   defaults:
+    command: [python3, /app/main.py]   # what the sandbox starts, in place of the image's entrypoint
     env:
     - {name: LOG_LEVEL, value: info}
+  # a2aPort: 8081             # with bridge: an image that keeps 8080 for another protocol, and the
+  # bridge: {image: ...}      # container that serves the contract beside it (see AgentCore below)
 ```
 
 ```yaml
@@ -294,3 +304,48 @@ Anthropic access it uses is the provider credential you configure for the platfo
 receives that credential itself. `dev-values.yaml` enables the class with the locally built
 image for kind and CI.
 
+
+The same goes for `Copilot` (`images/harness-copilot`, GitHub's proprietary CLI) and `N8n`
+(`images/harness-n8n`): n8n's Sustainable Use License allows internal use but not publishing its
+image. Build each with `hack/build-harness-images.sh copilot` or `n8n`, push it to your registry,
+and enable `harnessClasses.copilot` or `harnessClasses.n8n` with your image, as above.
+
+## AWS Bedrock AgentCore: your own AgentCore Runtime image
+
+An image written to the AgentCore Runtime contract (`POST /invocations` and `GET /ping` on 8080)
+runs unchanged. The platform runs a bridge beside it in the sandbox (`arc-agentcore`, the image
+`harness-agentcore-bridge`, from `sdk/go/arc/cmd/arc-agentcore`), which serves the Agent Runtime
+Contract on another port and calls `/invocations` on localhost:
+
+- the turn's text is the body's `prompt` (`ARC_AGENTCORE_PROMPT_FIELD` names another field);
+- the conversation is the AgentCore session (`X-Amzn-Bedrock-AgentCore-Runtime-Session-Id`);
+- the call carries the platform's `x-agentidp-session`, for an image that forwards it on its model
+  calls, as every harness must for usage to be attributed to the session;
+- a streamed answer (`text/event-stream`) is the turn's text as it arrives; a JSON one is read for
+  `result`, `response`, `output`, `text` or `message`.
+
+The catalog's `agentcore` class runs a sample (`images/harness-agentcore`). For your own image,
+add a class like it, naming your image, the port the bridge serves on and the bridge:
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: HarnessClass
+metadata:
+  name: myagentcore
+spec:
+  image: {repository: registry.example.com/my-agentcore-app, tag: "1.0"}
+  a2aPort: 8081
+  bridge:
+    image: {repository: ghcr.io/intutic/harness-agentcore-bridge, tag: dev}
+  capabilities: {toolCalling: true, toolProtocols: [mcp], inputRequired: false}
+```
+
+Your image reads the platform's model (`AGENTIDP_MODEL_BASE_URL`, `AGENTIDP_MODEL_NAME`) and tools
+(`TOOL_<NAME>_*`) like any harness; the bridge receives the same environment. A bridged class runs
+in agent-sandbox only, never as a kagent byo Harness.
+
+An **AgentCore Gateway** is an MCP endpoint, so an agent of any harness can use its tools: bind a
+`RemoteMCPServer` that names the Gateway's URL with a ToolBinding whose credential is the
+Gateway's bearer token, from a Secret (`credentialSource: secret`) or, to keep a short-lived
+OAuth token fresh, from your secret store (`credentialSource: external`). The harness presents the
+token as a bearer on every call.

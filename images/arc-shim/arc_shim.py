@@ -147,18 +147,20 @@ _model_proxy: dict = {"port": None, "sessions": {}}
 _model_proxy_lock = threading.Lock()
 
 
-def session_model_url(rt: Runtime, session_id: str) -> str:
+def session_model_url(rt: Runtime, session_id: str, key: str = "") -> str:
     """AGENTIDP_MODEL_BASE_URL behind a localhost proxy that adds the session header to every call
     (contract §5), for a CLI that cannot be told to send one: point the CLI at this URL instead.
     One proxy for the process, on ARC_MODEL_PROXY_PORT (default 4010), the session in the path
     (/s/<state_key>): the same URL for the session in every process, so a CLI that saved it with
     its session resumes it after a restart. Streamed answers pass through as they come. A call with
     no session goes through too, with no header added: an agent that only reaches its model on
-    localhost (TrueForge refuses other private hosts) works either way."""
+    localhost (TrueForge refuses other private hosts) works either way. key names the URL instead
+    of the session: for an agent whose model URL is set once (n8n's credential), re-registered for
+    each turn's session; registering a key again moves it to that session."""
     if not rt.model_base_url:
         return rt.model_base_url
     upstream = urllib.parse.urlsplit(rt.model_base_url)
-    key = state_key(session_id)
+    key = key or state_key(session_id)
     with _model_proxy_lock:
         if _model_proxy["port"] is None:
             _model_proxy["port"] = _start_model_proxy(upstream)

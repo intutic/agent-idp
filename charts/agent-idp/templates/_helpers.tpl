@@ -188,3 +188,24 @@ ValidatingPolicy's validationActions value (Audit, Deny).
 {{- define "agent-idp.kyvernoAction" -}}
 {{- if eq .Values.kyverno.validationFailureAction "Enforce" }}Deny{{ else }}Audit{{ end }}
 {{- end }}
+
+{{/*
+The ports a sandboxed harness serves the Agent Runtime Contract on, as NetworkPolicy port
+entries: 8080 (pkg/harness.Port), each enabled harnessClasses entry's a2aPort (a class whose image
+keeps 8080 for another protocol, its bridge on that port), and agentgateway.extraHarnessA2APorts
+for classes an installation adds itself.
+*/}}
+{{- define "agent-idp.harnessA2APorts" -}}
+{{- $ports := list 8080 -}}
+{{- range $name, $class := .Values.harnessClasses -}}
+{{- if and $class.a2aPort (or (not (hasKey $class "enabled")) $class.enabled) -}}
+{{- $ports = append $ports (int $class.a2aPort) -}}
+{{- end -}}
+{{- end -}}
+{{- range .Values.agentgateway.extraHarnessA2APorts -}}
+{{- $ports = append $ports (int .) -}}
+{{- end -}}
+{{- range $i, $p := $ports | uniq | sortAlpha }}
+{{- if $i }}{{ "\n" }}{{ end }}- {protocol: TCP, port: {{ $p }}}
+{{- end -}}
+{{- end -}}

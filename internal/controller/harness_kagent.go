@@ -63,6 +63,21 @@ func resolveHarnessContainer(ctx context.Context, c client.Reader, ma *platformv
 	return harness.Resolve(ma.Spec.Harness, class), nil, nil
 }
 
+// harnessA2APort is the port ma's sandbox serves the Agent Runtime Contract on: its class's
+// a2aPort (a class whose container keeps 8080 for another protocol has a bridge on another), or
+// harness.Port. A class that cannot be read is reported by the harness sub-reconciler; here it
+// is the contract's port.
+func harnessA2APort(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) int32 {
+	if !harness.UsesClass(ma.Spec.Harness.Type) {
+		return harness.Port
+	}
+	class := &platformv1beta1.HarnessClass{}
+	if err := c.Get(ctx, client.ObjectKey{Name: harness.ClassName(ma.Spec.Harness.Type)}, class); err != nil {
+		return harness.Port
+	}
+	return harness.A2APort(class)
+}
+
 // +kubebuilder:rbac:groups=api.kagent.dev,resources=agents;agenttemplates;harnesses,verbs=get;list;watch;create;update;patch;delete
 
 // KagentHarnessReconciler implements the harness sub-reconciler for every harness the

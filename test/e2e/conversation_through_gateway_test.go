@@ -44,6 +44,15 @@ type conversationAgent struct{ name, harnessType, slow string }
 // one run per turn resumes its session (ARC-14b's and ARC-15's round trip in a cluster, where M25b
 // asserts only the contract's MUSTs). Tool calls through the gateway are M31b's.
 func conversationThroughGateway(testNamespace string, agents []conversationAgent) {
+	// A class whose image the cluster does not have (E2E_SKIP_HARNESS_CLASSES) is left out.
+	skip := skippedHarnessClasses()
+	kept := agents[:0:0]
+	for _, a := range agents {
+		if !skip[a.name] {
+			kept = append(kept, a)
+		}
+	}
+	agents = kept
 
 	const gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 	type task struct {

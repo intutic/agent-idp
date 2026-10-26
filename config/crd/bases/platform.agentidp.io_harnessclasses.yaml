@@ -49,6 +49,56 @@ spec:
           spec:
             description: spec defines the harness type.
             properties:
+              a2aPort:
+                description: |-
+                  a2aPort is the port the agent's Agent Runtime Contract server listens on in its sandbox:
+                  8080, the contract's, when unset. A class whose own container keeps 8080 for another
+                  protocol (the AWS AgentCore Runtime contract's /invocations) names the port its bridge
+                  serves the contract on.
+                format: int32
+                maximum: 65535
+                minimum: 1
+                type: integer
+              bridge:
+                description: |-
+                  bridge is a second container every agent's sandbox runs beside the harness's: it serves
+                  the Agent Runtime Contract on a2aPort and drives the harness container's own protocol on
+                  localhost. It gets the platform's environment as the harness container does.
+                properties:
+                  args:
+                    description: args are the arguments to the entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  command:
+                    description: command replaces the bridge image's entrypoint.
+                    items:
+                      type: string
+                    type: array
+                  image:
+                    description: image is the bridge's container image.
+                    properties:
+                      digest:
+                        description: digest pins the image, as sha256:<64 hex>.
+                        pattern: ^sha256:[a-f0-9]{64}$
+                        type: string
+                      repository:
+                        description: repository is the image repository, e.g. ghcr.io/intutic/harness-langgraph.
+                        minLength: 1
+                        type: string
+                      tag:
+                        description: tag is the image tag.
+                        minLength: 1
+                        type: string
+                    required:
+                    - repository
+                    type: object
+                    x-kubernetes-validations:
+                    - message: set exactly one of image.tag and image.digest
+                      rule: has(self.tag) != has(self.digest)
+                required:
+                - image
+                type: object
               capabilities:
                 description: capabilities are what the harness does with the tools
                   and workspace it is given.
@@ -261,6 +311,13 @@ spec:
               rule: '!has(self.capabilities) || !has(self.capabilities.kagentBYO)
                 || !self.capabilities.kagentBYO || (has(self.defaults) && has(self.defaults.command)
                 && size(self.defaults.command) > 0)'
+            - message: 'a bridge serves the contract beside the harness container,
+                on a port of its own: set a2aPort, and not to 8080'
+              rule: '!has(self.bridge) || (has(self.a2aPort) && self.a2aPort != 8080)'
+            - message: a class with a bridge runs in agent-sandbox, not as a kagent
+                byo Harness
+              rule: '!has(self.bridge) || !has(self.capabilities) || !has(self.capabilities.kagentBYO)
+                || !self.capabilities.kagentBYO'
         required:
         - spec
         type: object

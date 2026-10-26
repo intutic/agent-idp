@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -264,6 +265,11 @@ func (r *GatewayReconciler) backendTarget(ma *platformv1beta1.ManagedAgent, tran
 		}
 		if u.Hostname() == "" {
 			return "", 0, fmt.Errorf("sandbox endpoint %q has no host", ma.Status.Endpoint)
+		}
+		// The sandbox endpoint names the port its sandbox serves the contract on (a class's
+		// a2aPort); one without a port is on the contract's.
+		if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 && p <= 65535 {
+			return u.Hostname(), int32(p), nil
 		}
 		return u.Hostname(), harness.Port, nil
 	}

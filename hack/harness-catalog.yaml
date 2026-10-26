@@ -22,6 +22,9 @@
 #   tools       the tool protocol M31b binds it over (mcp or utcp)
 #   capabilities  merged over capabilityDefaults
 #   env         the class's defaults.env (the conformance script passes it too)
+#   a2aPort     the port the class's agents serve the contract on (default 8080); with
+#   bridge      the image (an entry of images) that serves it beside the harness container, whose
+#               own protocol keeps 8080 (the AgentCore Runtime contract's /invocations)
 #   command     the class's defaults.command (default python3 /app/main.py, the Python harnesses'); a
 #               sandbox runs it in place of the image's entrypoint, and so does the conformance script
 #   intutic     the Intutic HarnessType ids (github.com/intutic/intutic) this class serves
@@ -59,6 +62,11 @@ images:
   - {name: aisdkworkflow, from: ts-base, pins: [AI_SDK_VERSION, AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION, AI_SDK_WORKFLOW_VERSION, WORKFLOW_VERSION]}
   - {name: aisdkharness, from: ts-base, pins: [AI_SDK_VERSION, AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION, AI_SDK_HARNESS_VERSION, AI_SDK_HARNESS_ACP_VERSION, OPENCODE_VERSION, PNPM_VERSION]}
   - {name: eve, from: ts-base, pins: [EVE_VERSION, AI_SDK_VERSION, AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION]}
+  - {name: agentico, from: acp-base, pins: [AGENTICO_VERSION, AGENTICO_SHA256_ARM64, AGENTICO_SHA256_AMD64, OPENCODE_VERSION]}
+  - {name: agentcore-bridge, context: root, conformance: false}
+  - {name: agentcore}
+  - {name: n8n, from: acp-base, pins: [N8N_VERSION], publishable: false}
+  - {name: openwebui, pins: [OPEN_WEBUI_VERSION, TORCH_VERSION]}
   - {name: claudecode, pins: [CLAUDE_CODE_VERSION], publishable: false}
   - {name: aider, pins: [AIDER_CHAT_VERSION]}
   - {name: openhands, pins: [OPENHANDS_SDK_VERSION, LITELLM_PY_VERSION]}
@@ -211,6 +219,41 @@ classes:
     tools: mcp
     command: [node, /app/eve/harness.ts]
     intutic: [eve]
+  - class: agentcore
+    type: AgentCore
+    image: agentcore
+    description: An image written to the AWS Bedrock AgentCore Runtime contract (POST /invocations), served through its bridge.
+    tier: light
+    tools: mcp
+    a2aPort: 8081
+    bridge: agentcore-bridge
+    capabilities: {kagentBYO: false, inputRequired: false}
+    intutic: [agentcore-runtime]
+  - class: openwebui
+    type: OpenWebUI
+    image: openwebui
+    description: Open WebUI's chat pipeline, the agent's tools as an MCP tool server.
+    tier: nightly
+    tools: mcp
+    capabilities: {inputRequired: false}
+    intutic: [open-webui]
+  - class: n8n
+    type: N8n
+    image: n8n
+    description: An n8n AI Agent workflow (chat trigger, OpenAI chat model, memory, MCP tools).
+    note: "n8n's Sustainable Use License forbids publishing its image: build it yourself (docs/guides/byo-harness.md)."
+    tier: nightly
+    tools: utcp
+    capabilities: {inputRequired: false}
+    intutic: [n8n]
+  - class: agentico
+    type: Agentico
+    image: agentico
+    description: DoorDash's Agentic Orchestrator, its supervisor on OpenCode, one server per conversation.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true}
+    intutic: [agentic-orchestrator]
   - class: openhands
     type: OpenHands
     image: openhands

@@ -303,6 +303,10 @@ kagent:
 # default — a real install opts in once agentgateway is actually installed.
 agentgateway:
   enabled: false
+  # extraHarnessA2APorts are ports, besides 8080 and the harnessClasses' own a2aPorts, that the
+  # gateway and its session router may reach sandboxes on: a HarnessClass you add yourself with an
+  # a2aPort (a bridged image, docs/guides/byo-harness.md).
+  extraHarnessA2APorts: []
   # gatewayName is the shared Gateway's name, in this chart's release namespace — every
   # per-agent HTTPRoute the operator creates sets this as its parentRef. Fixed rather than
   # values-templated per-agent: D14 is explicitly "the ONE traffic plane", not one Gateway
@@ -813,6 +817,34 @@ harnessClasses:
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
       cancel: true, inputRequired: true}
     defaults: {command: [node, /app/eve/harness.ts]}
+  agentcore:
+    description: An image written to the AWS Bedrock AgentCore Runtime contract (POST /invocations), served through its bridge.
+    image: {repository: ghcr.io/intutic/harness-agentcore, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: false, asyncTasks: true,
+      cancel: true, inputRequired: false}
+    defaults: {command: [python3, /app/main.py]}
+    a2aPort: 8081
+    bridge: {image: {repository: ghcr.io/intutic/harness-agentcore-bridge, tag: dev}}
+  openwebui:
+    description: Open WebUI's chat pipeline, the agent's tools as an MCP tool server.
+    image: {repository: ghcr.io/intutic/harness-openwebui, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: false}
+    defaults: {command: [python3, /app/main.py]}
+  # n8n's Sustainable Use License forbids publishing its image: build it yourself (docs/guides/byo-harness.md).
+  n8n:
+    enabled: false
+    description: An n8n AI Agent workflow (chat trigger, OpenAI chat model, memory, MCP tools).
+    image: {repository: "", tag: ""}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: false}
+    defaults: {command: [python3, /app/main.py]}
+  agentico:
+    description: DoorDash's Agentic Orchestrator, its supervisor on OpenCode, one server per conversation.
+    image: {repository: ghcr.io/intutic/harness-agentico, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
   openhands:
     description: OpenHands, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-openhands, tag: dev}

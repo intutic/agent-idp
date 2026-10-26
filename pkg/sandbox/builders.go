@@ -18,6 +18,7 @@ package sandbox
 
 import (
 	"fmt"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -171,8 +172,12 @@ func BuildSandboxTemplate(
 		container["volumeMounts"] = []any{map[string]any{jsonKeyName: WorkspaceVolumeName, "mountPath": workspaceMountPath(workspace)}}
 	}
 
+	containers := []any{container}
+	if hc.Bridge != nil {
+		containers = append(containers, bridgeContainer(hc, env, container["volumeMounts"]))
+	}
 	podSpec := map[string]any{
-		"containers":                   []any{container},
+		"containers":                   containers,
 		"automountServiceAccountToken": false,
 		// Agent Runtime Contract ARC-19: a harness runs as a non-root user (its image's numeric
 		// USER; the kubelet refuses a root or non-numeric one).
@@ -244,6 +249,35 @@ func BuildSandboxTemplate(
 		return nil, fmt.Errorf("building SandboxTemplate spec: %w", err)
 	}
 	return u, nil
+}
+
+// bridgeContainerName is the container that serves the Agent Runtime Contract for a harness
+// whose own container speaks another protocol (HarnessClass spec.bridge).
+const bridgeContainerName = "arc-bridge"
+
+// bridgeContainer is a class's bridge: the platform's environment the harness container gets (it
+// calls the model and the tools on the harness's behalf, and keeps its tasks in the workspace,
+// mounted the same way), and ARC_PORT, the class's a2aPort, which it serves the contract on.
+func bridgeContainer(hc harness.Container, env []any, mounts any) map[string]any {
+	c := map[string]any{
+		jsonKeyName: bridgeContainerName,
+		"image":     hc.Bridge.Image,
+		"securityContext": map[string]any{
+			"allowPrivilegeEscalation": false,
+			"capabilities":             map[string]any{"drop": []any{"ALL"}},
+		},
+		"env": append(append([]any{}, env...), map[string]any{jsonKeyName: "ARC_PORT", "value": strconv.Itoa(int(hc.Port))}),
+	}
+	if len(hc.Bridge.Command) > 0 {
+		c["command"] = stringsToAny(hc.Bridge.Command)
+	}
+	if len(hc.Bridge.Args) > 0 {
+		c["args"] = stringsToAny(hc.Bridge.Args)
+	}
+	if mounts != nil {
+		c["volumeMounts"] = mounts
+	}
+	return c
 }
 
 // sandboxRuntimeRunc matches ManagedAgent.spec.sandbox.runtime's "runc" enum value — the

@@ -58,6 +58,11 @@ E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp \
 
 Run `M19` on its own; in combined runs it has hit a namespace-termination race.
 
+The harness matrices (M25, M25b, M30, M31b, M45b, M47–M50) run every catalog class whose image the
+cluster has. `E2E_SKIP_HARNESS_CLASSES=openwebui` leaves out a class you have not built: Open
+WebUI's image is several GB, so CI's conformance job builds and checks it, and a laptop cluster
+loads it only when you build it on purpose.
+
 **The milestone gates do not run in CI.** GitHub Actions runs build, tests and lint; the E2E
 workflow is manual (`workflow_dispatch`) because the dev cluster does not fit on the hosted
 runner this organization gets: a private repository on the free plan runs on **2 cores**.

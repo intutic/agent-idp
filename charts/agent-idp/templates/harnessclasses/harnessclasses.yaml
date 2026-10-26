@@ -33,5 +33,24 @@ spec:
   defaults:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  {{- with $class.a2aPort }}
+  a2aPort: {{ . }}
+  {{- end }}
+  {{- with $class.bridge }}
+  bridge:
+    image:
+      repository: {{ .image.repository | quote }}
+      {{- if .image.digest }}
+      digest: {{ .image.digest | quote }}
+      {{- else }}
+      tag: {{ .image.tag | default "latest" | quote }}
+      {{- end }}
+    {{- with .command }}
+    command: {{ toJson . }}
+    {{- end }}
+    {{- with .args }}
+    args: {{ toJson . }}
+    {{- end }}
+  {{- end }}
 {{- end }}
 {{- end }}

@@ -610,6 +610,12 @@ class SessionModelProxyTest(unittest.TestCase):
         for url in (a, b):
             urllib.request.urlopen(urllib.request.Request(url + "/chat/completions?x=1", b"{}", method="POST"), timeout=5).read()
         self.assertEqual(seen, [("/v1/chat/completions?x=1", "sess-a"), ("/v1/chat/completions?x=1", "sess-b")])
+        # A named URL moves with each registration (one model URL, each turn's session).
+        named = arc_shim.session_model_url(rt, "sess-c", key="fixed")
+        self.assertTrue(named.endswith("/s/fixed/v1"), named)
+        self.assertEqual(arc_shim.session_model_url(rt, "sess-d", key="fixed"), named)
+        urllib.request.urlopen(urllib.request.Request(named + "/chat/completions", b"{}", method="POST"), timeout=5).read()
+        self.assertEqual(seen[-1], ("/v1/chat/completions", "sess-d"))
         port = urllib.parse.urlsplit(a).port
         with self.assertRaises(urllib.error.HTTPError) as unknown:
             urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/s/nobody/v1/chat/completions", b"{}", method="POST"), timeout=5)

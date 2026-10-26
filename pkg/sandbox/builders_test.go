@@ -149,6 +149,38 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	}
 }
 
+// A class whose container speaks another protocol gets its bridge beside it: the same platform
+// env and workspace, and ARC_PORT, the port it serves the contract on.
+func TestBuildSandboxTemplateAddsTheBridge(t *testing.T) {
+	ma := testAgent()
+	hc := harness.Resolve(ma.Spec.Harness, nil)
+	hc.Port = 8081
+	hc.Bridge = &harness.Container{Image: "ghcr.io/x/bridge:1", Args: []string{"--upstream", "http://127.0.0.1:8080"}, Port: 8081}
+	u, err := BuildSandboxTemplate(ma, hc, "http://mockllm:8000/v1", ma.Spec.Model.Model, "default", "kagent", "agentidp-system", nil, nil, "", nil)
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	if len(containers) != 2 {
+		t.Fatalf("containers = %d, want the harness and its bridge", len(containers))
+	}
+	bridge, _ := containers[1].(map[string]any)
+	if bridge["name"] != bridgeContainerName || bridge["image"] != "ghcr.io/x/bridge:1" {
+		t.Errorf("bridge container = %v", bridge)
+	}
+	env := map[string]any{}
+	for _, e := range bridge["env"].([]any) {
+		entry := e.(map[string]any)
+		env[entry["name"].(string)] = entry["value"]
+	}
+	if env["ARC_PORT"] != "8081" || env["AGENTIDP_MODEL_BASE_URL"] != "http://mockllm:8000/v1" {
+		t.Errorf("bridge env = %v, want the platform's env and ARC_PORT=8081", env)
+	}
+	if caps, _, _ := unstructured.NestedStringSlice(bridge, "securityContext", "capabilities", "drop"); !slices.Equal(caps, []string{"ALL"}) {
+		t.Errorf("the bridge drops every capability too (ARC-19), got %v", caps)
+	}
+}
+
 func TestBuildSandboxTemplateOmitsRuntimeClassForRunc(t *testing.T) {
 	ma := testAgent()
 	ma.Spec.Sandbox.Runtime = "runc"

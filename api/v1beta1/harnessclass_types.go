@@ -136,6 +136,8 @@ type HarnessClassDefaults struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.capabilities) || !has(self.capabilities.kagentBYO) || !self.capabilities.kagentBYO || (has(self.defaults) && has(self.defaults.command) && size(self.defaults.command) > 0)",message="capabilities.kagentBYO needs defaults.command: kagent runs arc-kagent-bridge with the harness's command after it"
+// +kubebuilder:validation:XValidation:rule="!has(self.bridge) || (has(self.a2aPort) && self.a2aPort != 8080)",message="a bridge serves the contract beside the harness container, on a port of its own: set a2aPort, and not to 8080"
+// +kubebuilder:validation:XValidation:rule="!has(self.bridge) || !has(self.capabilities) || !has(self.capabilities.kagentBYO) || !self.capabilities.kagentBYO",message="a class with a bridge runs in agent-sandbox, not as a kagent byo Harness"
 
 // HarnessClassSpec registers one harness type. A ManagedAgent's spec.harness.type names the
 // class it runs, matched case-insensitively (type LangGraph runs the class langgraph), so the
@@ -156,6 +158,37 @@ type HarnessClassSpec struct {
 	// defaults are container settings every agent of the class starts from.
 	// +optional
 	Defaults HarnessClassDefaults `json:"defaults,omitempty"`
+
+	// a2aPort is the port the agent's Agent Runtime Contract server listens on in its sandbox:
+	// 8080, the contract's, when unset. A class whose own container keeps 8080 for another
+	// protocol (the AWS AgentCore Runtime contract's /invocations) names the port its bridge
+	// serves the contract on.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	A2APort int32 `json:"a2aPort,omitempty"`
+
+	// bridge is a second container every agent's sandbox runs beside the harness's: it serves
+	// the Agent Runtime Contract on a2aPort and drives the harness container's own protocol on
+	// localhost. It gets the platform's environment as the harness container does.
+	// +optional
+	Bridge *HarnessClassBridge `json:"bridge,omitempty"`
+}
+
+// HarnessClassBridge is the container that serves the Agent Runtime Contract for a harness whose
+// own container speaks another protocol.
+type HarnessClassBridge struct {
+	// image is the bridge's container image.
+	// +required
+	Image HarnessClassImage `json:"image"`
+
+	// command replaces the bridge image's entrypoint.
+	// +optional
+	Command []string `json:"command,omitempty"`
+
+	// args are the arguments to the entrypoint.
+	// +optional
+	Args []string `json:"args,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -45,6 +45,7 @@ MOCK="arc-mockllm-$$"
 MCP="arc-mock-mcp-$$"
 UTCP="arc-mock-utcp-$$"
 HARNESS="arc-harness-$$"
+BRIDGE="arc-bridge-$$"
 PORT="${HARNESS_PORT:-18090}"
 MOCK_PORT=$((PORT + 1000))
 GRPC_PORT=$((PORT + 2000))
@@ -73,9 +74,14 @@ while IFS= read -r word; do
 done < <(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-command "${name%%[:@]*}")
 ENTRYPOINT=()
 [[ ${#CLASS_CMD[@]} -gt 0 ]] && ENTRYPOINT=(--entrypoint "${CLASS_CMD[0]}")
+# A class whose image speaks another protocol on 8080 (AgentCore's /invocations) serves the
+# contract through its bridge, on its a2aPort, in the harness container's network namespace (as
+# the sandbox runs it, one pod); the checker reaches that port.
+read -r BRIDGE_IMAGE A2A_PORT < <(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-bridge "${name%%[:@]*}"; echo)
+A2A_PORT="${A2A_PORT:-8080}"
 
 cleanup() {
-  docker rm -f "$HARNESS" "$MOCK" "$MCP" "$UTCP" >/dev/null 2>&1 || true
+  docker rm -f "$BRIDGE" "$HARNESS" "$MOCK" "$MCP" "$UTCP" >/dev/null 2>&1 || true
   docker volume rm "$HARNESS-ws" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
@@ -109,23 +115,29 @@ check() {
     mcp) tool_env=(-e TOOL_ECHO_URL=http://mock-mcp:8080/mcp -e TOOL_ECHO_TOKEN="$MCP_TOKEN" -e TOOL_ECHO_PROTOCOL=mcp -e TOOL_ECHO_TOOLS=echo) ;;
     utcp) tool_env=(-e TOOL_ECHO_URL=http://mock-utcp:8080/utcp -e TOOL_ECHO_TOKEN="$UTCP_TOKEN" -e TOOL_ECHO_PROTOCOL=utcp) ;;
   esac
-  docker rm -f "$HARNESS" >/dev/null 2>&1 || true
+  docker rm -f "$BRIDGE" "$HARNESS" >/dev/null 2>&1 || true
   docker volume rm "$HARNESS-ws" >/dev/null 2>&1 || true
-  docker run -d --name "$HARNESS" --network "$NET" -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${GRPC_PORT}:9090" \
-    --cap-drop ALL --security-opt no-new-privileges \
-    -v "$HARNESS-ws:/workspace" -e AGENTIDP_WORKSPACE=/workspace \
-    -e ARC_GRPC_PORT=9090 \
-    -e AGENTIDP_MODEL_BASE_URL="http://${MOCK}:8000/v1" \
-    -e AGENTIDP_MODEL_NAME=mockllm \
-    -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" \
-    ${CLASS_ENV[@]+"${CLASS_ENV[@]}"} "${tool_env[@]}" ${ENTRYPOINT[@]+"${ENTRYPOINT[@]}"} "$@" "$IMAGE" \
+  # The platform's environment, as a sandbox gives it to the harness container (and its bridge).
+  platform_env=(-v "$HARNESS-ws:/workspace" -e AGENTIDP_WORKSPACE=/workspace -e ARC_GRPC_PORT=9090
+    -e AGENTIDP_MODEL_BASE_URL="http://${MOCK}:8000/v1" -e AGENTIDP_MODEL_NAME=mockllm
+    -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" "${tool_env[@]}")
+  docker run -d --name "$HARNESS" --network "$NET" -p "127.0.0.1:${PORT}:${A2A_PORT}" -p "127.0.0.1:${GRPC_PORT}:9090" \
+    --cap-drop ALL --security-opt no-new-privileges "${platform_env[@]}" \
+    ${CLASS_ENV[@]+"${CLASS_ENV[@]}"} ${ENTRYPOINT[@]+"${ENTRYPOINT[@]}"} "$@" "$IMAGE" \
     ${CLASS_CMD[@]+"${CLASS_CMD[@]:1}"} >/dev/null
+  restart="docker restart $HARNESS"
+  if [[ -n "$BRIDGE_IMAGE" ]]; then
+    docker run -d --name "$BRIDGE" --network "container:$HARNESS" --cap-drop ALL --security-opt no-new-privileges \
+      "${platform_env[@]}" -e ARC_PORT="$A2A_PORT" "$BRIDGE_IMAGE" >/dev/null
+    # The bridge shares the harness's network namespace: it starts again after it, to join the new one.
+    restart="docker restart $HARNESS && docker restart $BRIDGE"
+  fi
   for _ in $(seq 1 60); do
     if curl -sSf -m 2 "http://127.0.0.1:${PORT}/.well-known/agent-card.json" >/dev/null 2>&1; then break; fi
     sleep 1
   done
   flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo"
-    -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60" -restart-cmd "docker restart $HARNESS")
+    -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60" -restart-cmd "$restart")
   # ARC-18 in the MCP run: a model call held as the guardian holds one for approval (mockllm
   # keeps the stream alive with SSE comments every 10 s, then answers).
   [[ "$protocol" == mcp ]] && flags+=(-held "${ARC_HELD:-45s}" -timeout 6m)
@@ -140,6 +152,7 @@ check() {
     docker logs "$HARNESS" 2>&1 | grep -E -A12 "task [0-9a-f-]+ failed" | tail -80 >&2
     echo "--- harness logs: the last lines ---" >&2
     docker logs "$HARNESS" 2>&1 | tail -40 >&2
+    [[ -n "$BRIDGE_IMAGE" ]] && { echo "--- bridge logs ---" >&2; docker logs "$BRIDGE" 2>&1 | tail -20 >&2; }
     # The agent's own log files written in the last half hour (OpenClaw's Gateway writes under /tmp/openclaw).
     echo "--- the agent's log files ---" >&2
     docker exec "$HARNESS" sh -c 'find /tmp /workspace -name "*.log" -type f -mmin -30 2>/dev/null | head -5 |

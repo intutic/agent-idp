@@ -766,7 +766,7 @@ func (r *SandboxReconciler) resolveEndpoint(ctx context.Context, ma *platformv1b
 	if !ok {
 		return nil
 	}
-	ma.Status.Endpoint = fmt.Sprintf("http://%s:%d%s", fqdn, harness.Port, harness.TasksPath)
+	ma.Status.Endpoint = fmt.Sprintf("http://%s:%d%s", fqdn, harnessA2APort(ctx, r.Client, ma), harness.TasksPath)
 	return nil
 }
 

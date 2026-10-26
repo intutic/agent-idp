@@ -89,5 +89,5 @@ func agentUpstreamURL(ctx context.Context, c client.Reader, ma *platformv1beta1.
 	if !ok {
 		return "", nil
 	}
-	return fmt.Sprintf("http://%s:%d/", fqdn, harness.Port), nil
+	return fmt.Sprintf("http://%s:%d/", fqdn, harnessA2APort(ctx, c, ma)), nil
 }

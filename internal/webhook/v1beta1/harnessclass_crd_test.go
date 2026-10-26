@@ -104,4 +104,26 @@ var _ = Describe("HarnessClass schema", func() {
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, hc) })
 	})
 
+	It("needs a bridge to serve the contract on a port of its own, outside kagent byo (CEL)", func() {
+		bridge := &platformv1beta1.HarnessClassBridge{Image: platformv1beta1.HarnessClassImage{Repository: "ghcr.io/example/bridge", Tag: "1"}}
+		hc := class(uniqueName("bridge-noport"))
+		hc.Spec.Bridge = bridge
+		refused(hc, "set a2aPort, and not to 8080")
+
+		hc = class(uniqueName("bridge-8080"))
+		hc.Spec.Bridge, hc.Spec.A2APort = bridge, 8080
+		refused(hc, "set a2aPort, and not to 8080")
+
+		hc = class(uniqueName("bridge-byo"))
+		hc.Spec.Bridge, hc.Spec.A2APort = bridge, 8081
+		hc.Spec.Capabilities.KagentBYO = true
+		hc.Spec.Defaults.Command = []string{"/bridge"}
+		refused(hc, "runs in agent-sandbox, not as a kagent byo Harness")
+
+		hc = class(uniqueName("bridged"))
+		hc.Spec.Bridge, hc.Spec.A2APort = bridge, 8081
+		Expect(k8sClient.Create(ctx, hc)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, hc) })
+	})
+
 })

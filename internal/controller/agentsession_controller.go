@@ -39,7 +39,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
-	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/kagent/instance"
 	"github.com/intutic/agent-idp/pkg/litellm"
@@ -568,7 +567,7 @@ func (r *AgentSessionReconciler) reconcileSessionSandbox(
 		return sessionClaimRequeueInterval, nil
 	}
 
-	resolved, err := r.resolveSessionEndpoint(ctx, s, live)
+	resolved, err := r.resolveSessionEndpoint(ctx, s, ma, live)
 	if err != nil {
 		return 0, err
 	}
@@ -654,7 +653,7 @@ func (r *AgentSessionReconciler) reconcileSessionTTL(
 // resolveSessionEndpoint records the adopted Sandbox and its per-session address on the
 // session. false (and no error) when the claim names a Sandbox that no longer exists.
 func (r *AgentSessionReconciler) resolveSessionEndpoint(
-	ctx context.Context, s *platformv1beta1.AgentSession, claim *unstructured.Unstructured,
+	ctx context.Context, s *platformv1beta1.AgentSession, ma *platformv1beta1.ManagedAgent, claim *unstructured.Unstructured,
 ) (bool, error) {
 	sandboxName, ok := sandbox.ClaimSandboxName(claim)
 	if !ok {
@@ -673,7 +672,7 @@ func (r *AgentSessionReconciler) resolveSessionEndpoint(
 		return true, nil
 	}
 	s.Status.SandboxID = sandboxName
-	s.Status.Endpoint = fmt.Sprintf("http://%s:%d", fqdn, harness.Port)
+	s.Status.Endpoint = fmt.Sprintf("http://%s:%d", fqdn, harnessA2APort(ctx, r.Client, ma))
 	return true, nil
 }
 

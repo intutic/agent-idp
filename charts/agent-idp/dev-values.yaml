@@ -28,6 +28,9 @@ harnessClasses:
   claudecode:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+  n8n:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-n8n, tag: dev}
   copilot:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-copilot, tag: dev}

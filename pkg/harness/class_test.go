@@ -34,6 +34,32 @@ func TestClassNameAndUsesClass(t *testing.T) {
 	}
 }
 
+func TestResolvePortAndBridge(t *testing.T) {
+	if c := Resolve(platformv1beta1.HarnessSpec{Type: "Custom", Image: "mine:1"}, nil); c.Port != Port || c.Bridge != nil {
+		t.Errorf("Custom serves the contract's port, with no bridge: %+v", c)
+	}
+	plain := &platformv1beta1.HarnessClass{Spec: platformv1beta1.HarnessClassSpec{Image: platformv1beta1.HarnessClassImage{Repository: "h", Tag: "1"}}}
+	if c := Resolve(platformv1beta1.HarnessSpec{Type: "X"}, plain); c.Port != Port || c.Bridge != nil {
+		t.Errorf("a class without a2aPort serves the contract's port: %+v", c)
+	}
+	bridged := &platformv1beta1.HarnessClass{Spec: platformv1beta1.HarnessClassSpec{
+		Image:   platformv1beta1.HarnessClassImage{Repository: "user/agentcore", Tag: "1"},
+		A2APort: 8081,
+		Bridge: &platformv1beta1.HarnessClassBridge{
+			Image: platformv1beta1.HarnessClassImage{Repository: "ghcr.io/x/bridge", Tag: "1"},
+			Args:  []string{"--upstream", "http://127.0.0.1:8080"},
+		},
+	}}
+	c := Resolve(platformv1beta1.HarnessSpec{Type: "X"}, bridged)
+	if c.Port != 8081 || c.Bridge == nil || c.Bridge.Image != "ghcr.io/x/bridge:1" || c.Bridge.Port != 8081 ||
+		!slices.Equal(c.Bridge.Args, []string{"--upstream", "http://127.0.0.1:8080"}) {
+		t.Errorf("a bridged class serves its a2aPort through its bridge: %+v (bridge %+v)", c, c.Bridge)
+	}
+	if A2APort(nil) != Port || A2APort(bridged) != 8081 {
+		t.Error("A2APort is the class's a2aPort, or the contract's")
+	}
+}
+
 func TestResolve(t *testing.T) {
 	custom := platformv1beta1.HarnessSpec{Type: "Custom", Image: "mine:1", Command: []string{"/run"},
 		Env: []platformv1beta1.HarnessEnvVar{{Name: "A", Value: "1"}}}

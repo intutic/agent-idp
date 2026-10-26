@@ -44,11 +44,23 @@ func ClassName(harnessType string) string {
 
 // Container is what a harness container runs: its image and the command, args and env the
 // agent and its class set. The platform's own environment (BuildEnv) is added by the builders.
+// Port is where the agent's Agent Runtime Contract server listens (Port, 8080, unless the class
+// names another); Bridge, when set, is the container that serves it beside this one.
 type Container struct {
 	Image   string
 	Command []string
 	Args    []string
 	Env     []corev1.EnvVar
+	Port    int32
+	Bridge  *Container
+}
+
+// A2APort is where a class's agents serve the Agent Runtime Contract: its a2aPort, or Port.
+func A2APort(class *platformv1beta1.HarnessClass) int32 {
+	if class == nil || class.Spec.A2APort == 0 {
+		return Port
+	}
+	return class.Spec.A2APort
 }
 
 // Resolve merges a harness spec over its class: the class's image, the agent's command and
@@ -56,13 +68,17 @@ type Container struct {
 // agent's. For a Custom harness class is nil and the spec is used as it stands.
 func Resolve(spec platformv1beta1.HarnessSpec, class *platformv1beta1.HarnessClass) Container {
 	if class == nil {
-		return Container{Image: spec.Image, Command: spec.Command, Args: spec.Args, Env: podEnv(nil, spec.Env)}
+		return Container{Image: spec.Image, Command: spec.Command, Args: spec.Args, Env: podEnv(nil, spec.Env), Port: Port}
 	}
 	c := Container{
 		Image:   class.Spec.Image.Reference(),
 		Command: class.Spec.Defaults.Command,
 		Args:    class.Spec.Defaults.Args,
 		Env:     podEnv(class.Spec.Defaults.Env, spec.Env),
+		Port:    A2APort(class),
+	}
+	if b := class.Spec.Bridge; b != nil {
+		c.Bridge = &Container{Image: b.Image.Reference(), Command: b.Command, Args: b.Args, Port: c.Port}
 	}
 	if len(spec.Command) > 0 {
 		c.Command = spec.Command
