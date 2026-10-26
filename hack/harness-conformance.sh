@@ -127,7 +127,9 @@ check() {
   [[ "$protocol" == mcp ]] && flags+=(-forbidden-tools reverse)
   echo "== ${IMAGE} with a bound ${protocol} tool"
   if ! (cd "$ROOT_DIR" && go run ./cmd/agent-conformance "${flags[@]}"); then
-    echo "--- harness logs ---" >&2
+    echo "--- harness logs: the failed tasks ---" >&2
+    docker logs "$HARNESS" 2>&1 | grep -E -A12 "task [0-9a-f-]+ failed" | tail -80 >&2
+    echo "--- harness logs: the last lines ---" >&2
     docker logs "$HARNESS" 2>&1 | tail -40 >&2
     return 1
   fi

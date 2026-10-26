@@ -31,8 +31,9 @@ in its defaults.env; images/harness-acp-base is the image to build FROM):
     ACP_PRESTART         a command (shell words) started before the agent, for a CLI that needs a
                          server of its own beside it (a gateway); its port is {port}, and the
                          agent starts once something listens there. Stopped with the agent
-    ACP_PRESTART_READY   a URL the prestart server answers 200 on once it is ready, when listening
-                         is not yet ready (OpenClaw's Gateway binds before its agent is prepared)
+    ACP_PRESTART_READY   URLs (space-separated) the prestart server answers 200 on once it is ready,
+                         when listening is not yet ready (OpenClaw's Gateway binds before its agent
+                         is prepared): the agent starts once every one does
 
 The template, ACP_COMMAND, ACP_PRESTART and ACP_PRESTART_READY may name {base_url}, {api_key}, {model}, {mcp_url}, {cwd}, {home}
 and {port}: the agent's model URL, key and model name (as ACP_PROTOCOL forms them), the bound
@@ -93,24 +94,31 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _wait_ready(port: int, ready_url: str, proc: subprocess.Popen, timeout: float) -> None:
-    """Waits until the prestart server answers ready_url with 200, or, with none, listens on port."""
+def _wait_ready(port: int, ready_urls: list[str], proc: subprocess.Popen, timeout: float) -> None:
+    """Waits until the prestart server answers every one of ready_urls with 200 at once, or, with
+    none, listens on port."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"ACP_PRESTART exited ({proc.returncode}) before it was ready")
         try:
-            if ready_url:
-                with urllib.request.urlopen(ready_url, timeout=2) as resp:
-                    if resp.status == 200:
-                        return
-            else:
+            if not ready_urls:
                 socket.create_connection(("127.0.0.1", port), timeout=1).close()
                 return
-        except OSError:  # urllib's errors are OSErrors too: not up yet, or not ready
+            if all(_answers_ok(url) for url in ready_urls):
+                return
+        except OSError:  # not up yet
             pass
         time.sleep(0.25)
-    raise RuntimeError(f"ACP_PRESTART was not ready ({ready_url or f'listening on {port}'}) within {timeout:g}s")
+    raise RuntimeError(f"ACP_PRESTART was not ready ({' '.join(ready_urls) or f'listening on {port}'}) within {timeout:g}s")
+
+
+def _answers_ok(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as resp:
+            return resp.status == 200
+    except OSError:  # urllib's errors (a 503 too) are OSErrors
+        return False
 
 
 def _content_text(content) -> str:
@@ -174,7 +182,8 @@ class _Conversation:
             if prestart:
                 self.prestart = arc_shim.popen_lasting([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
                                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
-                _wait_ready(int(values["port"]), _render(os.environ.get("ACP_PRESTART_READY", ""), values), self.prestart, _START_TIMEOUT)
+                _wait_ready(int(values["port"]), [_render(u, values) for u in os.environ.get("ACP_PRESTART_READY", "").split()],
+                            self.prestart, _START_TIMEOUT)
             command = os.environ.get("ACP_COMMAND", "")
             if not command:
                 raise RuntimeError("ACP_COMMAND is not set: the HarnessClass names the agent's command line")

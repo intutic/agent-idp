@@ -93,7 +93,7 @@ is one), and set in the class's `defaults.env`:
 | `ACP_CONFIG_TEMPLATE`, `ACP_CONFIG_PATH` | for an agent that reads its endpoint from a file: a template in the image, rendered to `~/...` or a path in the working directory. Each conversation's agent then gets a HOME of its own in the workspace, since its model URL is its session's |
 | `ACP_MCP` | `session` (default): the bound tools' MCP server goes in `session/new`; `config`: the agent refuses that, and the template names `{mcp_url}`, which is served even with no tools bound |
 | `ACP_PRESTART` | a command started before the agent, for one that needs its own server beside it; it listens on `{port}`, and the agent starts once it does |
-| `ACP_PRESTART_READY` | a URL the prestart server answers 200 on once it is ready, for one that listens before it is (`http://127.0.0.1:{port}/readyz`) |
+| `ACP_PRESTART_READY` | URLs (space-separated) the prestart server answers 200 on once it is ready, for one that listens before it is (`http://127.0.0.1:{port}/readyz`) |
 
 The template, `ACP_COMMAND`, `ACP_PRESTART` and `ACP_PRESTART_READY` may name `{base_url}`, `{api_key}`, `{model}`, `{mcp_url}`,
 `{cwd}`, `{home}` and `{port}`. The API key is the platform's placeholder: the guardian holds the real one.
