@@ -50,6 +50,7 @@ system and terminal stay its own (the client advertises neither capability).
 
 from __future__ import annotations
 
+import collections
 import os
 import pathlib
 import queue
@@ -94,13 +95,14 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _wait_ready(port: int, ready_urls: list[str], proc: subprocess.Popen, timeout: float) -> None:
+def _wait_ready(port: int, ready_urls: list[str], proc: subprocess.Popen, timeout: float, output) -> None:
     """Waits until the prestart server answers every one of ready_urls with 200 at once, or, with
-    none, listens on port."""
+    none, listens on port. output() is the server's last lines, for the error when it exits."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"ACP_PRESTART exited ({proc.returncode}) before it was ready")
+            time.sleep(0.2)  # the relay reads what it printed last
+            raise RuntimeError(f"ACP_PRESTART exited ({proc.returncode}) before it was ready; its last output:\n" + output())
         try:
             if not ready_urls:
                 socket.create_connection(("127.0.0.1", port), timeout=1).close()
@@ -178,6 +180,7 @@ class _Conversation:
         # Counted before the agent (or its prestart server) can connect to the bound tools.
         self.listed_before = arc_shim.local_mcp_listings()
         self.prestart = None
+        self.prestart_tail: collections.deque[str] = collections.deque(maxlen=20)
         try:
             if prestart:
                 self.prestart = arc_shim.popen_lasting([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
@@ -185,7 +188,7 @@ class _Conversation:
                                                        text=True, start_new_session=True)
                 threading.Thread(target=self._relay_prestart, daemon=True, name="acp-prestart").start()
                 _wait_ready(int(values["port"]), [_render(u, values) for u in os.environ.get("ACP_PRESTART_READY", "").split()],
-                            self.prestart, _START_TIMEOUT)
+                            self.prestart, _START_TIMEOUT, lambda: "\n".join(self.prestart_tail))
             command = os.environ.get("ACP_COMMAND", "")
             if not command:
                 raise RuntimeError("ACP_COMMAND is not set: the HarnessClass names the agent's command line")
@@ -204,9 +207,12 @@ class _Conversation:
             raise
 
     def _relay_prestart(self) -> None:
-        """The prestart server's output, in the harness's log: why it exited, when it does."""
+        """The prestart server's output, in the harness's log, its last lines kept for the error
+        when it exits before it is ready."""
         for line in self.prestart.stdout:
-            self.log(f"prestart: {line.rstrip()}"[:400])
+            line = line.rstrip()[:400]
+            self.prestart_tail.append(line)
+            self.log(f"prestart: {line}")
 
     @property
     def alive(self) -> bool:
