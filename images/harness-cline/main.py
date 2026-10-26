@@ -8,8 +8,9 @@ provider calls api.openai.com. Print mode reads the saved provider whole, so eac
 conversation's own, where `cline auth` and `cline mcp add` save the provider (the session's
 model URL, which adds the session header) and the bound tools as one MCP server, the shim's
 localhost one; naming the provider on the command line would drop its saved base URL too. Print mode cannot resume
-a session (`--id` is interactive only), so a turn's prompt carries the conversation so far; the
-workspace keeps the files. Its JSON events are the turn's steps; a cancel stops the run. The
+a session (`--id` is interactive only), so a turn's prompt carries the conversation so far, kept
+in the conversation's transcript in the workspace (it outlives a restart); the workspace keeps the
+files. Its JSON events are the turn's steps; a cancel stops the run. The
 system message is the working directory's AGENTS.md, which Cline reads as standing rules.
 """
 
@@ -27,11 +28,10 @@ def _clip(text: str) -> str:
     return text if len(text) <= _OUTPUT_LIMIT else text[:_OUTPUT_LIMIT] + "…"
 
 
-def turn_text(prompt: str, history: list[dict]) -> str:
+def turn_text(prompt: str, transcript: arc_shim.Transcript) -> str:
     """The prompt Cline gets: the conversation so far, then this turn's message. Cline reads a
     one-word argument as a command, so the text always holds whitespace."""
-    lines = [f"{'User' if h.get('role') == 'user' else 'You'}: {h.get('text', '')}" for h in history]
-    text = ("The conversation so far:\n" + "\n".join(lines) + "\n\nNow:\n" + prompt) if lines else prompt
+    text = transcript.preface(prompt)
     return text if any(c.isspace() for c in text) else text + "\n"
 
 
@@ -113,11 +113,14 @@ class ClineAdapter(arc_shim.Adapter):
 
         # No -P or -m: naming the provider drops its saved base URL (as ACP mode does); the saved
         # provider and its model are the last used ones.
-        args = ["cline", "--json", "--auto-approve", "true", "--", turn_text(prompt, history)]
+        transcript = arc_shim.Transcript(home / "transcript.jsonl")
+        args = ["cline", "--json", "--auto-approve", "true", "--", turn_text(prompt, transcript)]
         proc = arc_shim.run_cli(args, cwd=cwd, env=env, on_line=on_line)
         if proc.returncode != 0 and '"run_result"' not in proc.stdout:
             raise RuntimeError(f"cline exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-600:]}")
-        return result(proc.stdout)
+        answer = result(proc.stdout)
+        transcript.append(prompt, answer)
+        return answer
 
     @staticmethod
     def _setup(args: list[str], cwd, env) -> None:

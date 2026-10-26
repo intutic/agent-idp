@@ -2,8 +2,11 @@
 images/harness-cline with images/arc-shim on PYTHONPATH."""
 
 import json
+import pathlib
+import tempfile
 import unittest
 
+import arc_shim
 import main
 
 
@@ -13,11 +16,14 @@ def line(**doc) -> str:
 
 class ClineTest(unittest.TestCase):
     def test_turn_text(self):
-        self.assertEqual(main.turn_text("fix the tests", []), "fix the tests")
-        self.assertEqual(main.turn_text("hello", []), "hello\n", "Cline reads one bare word as a command")
-        text = main.turn_text("and now?", [{"role": "user", "text": "hi"}, {"role": "agent", "text": "hello"}])
-        self.assertIn("User: hi\nYou: hello", text)
-        self.assertTrue(text.endswith("and now?"))
+        with tempfile.TemporaryDirectory() as d:
+            transcript = arc_shim.Transcript(pathlib.Path(d) / "transcript.jsonl")
+            self.assertEqual(main.turn_text("fix the tests", transcript), "fix the tests")
+            self.assertEqual(main.turn_text("hello", transcript), "hello\n", "Cline reads one bare word as a command")
+            transcript.append("hi", "hello")
+            text = main.turn_text("and now?", arc_shim.Transcript(pathlib.Path(d) / "transcript.jsonl"))
+            self.assertIn("User: hi\nYou: hello", text, "the conversation so far, from the workspace")
+            self.assertTrue(text.endswith("and now?"))
 
     def test_steps(self):
         use = main.step(line(type="agent_event", event={"type": "content_start", "contentType": "tool", "toolName": "agentidp__echo",

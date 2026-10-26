@@ -69,14 +69,18 @@ carries it:
 | Agent Client Protocol (ACP) | `arc_acp.py` | `<cli> --acp` (or the CLI's own flag), one process per conversation | `QwenCode`, `OpenCode`, `Gemini`, `OpenClaw`, `Hermes`, `Grok`, `Copilot` |
 | Codex app-server | `arc_codex.py` | `codex app-server`, one thread per conversation | `Codex` |
 | Claude Code stream-json | `arc_claude.py` | `claude --input-format stream-json --output-format stream-json` | `ClaudeCode` |
+| Pi RPC | `arc_pi.py` | `pi --mode rpc`, one process per conversation, its session resumed by id | `Pi` |
 
 Each keeps the agent's process running between turns and resumes its session from the workspace after a
 restart; streams the agent's steps (its thinking, tool calls and their results) to the task; cancels a turn
 the agent's own way (`session/cancel`, `turn/interrupt`, an interrupt request) without stopping the agent;
 and points the agent's model at the platform and its tools at the shim's localhost MCP server.
-A CLI whose protocol mode cannot do that gets an adapter of its own: Cline's ACP mode ignores a custom
-endpoint, so the `Cline` class runs its print mode, one run per turn (`images/harness-cline`,
-[cline-headless.md](../ecosystem/cline-headless.md)).
+A CLI whose protocol mode cannot do that, or that has none, gets an adapter of its own, in its image's
+`main.py`: `Cline` (print mode: its ACP mode ignores a custom endpoint, see
+[cline-headless.md](../ecosystem/cline-headless.md)), `Continue` and `DSH` (one run per turn, each
+resuming its own session), and `RooCode` (one process over Roo's stdin stream, its provider set by the
+stream's `start` command). An agent whose session cannot outlive a restart keeps the conversation in
+`arc_shim.Transcript`, a file in the workspace, and hands it to the agent when it starts again.
 
 The ACP adapter takes any ACP agent from environment variables, so a new one is a `HarnessClass`, not code:
 build an image `FROM ghcr.io/intutic/harness-acp-base` that also installs the agent (images/harness-qwencode

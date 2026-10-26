@@ -59,6 +59,10 @@ images:
   - {name: hermes, pins: [HERMES_AGENT_REF, UV_VERSION]}
   - {name: grok, from: acp-base, pins: [GROK_BUILD_VERSION]}
   - {name: copilot, from: acp-base, pins: [COPILOT_CLI_VERSION], publishable: false}
+  - {name: pi, from: acp-base, pins: [PI_VERSION]}
+  - {name: continue, from: acp-base, pins: [CONTINUE_CLI_VERSION]}
+  - {name: roocode, from: acp-base, pins: [ROO_CLI_VERSION, ROO_CLI_SHA256_ARM64, ROO_CLI_SHA256_X64]}
+  - {name: dsh, from: acp-base, pins: [DSH_VERSION]}
   - {name: trueforge, pins: [TRUEFORGE_VERSION]}
 
 classes:
@@ -224,6 +228,41 @@ classes:
     tools: mcp
     capabilities: {workspace: true, eventStream: true}
     intutic: [github-copilot]
+  - class: pi
+    type: Pi
+    image: pi
+    description: Pi, a coding agent, in its RPC mode, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [pi]
+  - class: continue
+    type: Continue
+    image: continue
+    description: Continue, a coding agent, as its CLI in print mode, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true}
+    intutic: [continue]
+  - class: roocode
+    type: RooCode
+    image: roocode
+    note: |
+      roocode: Roo Code's CLI at its last release (the project is archived), over its stdin stream; a
+      conversation's context outlives a restart through its transcript in the workspace.
+    description: Roo Code, a coding agent, as its CLI, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [roo-code]
+  - class: dsh
+    type: DSH
+    image: dsh
+    description: DeepSeek Harness, DeepSeek's coding agent, in its headless profile, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true}
+    intutic: [dsh]
   - class: trueforge
     type: TrueForge
     image: trueforge
@@ -256,8 +295,8 @@ intutic:
   - {id: opencode, name: OpenCode, kind: hook}
   - {id: dsh, name: DeepSeek dsh, kind: hook}
   - {id: aider, name: Aider, kind: none}
-  - {id: roo-code, name: Roo Code, kind: none, note: "Archived upstream (2026-05-15); its CLI is pinned to the last release."}
-  - {id: continue, name: Continue, kind: none, note: "Read-only upstream at 2.0.0; the `cn` CLI is pinned to it."}
+  - {id: roo-code, name: Roo Code, kind: none, note: "Archived upstream (2026-05-15): its CLI is the last release, cli-v0.1.17."}
+  - {id: continue, name: Continue, kind: none, note: "The IDE extension's agent runs as Continue's CLI, `cn`."}
   - {id: claude-desktop, name: Claude Desktop, kind: none, note: "A desktop app with no headless mode: its agent is Claude Code, the `claudecode` class."}
   - {id: langgraph, name: LangGraph, kind: sdk}
   - {id: langchain, name: LangChain, kind: sdk}

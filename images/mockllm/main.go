@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -185,9 +186,16 @@ func holdIfSlow(w http.ResponseWriter, r *http.Request, text string, stream bool
 }
 
 // isSystemReminder reports a client's own note to the model, sent in a user message
-// (<system-reminder>...</system-reminder>), which is not the user speaking.
+// (Claude Code's and Qwen Code's <system-reminder>, Roo Code's <environment_details> after a tool
+// result, DeepSeek dsh's runtime context after the prompt), which is not the user speaking.
 func isSystemReminder(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), "<system-reminder>")
+	text = strings.TrimSpace(text)
+	for _, note := range []string{"<system-reminder>", "<environment_details>", "Current runtime context."} {
+		if strings.HasPrefix(text, note) {
+			return true
+		}
+	}
+	return false
 }
 
 // sweAgentNudge opens the message SWE-agent sends when a reply has no tool call
@@ -244,7 +252,12 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		break
 	}
-	logRequest(r, "chat.completions", req.Model, tools, hadToolResult)
+	// A reply to attempt_completion is the user's next message (Roo Code delivers a follow-up turn
+	// as that tool's result): a new turn, not a result to answer from.
+	if hadToolResult && answered == "attempt_completion" {
+		lastUser, hadToolResult, answered = toolResultText(toolResult), false, ""
+	}
+	logRequestMessages(r, "chat.completions", req.Model, tools, hadToolResult, len(req.Messages))
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
@@ -263,6 +276,13 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	if hadToolResult && answered != "search_tool" { // a catalog search that found no echo tool is no answer
 		lastUser = toolResultText(toolResult)
+	}
+	// An agent that ends a turn only through a tool (Roo Code's attempt_completion, which its system
+	// prompt tells the model to call) gets its answer that way.
+	if slices.Contains(tools, "attempt_completion") {
+		b, _ := json.Marshal(map[string]string{"result": echoPrefix + lastUser})
+		writeChatToolCall(w, model, "attempt_completion", string(b), req.Stream)
+		return
 	}
 
 	resp := chatCompletionResponse{

@@ -160,8 +160,46 @@ ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 '''
 
 
+FAKE_PI = r'''
+import json, os, sys, threading
+args = sys.argv[1:]
+session = args[args.index("--session-id") + 1]
+session_dir = args[args.index("--session-dir") + 1]
+resumed = os.path.exists(os.path.join(session_dir, session))
+os.makedirs(session_dir, exist_ok=True)
+open(os.path.join(session_dir, session), "w").close()
+aborted = threading.Event()
+lock = threading.Lock()
+def send(m):
+    with lock:
+        sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+def run(rid, text):
+    send({"id": rid, "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+    send({"type": "agent_start"})
+    send({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "thinking"}})
+    send({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "read", "args": {"path": "x"}})
+    send({"type": "tool_execution_end", "toolCallId": "t1", "toolName": "read", "result": {"content": [{"type": "text", "text": "file body"}]}, "isError": False})
+    if "slow" in text:
+        aborted.wait(20)
+        send({"type": "agent_settled", "aborted": True})
+        return
+    reply = "pi says: " + text + (" (resumed)" if resumed else "")
+    send({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": reply}})
+    send({"type": "agent_settled", "aborted": False})
+for line in sys.stdin.buffer:
+    m = json.loads(line)
+    if m.get("type") == "prompt":
+        aborted.clear()
+        threading.Thread(target=run, args=(m.get("id"), m["message"])).start()
+    elif m.get("type") == "abort":
+        aborted.set()
+        send({"type": "response", "command": "abort", "success": True})
+'''
+
+
 def install_fakes(bindir: pathlib.Path) -> None:
-    for name, src in (("fake-acp", FAKE_ACP), ("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE), ("trueforge", FAKE_TRUEFORGE)):
+    for name, src in (("fake-acp", FAKE_ACP), ("codex", FAKE_CODEX), ("claude", FAKE_CLAUDE), ("trueforge", FAKE_TRUEFORGE),
+                      ("pi", FAKE_PI)):
         path = bindir / name
         path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(src))
         path.chmod(path.stat().st_mode | stat.S_IEXEC)
@@ -180,11 +218,11 @@ class FamilyTest(unittest.TestCase):
         os.environ["ACP_COMMAND"] = "fake-acp"
         os.environ["AGENTIDP_MODEL_BASE_URL"] = "http://127.0.0.1:9/v1"
         os.environ["TRUEFORGE_PORT"] = "18799"
-        for mod in ("arc_acp", "arc_codex", "arc_claude", "arc_trueforge"):
+        for mod in ("arc_acp", "arc_codex", "arc_claude", "arc_trueforge", "arc_pi"):
             sys.modules.pop(mod, None)
-        import arc_acp, arc_claude, arc_codex, arc_trueforge  # noqa: E401 - read AGENTIDP_WORKSPACE at import
+        import arc_acp, arc_claude, arc_codex, arc_pi, arc_trueforge  # noqa: E401 - read AGENTIDP_WORKSPACE at import
         cls.adapters = {"acp": arc_acp.AcpAdapter, "codex": arc_codex.CodexAdapter, "claude": arc_claude.ClaudeCodeAdapter,
-                        "trueforge": arc_trueforge.TrueForgeAdapter}
+                        "trueforge": arc_trueforge.TrueForgeAdapter, "pi": arc_pi.PiAdapter}
 
     @classmethod
     def tearDownClass(cls):
@@ -372,6 +410,14 @@ class FamilyTest(unittest.TestCase):
         resumed = self.run_turn(fresh, "again")
         self.assertEqual(resumed.snapshot()["output"], "claude says: again (resumed)",
                          "a new process resumes the conversation's saved session")
+
+    def test_pi(self):
+        adapter = self.check_turn("pi", "pi says: hello")
+        self.check_cancel(adapter)
+        fresh = self.adapters["pi"](arc_shim.Runtime.from_env(""))
+        resumed = self.run_turn(fresh, "again")
+        self.assertEqual(resumed.snapshot()["output"], "pi says: again (resumed)",
+                         "a new process resumes the conversation's session, by the same session id")
 
     def test_trueforge(self):
         adapter = self.check_turn("trueforge", "trueforge says: hello")

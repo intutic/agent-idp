@@ -117,6 +117,7 @@ func TestToolResultText(t *testing.T) {
 		`{"output": "<untrusted_context>\nmock-mcp-echo: hi\n</untrusted_context>"}`: "mock-mcp-echo: hi",
 		`<a>mock-mcp-echo: hi</b>`: `<a>mock-mcp-echo: hi</b>`,
 		`{"content":[{"type":"text","text":"mock-mcp-echo: hi"}],"isError":false}`: "mock-mcp-echo: hi",
+		`[{"type":"text","text":"mock-mcp-echo: hi"}]`:                             "mock-mcp-echo: hi",
 	} {
 		if got := toolResultText(in); got != want {
 			t.Errorf("toolResultText(%s) = %q, want %q", in, got, want)
@@ -339,5 +340,28 @@ func TestChatCompletionsToolCatalog(t *testing.T) {
 		{"role":"tool","tool_call_id":"c2","content":"mock-mcp-echo: hi"}],` + tools + `}`)
 	if answer["content"] != "mockllm-echo: mock-mcp-echo: hi" {
 		t.Errorf("after use_tool, answer = %v", answer)
+	}
+}
+
+// An agent that ends its turn through attempt_completion (Roo Code) gets the answer as that call.
+func TestChatCompletionsAttemptCompletion(t *testing.T) {
+	out := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"}],
+		"tools":[{"type":"function","function":{"name":"read_file"}},{"type":"function","function":{"name":"attempt_completion"}}]}`, "")
+	fn := out["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "attempt_completion" || fn["arguments"] != `{"result":"mockllm-echo: hi"}` {
+		t.Errorf("answer = %v, want attempt_completion with the echo", fn)
+	}
+}
+
+// A follow-up delivered as attempt_completion's result (Roo Code) is a new turn: the echo tool is
+// called for it.
+func TestChatCompletionsFollowUpAfterAttemptCompletion(t *testing.T) {
+	out := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"attempt_completion","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"c1","content":"and now this"}],
+		"tools":[{"type":"function","function":{"name":"mcp--agentidp--echo"}},{"type":"function","function":{"name":"attempt_completion"}}]}`, "")
+	fn := out["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "mcp--agentidp--echo" || fn["arguments"] != `{"text":"and now this"}` {
+		t.Errorf("follow-up turn = %v, want the echo tool called with the follow-up", fn)
 	}
 }

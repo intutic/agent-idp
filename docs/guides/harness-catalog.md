@@ -29,6 +29,10 @@ image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) s
 | `Hermes` | `hermes` | `harness-hermes` | Hermes Agent, Nous Research's agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
 | `Grok` | `grok` | `harness-grok` | Grok Build, xAI's coding agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
 | `Copilot` | `copilot` | `harness-copilot` (built locally) | GitHub Copilot's coding agent, as its CLI speaking the Agent Client Protocol, on the agent's model. | yes | yes |
+| `Pi` | `pi` | `harness-pi` | Pi, a coding agent, in its RPC mode, working in the agent's workspace. | yes | yes |
+| `Continue` | `continue` | `harness-continue` | Continue, a coding agent, as its CLI in print mode, working in the agent's workspace. | yes |  |
+| `RooCode` | `roocode` | `harness-roocode` | Roo Code, a coding agent, as its CLI, working in the agent's workspace. | yes | yes |
+| `DSH` | `dsh` | `harness-dsh` | DeepSeek Harness, DeepSeek's coding agent, in its headless profile, working in the agent's workspace. | yes | yes |
 | `TrueForge` | `trueforge` | `harness-trueforge` | TrueForge, TrueFoundry's agent server, with the agent's model and tools. | yes | yes |
 
 ## Intutic's harnesses
@@ -50,16 +54,16 @@ built.
 | Goose | hook | `Goose` |  |
 | Open WebUI | hook | *in progress* |  |
 | OpenClaw | hook | `OpenClaw` |  |
-| Pi | hook | *in progress* |  |
+| Pi | hook | `Pi` |  |
 | Hermes | hook | `Hermes` |  |
 | GitHub Copilot | hook | `Copilot` | Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key). |
 | Muse Code | hook | *in progress* |  |
 | Grok Build | hook | `Grok` |  |
 | OpenCode | hook | `OpenCode` |  |
-| DeepSeek dsh | hook | *in progress* |  |
+| DeepSeek dsh | hook | `DSH` |  |
 | Aider | none | `Aider` |  |
-| Roo Code | none | *in progress* | Archived upstream (2026-05-15); its CLI is pinned to the last release. |
-| Continue | none | *in progress* | Read-only upstream at 2.0.0; the `cn` CLI is pinned to it. |
+| Roo Code | none | `RooCode` | Archived upstream (2026-05-15): its CLI is the last release, cli-v0.1.17. |
+| Continue | none | `Continue` | The IDE extension's agent runs as Continue's CLI, `cn`. |
 | Claude Desktop | none | `ClaudeCode` | A desktop app with no headless mode: its agent is Claude Code, the `claudecode` class. |
 | LangGraph | sdk | `LangGraph` |  |
 | LangChain | sdk | *in progress* |  |

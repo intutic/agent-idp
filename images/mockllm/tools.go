@@ -80,8 +80,8 @@ func catalogCall(tools []string, hadToolResult bool, answered, result, text stri
 }
 
 // toolResultText reads a tool result the way a model would: frameworks wrap a tool's return
-// value in their own envelope (Google ADK sends {"result": "..."}, Cline the MCP result whole), so
-// an MCP CallToolResult is read as its text and a JSON object whose only value is a string as that
+// value in their own envelope (Google ADK sends {"result": "..."}, Cline the MCP result whole,
+// Continue its content list), so an MCP CallToolResult or content list is read as its text and a JSON object whose only value is a string as that
 // string; and a result wrapped in one tag (Gemini CLI marks a
 // tool's output <untrusted_context>) is read as what the tag holds.
 func toolResultText(result string) string {
@@ -91,15 +91,20 @@ func toolResultText(result string) string {
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	if json.Unmarshal([]byte(result), &call) == nil && len(call.Content) > 0 {
-		// An MCP CallToolResult, passed through whole (Cline): its text content.
+	// An MCP CallToolResult passed through whole (Cline), or only its content list (Continue).
+	if json.Unmarshal([]byte(result), &call.Content) != nil && json.Unmarshal([]byte(result), &call) != nil {
+		call.Content = nil
+	}
+	if len(call.Content) > 0 {
 		var text strings.Builder
 		for _, c := range call.Content {
 			if c.Type == "text" {
 				text.WriteString(c.Text)
 			}
 		}
-		result = text.String()
+		if text.Len() > 0 {
+			result = text.String()
+		}
 	}
 	var obj map[string]any
 	if json.Unmarshal([]byte(result), &obj) == nil && len(obj) == 1 {
@@ -136,6 +141,8 @@ type loggedRequest struct {
 	Session       string    `json:"session"`
 	Tools         []string  `json:"tools"`
 	HadToolResult bool      `json:"hadToolResult"`
+	// Messages is how many messages the request carried: the conversation the harness sent.
+	Messages int `json:"messages,omitempty"`
 	// InputTypes are a Responses API request's input item types, in order, for reading what a
 	// bridge (LiteLLM) sent.
 	InputTypes []string `json:"inputTypes,omitempty"`
@@ -149,11 +156,15 @@ var requestLog = struct {
 const requestLogSize = 500
 
 func logRequest(r *http.Request, api, model string, tools []string, hadToolResult bool, inputTypes ...string) {
+	logRequestMessages(r, api, model, tools, hadToolResult, 0, inputTypes...)
+}
+
+func logRequestMessages(r *http.Request, api, model string, tools []string, hadToolResult bool, messages int, inputTypes ...string) {
 	requestLog.Lock()
 	defer requestLog.Unlock()
 	requestLog.entries = append(requestLog.entries, loggedRequest{
 		Time: time.Now(), API: api, Model: model, Session: r.Header.Get("X-AgentIDP-Session"), Tools: tools, HadToolResult: hadToolResult,
-		InputTypes: inputTypes,
+		Messages: messages, InputTypes: inputTypes,
 	})
 	if n := len(requestLog.entries); n > requestLogSize {
 		requestLog.entries = requestLog.entries[n-requestLogSize:]

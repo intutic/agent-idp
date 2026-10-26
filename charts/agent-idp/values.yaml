@@ -835,6 +835,32 @@ harnessClasses:
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
     defaults: {command: [python3, /app/main.py]}
+  pi:
+    description: Pi, a coding agent, in its RPC mode, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-pi, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  continue:
+    description: Continue, a coding agent, as its CLI in print mode, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-continue, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
+  # roocode: Roo Code's CLI at its last release (the project is archived), over its stdin stream; a
+  # conversation's context outlives a restart through its transcript in the workspace.
+  roocode:
+    description: Roo Code, a coding agent, as its CLI, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-roocode, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
+  dsh:
+    description: DeepSeek Harness, DeepSeek's coding agent, in its headless profile, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-dsh, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
   trueforge:
     description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.
     image: {repository: ghcr.io/intutic/harness-trueforge, tag: dev}
