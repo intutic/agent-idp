@@ -134,7 +134,8 @@ check() {
     # The agent's own log files written in the last half hour (OpenClaw's Gateway writes under /tmp/openclaw).
     echo "--- the agent's log files ---" >&2
     docker exec "$HARNESS" sh -c 'find /tmp /workspace -name "*.log" -type f -mmin -30 2>/dev/null | head -5 |
-      while read -r f; do echo "== $f"; tail -n 40 "$f" | cut -c1-400; done' >&2 || true
+      while read -r f; do echo "== $f (warnings and errors)"; grep -iE "error|fatal|warn|refus|exit" "$f" | tail -n 30 | cut -c1-600
+        echo "== $f (last lines)"; tail -n 15 "$f" | cut -c1-400; done' >&2 || true
     return 1
   fi
 }
