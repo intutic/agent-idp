@@ -269,6 +269,31 @@ class FamilyTest(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
+    def test_acp_prestart_started_again_after_an_exit(self):
+        """A prestart server that exits before it is ready (OpenClaw's Gateway, once, on CI) is
+        started again, and the conversation goes on."""
+        root = pathlib.Path(self.tmp.name)
+        flaky = root / "bin" / "flaky-server"
+        marker = root / "flaky-started-once"
+        flaky.write_text(f"#!{sys.executable}\nimport os, sys\n"
+                         f"if not os.path.exists({str(marker)!r}):\n    open({str(marker)!r}, 'w').close(); print('first start: exiting'); sys.exit(1)\n"
+                         f"os.execv({sys.executable!r}, [{sys.executable!r}, '-m', 'http.server', sys.argv[1], '--bind', '127.0.0.1'])\n")
+        flaky.chmod(0o755)
+        env = {"ACP_PRESTART": "flaky-server {port}", "ACP_COMMAND": "fake-acp"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            adapter = self.adapters["acp"](arc_shim.Runtime.from_env(""))
+            snap = self.run_turn(adapter, "hello", context="flaky").snapshot()
+            self.assertEqual(snap["state"], "completed", snap["error"])
+            self.assertTrue(marker.exists(), "the first start exited, and the second served")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     def test_acp_refuses_bad_config(self):
         for env, want in (({"ACP_PROTOCOL": "grpc"}, "ACP_PROTOCOL"), ({"ACP_MCP": "both"}, "ACP_MCP"),
                           ({"ACP_COMMAND": ""}, "ACP_COMMAND"),

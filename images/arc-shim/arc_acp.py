@@ -70,6 +70,7 @@ WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 PROTOCOL_VERSION = 1
 IDLE_SECONDS = 1800.0
 _START_TIMEOUT = 120.0
+_PRESTART_ATTEMPTS = 3
 _MCP_READY_TIMEOUT = 30.0
 _OUTPUT_LIMIT = 4000
 # ACP_PROTOCOL: the env vars an agent of that API reads by default, and whether its base URL keeps /v1.
@@ -183,12 +184,7 @@ class _Conversation:
         self.prestart_tail: collections.deque[str] = collections.deque(maxlen=20)
         try:
             if prestart:
-                self.prestart = arc_shim.popen_lasting([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
-                                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                       text=True, start_new_session=True)
-                threading.Thread(target=self._relay_prestart, daemon=True, name="acp-prestart").start()
-                _wait_ready(int(values["port"]), [_render(u, values) for u in os.environ.get("ACP_PRESTART_READY", "").split()],
-                            self.prestart, _START_TIMEOUT, lambda: "\n".join(self.prestart_tail))
+                self._start_prestart(prestart, values, env)
             command = os.environ.get("ACP_COMMAND", "")
             if not command:
                 raise RuntimeError("ACP_COMMAND is not set: the HarnessClass names the agent's command line")
@@ -206,10 +202,30 @@ class _Conversation:
             self.close()
             raise
 
-    def _relay_prestart(self) -> None:
+    def _start_prestart(self, prestart: str, values: dict[str, str], env: dict) -> None:
+        """Starts the prestart server and waits until it is ready. One that exits first is started
+        again, up to _PRESTART_ATTEMPTS times, as a supervisor would: OpenClaw's Gateway has been
+        seen to exit (status 1, nothing printed) on its first start after a restart, on CI only."""
+        ready = [_render(u, values) for u in os.environ.get("ACP_PRESTART_READY", "").split()]
+        for attempt in range(1, _PRESTART_ATTEMPTS + 1):
+            self.prestart_tail.clear()
+            self.prestart = arc_shim.popen_lasting([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
+                                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                   text=True, start_new_session=True)
+            threading.Thread(target=self._relay_prestart, args=(self.prestart,), daemon=True, name="acp-prestart").start()
+            try:
+                _wait_ready(int(values["port"]), ready, self.prestart, _START_TIMEOUT, lambda: "\n".join(self.prestart_tail))
+                return
+            except RuntimeError as e:
+                if self.prestart.poll() is None or attempt == _PRESTART_ATTEMPTS:
+                    raise  # not ready in time, or out of attempts
+                self.log(f"acp: prestart attempt {attempt} of {_PRESTART_ATTEMPTS} failed, starting it again: {e}")
+                time.sleep(2 * attempt)
+
+    def _relay_prestart(self, proc: subprocess.Popen) -> None:
         """The prestart server's output, in the harness's log, its last lines kept for the error
         when it exits before it is ready."""
-        for line in self.prestart.stdout:
+        for line in proc.stdout:
             line = line.rstrip()[:400]
             self.prestart_tail.append(line)
             self.log(f"prestart: {line}")
