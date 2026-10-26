@@ -15,6 +15,8 @@ RUN npm install -g "openclaw@${OPENCLAW_VERSION}" && npm cache clean --force
 # no route out).
 COPY harness-openclaw/openclaw.json.tmpl /etc/agentidp/openclaw.json.tmpl
 USER 65532:65532
+# --trace-exit: a Gateway that exits prints where (it has exited, status 1 and nothing said, on its
+# first start after a restart on CI); one that runs prints nothing more.
 # The Gateway binds its port before its agent is prepared (a prompt then is refused UNAVAILABLE,
 # most often after a restart, while it inspects its agent database): /startupz says when startup,
 # that inspection included, has settled, and /readyz when it serves.
@@ -22,4 +24,5 @@ ENV ACP_PRESTART="openclaw gateway run --port {port} --bind loopback --auth none
     ACP_PRESTART_READY="http://127.0.0.1:{port}/startupz http://127.0.0.1:{port}/readyz" \
     ACP_COMMAND="openclaw acp --url ws://127.0.0.1:{port} --no-prefix-cwd" ACP_MCP=config \
     ACP_SYSTEM_FILE=AGENTS.md ACP_HARNESS_NAME=harness-openclaw \
+    NODE_OPTIONS=--trace-exit \
     ACP_CONFIG_TEMPLATE=/etc/agentidp/openclaw.json.tmpl ACP_CONFIG_PATH=~/.openclaw/openclaw.json
