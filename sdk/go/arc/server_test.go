@@ -499,15 +499,35 @@ func TestATaskReportsTheGuardiansHolds(t *testing.T) {
 
 func TestTasksOutliveARestartInTheWorkspace(t *testing.T) {
 	workspace := t.TempDir()
-	first, release, ended := taskServer(t, &Runtime{Workspace: workspace})
+	// "hold" turns run until the test is done; any other turn answers at once. The held turn is the
+	// one running at the "restart": the first server must have stopped writing to the workspace
+	// before TempDir removes it, so cleanup releases the turn and waits for its task to end.
+	hold, held := make(chan struct{}), make(chan struct{}, 1)
+	agent := Agent{Name: "restart", Reply: func(ctx context.Context, turn Turn) (Reply, error) {
+		if turn.Prompt != "hold" {
+			return Reply{Text: "done"}, nil
+		}
+		held <- struct{}{}
+		select {
+		case <-hold:
+			return Reply{Text: "released"}, nil
+		case <-ctx.Done():
+			return Reply{}, ctx.Err()
+		}
+	}}
+	first := httptest.NewServer(NewServer(&Runtime{Workspace: workspace}, agent))
 	out := rpc(t, first.URL+"/", `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m","parts":[{"text":"go"}]}}}`, nil)
 	done := out["result"].(map[string]any)["task"].(map[string]any)["id"].(string)
-	close(release)
-	<-ended
 	awaitState(t, first.URL+"/", done, "TASK_STATE_COMPLETED")
-	out = rpc(t, first.URL+"/", `{"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m2","parts":[{"text":"go"}]}}}`, nil)
+	out = rpc(t, first.URL+"/", `{"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"m2","parts":[{"text":"hold"}]}}}`, nil)
 	running := out["result"].(map[string]any)["task"].(map[string]any)["id"].(string)
+	<-held
 	awaitState(t, first.URL+"/", running, "TASK_STATE_WORKING")
+	t.Cleanup(func() {
+		close(hold)
+		awaitTerminal(t, first.URL+"/", running)
+		first.Close()
+	})
 
 	second, _, _ := taskServer(t, &Runtime{Workspace: workspace}) // the restarted harness
 	if got := awaitState(t, second.URL+"/", done, "TASK_STATE_COMPLETED"); !strings.Contains(mustJSON(got), `"done"`) {
@@ -516,6 +536,22 @@ func TestTasksOutliveARestartInTheWorkspace(t *testing.T) {
 	if got := awaitState(t, second.URL+"/", running, "TASK_STATE_FAILED"); !strings.Contains(mustJSON(got), "restarted") {
 		t.Errorf("the task running at the restart should say why it failed: %v", got)
 	}
+}
+
+// awaitTerminal waits until the task at url has ended, however it ended.
+func awaitTerminal(t *testing.T, url, id string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		state := strings.ToUpper(mustJSON(getTask(t, url, id)["status"]))
+		for _, end := range []string{"TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED"} {
+			if strings.Contains(state, end) {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("task %s did not end", id)
 }
 
 func TestResubscribingToAnEndedTaskReplaysItsEnd(t *testing.T) {
