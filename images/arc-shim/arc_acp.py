@@ -181,7 +181,9 @@ class _Conversation:
         try:
             if prestart:
                 self.prestart = arc_shim.popen_lasting([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
-                                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+                                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                       text=True, start_new_session=True)
+                threading.Thread(target=self._relay_prestart, daemon=True, name="acp-prestart").start()
                 _wait_ready(int(values["port"]), [_render(u, values) for u in os.environ.get("ACP_PRESTART_READY", "").split()],
                             self.prestart, _START_TIMEOUT)
             command = os.environ.get("ACP_COMMAND", "")
@@ -200,6 +202,11 @@ class _Conversation:
         except BaseException:
             self.close()
             raise
+
+    def _relay_prestart(self) -> None:
+        """The prestart server's output, in the harness's log: why it exited, when it does."""
+        for line in self.prestart.stdout:
+            self.log(f"prestart: {line.rstrip()}"[:400])
 
     @property
     def alive(self) -> bool:
