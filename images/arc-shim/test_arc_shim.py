@@ -479,6 +479,41 @@ class TaskBriefAdapter(arc_shim.Adapter):
         return f"env={out} tools={','.join(names)}"
 
 
+class TurnToolsTest(unittest.TestCase):
+    def test_a_call_on_another_thread_is_the_turns_step(self):
+        rt = arc_shim.Runtime.from_env("")
+        fake = [arc_shim.BoundTool("echo", "echoes", {"type": "object"}, lambda args: "said " + args["text"]),
+                arc_shim.BoundTool("boom", "fails", {"type": "object"}, lambda args: 1 / 0)]
+        old = arc_shim._tools_cache
+        arc_shim._tools_cache = fake
+        self.addCleanup(setattr, arc_shim, "_tools_cache", old)
+        self.assertIs(arc_shim.turn_tools(rt), fake, "a blocking send has no task to record steps on")
+        task = arc_shim.Task("t-turn-tools", "ctx", "s1", "q", "m")
+        arc_shim._current.task = task
+        try:
+            tools = {t.name: t for t in arc_shim.turn_tools(rt)}
+        finally:
+            arc_shim._current.task = None
+        errors = []
+
+        def frameworks_own_thread():
+            self.assertEqual(tools["echo"].call({"text": "hi"}), "said hi")
+            try:
+                tools["boom"].call({})
+            except ZeroDivisionError as e:
+                errors.append(e)
+
+        worker = threading.Thread(target=frameworks_own_thread)
+        worker.start()
+        worker.join(5)
+        self.assertEqual(len(errors), 1, "the tool's own error, as it was")
+        steps = [(e["kind"], e["text"], e["data"].get("isError", False)) for e in task.snapshot()["events"]]
+        self.assertEqual(steps[0], ("tool-use", "echo", False))
+        self.assertEqual(steps[1], ("tool-result", "said hi", False))
+        self.assertEqual(steps[2], ("tool-use", "boom", False))
+        self.assertEqual(steps[3][0::2], ("tool-result", True))
+
+
 class TaskBriefTest(unittest.TestCase):
     def test_a_sends_task_part_reaches_the_workspace_the_turns_processes_and_its_tools(self):
         from http.server import BaseHTTPRequestHandler
@@ -623,3 +658,10 @@ class TranscriptTest(unittest.TestCase):
             text = again.preface("third")
             self.assertTrue(text.startswith("The conversation so far:\nUser: first\nYou: one\nUser: second\nYou: two\nUser: after"), text)
             self.assertTrue(text.endswith("Now:\nthird"))
+
+    def test_an_adapters_history_as_a_preface(self):
+        history = [{"role": "user", "content": "my word is kiwi"}, {"role": "agent", "content": "noted"}]
+        self.assertEqual(arc_shim.history_turns(history), [("my word is kiwi", "noted")])
+        self.assertEqual(arc_shim.preface("what was it?", arc_shim.history_turns(history)),
+                         "The conversation so far:\nUser: my word is kiwi\nYou: noted\n\nNow:\nwhat was it?")
+        self.assertEqual(arc_shim.preface("hi", []), "hi")

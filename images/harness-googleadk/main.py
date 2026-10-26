@@ -52,28 +52,30 @@ class GoogleADKAdapter(arc_shim.Adapter):
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
 
-    def _runner(self, session_header):
+    def _runner(self, session_header, tools):
         model = LiteLlm(model=f"openai/{self.rt.model_name}", api_base=self.rt.model_base_url, api_key=self.rt.api_key,
                         extra_headers=self.rt.model_headers(session_header) or None, timeout=arc_shim.model_timeout())
         agent = LlmAgent(name="assistant", model=model, instruction=self.rt.system_message,
-                         tools=[ShimTool(t) for t in arc_shim.bound_tools(self.rt)])
+                         tools=[ShimTool(t) for t in tools])
         return Runner(app_name=APP, agent=agent, session_service=self.sessions)
 
-    async def _run(self, prompt, context_id, session_header):
+    async def _run(self, prompt, context_id, session_header, tools):
         session_id = context_id or arc_shim._new_id()
         session = await self.sessions.get_session(app_name=APP, user_id=USER, session_id=session_id)
         if session is None:
             await self.sessions.create_session(app_name=APP, user_id=USER, session_id=session_id)
         content = types.Content(role="user", parts=[types.Part(text=prompt)])
         text = ""
-        async for event in self._runner(session_header).run_async(user_id=USER, session_id=session_id, new_message=content):
+        async for event in self._runner(session_header, tools).run_async(user_id=USER, session_id=session_id, new_message=content):
             if event.is_final_response() and event.content and event.content.parts:
                 text = "".join(p.text or "" for p in event.content.parts)
         return text
 
     def reply(self, prompt, history, session_id, context_id):
         # No cap of its own: the turn timeout (AGENTIDP_TURN_TIMEOUT_SECONDS) bounds the turn.
-        return asyncio.run_coroutine_threadsafe(self._run(prompt, context_id, session_id), self.loop).result()
+        # The tools are taken here, on the turn's thread, where their calls are the turn's steps.
+        tools = arc_shim.turn_tools(self.rt)
+        return asyncio.run_coroutine_threadsafe(self._run(prompt, context_id, session_id, tools), self.loop).result()
 
 
 if __name__ == "__main__":

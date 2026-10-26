@@ -11,6 +11,7 @@
     hack/gen-harness-catalog.py context NAME     # its build context: images (default) or root
     hack/gen-harness-catalog.py checked NAME     # exit 0 when conformance checks the image
     hack/gen-harness-catalog.py class-env NAME   # the env the class running image NAME sets (KEY=VALUE lines)
+    hack/gen-harness-catalog.py class-command NAME  # the command the class running image NAME starts (a line per word)
     hack/gen-harness-catalog.py matrix           # CI's conformance matrix (JSON)
 
 Generated: the harnessClasses block of charts/agent-idp/values.yaml and dev-values.yaml, and
@@ -38,6 +39,10 @@ END = "# END harness catalog"
 CAP_ORDER = ["toolCalling", "toolProtocols", "workspace", "kagentBYO", "asyncTasks", "cancel", "inputRequired",
              "eventStream", "a2aVersions"]
 
+
+
+# A class's defaults.command when it names none: the Python harnesses' (images/arc-shim).
+DEFAULT_COMMAND = ["python3", "/app/main.py"]
 
 def load() -> dict:
     cat = yaml.safe_load(CATALOG.read_text())
@@ -121,7 +126,7 @@ def values_block(cat: dict) -> str:
         tag = "dev" if publishable else ""
         lines.append(f"    image: {{repository: {flow(repo)}, tag: {flow(tag)}}}")
         lines += wrap(f"    capabilities: {flow(capabilities(cat, c))}")
-        defaults = {"command": c.get("command", ["python3", "/app/main.py"])}
+        defaults = {"command": c.get("command", DEFAULT_COMMAND)}
         if c.get("env"):
             defaults["env"] = [{"name": k, "value": str(v)} for k, v in c["env"].items()]
         lines.append(f"    defaults: {flow(defaults)}")
@@ -238,6 +243,12 @@ def main(argv: list[str]) -> int:
         tag = os.environ.get("TAG", "dev")
         print(" ".join(f"{i['name'].upper().replace('-', '_')}_IMAGE={REGISTRY}/harness-{i['name']}:{tag}"
                        for i in images if i.get("base")))
+        return 0
+    if argv and argv[0] == "class-command":
+        for c in cat["classes"]:
+            if c["image"] == argv[1]:
+                print("\n".join(c.get("command", DEFAULT_COMMAND)))
+                break
         return 0
     if argv and argv[0] == "class-env":
         for c in cat["classes"]:

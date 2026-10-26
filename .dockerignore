@@ -22,3 +22,10 @@
 !console/**
 console/node_modules
 !internal/apiserver/console/dist/**
+
+# Re-include the TypeScript SDK's sources for harness-ts-base, which compiles and packs it; its
+# node_modules and a local build stay out.
+!sdk/ts/arc/package.json
+!sdk/ts/arc/package-lock.json
+!sdk/ts/arc/tsconfig.json
+!sdk/ts/arc/src/**

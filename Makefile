@@ -68,13 +68,15 @@ test: manifests generate fmt vet setup-envtest test-images ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
 .PHONY: test-images
-test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-bridge under sdk/, harness-echo and the test doubles under images/), which ./... does not reach, and of images/arc-shim.
+test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-bridge under sdk/, harness-echo and the test doubles under images/), which ./... does not reach, of images/arc-shim, and of the TypeScript SDK (sdk/ts/arc).
 	@# GOTOOLCHAIN=auto: arc-kagent-bridge imports kagent's module, which needs a newer Go than the root's.
 	@for mod in $$(dirname $$(ls sdk/go/*/go.mod sdk/go/*/cmd/*/go.mod images/*/go.mod)); do (cd $$mod && GOTOOLCHAIN=auto go vet ./... && GOTOOLCHAIN=auto go test ./...) || exit 1; done
 	@# The arc-shim every Python catalog harness is built on: standard library only, so no venv.
 	cd images/arc-shim && python3 -W ignore::ResourceWarning -m unittest -q test_arc_shim test_families
 	@# A harness image's own adapter tests, beside its main.py.
 	@for t in images/harness-*/test_main.py; do (cd $$(dirname $$t) && PYTHONPATH=../arc-shim python3 -m unittest -q test_main) || exit 1; done
+	@# The TypeScript ARC SDK (Node 24): its typecheck (tests and example too) and its tests.
+	cd sdk/ts/arc && npm ci --ignore-scripts --no-audit --no-fund && npm run -s typecheck && npm test
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.

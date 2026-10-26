@@ -16,6 +16,17 @@ image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) s
 | `AutoGen` | `autogen` | `harness-autogen` | An AutoGen AgentChat assistant. |  |  |
 | `GoogleADK` | `googleadk` | `harness-googleadk` | A Google Agent Development Kit agent. |  |  |
 | `MSAgentFramework` | `msagentframework` | `harness-msagentframework` | A Microsoft Agent Framework agent. |  |  |
+| `LangChain` | `langchain` | `harness-langchain` | A LangChain v1 agent (create_agent). |  |  |
+| `AG2` | `ag2` | `harness-ag2` | An AG2 agent. |  |  |
+| `OpenAIAgents` | `openaiagents` | `harness-openaiagents` | An OpenAI Agents SDK agent. |  |  |
+| `PydanticAI` | `pydanticai` | `harness-pydanticai` | A Pydantic AI agent. |  |  |
+| `Smolagents` | `smolagents` | `harness-smolagents` | A smolagents tool-calling agent. |  |  |
+| `Strands` | `strands` | `harness-strands` | A Strands Agents agent. |  |  |
+| `VercelAI` | `vercelai` | `harness-vercelai` | A Vercel AI SDK ToolLoopAgent, on the TypeScript ARC SDK. |  |  |
+| `Mastra` | `mastra` | `harness-mastra` | A Mastra agent, on the TypeScript ARC SDK. |  |  |
+| `AISDKWorkflow` | `aisdkworkflow` | `harness-aisdkworkflow` | An AI SDK WorkflowAgent, on the TypeScript ARC SDK. |  |  |
+| `AISDKHarness` | `aisdkharness` | `harness-aisdkharness` | An AI SDK HarnessAgent driving OpenCode over ACP, working in the agent's workspace. | yes |  |
+| `Eve` | `eve` | `harness-eve` | Vercel's eve, its app served in the sandbox, one durable eve session per conversation. |  |  |
 | `OpenHands` | `openhands` | `harness-openhands` | OpenHands, a coding agent, working in the agent's workspace. | yes |  |
 | `SWEAgent` | `sweagent` | `harness-sweagent` | SWE-agent, a coding agent, working in the agent's workspace. | yes |  |
 | `Goose` | `goose` | `harness-goose` | Goose, a coding agent, working in the agent's workspace. | yes |  |
@@ -66,22 +77,22 @@ built.
 | Continue | none | `Continue` | The IDE extension's agent runs as Continue's CLI, `cn`. |
 | Claude Desktop | none | `ClaudeCode` | A desktop app with no headless mode: its agent is Claude Code, the `claudecode` class. |
 | LangGraph | sdk | `LangGraph` |  |
-| LangChain | sdk | *in progress* |  |
+| LangChain | sdk | `LangChain` |  |
 | CrewAI | sdk | `CrewAI` |  |
 | AutoGen | sdk | `AutoGen` |  |
-| AG2 | sdk | *in progress* |  |
+| AG2 | sdk | `AG2` |  |
 | Google ADK | sdk | `GoogleADK` |  |
-| OpenAI Agents SDK | sdk | *in progress* |  |
-| Pydantic AI | sdk | *in progress* |  |
-| smolagents | sdk | *in progress* |  |
-| AWS Strands Agents | sdk | *in progress* |  |
+| OpenAI Agents SDK | sdk | `OpenAIAgents` |  |
+| Pydantic AI | sdk | `PydanticAI` |  |
+| smolagents | sdk | `Smolagents` |  |
+| AWS Strands Agents | sdk | `Strands` |  |
 | Microsoft Agent Framework | sdk | `MSAgentFramework` |  |
-| Mastra | sdk | *in progress* |  |
-| Vercel AI SDK | sdk | *in progress* |  |
-| eve | sdk | *in progress* |  |
+| Mastra | sdk | `Mastra` |  |
+| Vercel AI SDK | sdk | `VercelAI` |  |
+| eve | sdk | `Eve` |  |
 | TrueForge (embedded) | sdk | `TrueForge` |  |
-| AI SDK Harness | sdk | *in progress* |  |
-| AI SDK Workflow | sdk | *in progress* |  |
+| AI SDK Harness | sdk | `AISDKHarness` |  |
+| AI SDK Workflow | sdk | `AISDKWorkflow` |  |
 | Spotify Xirp | delegated | `ClaudeCode`, `Codex`, `Gemini` (siblings) | A macOS desktop app that runs Claude Code, Codex and Gemini CLI, each a class of its own. |
 | DoorDash Agentic Orchestrator | delegated | *in progress* |  |
 | AWS Bedrock AgentCore Runtime | delegated | *in progress* |  |

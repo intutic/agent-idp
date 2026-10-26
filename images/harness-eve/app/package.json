@@ -1,0 +1,6 @@
+{
+  "name": "agentidp-eve-agent",
+  "private": true,
+  "type": "module",
+  "description": "The eve app harness-eve serves: the platform's model, its system message and the agent's bound tools. Its dependencies are installed by the image, at the versions pinned in hack/versions.env."
+}

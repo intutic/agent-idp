@@ -22,6 +22,8 @@
 #   tools       the tool protocol M31b binds it over (mcp or utcp)
 #   capabilities  merged over capabilityDefaults
 #   env         the class's defaults.env (the conformance script passes it too)
+#   command     the class's defaults.command (default python3 /app/main.py, the Python harnesses'); a
+#               sandbox runs it in place of the image's entrypoint, and so does the conformance script
 #   intutic     the Intutic HarnessType ids (github.com/intutic/intutic) this class serves
 #
 # intutic: every harness Intutic supports, and where it runs here: a class, or a sibling class
@@ -45,6 +47,18 @@ images:
   - {name: autogen, pins: [AUTOGEN_VERSION]}
   - {name: googleadk, pins: [GOOGLE_ADK_VERSION, LITELLM_PY_VERSION]}
   - {name: msagentframework, pins: [AGENT_FRAMEWORK_VERSION, AGENT_FRAMEWORK_OPENAI_VERSION]}
+  - {name: langchain, pins: [LANGCHAIN_VERSION, LANGCHAIN_OPENAI_VERSION]}
+  - {name: ag2, pins: [AG2_VERSION]}
+  - {name: openaiagents, pins: [OPENAI_AGENTS_VERSION]}
+  - {name: pydanticai, pins: [PYDANTIC_AI_VERSION]}
+  - {name: smolagents, pins: [SMOLAGENTS_VERSION]}
+  - {name: strands, pins: [STRANDS_AGENTS_VERSION]}
+  - {name: ts-base, base: true, conformance: false, context: root}
+  - {name: vercelai, from: ts-base, pins: [AI_SDK_VERSION, AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION]}
+  - {name: mastra, from: ts-base, pins: [MASTRA_CORE_VERSION, MASTRA_AI_SDK_VERSION, MASTRA_AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION]}
+  - {name: aisdkworkflow, from: ts-base, pins: [AI_SDK_VERSION, AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION, AI_SDK_WORKFLOW_VERSION, WORKFLOW_VERSION]}
+  - {name: aisdkharness, from: ts-base, pins: [AI_SDK_VERSION, AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION, AI_SDK_HARNESS_VERSION, AI_SDK_HARNESS_ACP_VERSION, OPENCODE_VERSION, PNPM_VERSION]}
+  - {name: eve, from: ts-base, pins: [EVE_VERSION, AI_SDK_VERSION, AI_SDK_OPENAI_COMPATIBLE_VERSION, ZOD_VERSION]}
   - {name: claudecode, pins: [CLAUDE_CODE_VERSION], publishable: false}
   - {name: aider, pins: [AIDER_CHAT_VERSION]}
   - {name: openhands, pins: [OPENHANDS_SDK_VERSION, LITELLM_PY_VERSION]}
@@ -114,6 +128,89 @@ classes:
     tier: light
     tools: utcp
     intutic: [agent-framework]
+  - class: langchain
+    type: LangChain
+    image: langchain
+    description: A LangChain v1 agent (create_agent).
+    tier: light
+    tools: mcp
+    intutic: [langchain]
+  - class: ag2
+    type: AG2
+    image: ag2
+    description: An AG2 agent.
+    tier: light
+    tools: utcp
+    intutic: [ag2]
+  - class: openaiagents
+    type: OpenAIAgents
+    image: openaiagents
+    description: An OpenAI Agents SDK agent.
+    tier: light
+    tools: mcp
+    intutic: [openai-agents]
+  - class: pydanticai
+    type: PydanticAI
+    image: pydanticai
+    description: A Pydantic AI agent.
+    tier: light
+    tools: utcp
+    intutic: [pydantic-ai]
+  - class: smolagents
+    type: Smolagents
+    image: smolagents
+    description: A smolagents tool-calling agent.
+    tier: light
+    tools: mcp
+    intutic: [smolagents]
+  - class: strands
+    type: Strands
+    image: strands
+    description: A Strands Agents agent.
+    tier: light
+    tools: utcp
+    intutic: [strands]
+  - class: vercelai
+    type: VercelAI
+    image: vercelai
+    description: A Vercel AI SDK ToolLoopAgent, on the TypeScript ARC SDK.
+    tier: light
+    tools: mcp
+    command: [node, /app/main.ts]
+    intutic: [vercel-ai-sdk]
+  - class: mastra
+    type: Mastra
+    image: mastra
+    description: A Mastra agent, on the TypeScript ARC SDK.
+    tier: light
+    tools: utcp
+    command: [node, /app/main.ts]
+    intutic: [mastra]
+  - class: aisdkworkflow
+    type: AISDKWorkflow
+    image: aisdkworkflow
+    description: An AI SDK WorkflowAgent, on the TypeScript ARC SDK.
+    tier: light
+    tools: mcp
+    command: [node, /app/main.ts]
+    intutic: [ai-sdk-workflow]
+  - class: aisdkharness
+    type: AISDKHarness
+    image: aisdkharness
+    description: An AI SDK HarnessAgent driving OpenCode over ACP, working in the agent's workspace.
+    tier: nightly
+    tools: utcp
+    capabilities: {workspace: true}
+    command: [node, /app/main.ts]
+    intutic: [ai-sdk-harness]
+  - class: eve
+    type: Eve
+    image: eve
+    description: Vercel's eve, its app served in the sandbox, one durable eve session per conversation.
+    tier: nightly
+    tools: mcp
+    command: [node, /app/eve/harness.ts]
+    intutic: [eve]
   - class: openhands
     type: OpenHands
     image: openhands

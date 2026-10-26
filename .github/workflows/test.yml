@@ -23,6 +23,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Node 24 for the TypeScript ARC SDK's tests (make test-images), which run its TypeScript as is.
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
       - name: Fetch Go modules and tools (retried on network errors)
         run: hack/ci-warm-go-cache.sh controller-gen envtest
       - name: Running Tests

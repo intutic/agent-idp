@@ -34,7 +34,7 @@ class MSAgentFrameworkAdapter(arc_shim.Adapter):
         # input model, and the call goes through the shim's MCP/UTCP clients.
         tools = [FunctionTool(name=t.name, description=t.description or t.name, input_model=t.parameters,
                               func=lambda _t=t, **kwargs: _t.call(kwargs))
-                 for t in arc_shim.bound_tools(self.rt)]
+                 for t in arc_shim.turn_tools(self.rt)]
         agent = Agent(client, self.rt.system_message, name="assistant", tools=tools or None)
         messages = [Message(role="user" if t["role"] == "user" else "assistant", contents=[t["content"]]) for t in history]
         messages.append(Message(role="user", contents=[prompt]))

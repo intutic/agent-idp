@@ -202,6 +202,9 @@ func isSystemReminder(text string) bool {
 // (sweagent/tools/parsing.py FunctionCallingParser.error_message).
 const sweAgentNudge = "Your last output did not use any tool calls!"
 
+// completionTools are the tools an agent ends its turn through, each with its answer's argument.
+var completionTools = []struct{ name, arg string }{{"attempt_completion", "result"}, {"final_answer", "answer"}}
+
 func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -250,6 +253,9 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 			toolResult, hadToolResult = string(req.Messages[i].Content), true
 			answered = calledTool(req.Messages[:i], req.Messages[i].ToolCallID)
 		}
+		if name, result, ok := textToolResult(req.Messages[:i+1]); ok {
+			toolResult, hadToolResult, answered = result, true, name
+		}
 		break
 	}
 	// A reply to attempt_completion is the user's next message (Roo Code delivers a follow-up turn
@@ -274,15 +280,17 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeChatToolCall(w, model, name, args, req.Stream)
 		return
 	}
-	if hadToolResult && answered != "search_tool" { // a catalog search that found no echo tool is no answer
+	if hadToolResult && !isCatalogSearch(answered) { // a catalog search that found no echo tool is no answer
 		lastUser = toolResultText(toolResult)
 	}
-	// An agent that ends a turn only through a tool (Roo Code's attempt_completion, which its system
-	// prompt tells the model to call) gets its answer that way.
-	if slices.Contains(tools, "attempt_completion") {
-		b, _ := json.Marshal(map[string]string{"result": echoPrefix + lastUser})
-		writeChatToolCall(w, model, "attempt_completion", string(b), req.Stream)
-		return
+	// An agent that ends a turn only through a tool (Roo Code's attempt_completion, smolagents'
+	// final_answer, which their system prompts tell the model to call) gets its answer that way.
+	for _, done := range completionTools {
+		if slices.Contains(tools, done.name) {
+			b, _ := json.Marshal(map[string]string{done.arg: echoPrefix + lastUser})
+			writeChatToolCall(w, model, done.name, string(b), req.Stream)
+			return
+		}
 	}
 
 	resp := chatCompletionResponse{

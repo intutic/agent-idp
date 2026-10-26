@@ -48,7 +48,7 @@ class CrewAIAdapter(arc_shim.Adapter):
                   default_headers=self.rt.model_headers(session_id) or None, timeout=arc_shim.model_timeout())
         agent = Agent(role="Assistant", goal="Answer the user's request accurately and concisely.",
                       backstory=self.rt.system_message, llm=llm, verbose=False, allow_delegation=False,
-                      tools=[_crew_tool(t) for t in arc_shim.bound_tools(self.rt)])
+                      tools=[_crew_tool(t) for t in arc_shim.turn_tools(self.rt)])
         task = Task(description=_transcript(history) + "User: " + prompt,
                     expected_output="A direct, concise answer to the user's latest message.", agent=agent)
         crew = Crew(agents=[agent], tasks=[task], verbose=False)

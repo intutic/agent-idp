@@ -52,6 +52,20 @@ header and runs the bound tools the model asks for. Every non-blocking send and 
 context ends when the task is cancelled or the turn times out, and `turn.Emit` reports a step as it happens.
 `images/harness-echo/` is the example.
 
+For TypeScript (Node 24), use the SDK in `sdk/ts/arc` (package `@intutic/arc`, on the A2A JS SDK): give `serve`
+an `Agent` whose `reply(turn)` answers, and it serves the card and both JSON-RPC versions, keeps each
+conversation's history (`turn.history`) and runs every non-blocking send and stream as a task kept in the
+workspace. `turn.signal` aborts when the task is cancelled or the turn times out, and `turn.emit` reports a step.
+`chat` calls the model with the session header and runs the bound tools; `modelFetch` is a fetch with no deadline
+of its own, for a framework's model client (Node's fetch gives up on an answer that has not begun in five
+minutes). For a framework on the Vercel AI SDK, `@intutic/arc/ai-sdk` gives the platform's model
+(`platformModel`), the bound tools as AI SDK tools (`platformTools`), and a turn's stream as its steps
+(`streamSteps`). `localMCPURL` serves every bound tool, MCP and UTCP alike, over MCP on localhost, and
+`sessionModelURL` gives a conversation a model URL of its own that adds its session header, for a CLI or a
+framework that keeps its model URL in a config file. `sdk/ts/arc/examples/chat.ts` is the example; the
+`images/harness-ts-base` image has the SDK installed, for an image `FROM` it to add its framework and `main.ts`.
+gRPC (ARC-13) is the Go SDK's alone.
+
 Check the image before deploying it. This runs it next to a mock model and prints one line per requirement:
 
 ```sh
@@ -233,7 +247,8 @@ and the worker pool's NetworkPolicy take their place.
   interfaces. Claude Code, OpenHands and Goose reach the tools through an MCP server the shim runs on
   localhost (`arc_shim.local_mcp_url`). SWE-agent gets them as a tool bundle, and Aider through a tool
   step before each turn. A Python harness on `arc_shim` gets the same support from
-  `arc_shim.bound_tools` and `arc_shim.openai_chat_with_tools`; a Go harness gets it from the SDK
+  `arc_shim.turn_tools` (the bound tools, each call recorded as a step of the turn, even when the
+  framework calls it on a thread of its own) and `arc_shim.openai_chat_with_tools`; a Go harness gets it from the SDK
   (`sdk/go/arc`), as harness-echo does.
 - Through the gateway, clients use A2A JSON-RPC, v1.0 or v0.3, whatever the harness speaks: an existing image that
   answers only one version runs under a class that says so (`capabilities.a2aVersions`), and the session router

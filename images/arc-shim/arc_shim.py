@@ -320,8 +320,9 @@ def openai_chat_with_tools(rt: Runtime, messages: list[dict], session_id: str = 
                            max_rounds: int = 8, timeout: Optional[float] = None) -> str:
     """A chat completion that lets the model call tools: each round offers the tools as
     functions, runs the calls the model makes and hands it their results, until the model
-    answers in text (or max_rounds is spent)."""
-    tools = bound_tools(rt) if tools is None else tools
+    answers in text (or max_rounds is spent). The tools default to the turn's (turn_tools), each
+    call a step of the turn."""
+    tools = turn_tools(rt) if tools is None else tools
     by_name = {t.name: t for t in tools}
     messages = list(messages)
     for _ in range(max_rounds):
@@ -704,6 +705,30 @@ def bound_tools(rt: Runtime) -> list[BoundTool]:
         return tools
 
 
+def turn_tools(rt: Runtime) -> list[BoundTool]:
+    """bound_tools(rt) for this turn, each call recorded as the turn's steps (a tool-use, then its
+    tool-result) when the turn runs as a task. For a framework adapter: it calls the tools on
+    threads of its own, where current_task() sees no task, so the task is taken here, on the
+    turn's thread. A tool call fails as the tool's own error would."""
+    tools, task = bound_tools(rt), current_task()
+    if task is None:
+        return tools
+
+    def stepped(tool: BoundTool) -> Callable[[dict], str]:
+        def call(args: dict) -> str:
+            task.emit(TaskEvent("tool-use", tool.name, {"tool": tool.name, "input": args}))
+            try:
+                out = tool.call(args)
+            except Exception as e:
+                task.emit(TaskEvent("tool-result", str(e)[:4000], {"tool": tool.name, "isError": True}))
+                raise
+            task.emit(TaskEvent("tool-result", out[:4000], {"tool": tool.name}))
+            return out
+        return call
+
+    return [BoundTool(t.name, t.description, t.parameters, stepped(t), t.binding) for t in tools]
+
+
 class Adapter:
     """What an image implements. Subclass and override `reply` (or `reply_stream`); set the class
     attributes for the card. `history` is the contextId's prior turns as {"role", "content"} dicts
@@ -785,8 +810,21 @@ class Transcript:
 
     def preface(self, prompt: str) -> str:
         """prompt, after the conversation so far when there is any."""
-        lines = [f"User: {t.get('user', '')}\nYou: {t.get('agent', '')}" for t in self.turns()]
-        return ("The conversation so far:\n" + "\n".join(lines) + "\n\nNow:\n" + prompt) if lines else prompt
+        return preface(prompt, [(t.get("user", ""), t.get("agent", "")) for t in self.turns()])
+
+
+def preface(prompt: str, turns: list[tuple[str, str]]) -> str:
+    """prompt, after the conversation so far (turns: (user, agent) pairs) when there is any: for
+    an agent that takes one task text, not a conversation."""
+    lines = [f"User: {user}\nYou: {agent}" for user, agent in turns]
+    return ("The conversation so far:\n" + "\n".join(lines) + "\n\nNow:\n" + prompt) if lines else prompt
+
+
+def history_turns(history: list[dict]) -> list[tuple[str, str]]:
+    """An Adapter's history ({"role", "content"}, user and agent alternating) as (user, agent) pairs."""
+    users = [h["content"] for h in history if h.get("role") == "user"]
+    agents = [h["content"] for h in history if h.get("role") != "user"]
+    return list(zip(users, agents))
 
 
 class _Histories:

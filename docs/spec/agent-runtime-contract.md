@@ -126,8 +126,8 @@ shared warm pool, whose template is fixed.
 (tag or digest), what the harness does with what it is given (`capabilities`: whether it calls bound tools, which
 tool protocols it reads, whether it works in a workspace, and which A2A versions it answers — both unless it says
 otherwise, in which case the gateway's session router translates the other), and container defaults (`command`, `args`, `env`) that
-an agent's own values override. The chart ships one class per built-in framework (`LangGraph`, `CrewAI`,
-`AutoGen`, `GoogleADK`, `MSAgentFramework`, `ClaudeCode`, `Aider`, `OpenHands`, `SWEAgent`, `Goose`), and an
+an agent's own values override. The chart ships one class per catalog harness (the list, generated from
+`hack/harness-catalog.yaml`, is [harness-catalog.md](../guides/harness-catalog.md)), and an
 installation adds its own with `kubectl apply`; an agent whose class does not exist reports
 `HarnessClassNotFound` until it does. Every built-in image is written to this contract on the shared `images/arc-shim` server: the framework adapter implements one
 `reply` and the shim does discovery, both JSON-RPC versions, the error codes, `contextId`

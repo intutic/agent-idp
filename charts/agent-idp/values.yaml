@@ -747,6 +747,72 @@ harnessClasses:
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
       cancel: true, inputRequired: true}
     defaults: {command: [python3, /app/main.py]}
+  langchain:
+    description: A LangChain v1 agent (create_agent).
+    image: {repository: ghcr.io/intutic/harness-langchain, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
+  ag2:
+    description: An AG2 agent.
+    image: {repository: ghcr.io/intutic/harness-ag2, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
+  openaiagents:
+    description: An OpenAI Agents SDK agent.
+    image: {repository: ghcr.io/intutic/harness-openaiagents, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
+  pydanticai:
+    description: A Pydantic AI agent.
+    image: {repository: ghcr.io/intutic/harness-pydanticai, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
+  smolagents:
+    description: A smolagents tool-calling agent.
+    image: {repository: ghcr.io/intutic/harness-smolagents, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
+  strands:
+    description: A Strands Agents agent.
+    image: {repository: ghcr.io/intutic/harness-strands, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [python3, /app/main.py]}
+  vercelai:
+    description: A Vercel AI SDK ToolLoopAgent, on the TypeScript ARC SDK.
+    image: {repository: ghcr.io/intutic/harness-vercelai, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [node, /app/main.ts]}
+  mastra:
+    description: A Mastra agent, on the TypeScript ARC SDK.
+    image: {repository: ghcr.io/intutic/harness-mastra, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [node, /app/main.ts]}
+  aisdkworkflow:
+    description: An AI SDK WorkflowAgent, on the TypeScript ARC SDK.
+    image: {repository: ghcr.io/intutic/harness-aisdkworkflow, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [node, /app/main.ts]}
+  aisdkharness:
+    description: An AI SDK HarnessAgent driving OpenCode over ACP, working in the agent's workspace.
+    image: {repository: ghcr.io/intutic/harness-aisdkharness, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: true}
+    defaults: {command: [node, /app/main.ts]}
+  eve:
+    description: Vercel's eve, its app served in the sandbox, one durable eve session per conversation.
+    image: {repository: ghcr.io/intutic/harness-eve, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
+      cancel: true, inputRequired: true}
+    defaults: {command: [node, /app/eve/harness.ts]}
   openhands:
     description: OpenHands, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-openhands, tag: dev}

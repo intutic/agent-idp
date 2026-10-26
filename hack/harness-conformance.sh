@@ -65,6 +65,14 @@ CLASS_ENV=()
 while IFS= read -r kv; do
   [[ -n "$kv" ]] && CLASS_ENV+=(-e "$kv")
 done < <(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-env "${name%%[:@]*}")
+# And the command it starts (its defaults.command), in place of the image's entrypoint, as a
+# sandbox runs it: an image the catalog does not list runs its own.
+CLASS_CMD=()
+while IFS= read -r word; do
+  [[ -n "$word" ]] && CLASS_CMD+=("$word")
+done < <(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-command "${name%%[:@]*}")
+ENTRYPOINT=()
+[[ ${#CLASS_CMD[@]} -gt 0 ]] && ENTRYPOINT=(--entrypoint "${CLASS_CMD[0]}")
 
 cleanup() {
   docker rm -f "$HARNESS" "$MOCK" "$MCP" "$UTCP" >/dev/null 2>&1 || true
@@ -110,7 +118,8 @@ check() {
     -e AGENTIDP_MODEL_BASE_URL="http://${MOCK}:8000/v1" \
     -e AGENTIDP_MODEL_NAME=mockllm \
     -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" \
-    ${CLASS_ENV[@]+"${CLASS_ENV[@]}"} "${tool_env[@]}" "$@" "$IMAGE" >/dev/null
+    ${CLASS_ENV[@]+"${CLASS_ENV[@]}"} "${tool_env[@]}" ${ENTRYPOINT[@]+"${ENTRYPOINT[@]}"} "$@" "$IMAGE" \
+    ${CLASS_CMD[@]+"${CLASS_CMD[@]:1}"} >/dev/null
   for _ in $(seq 1 60); do
     if curl -sSf -m 2 "http://127.0.0.1:${PORT}/.well-known/agent-card.json" >/dev/null 2>&1; then break; fi
     sleep 1

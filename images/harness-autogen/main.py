@@ -45,7 +45,7 @@ class AutoGenAdapter(arc_shim.Adapter):
             model_info={"vision": False, "function_calling": True, "json_output": False,
                         "family": "unknown", "structured_output": False, "multiple_system_messages": False},
         )
-        tools = [ShimTool(t) for t in arc_shim.bound_tools(self.rt)]
+        tools = [ShimTool(t) for t in arc_shim.turn_tools(self.rt)]
         # reflect_on_tool_use: after a tool call the model answers from its result, rather than
         # the agent returning the raw result as the turn's reply.
         agent = AssistantAgent("assistant", model_client=client, system_message=self.rt.system_message,

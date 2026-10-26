@@ -58,8 +58,13 @@ var _ = Describe("M45b: sandbox posture [nightly] (ARC-19, ARC-20) on every cata
 
 type postureAgent struct{ name, harness string }
 
+// postureWindow is how many of the matrix's agents have sandboxes at once: the catalog's classes
+// all at once outgrow a kind node's pod limit (110), and an egress probe then cannot be scheduled.
+const postureWindow = 8
+
 // postureMatrix deploys agents in namespace, each in its own sandbox behind a guardian, and checks
-// each one's posture.
+// each one's posture: a window of postureWindow agents ahead of the one checked is deployed, so
+// their sandboxes start while it is checked, and each is deleted once checked.
 func postureMatrix(namespace string, agents []postureAgent) {
 	neighbour := namespace + "-neighbour"
 	var (
@@ -107,17 +112,6 @@ spec:
   containers:
   - {name: curl, image: "curlimages/curl:8.11.1", command: ["sleep", "3600"]}
 `, namespace, neighbour, e2eImage("mockllm"))
-		for _, a := range agents {
-			fmt.Fprintf(&manifest, `---
-apiVersion: platform.agentidp.io/v1beta1
-kind: ManagedAgent
-metadata: {name: %s, namespace: %s}
-spec:
-%s  sandbox: {enabled: true}
-  model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: posture-key}
-  guardrails: {policyRef: posture-guardrails}
-`, a.name, namespace, a.harness)
-		}
 		applyManifestM15(manifest.String())
 
 		By("the neighbour's listener answers a caller its own egress lets through")
@@ -138,8 +132,37 @@ spec:
 		}
 	})
 
-	for _, a := range agents {
+	deployed := 0
+	// deployWindow deploys agents [start, start+postureWindow) not yet deployed: those before
+	// start are checked, or skipped by a focused run, and need no sandbox.
+	deployWindow := func(start int) {
+		deployed = max(deployed, start)
+		end := start + postureWindow
+		var manifest strings.Builder
+		for ; deployed < end && deployed < len(agents); deployed++ {
+			a := agents[deployed]
+			fmt.Fprintf(&manifest, `---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: %s, namespace: %s}
+spec:
+%s  sandbox: {enabled: true}
+  model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: posture-key}
+  guardrails: {policyRef: posture-guardrails}
+`, a.name, namespace, a.harness)
+		}
+		if manifest.Len() > 0 {
+			applyManifestM15(manifest.String())
+		}
+	}
+
+	for i, a := range agents {
 		It("holds the posture for the "+a.name+" harness", func() {
+			deployWindow(i)
+			// Checked: its sandbox makes room for the window's next.
+			DeferCleanup(func() {
+				_, _ = kubectl("-n", namespace, "delete", "managedagent", a.name, "--ignore-not-found", "--wait=false")
+			})
 			var pod string
 			Eventually(func(g Gomega) {
 				out, err := kubectl("-n", namespace, "get", "managedagent", a.name, "-o",

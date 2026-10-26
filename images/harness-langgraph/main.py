@@ -42,7 +42,7 @@ class LangGraphAdapter(arc_shim.Adapter):
         tools = [
             StructuredTool.from_function(func=lambda _t=t, **kwargs: _t.call(kwargs), name=t.name,
                                          description=t.description or t.name, args_schema=t.parameters)
-            for t in arc_shim.bound_tools(self.rt)
+            for t in arc_shim.turn_tools(self.rt)
         ]
         model = llm.bind_tools(tools) if tools else llm
 

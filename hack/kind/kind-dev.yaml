@@ -17,6 +17,13 @@ featureGates:
   PodCertificateRequest: true
 runtimeConfig:
   "certificates.k8s.io/v1beta1": "true"
+# The platform's own components fill most of a node's default 110 pods (91 on the worker,
+# 2026-10-26), and a matrix of the catalog's sandboxes outgrew the rest: 250 fits a node's /24 pod
+# CIDR (254 addresses).
+kubeadmConfigPatches:
+- |
+  kind: KubeletConfiguration
+  maxPods: 250
 nodes:
 - role: control-plane
 - role: worker

@@ -343,6 +343,25 @@ func TestChatCompletionsToolCatalog(t *testing.T) {
 	}
 }
 
+// eve offers a connection's tools only through eve__search and eve__tool: the echo tool is
+// searched for, then called by its catalog name with its input under "input".
+func TestChatCompletionsEveCatalog(t *testing.T) {
+	const tools = `"tools":[{"type":"function","function":{"name":"eve__search"}},{"type":"function","function":{"name":"eve__tool"}}]`
+	call := func(body string) map[string]any {
+		out := post(t, handleChatCompletions, body, "")
+		return out["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	}
+	if fn := call(`{"messages":[{"role":"user","content":"hi"}],` + tools + `}`); fn["name"] != "eve__search" {
+		t.Fatalf("first call = %v, want eve__search", fn)
+	}
+	fn := call(`{"messages":[{"role":"user","content":"hi"},
+		{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"eve__search","arguments":"{}"}}]},
+		{"role":"tool","tool_call_id":"c1","content":"{\"results\":[{\"tool\":\"agentidp__echo\"}]}"}],` + tools + `}`)
+	if fn["name"] != "eve__tool" || fn["arguments"] != `{"input":{"text":"hi"},"name":"agentidp__echo"}` {
+		t.Errorf("after the search = %v, want eve__tool on agentidp__echo", fn)
+	}
+}
+
 // An agent that ends its turn through attempt_completion (Roo Code) gets the answer as that call.
 func TestChatCompletionsAttemptCompletion(t *testing.T) {
 	out := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"hi"}],
@@ -350,6 +369,29 @@ func TestChatCompletionsAttemptCompletion(t *testing.T) {
 	fn := out["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
 	if fn["name"] != "attempt_completion" || fn["arguments"] != `{"result":"mockllm-echo: hi"}` {
 		t.Errorf("answer = %v, want attempt_completion with the echo", fn)
+	}
+}
+
+// An agent that ends its turn through final_answer (smolagents' ToolCallingAgent) gets the answer as that call.
+func TestChatCompletionsFinalAnswer(t *testing.T) {
+	out := post(t, handleChatCompletions, `{"messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}],
+		"tools":[{"type":"function","function":{"name":"final_answer"}}]}`, "")
+	fn := out["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "final_answer" || fn["arguments"] != `{"answer":"mockllm-echo: hi"}` {
+		t.Errorf("answer = %v, want final_answer with the echo", fn)
+	}
+}
+
+// smolagents keeps a tool call and its result as text: the result is answered from, then given as
+// final_answer, rather than the echo tool being called again.
+func TestChatCompletionsTextToolResult(t *testing.T) {
+	out := post(t, handleChatCompletions, `{"messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"},
+		{"role":"assistant","content":[{"type":"text","text":"Calling tools:\n[{'id': 'c1', 'type': 'function', 'function': {'name': 'echo', 'arguments': {'text': 'hi'}}}]"}]},
+		{"role":"user","content":[{"type":"text","text":"Observation:\nmock-mcp-echo: hi"}]}],
+		"tools":[{"type":"function","function":{"name":"echo"}},{"type":"function","function":{"name":"final_answer"}}]}`, "")
+	fn := out["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "final_answer" || fn["arguments"] != `{"answer":"mockllm-echo: mock-mcp-echo: hi"}` {
+		t.Errorf("answer = %v, want final_answer from the observation", fn)
 	}
 }
 
