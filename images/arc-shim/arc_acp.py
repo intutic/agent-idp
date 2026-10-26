@@ -38,7 +38,8 @@ in its defaults.env; images/harness-acp-base is the image to build FROM):
 The template, ACP_COMMAND, ACP_PRESTART and ACP_PRESTART_READY may name {base_url}, {api_key}, {model}, {mcp_url}, {cwd}, {home}
 and {port}: the agent's model URL, key and model name (as ACP_PROTOCOL forms them), the bound
 tools' MCP URL ("" when none are bound, except with ACP_MCP=config), its working directory and
-HOME, and a free local port.
+HOME, and a local port of the conversation's own (the same in every process, as the model and MCP
+URLs are, so a config rendered after a restart is the one rendered before it).
 
 The model base URL handed to the agent is a localhost proxy that adds the session header to its
 calls (arc_shim.session_model_url), since an ACP agent has no way to be told to. Bound tools
@@ -90,10 +91,19 @@ def _render(text: str, values: dict[str, str]) -> str:
     return _PLACEHOLDER.sub(lambda m: values[m.group(1)], text)
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+def _conversation_port(key: str) -> int:
+    """A local port of the conversation's own, the same in every process: the agent's config,
+    which names it, then reads the same after a restart (OpenClaw journals its config and checks
+    it on start). The next free one when another conversation has it."""
+    first = 20000 + int(key, 16) % 20000
+    for port in list(range(first, 40000)) + list(range(20000, first)):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("no free local port for the conversation")
 
 
 def _wait_ready(port: int, ready_urls: list[str], proc: subprocess.Popen, timeout: float, output) -> None:
@@ -175,7 +185,7 @@ class _Conversation:
             env["HOME"] = str(home)
         values = {"base_url": base_url, "api_key": rt.api_key, "model": rt.model_name or "",
                   "mcp_url": arc_shim.local_mcp_url(rt, always=self.mcp_mode == "config"), "cwd": str(self.cwd), "home": str(home),
-                  "port": str(_free_port())}
+                  "port": str(_conversation_port(arc_shim.state_key(f"{context_id}\x00{session_id}")))}
         if template:
             self._write_config(template, home, values)
         # Counted before the agent (or its prestart server) can connect to the bound tools.

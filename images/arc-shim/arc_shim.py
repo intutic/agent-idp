@@ -138,8 +138,11 @@ def state_key(session_id: str) -> str:
 _HOP_HEADERS = {"host", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection"}
 # The session model proxy's port: fixed, so the URL a CLI saves with its session (Hermes does)
 # reaches the proxy again after the harness restarts. Inside the sandbox pod's own network; the
-# guardian has 4000-4001, the exec daemon 9000, Code Mode 4444, the harness 8080 and 9090.
+# guardian has 4000-4001, the exec daemon 9000, Code Mode 4444, the harness 8080 and 9090; an ACP
+# conversation's own port (ACP_PRESTART's {port}) is from 20000-39999.
 MODEL_PROXY_PORT_ENV = "ARC_MODEL_PROXY_PORT"
+# The local MCP server's port, fixed for the same reason (a CLI's config names it): ARC_LOCAL_MCP_PORT, 4011.
+LOCAL_MCP_PORT_ENV = "ARC_LOCAL_MCP_PORT"
 _model_proxy: dict = {"port": None, "sessions": {}}
 _model_proxy_lock = threading.Lock()
 
@@ -556,12 +559,18 @@ def local_mcp_url(rt: Runtime, always: bool = False) -> str:
     for a harness whose framework speaks MCP but not UTCP, or cannot be told how to present a
     token (the coding-agent CLIs). "" when the agent has no tools, unless always (a CLI whose
     config file must name a server: it lists none until a task adds some). Started once, on
-    127.0.0.1 only: nothing outside the sandbox pod reaches it."""
+    127.0.0.1 only (nothing outside the sandbox pod reaches it), on ARC_LOCAL_MCP_PORT (4011), so
+    its URL is the same after a restart."""
     global _local_mcp_url
     with _local_mcp_lock:
         if _local_mcp_url or not (rt.tools or always):
             return _local_mcp_url
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _local_mcp_handler(rt))
+        want = int(os.environ.get(LOCAL_MCP_PORT_ENV, "4011") or 0)
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", want), _local_mcp_handler(rt))
+        except OSError as e:
+            print(f"arc-shim: the local MCP server cannot listen on {want} ({e}); a CLI's saved MCP URL will not outlive a restart", flush=True)
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _local_mcp_handler(rt))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         _local_mcp_url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
         return _local_mcp_url
