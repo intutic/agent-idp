@@ -306,10 +306,12 @@ func usagePB(u *Usage) *platformpb.Usage {
 	if u == nil {
 		return nil
 	}
-	out := &platformpb.Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, UsdCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls}
+	out := &platformpb.Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, UsdCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls,
+		VendorRequests: u.VendorRequests, VendorBytes: u.VendorBytes}
 	for _, c := range u.MemberReported {
 		out.MemberReported = append(out.MemberReported, &platformpb.ClusterUsage{Cluster: c.Cluster, Operator: c.Operator, TokensIn: c.TokensIn,
-			TokensOut: c.TokensOut, UsdCost: c.USDCost, SandboxSeconds: c.SandboxSeconds, A2ACalls: c.A2ACalls})
+			TokensOut: c.TokensOut, UsdCost: c.USDCost, SandboxSeconds: c.SandboxSeconds, A2ACalls: c.A2ACalls,
+			VendorRequests: c.VendorRequests, VendorBytes: c.VendorBytes})
 	}
 	return out
 }

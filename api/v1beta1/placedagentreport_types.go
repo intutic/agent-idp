@@ -27,8 +27,8 @@ import (
 const LabelPlacedByHub = "platform.agentidp.io/placed-by-hub"
 
 // MaxReportedUsage bounds a member's usage report: 25 hours (24 closed and the current one) of
-// five meters.
-const MaxReportedUsage = 128
+// seven meters.
+const MaxReportedUsage = 176
 
 // ReportedUsage is one hour of one billing-authoritative meter as a member cluster metered an
 // agent's copy there. A member reports the current hour too, which grows until it closes.
@@ -37,7 +37,7 @@ type ReportedUsage struct {
 	// +required
 	BucketStart metav1.Time `json:"bucketStart"`
 	// meter is the metered quantity.
-	// +kubebuilder:validation:Enum=tokens_in;tokens_out;usd_cost;sandbox_seconds;a2a_calls
+	// +kubebuilder:validation:Enum=tokens_in;tokens_out;usd_cost;sandbox_seconds;a2a_calls;vendor_requests;vendor_bytes
 	// +required
 	Meter string `json:"meter"`
 	// value is the hour's total.
@@ -83,7 +83,7 @@ type PlacedAgentReportSpec struct {
 
 	// usage is the spoke's metered usage of the agent, by hour and meter, over the last 25 hours.
 	// Empty where the spoke runs no metering.
-	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:MaxItems=176
 	// +listType=atomic
 	// +optional
 	Usage []ReportedUsage `json:"usage,omitempty"`

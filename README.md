@@ -209,6 +209,11 @@ and prefix-cache hits, and a second pool can take a weighted share as a canary. 
 `autoscaling.maxReplicas` lies above its floor scales on CPU with a HorizontalPodAutoscaler
 ([docs/guides/modelpool-autoscaling.md](docs/guides/modelpool-autoscaling.md)).
 
+A harness whose model only its vendor hosts (`model.backend: Vendor`) reaches the vendor through
+its egress gateway. The gateway terminates the vendor's TLS with a CA of the agent's own, holds the
+vendor's key in place of the sandbox, inspects JSON calls the way the model proxy does, and meters
+the traffic ([docs/guides/vendor-models.md](docs/guides/vendor-models.md)).
+
 A `ManagedAgent` with `spec.placement` runs on member clusters instead of the hub. The hub chooses them from its own
 `FleetCluster` records (jurisdiction, region, tenant reservation, who runs the cluster), and Open Cluster Management or
 Karmada delivers it; one agent may span both. See [docs/guides/fleet.md](docs/guides/fleet.md).

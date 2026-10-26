@@ -82,6 +82,9 @@ func CheckAgent(ctx context.Context, c client.Reader, ma *platformv1beta1.Manage
 		providers, policyResidency = mr.Spec.Preference, pp.Spec.DataResidency
 	case ma.Spec.Model.Backend == platformv1beta1.ModelBackendExternalAPI && ma.Spec.Model.Provider != "":
 		providers = []string{ma.Spec.Model.Provider}
+	case ma.Spec.Model.Backend == platformv1beta1.ModelBackendVendor && ma.Spec.Model.Vendor != nil:
+		// A vendor-hosted model's data goes to the vendor: it is the provider.
+		providers = []string{ma.Spec.Model.Vendor.Name}
 	default:
 		// Self-hosted backends (ModelPool/vLLM/...) keep inference in-cluster.
 		return Decision{Allowed: true}, nil

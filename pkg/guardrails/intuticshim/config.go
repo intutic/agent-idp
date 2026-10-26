@@ -87,6 +87,12 @@ type Config struct {
 		DefaultPolicy string   `json:"defaultPolicy"`
 	} `json:"egress"`
 
+	// Vendor, set for an agent whose model a vendor hosts (ManagedAgent.spec.model.backend
+	// Vendor), makes the egress gateway intercept the vendor's hosts (Interceptor). The CA it
+	// signs them with and the vendor's credential are mounted beside this file, from Secrets;
+	// nothing here is secret.
+	Vendor *VendorConfig `json:"vendor,omitempty"`
+
 	// PromptInjection mirrors GuardrailPromptInjectionSpec. Enforced by delegating to the
 	// nemo-shim backing service (see Nemo below) — guardian itself implements no local
 	// prompt-injection heuristic of its own.

@@ -2,7 +2,10 @@
 // API impersonates that identity for every Kubernetes read and write, so what the console
 // shows is exactly what the token's RBAC allows.
 
-export type Counts = { tokensIn: number; tokensOut: number; usdCost: number; sandboxSeconds: number; a2aCalls: number };
+// vendorRequests and vendorBytes: a vendor-hosted model's traffic to its vendor, through its egress gateway.
+export type Counts = {
+  tokensIn: number; tokensOut: number; usdCost: number; sandboxSeconds: number; a2aCalls: number; vendorRequests: number; vendorBytes: number;
+};
 // memberReported is what member clusters reported of a placed agent: their word, kept apart.
 export type ClusterUsage = Counts & { cluster: string; operator: string };
 export type Usage = Counts & { memberReported?: ClusterUsage[] };

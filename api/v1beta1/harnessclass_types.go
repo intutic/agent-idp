@@ -91,6 +91,13 @@ type HarnessClassCapabilities struct {
 	// +optional
 	InputRequired bool `json:"inputRequired,omitempty"`
 
+	// vendorModels are the vendors whose hosted models the harness can call
+	// (ManagedAgent.spec.model.backend Vendor): its CLI speaks that vendor's protocol.
+	// +listType=set
+	// +kubebuilder:validation:items:Enum=anthropic
+	// +optional
+	VendorModels []string `json:"vendorModels,omitempty"`
+
 	// eventStream says the harness reports a turn's steps as it runs (§3a "Steps"):
 	// thinking, tool calls and their results, numbered by agentidp.seq.
 	// +optional

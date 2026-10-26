@@ -42,6 +42,10 @@ type EgressGateway struct {
 	DefaultPolicy string
 	// DialTimeout bounds connecting to the target. Defaults to 10s when zero.
 	DialTimeout time.Duration
+	// Interceptor, when set, serves a CONNECT to its vendor's hosts itself (intercept.go): the
+	// one case this gateway terminates TLS, with a CA the agent's sandbox trusts for those
+	// hosts only. Every other allowed host is spliced through as before.
+	Interceptor *Interceptor
 
 	deniedCount atomic.Int64
 	// policy, when set (SetConfig), takes precedence over Allow/DefaultPolicy — the live,
@@ -76,6 +80,16 @@ func (g *EgressGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if g.Interceptor != nil && g.Interceptor.Intercepts(r.Host) {
+		client, ok := hijackTunnel(w)
+		if !ok {
+			return
+		}
+		defer func() { _ = client.Close() }()
+		g.Interceptor.Serve(client, host)
+		return
+	}
+
 	dialTimeout := g.DialTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = 10 * time.Second
@@ -91,22 +105,30 @@ func (g *EgressGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = upstream.Close() }()
 
-	hijacker, ok := w.(http.Hijacker)
+	client, ok := hijackTunnel(w)
 	if !ok {
-		http.Error(w, "egress gateway: hijacking not supported", http.StatusInternalServerError)
-		return
-	}
-	client, _, err := hijacker.Hijack()
-	if err != nil {
 		return
 	}
 	defer func() { _ = client.Close() }()
-
-	if _, err := client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-		return
-	}
-
 	splice(client, upstream)
+}
+
+// hijackTunnel takes the client's connection from w and tells it the tunnel is open.
+func hijackTunnel(w http.ResponseWriter) (net.Conn, bool) {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "egress gateway: hijacking not supported", http.StatusInternalServerError)
+		return nil, false
+	}
+	client, _, err := hijacker.Hijack()
+	if err != nil {
+		return nil, false
+	}
+	if _, err := client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		_ = client.Close()
+		return nil, false
+	}
+	return client, true
 }
 
 // allowed reports whether host matches g.Allow (exact match, or a "*.suffix" wildcard

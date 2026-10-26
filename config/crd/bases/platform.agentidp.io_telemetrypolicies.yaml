@@ -148,6 +148,8 @@ spec:
                       - usd_cost
                       - sandbox_seconds
                       - a2a_calls
+                      - vendor_requests
+                      - vendor_bytes
                       type: string
                     type: array
                   subjectFrom:

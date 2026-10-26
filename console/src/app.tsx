@@ -24,6 +24,11 @@ function useRoute(): Route {
 
 function usd(v: number | undefined) { return v === undefined ? "–" : `$${v.toFixed(4)}`; }
 function tokens(u: Counts | undefined) { return u ? (u.tokensIn + u.tokensOut).toLocaleString() : "–"; }
+const byteFormat = new Intl.NumberFormat(undefined, { notation: "compact", style: "unit", unit: "byte", unitDisplay: "narrow" });
+// A vendor-hosted model's tokens are the vendor's to count; the platform counts its traffic.
+function vendor(u: Counts | undefined) {
+  return u && u.vendorRequests ? ` · ${u.vendorRequests.toLocaleString()} vendor requests (${byteFormat.format(u.vendorBytes)})` : "";
+}
 function when(s: string | undefined) { return s ? new Date(s).toLocaleString() : "–"; }
 
 export function App() {
@@ -163,12 +168,12 @@ function AgentPage({ namespace, name }: { namespace: string; name: string }) {
         <dt>Tenant</dt><dd>{a.tenant ?? "–"}</dd>
         <dt>Endpoint</dt><dd>{a.endpoint ? <code>{a.endpoint}</code> : "–"}</dd>
         <dt>Risk</dt><dd><Risk score={a.riskScore} factors={a.riskFactors} /> {(a.riskFactors ?? []).join("; ")}</dd>
-        <dt>Usage 24h</dt><dd>{tokens(a.usage24h)} tokens · {usd(a.usage24h?.usdCost)}</dd>
-        <dt>Usage 30d</dt><dd>{tokens(a.usage30d)} tokens · {usd(a.usage30d?.usdCost)}</dd>
+        <dt>Usage 24h</dt><dd>{tokens(a.usage24h)} tokens · {usd(a.usage24h?.usdCost)}{vendor(a.usage24h)}</dd>
+        <dt>Usage 30d</dt><dd>{tokens(a.usage30d)} tokens · {usd(a.usage30d?.usdCost)}{vendor(a.usage30d)}</dd>
         {(a.usage30d?.memberReported ?? []).map((c) => (
           <>
             <dt>Reported by {c.cluster} ({c.operator}), 30d</dt>
-            <dd>{tokens(c)} tokens · {usd(c.usdCost)} · {c.sandboxSeconds.toLocaleString()} sandbox s · {c.a2aCalls.toLocaleString()} calls</dd>
+            <dd>{tokens(c)} tokens · {usd(c.usdCost)} · {c.sandboxSeconds.toLocaleString()} sandbox s · {c.a2aCalls.toLocaleString()} calls{vendor(c)}</dd>
           </>
         ))}
       </dl>

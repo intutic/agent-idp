@@ -43,6 +43,11 @@ const (
 	MeterSandboxSeconds Meter = "sandbox_seconds"
 	// MeterA2ACalls counts the A2A sends the gateway forwarded to an agent (pkg/metering/callspan).
 	MeterA2ACalls Meter = "a2a_calls"
+	// MeterVendorRequests and MeterVendorBytes count what a vendor-hosted model's egress gateway
+	// relayed to the vendor (ManagedAgent model.backend Vendor): its requests, and the bytes both
+	// ways. The vendor bills the tokens; these are the platform's own account of the traffic.
+	MeterVendorRequests Meter = "vendor_requests"
+	MeterVendorBytes    Meter = "vendor_bytes"
 )
 
 // Source identifies which system produced a UsageEvent — see the package doc's authority
@@ -55,6 +60,9 @@ const (
 	SourceOperator Source = "operator"
 	// SourceGateway is the gateway ext-proc, the one place every call into an agent crosses.
 	SourceGateway Source = "gateway"
+	// SourceEgress is a vendor-hosted model's egress gateway, the one way its sandbox reaches the
+	// vendor.
+	SourceEgress Source = "egress"
 	// SourceMember is a member cluster's own report of a placed agent's usage there, written by
 	// the hub's operator (pkg/metering/member.go). Never billing-authoritative: the hub cannot
 	// check it, so it is summed apart and exported only as TelemetryPolicy's memberReported says.
@@ -67,7 +75,8 @@ const (
 // LiteLLM echoed back into span attributes.
 // BillingAuthoritative reports whether a (meter, source) pair counts for billing — the
 // authority table SumByAgent applies: tokens and cost from LiteLLM, sandbox_seconds from the
-// operator, a2a_calls from the gateway. Guardian rows are an audit copy and never billed or
+// operator, a2a_calls from the gateway, vendor_requests and vendor_bytes from the egress
+// gateway. Guardian rows are an audit copy and never billed or
 // exported.
 func BillingAuthoritative(meter Meter, source Source) bool {
 	switch meter {
@@ -77,6 +86,8 @@ func BillingAuthoritative(meter Meter, source Source) bool {
 		return source == SourceOperator
 	case MeterA2ACalls:
 		return source == SourceGateway
+	case MeterVendorRequests, MeterVendorBytes:
+		return source == SourceEgress
 	}
 	return false
 }

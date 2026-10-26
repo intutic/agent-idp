@@ -457,10 +457,43 @@ func main() {
 	mux.HandleFunc("/healthz", handleHealthz)
 	mux.HandleFunc("/", logUnhandled)
 
-	log.Printf("mockllm listening on %s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil { //nolint:gosec // dev-only test server, no timeouts needed
-		log.Fatal(err)
+	// A model vendor's double (M51): every API call must carry MOCKLLM_REQUIRE_KEY, which only
+	// the agent's egress gateway holds, and the double speaks TLS (h2 too) with the pair in
+	// MOCKLLM_TLS_CERT and MOCKLLM_TLS_KEY.
+	var handler http.Handler = mux
+	if key := os.Getenv("MOCKLLM_REQUIRE_KEY"); key != "" {
+		handler = requireKey(key, mux)
 	}
+	cert, key := os.Getenv("MOCKLLM_TLS_CERT"), os.Getenv("MOCKLLM_TLS_KEY")
+	log.Printf("mockllm listening on %s (tls %v)", addr, cert != "")
+	var err error
+	if cert != "" {
+		err = http.ListenAndServeTLS(addr, cert, key, handler) //nolint:gosec // dev-only test server, no timeouts needed
+	} else {
+		err = http.ListenAndServe(addr, handler) //nolint:gosec // dev-only test server, no timeouts needed
+	}
+	log.Fatal(err)
+}
+
+// requireKey refuses an API call that does not carry key as a vendor's client would: in
+// X-Api-Key, and as a Bearer token in Authorization when it sends one. Health and debug paths are
+// the test's own.
+func requireKey(key string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/debug/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		if r.Header.Get("X-Api-Key") != key || (auth != "" && auth != "Bearer "+key) {
+			log.Printf("mockllm: refused %s %s: not the vendor's key", r.Method, r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"type":"authentication_error","message":"invalid x-api-key"}}`))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // logUnhandled is a logged 404, so a client that speaks an API this double lacks names the path

@@ -35,6 +35,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
+	"github.com/intutic/agent-idp/pkg/providerrouter"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
@@ -51,6 +52,9 @@ import (
 //     Substrate actor ever holds the real key — the guardian swaps it in.
 //   - sandboxed on a shared warm pool: nowhere. The pool's template is fixed; admission denies
 //     guardrails with a shared pool (Slice A2), and a legacy object reports SharedPoolUnguarded.
+//   - a vendor-hosted model (spec.model.backend Vendor): no model proxy, as the harness calls the
+//     vendor itself; the per-agent Deployment runs the egress gateway alone, which intercepts
+//     the vendor's hosts and holds the vendor's credential (vendor.go).
 //
 // guardianModeFor decides among these from the spec alone, so the model facet (which points the
 // ModelConfig at the guardian) and the guardrail facet (which runs it) always agree.
@@ -60,6 +64,7 @@ const (
 	guardianNone guardianMode = iota
 	guardianSidecar
 	guardianDeployment
+	guardianVendor
 )
 
 // guardianModeFor is the pure part of the decision: liteLLMConfigured is whether the operator
@@ -67,7 +72,17 @@ const (
 // the resolved GuardrailPolicy or nil when it does not exist (no policy → nothing to enforce
 // → no guardian; the guardrail facet reports PolicyNotFound).
 func guardianModeFor(ma *platformv1beta1.ManagedAgent, liteLLMConfigured bool, gp *platformv1beta1.GuardrailPolicy) guardianMode {
-	if !liteLLMConfigured || gp == nil || ma.Spec.Guardrails.PolicyRef == "" {
+	if gp == nil || ma.Spec.Guardrails.PolicyRef == "" {
+		return guardianNone
+	}
+	if isVendorModel(ma) {
+		// No LiteLLM key to hold: the vendor's credential is the gateway's.
+		if ma.Spec.Sandbox.IsEnabled() && ma.Spec.Sandbox.WarmPool == "" {
+			return guardianVendor
+		}
+		return guardianNone
+	}
+	if !liteLLMConfigured {
 		return guardianNone
 	}
 	switch {
@@ -169,11 +184,37 @@ func (g guardianRenderer) config(ma *platformv1beta1.ManagedAgent, gp *platformv
 }
 
 // renderConfig SSA-applies guardian.yaml for gp into ma's guardian ConfigMap and ensures ma's
-// LiteLLM virtual key exists in a Secret, returning both names.
+// LiteLLM virtual key exists in a Secret, returning both names. For a vendor-hosted model there
+// is no key: the config carries the vendor, the vendor's hosts join the allowlist, and ma's CA is
+// made sure of instead.
 func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (configMap, keySecret string, err error) {
 	cfg, err := g.config(ma, gp)
 	if err != nil {
 		return "", "", err
+	}
+	vendor := isVendorModel(ma)
+	var denied error
+	if vendor {
+		if err := vendorCredentialPresent(ctx, g.Client, ma); err != nil {
+			return "", "", err
+		}
+		// A provider policy that denies the vendor (now, or after a Tenant's residency changed)
+		// takes it out of the gateway's config: its hosts are neither intercepted nor allowed.
+		decision, err := providerrouter.CheckAgent(ctx, g.Client, ma, "")
+		if err != nil {
+			return "", "", fmt.Errorf("checking model provider policy: %w", err)
+		}
+		if decision.Allowed {
+			if cfg.Vendor, err = vendorGatewayConfig(ctx, g.Client, g.systemNamespace(), ma); err != nil {
+				return "", "", err
+			}
+			cfg.Egress.Allow = append(cfg.Egress.Allow, cfg.Vendor.Hosts...)
+			if err := g.ensureEgressCA(ctx, ma, cfg.Vendor.Hosts); err != nil {
+				return "", "", err
+			}
+		} else {
+			denied = &modelTargetError{Reason: reasonProviderPolicyDenied, Message: decision.Reason}
+		}
 	}
 	raw, err := cfg.MarshalYAML()
 	if err != nil {
@@ -190,6 +231,9 @@ func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.
 	// tracking a resourceVersion, and guardian hot-reloads the mounted file.
 	if err := g.Applier.Apply(ctx, cm, ma); err != nil {
 		return "", "", fmt.Errorf("applying guardian config: %w", err)
+	}
+	if vendor {
+		return cm.Name, "", denied
 	}
 	// The guardian fronts the router, so the key is scoped to the router model — for a
 	// self-hosted agent that is its pool's registered name, and a pool not yet Serving or
@@ -222,8 +266,11 @@ func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platform
 		DecisionLogURL:           g.DecisionLogURL,
 		Tenant:                   ma.Spec.TenantRef,
 	}
-	if egressRequestedFor(ma, gp) {
+	if egressRequestedFor(ma, gp) || isVendorModel(ma) {
 		opts.EgressProxyURL = GuardianEgressURL(ma)
+	}
+	if isVendorModel(ma) {
+		opts.Vendor = &sandbox.VendorOptions{CACertConfigMap: egressCACertConfigMapName(ma), CACertKey: egressCACertKey}
 	}
 	return opts
 }
@@ -297,6 +344,12 @@ func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.Gua
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
 	}
 	var containers []corev1.Container
+	volumes := []corev1.Volume{{
+		Name: intuticshim.ConfigVolumeName,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: opts.ConfigMapName},
+		}},
+	}}
 	if withProxy {
 		c := opts.Container
 		c.RestartPolicy = nil // the Always restart policy is a sidecar (init container) construct
@@ -315,6 +368,12 @@ func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.Gua
 			PeriodSeconds: 5,
 		}
 		c.Resources = resources
+		if isVendorModel(ma) {
+			pod := corev1.PodSpec{Volumes: volumes}
+			withVendorMounts(&c, &pod, ma, guardianIdentity{namespace: opts.Namespace, agent: opts.AgentName, tenant: opts.Tenant,
+				approvalsURL: opts.ApprovalsAPIURL, decisionLogURL: opts.DecisionLogURL})
+			volumes = pod.Volumes
+		}
 		containers = append(containers, c)
 	}
 	labels := netpolicy.GuardianPodLabels(ma.Name)
@@ -335,12 +394,7 @@ func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.Gua
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: containers,
-					Volumes: []corev1.Volume{{
-						Name: intuticshim.ConfigVolumeName,
-						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-							LocalObjectReference: corev1.LocalObjectReference{Name: opts.ConfigMapName},
-						}},
-					}},
+					Volumes:    volumes,
 				},
 			},
 		},

@@ -41,10 +41,12 @@ func (s *Store) HourlyTotals(ctx context.Context, agent string, from, to time.Ti
 		SELECT date_bin('1 hour', ts, TIMESTAMPTZ 'epoch') AS hour, meter, SUM(value)
 		FROM usage_events
 		WHERE agent = $1 AND ts >= $2 AND ts < $3 AND (
-			(meter IN ($4, $5, $6) AND source = $7) OR (meter = $8 AND source = $9) OR (meter = $10 AND source = $11))
+			(meter IN ($4, $5, $6) AND source = $7) OR (meter = $8 AND source = $9) OR (meter = $10 AND source = $11) OR
+			(meter IN ($12, $13) AND source = $14))
 		GROUP BY hour, meter ORDER BY hour, meter`,
 		agent, from, to, string(MeterTokensIn), string(MeterTokensOut), string(MeterUSDCost), string(SourceLiteLLM),
-		string(MeterSandboxSeconds), string(SourceOperator), string(MeterA2ACalls), string(SourceGateway))
+		string(MeterSandboxSeconds), string(SourceOperator), string(MeterA2ACalls), string(SourceGateway),
+		string(MeterVendorRequests), string(MeterVendorBytes), string(SourceEgress))
 	if err != nil {
 		return nil, fmt.Errorf("hourly totals for agent %q: %w", agent, err)
 	}
@@ -74,6 +76,7 @@ type MemberReport struct {
 // without limit.
 var memberHourCap = map[Meter]float64{
 	MeterTokensIn: 1e10, MeterTokensOut: 1e10, MeterUSDCost: 1e6, MeterSandboxSeconds: 3600 * 1e5, MeterA2ACalls: 1e8,
+	MeterVendorRequests: 1e8, MeterVendorBytes: 1e13,
 }
 
 // Accept reports whether h is a believable hour to store from a report at now: a known meter, a
@@ -135,11 +138,12 @@ func (s *Store) sumMember(ctx context.Context, column, value string, since time.
 		SELECT cluster, cluster_operator,
 			COALESCE(SUM(value) FILTER (WHERE meter = $3), 0), COALESCE(SUM(value) FILTER (WHERE meter = $4), 0),
 			COALESCE(SUM(value) FILTER (WHERE meter = $5), 0), COALESCE(SUM(value) FILTER (WHERE meter = $6), 0),
-			COALESCE(SUM(value) FILTER (WHERE meter = $7), 0), MAX(ts)
+			COALESCE(SUM(value) FILTER (WHERE meter = $7), 0), COALESCE(SUM(value) FILTER (WHERE meter = $9), 0),
+			COALESCE(SUM(value) FILTER (WHERE meter = $10), 0), MAX(ts)
 		FROM usage_events WHERE `+column+` = $1 AND ts >= $2 AND source = $8
 		GROUP BY cluster, cluster_operator ORDER BY cluster`,
 		value, since, string(MeterTokensIn), string(MeterTokensOut), string(MeterUSDCost), string(MeterSandboxSeconds),
-		string(MeterA2ACalls), string(SourceMember))
+		string(MeterA2ACalls), string(SourceMember), string(MeterVendorRequests), string(MeterVendorBytes))
 	if err != nil {
 		return nil, fmt.Errorf("summing member-reported usage for %s %q: %w", column, value, err)
 	}
@@ -147,11 +151,13 @@ func (s *Store) sumMember(ctx context.Context, column, value string, since time.
 	var out []ClusterUsage
 	for rows.Next() {
 		var c ClusterUsage
-		var tokensIn, tokensOut, sandbox, calls float64
-		if err := rows.Scan(&c.Cluster, &c.Operator, &tokensIn, &tokensOut, &c.USDCost, &sandbox, &calls, &c.LastEventTime); err != nil {
+		var tokensIn, tokensOut, sandbox, calls, vendorRequests, vendorBytes float64
+		if err := rows.Scan(&c.Cluster, &c.Operator, &tokensIn, &tokensOut, &c.USDCost, &sandbox, &calls, &vendorRequests, &vendorBytes,
+			&c.LastEventTime); err != nil {
 			return nil, fmt.Errorf("scanning member-reported usage: %w", err)
 		}
 		c.TokensIn, c.TokensOut, c.SandboxSeconds, c.A2ACalls = int64(tokensIn), int64(tokensOut), int64(sandbox), int64(calls)
+		c.VendorRequests, c.VendorBytes = int64(vendorRequests), int64(vendorBytes)
 		out = append(out, c)
 	}
 	return out, rows.Err()

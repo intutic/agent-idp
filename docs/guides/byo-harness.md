@@ -172,6 +172,8 @@ spec:
     workspace: false          # true if it works in AGENTIDP_WORKSPACE
     # a2aVersions: ["0.3"]    # only for an image that answers one A2A version; the gateway
     #                         # translates the other, so clients still get both
+    # vendorModels: [anthropic]  # its CLI speaks that vendor's protocol: agents may use the
+    #                            # vendor's hosted model (docs/guides/vendor-models.md)
   defaults:
     command: [python3, /app/main.py]   # what the sandbox starts, in place of the image's entrypoint
     env:
@@ -188,7 +190,8 @@ spec:
     - {name: LOG_LEVEL, value: debug}   # overrides the class default of the same name
 ```
 
-Admission holds agents to the class: a UTCP tool needs `utcp` in `toolProtocols`, and binding tools to a class
+Admission holds agents to the class: a UTCP tool needs `utcp` in `toolProtocols`, a vendor-hosted model needs the
+vendor in `vendorModels`, and binding tools to a class
 that does not call them, or mounting a workspace it does not use, is admitted with a warning. An agent whose
 class does not exist reports `HarnessClassNotFound` until it does. Changing a class (a new image, new defaults)
 rolls every agent that runs it.

@@ -1,0 +1,87 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package modelvendor
+
+import (
+	"crypto/x509"
+	"encoding/pem"
+	"testing"
+	"time"
+)
+
+func TestEveryVendorHasHostsAndAKeyHeader(t *testing.T) {
+	for _, name := range Names() {
+		v, ok := Lookup(name)
+		if !ok || len(v.Hosts) == 0 || len(v.Credentials) == 0 {
+			t.Errorf("vendor %q: hosts %v, credentials %v", name, v.Hosts, v.Credentials)
+		}
+	}
+	if _, ok := Lookup("nobody"); ok {
+		t.Error("an unknown vendor was found")
+	}
+}
+
+func TestEndpointsOverrideTheUpstreamNotTheHosts(t *testing.T) {
+	eps, err := ParseEndpoints(map[string]string{"anthropic": "upstream: mock.e2e.svc.cluster.local:443\n" +
+		"caPEM: |\n  -----BEGIN CERTIFICATE-----\n  x\n  -----END CERTIFICATE-----\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := eps["anthropic"]
+	if ep.Upstream != "mock.e2e.svc.cluster.local:443" || ep.CAPEM == "" {
+		t.Fatalf("endpoint %+v", ep)
+	}
+	if _, err := ParseEndpoints(map[string]string{"nobody": "upstream: x:443"}); err == nil {
+		t.Error("an endpoint for an unknown vendor was accepted")
+	}
+	if _, err := ParseEndpoints(map[string]string{"anthropic": "upstream: no-port"}); err == nil {
+		t.Error("an upstream without a port was accepted")
+	}
+}
+
+func TestTheCAIsConstrainedToTheVendorsHosts(t *testing.T) {
+	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
+	certPEM, keyPEM, err := NewCA("team-a/coder", []string{"api.anthropic.com"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(certPEM)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cert.IsCA || !cert.PermittedDNSDomainsCritical || len(cert.PermittedDNSDomains) != 1 || cert.PermittedDNSDomains[0] != "api.anthropic.com" {
+		t.Fatalf("CA %v, constraints %v (critical %v)", cert.IsCA, cert.PermittedDNSDomains, cert.PermittedDNSDomainsCritical)
+	}
+	if k, _ := pem.Decode(keyPEM); k == nil || k.Type != "EC PRIVATE KEY" {
+		t.Fatal("no EC private key")
+	}
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{{now, false}, {now.Add(330 * 24 * time.Hour), false}, {now.Add(340 * 24 * time.Hour), true}} {
+		if got := CANeedsRenewal(certPEM, []string{"api.anthropic.com"}, c.at); got != c.want {
+			t.Errorf("renewal at %v = %v, want %v", c.at, got, c.want)
+		}
+	}
+	if !CANeedsRenewal(certPEM, []string{"api.anthropic.com", "api2.example.com"}, now) {
+		t.Error("a CA whose hosts changed was kept")
+	}
+	if !CANeedsRenewal([]byte("junk"), nil, now) {
+		t.Error("an unreadable CA was kept")
+	}
+}

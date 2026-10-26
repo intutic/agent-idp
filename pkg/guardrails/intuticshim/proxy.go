@@ -120,13 +120,22 @@ const (
 // (request) -> upstream forward with credential swap -> DLP (response) -> cost accounting.
 type Proxy struct {
 	// UpstreamBaseURL is where every request is forwarded (e.g. LiteLLM's OpenAI-compatible
-	// endpoint). Required.
+	// endpoint). Empty sends each request to https:// its own host: the egress gateway's
+	// vendor interception, where the request's host is the vendor's.
 	UpstreamBaseURL string
 	// UpstreamAPIKey is the real credential guardian holds and the agent container never
 	// sees — every forwarded request's Authorization header is overwritten with this
 	// value, so a request that somehow bypassed guardian (wrong base URL, direct call)
 	// would carry only the agent's placeholder key and fail upstream. Required.
 	UpstreamAPIKey string
+	// Credentials, when set, are a vendor's credential headers (VendorConfig.Credentials): the
+	// first is set on every forwarded request and any other the request carries is replaced,
+	// each with Credential's key, in place of the Bearer swap. The body is then forwarded as
+	// it came, with no session metadata: a vendor's API may refuse a field it does not know.
+	Credentials []VendorCredential
+	// Credential returns the vendor's key, read where the gateway's Secret is mounted, so a
+	// rotated key reaches a running gateway. Used with Credentials.
+	Credential func() (string, error)
 	// HTTPClient is the client for the guardian's own side calls: Presidio, nemo-shim and the
 	// approvals API. Defaults to a client with a 30s timeout when nil, so a slow guardrail
 	// service cannot hold a model call forever.
@@ -333,7 +342,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	body = injectSessionMetadata(body, session)
+	if len(p.Credentials) == 0 {
+		body = injectSessionMetadata(body, session)
+	}
 
 	upstreamResp, err := p.forward(r, body)
 	if err != nil {
@@ -731,7 +742,11 @@ func (p *Proxy) audit(event AuditEvent) {
 // but overwriting Authorization with UpstreamAPIKey (see the type doc: this is the
 // fail-closed credential swap).
 func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
-	url := p.UpstreamBaseURL + r.URL.Path
+	base := p.UpstreamBaseURL
+	if base == "" {
+		base = "https://" + r.Host
+	}
+	url := base + r.URL.Path
 	query := r.URL.Query()
 	query.Del("key") // Gemini's API key, as a client may send it: only the placeholder
 	if q := query.Encode(); q != "" {
@@ -743,6 +758,13 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 		return nil, fmt.Errorf("building upstream request: %w", err)
 	}
 	req.Header = r.Header.Clone()
+	if len(p.Credentials) > 0 {
+		if err := p.swapVendorCredential(req.Header); err != nil {
+			return nil, err
+		}
+		req.ContentLength = int64(len(body))
+		return p.upstreamClient().Do(req)
+	}
 	// The credential boundary: the caller never reaches the upstream with its own token —
 	// unless Config.PassthroughBearer says a real one (not the placeholder) is the platform's
 	// own per-session key and must go through as it is.
@@ -764,6 +786,22 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 		return nil, err
 	}
 	return resp, nil
+}
+
+// swapVendorCredential puts the vendor's key on h: its first credential header always, any other
+// of its headers h already carries replaced. The sandbox holds only a placeholder, so a header
+// left as it came would carry nothing the vendor accepts.
+func (p *Proxy) swapVendorCredential(h http.Header) error {
+	key, err := p.Credential()
+	if err != nil {
+		return fmt.Errorf("reading the vendor credential: %w", err)
+	}
+	for i, c := range p.Credentials {
+		if i == 0 || h.Get(c.Header) != "" {
+			h.Set(c.Header, c.Prefix+key)
+		}
+	}
+	return nil
 }
 
 // relayBuffered handles a non-streaming upstream response: DLP-scans it, estimates cost

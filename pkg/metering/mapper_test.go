@@ -22,6 +22,8 @@ import (
 
 	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
 	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
+
+	"github.com/intutic/agent-idp/pkg/metering/callspan"
 )
 
 func strKV(k, v string) *commonv1.KeyValue {
@@ -201,5 +203,30 @@ func TestMapSpan_SessionFromKeyAlias(t *testing.T) {
 	}
 	if events[0].Agent != "ma-team-a-planner" || events[0].Session != "planner-session-1" || events[0].Tenant != "acme" {
 		t.Errorf("a per-session key alias attributes agent and session: %+v", events[0])
+	}
+}
+
+func TestMapSpan_AVendorCallIsARequestAndItsBytes(t *testing.T) {
+	req := callspan.Encode([]callspan.Call{{Agent: "ma-ns-a", Tenant: "t1", Vendor: "anthropic", Bytes: 1234}})
+	span := req.ResourceSpans[0].ScopeSpans[0].Spans[0]
+	events := MapSpan(req.ResourceSpans[0].Resource.Attributes, span)
+	if len(events) != 2 {
+		t.Fatalf("events %+v", events)
+	}
+	got := map[Meter]float64{}
+	for _, e := range events {
+		if e.Source != SourceEgress || e.Agent != "ma-ns-a" || e.Tenant != "t1" {
+			t.Errorf("event %+v", e)
+		}
+		got[e.Meter] = e.Value
+	}
+	if got[MeterVendorRequests] != 1 || got[MeterVendorBytes] != 1234 {
+		t.Errorf("meters %v", got)
+	}
+	if events[0].IdempotencyKey == events[1].IdempotencyKey {
+		t.Error("the two meters share an idempotency key")
+	}
+	if !BillingAuthoritative(MeterVendorBytes, SourceEgress) || BillingAuthoritative(MeterVendorBytes, SourceGuardian) {
+		t.Error("vendor meters count from the egress gateway only")
 	}
 }

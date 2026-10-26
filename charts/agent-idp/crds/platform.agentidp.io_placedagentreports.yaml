@@ -164,6 +164,8 @@ spec:
                       - usd_cost
                       - sandbox_seconds
                       - a2a_calls
+                      - vendor_requests
+                      - vendor_bytes
                       type: string
                     value:
                       anyOf:
@@ -177,7 +179,7 @@ spec:
                   - meter
                   - value
                   type: object
-                maxItems: 128
+                maxItems: 176
                 type: array
                 x-kubernetes-list-type: atomic
             required:

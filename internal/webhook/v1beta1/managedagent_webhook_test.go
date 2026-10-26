@@ -103,6 +103,41 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			DeferCleanup(func() { deleteAndWait(ma) })
 		})
 
+		It("admits a vendor-hosted model only on a class that speaks the vendor's protocol, in the agent's own guarded sandbox", func() {
+			vendorAgent := func(harnessType string) *platformv1beta1.ManagedAgent {
+				ma := minimalAgent(uniqueName("vendor"), testNamespace)
+				ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: harnessType}
+				ma.Spec.Model = platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendVendor,
+					Vendor: &platformv1beta1.ModelVendorSpec{Name: "anthropic", CredentialSecretRef: platformv1beta1.SecretKeyRef{Name: "k", Key: "api-key"}}}
+				ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}
+				ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{PolicyRef: "default-guardrails"}
+				return ma
+			}
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient}
+			_, err := v.validateHarnessClass(ctx, vendorAgent("LangGraph"))
+			Expect(err).To(MatchError(ContainSubstring("does not list anthropic in capabilities.vendorModels")))
+
+			ensureHarnessClass("anthropic-cli", platformv1beta1.HarnessClassCapabilities{VendorModels: []string{"anthropic"}})
+			ma := vendorAgent("anthropic-cli")
+			_, err = v.validateHarnessClass(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(validateVendorModel(ma)).To(Succeed())
+
+			ma.Spec.Guardrails.PolicyRef = ""
+			Expect(validateVendorModel(ma)).To(MatchError(ContainSubstring("needs guardrails.policyRef")))
+			ma = vendorAgent("anthropic-cli")
+			ma.Spec.Sandbox.WarmPool = "shared"
+			Expect(validateVendorModel(ma)).To(MatchError(ContainSubstring("runs in the agent's own sandbox")))
+			ma = vendorAgent(platformv1beta1.HarnessTypeCustom)
+			Expect(validateVendorModel(ma)).To(MatchError(ContainSubstring("has no class")))
+
+			By("the CRD holds vendor and backend together")
+			ma = vendorAgent("anthropic-cli")
+			ma.Spec.Model.Vendor = nil
+			err = k8sClient.Create(ctx, ma)
+			Expect(err).To(MatchError(ContainSubstring("model.vendor is set exactly when backend is Vendor")))
+		})
+
 		It("refuses a UTCP tool on a class that reads no UTCP manuals, and warns about what a class leaves unused", func() {
 			utcp := []platformv1beta1.ToolSpec{{Name: "echo", Kind: platformv1beta1.ToolKindUTCP, ToolBindingRef: "echo-binding"}}
 			ma := minimalAgent(uniqueName("utcp-on-langgraph"), testNamespace)

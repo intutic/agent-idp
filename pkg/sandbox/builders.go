@@ -153,6 +153,10 @@ func BuildSandboxTemplate(
 	if guardian != nil {
 		env = append(env, harness.ProxyEnv(guardian.EgressProxyURL)...)
 	}
+	vendor := guardian != nil && guardian.Vendor != nil
+	if vendor {
+		env = append(env, map[string]any{jsonKeyName: EgressCAEnvVar, "value": EgressCAMountDir + "/" + guardian.Vendor.CACertKey})
+	}
 	workspace := ma.Spec.Sandbox.Workspace
 	if workspace != nil {
 		env = append(env, map[string]any{jsonKeyName: harness.WorkspaceEnvVar, "value": workspaceMountPath(workspace)})
@@ -165,11 +169,18 @@ func BuildSandboxTemplate(
 	if len(env) > 0 {
 		container["env"] = env
 	}
+	var mounts []any
 	if workspace != nil {
 		// StatefulSet semantics: the mount names the claim template, and agent-sandbox
 		// creates the PVC (<name>-<sandbox>) and injects the volume. The PVC belongs to the
 		// Sandbox object, so it survives operatingMode=Suspended and goes with the agent.
-		container["volumeMounts"] = []any{map[string]any{jsonKeyName: WorkspaceVolumeName, "mountPath": workspaceMountPath(workspace)}}
+		mounts = append(mounts, map[string]any{jsonKeyName: WorkspaceVolumeName, "mountPath": workspaceMountPath(workspace)})
+	}
+	if vendor {
+		mounts = append(mounts, map[string]any{jsonKeyName: egressCAVolume, "mountPath": EgressCAMountDir, "readOnly": true})
+	}
+	if len(mounts) > 0 {
+		container["volumeMounts"] = mounts
 	}
 
 	containers := []any{container}
@@ -189,14 +200,19 @@ func BuildSandboxTemplate(
 	if runtime := ma.Spec.Sandbox.Runtime; runtime != "" && runtime != sandboxRuntimeRunc {
 		podSpec["runtimeClassName"] = runtime
 	}
-	if guardian != nil {
+	if vendor {
+		// No sidecar: the egress gateway is the guardian, in its own pod. The sandbox gets the
+		// CA's certificate only; its key stays with the gateway.
+		podSpec["volumes"] = []any{map[string]any{jsonKeyName: egressCAVolume, "configMap": map[string]any{
+			jsonKeyName: guardian.Vendor.CACertConfigMap}}}
+	} else if guardian != nil {
 		if err := applyGuardian(podSpec, guardian); err != nil {
 			return nil, fmt.Errorf("applying guardian sidecar: %w", err)
 		}
 	}
 
 	podTemplate := map[string]any{"spec": podSpec}
-	if guardian != nil {
+	if guardian != nil && !vendor {
 		// Stamps the SAME label the ManagedAgent defaulting webhook already sets on the
 		// ManagedAgent object itself (internal/webhook/v1beta1/managedagent_webhook.go) —
 		// previously write-only there (no pod-mutating webhook has ever actually read it;

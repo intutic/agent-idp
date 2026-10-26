@@ -649,6 +649,102 @@ class LastingProcessTest(unittest.TestCase):
                           "forked from the shim's lasting thread, it lives on")
 
 
+class ModelProxyEnvTest(unittest.TestCase):
+    """A model URL outside the cluster (a vendor's API) goes through HTTPS_PROXY, the egress
+    gateway, as every other client in the sandbox does; NO_PROXY's hosts go direct."""
+
+    def setUp(self):
+        self.saved = {k: os.environ.get(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")}
+        for k in self.saved:
+            os.environ.pop(k, None)
+        self.seen = []
+        seen = self.seen
+
+        class Proxy(arc_shim.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_CONNECT(self):
+                seen.append(("CONNECT", self.path))
+                self.send_error(403, "no tunnels here")
+
+            def do_POST(self):
+                seen.append(("POST", self.path))
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = arc_shim.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.proxy = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        for k, v in self.saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+    def test_a_vendor_url_goes_through_the_proxy(self):
+        os.environ["HTTP_PROXY"] = os.environ["HTTPS_PROXY"] = self.proxy
+        os.environ["NO_PROXY"] = "localhost,127.0.0.1,.svc,.cluster.local"
+        status, body = arc_shim._post_model("http://api.vendor.example/v1/chat/completions", b"{}", {}, 5)
+        self.assertEqual((status, body), (200, b"{}"))
+        self.assertEqual(self.seen[-1], ("POST", "http://api.vendor.example/v1/chat/completions"), "absolute-form through an HTTP proxy")
+        with self.assertRaises(OSError):
+            arc_shim._post_model("https://api.vendor.example/v1/chat/completions", b"{}", {}, 5)
+        self.assertEqual(self.seen[-1], ("CONNECT", "api.vendor.example:443"), "a tunnel through the proxy for TLS")
+
+    def test_no_proxy_hosts_go_direct(self):
+        os.environ["HTTPS_PROXY"] = os.environ["HTTP_PROXY"] = "http://127.0.0.1:9"
+        os.environ["NO_PROXY"] = "127.0.0.1"
+        status, _ = arc_shim._post_model(self.proxy + "/v1/x", b"{}", {}, 5)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.seen[-1], ("POST", "/v1/x"))
+
+
+class EgressCATest(unittest.TestCase):
+    """A vendor-hosted model's sandbox trusts the agent's egress CA as well as the system's."""
+
+    def setUp(self):
+        self.saved = {k: os.environ.get(k) for k in arc_shim.EGRESS_CA_VARS + (arc_shim.EGRESS_CA_ENV,)}
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_no_ca_changes_nothing(self):
+        os.environ.pop(arc_shim.EGRESS_CA_ENV, None)
+        for k in arc_shim.EGRESS_CA_VARS:
+            os.environ.pop(k, None)
+        self.assertIsNone(arc_shim.trust_egress_ca(self.dir))
+        self.assertFalse(any(k in os.environ for k in arc_shim.EGRESS_CA_VARS))
+
+    def test_the_bundle_is_the_systems_roots_and_the_agents_ca(self):
+        system = os.path.join(self.dir, "system.pem")
+        ca = os.path.join(self.dir, "ca.crt")
+        with open(system, "w") as f:
+            f.write("-----BEGIN CERTIFICATE-----\nsystem\n-----END CERTIFICATE-----\n")
+        with open(ca, "w") as f:
+            f.write("-----BEGIN CERTIFICATE-----\nagent\n-----END CERTIFICATE-----\n")
+        os.environ[arc_shim.EGRESS_CA_ENV] = ca
+        os.environ["SSL_CERT_FILE"] = system
+        bundle = arc_shim.trust_egress_ca(self.dir)
+        text = pathlib.Path(bundle).read_text()
+        self.assertIn("system", text)
+        self.assertIn("agent", text)
+        for k in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"):
+            self.assertEqual(os.environ[k], bundle, k)
+        self.assertEqual(os.environ["NODE_EXTRA_CA_CERTS"], ca, "Node adds to its own roots: the CA alone")
+        self.assertEqual(arc_shim.trust_egress_ca(self.dir), bundle, "a second call keeps the system roots it read first")
+        self.assertEqual(pathlib.Path(bundle).read_text(), text)
+
+
 class TranscriptTest(unittest.TestCase):
     def test_turns_outlive_the_process_and_preface_the_prompt(self):
         with tempfile.TemporaryDirectory() as d:

@@ -75,7 +75,25 @@ type GuardianOptions struct {
 	// (http://<agent>-guardian.<ns>.svc.cluster.local:4001); the harness container gets it as
 	// HTTP(S)_PROXY (harness.ProxyEnv). Empty when the policy asks for no egress.
 	EgressProxyURL string
+	// Vendor, set for a vendor-hosted model, means the pod carries no guardian sidecar: the
+	// harness calls the vendor through the egress gateway, trusting the agent's CA, whose
+	// certificate it gets from this ConfigMap.
+	Vendor *VendorOptions
 }
+
+// VendorOptions is what a vendor-hosted model's sandbox gets in place of the sidecar.
+type VendorOptions struct {
+	// CACertConfigMap holds the agent's egress CA certificate under CACertKey.
+	CACertConfigMap, CACertKey string
+}
+
+// EgressCAMountDir is where a vendor agent's harness finds the egress CA certificate;
+// EgressCAEnvVar names the file (arc-shim builds a trust bundle from it).
+const (
+	EgressCAMountDir = "/etc/agentidp/egress-ca"
+	EgressCAEnvVar   = "AGENTIDP_EGRESS_CA"
+	egressCAVolume   = "egress-ca"
+)
 
 // GuardianEnv is the guardian process's environment contract (cmd/guardian runSidecar): the
 // upstream it forwards to, the real credential it swaps in (from a Secret, never inline) and,

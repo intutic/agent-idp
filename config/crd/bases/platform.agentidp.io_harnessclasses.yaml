@@ -160,6 +160,16 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
+                  vendorModels:
+                    description: |-
+                      vendorModels are the vendors whose hosted models the harness can call
+                      (ManagedAgent.spec.model.backend Vendor): its CLI speaks that vendor's protocol.
+                    items:
+                      enum:
+                      - anthropic
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
                   workspace:
                     description: |-
                       workspace says the harness works in AGENTIDP_WORKSPACE, so a sandbox.workspace volume is

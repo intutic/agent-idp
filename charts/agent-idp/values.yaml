@@ -172,6 +172,16 @@ guardian:
     repository: ghcr.io/intutic/guardian
     tag: dev
 
+vendors:
+  # Where a vendor-hosted model's egress gateway sends that vendor's traffic, in place of the
+  # vendor's own hosts (ManagedAgent model.backend Vendor; pkg/modelvendor): a private endpoint
+  # for the vendor's API. The gateway still intercepts the vendor's own host names, which the
+  # sandbox keeps calling. One entry per vendor:
+  #   anthropic: {upstream: "anthropic.vpce.example.internal:443", caPEM: "<the CA it presents>"}
+  # Rendered into the agentidp-vendor-endpoints ConfigMap; an agent picks a change up on its
+  # next reconcile.
+  endpoints: {}
+
 agentWorkflow:
   # M19: cmd/a2acaller image, driving one Argo DAG task per AgentWorkflow step.
   image:

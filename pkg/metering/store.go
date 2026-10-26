@@ -139,6 +139,10 @@ type AgentUsage struct {
 	SandboxSeconds int64
 	// A2ACalls is how many A2A sends the gateway forwarded.
 	A2ACalls int64
+	// VendorRequests and VendorBytes are what a vendor-hosted model's egress gateway relayed to
+	// the vendor. No session's: a vendor's requests carry none.
+	VendorRequests int64
+	VendorBytes    int64
 	// LastEventTime is the most recent event timestamp across ALL sources/meters for this
 	// agent (unlike the sums above, not restricted to billing-authoritative sources) — it
 	// feeds the ManagedAgent phase machine's Idle/Hibernated activity signal
@@ -151,7 +155,7 @@ type AgentUsage struct {
 // SumByAgent sums usage_events for one agent, restricted to the sources this milestone's
 // authority table (see the package doc) treats as billing-authoritative for each meter:
 // tokens_in/tokens_out/usd_cost from SourceLiteLLM, sandbox_seconds from SourceOperator,
-// a2a_calls from SourceGateway.
+// a2a_calls from SourceGateway, vendor_requests and vendor_bytes from SourceEgress.
 // SourceGuardian rows are never summed here — audit-only, per the same authority table.
 func (s *Store) SumByAgent(ctx context.Context, agent string) (AgentUsage, error) {
 	return s.sum(ctx, "agent = $1", []any{agent}, fmt.Sprintf("agent %q", agent))
@@ -174,7 +178,7 @@ func (s *Store) SumBySession(ctx context.Context, session string) (AgentUsage, e
 // (e.g. a future risk-velocity computation: "how much has this agent spent in the last
 // 24h" vs its lifetime total). Same source-authority restriction as SumByAgent.
 func (s *Store) SumByAgentSince(ctx context.Context, agent string, since time.Time) (AgentUsage, error) {
-	return s.sum(ctx, "agent = $1 AND ts >= $10", []any{agent, since}, fmt.Sprintf("agent %q since %s", agent, since.Format(time.RFC3339)))
+	return s.sum(ctx, "agent = $1 AND ts >= $13", []any{agent, since}, fmt.Sprintf("agent %q since %s", agent, since.Format(time.RFC3339)))
 }
 
 // SumByTenantSince sums usage_events for one tenant at or after since — the tenant column
@@ -182,18 +186,19 @@ func (s *Store) SumByAgentSince(ctx context.Context, agent string, since time.Ti
 // agent of the tenant at once. Same source-authority restriction as SumByAgent. Read by the
 // platform API (internal/apiserver) for the tenants view.
 func (s *Store) SumByTenantSince(ctx context.Context, tenant string, since time.Time) (AgentUsage, error) {
-	return s.sum(ctx, "tenant = $1 AND ts >= $10", []any{tenant, since}, fmt.Sprintf("tenant %q since %s", tenant, since.Format(time.RFC3339)))
+	return s.sum(ctx, "tenant = $1 AND ts >= $13", []any{tenant, since}, fmt.Sprintf("tenant %q since %s", tenant, since.Format(time.RFC3339)))
 }
 
 // sum is SumByAgent/SumBySession/SumByAgentSince's shared query — whereClause names the
-// scoping predicate over usage_events (referencing placeholder $1, and $10 for
+// scoping predicate over usage_events (referencing placeholder $1, and $13 for
 // SumByAgentSince's extra "since" bound); scopeArgs supplies $1 followed by any further
 // placeholders whereClause references; errContext names what was summed, for a readable
 // wrapped error on scan failure.
 func (s *Store) sum(ctx context.Context, whereClause string, scopeArgs []any, errContext string) (AgentUsage, error) {
 	var u AgentUsage
 	args := append(append([]any{}, scopeArgs[0]), string(MeterTokensIn), string(MeterTokensOut), string(MeterUSDCost), string(SourceLiteLLM),
-		string(MeterSandboxSeconds), string(SourceOperator), string(MeterA2ACalls), string(SourceGateway))
+		string(MeterSandboxSeconds), string(SourceOperator), string(MeterA2ACalls), string(SourceGateway),
+		string(MeterVendorRequests), string(MeterVendorBytes), string(SourceEgress))
 	args = append(args, scopeArgs[1:]...)
 	row := s.db.QueryRowContext(ctx, `
 		SELECT
@@ -202,12 +207,14 @@ func (s *Store) sum(ctx context.Context, whereClause string, scopeArgs []any, er
 			COALESCE(SUM(value) FILTER (WHERE meter = $4 AND source = $5), 0),
 			COALESCE(SUM(value) FILTER (WHERE meter = $6 AND source = $7), 0),
 			COALESCE(SUM(value) FILTER (WHERE meter = $8 AND source = $9), 0),
+			COALESCE(SUM(value) FILTER (WHERE meter = $10 AND source = $12), 0),
+			COALESCE(SUM(value) FILTER (WHERE meter = $11 AND source = $12), 0),
 			MAX(ts)
 		FROM usage_events WHERE `+whereClause, args...)
 
-	var tokensIn, tokensOut, usdCost, sandboxSeconds, a2aCalls float64
+	var tokensIn, tokensOut, usdCost, sandboxSeconds, a2aCalls, vendorRequests, vendorBytes float64
 	var lastEventTime sql.NullTime
-	if err := row.Scan(&tokensIn, &tokensOut, &usdCost, &sandboxSeconds, &a2aCalls, &lastEventTime); err != nil {
+	if err := row.Scan(&tokensIn, &tokensOut, &usdCost, &sandboxSeconds, &a2aCalls, &vendorRequests, &vendorBytes, &lastEventTime); err != nil {
 		return AgentUsage{}, fmt.Errorf("sum usage_events for %s: %w", errContext, err)
 	}
 	u.TokensIn = int64(tokensIn)
@@ -215,6 +222,7 @@ func (s *Store) sum(ctx context.Context, whereClause string, scopeArgs []any, er
 	u.USDCost = usdCost
 	u.SandboxSeconds = int64(sandboxSeconds)
 	u.A2ACalls = int64(a2aCalls)
+	u.VendorRequests, u.VendorBytes = int64(vendorRequests), int64(vendorBytes)
 	if lastEventTime.Valid {
 		u.LastEventTime = lastEventTime.Time
 	}

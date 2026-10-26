@@ -225,9 +225,11 @@ func (e HarnessEnvVar) EnvVar() corev1.EnvVar {
 // +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang']) || has(self.hardware)",message="hardware required for self-hosted GPU backends"
 // +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang','Ollama']) || has(self.modelPoolRef)",message="modelPoolRef required for self-hosted backends: name the ModelPool that serves this agent"
 // +kubebuilder:validation:XValidation:rule="!has(self.objective) || has(self.modelPoolRef)",message="model.objective names one of the ModelPool's routing.objectives, so it needs modelPoolRef"
+// +kubebuilder:validation:XValidation:rule="(self.backend == 'Vendor') == has(self.vendor)",message="model.vendor is set exactly when backend is Vendor"
 type ModelSpec struct {
-	// backend selects how this agent's model requests are served.
-	// +kubebuilder:validation:Enum=ExternalAPI;VLLM;SGLang;Ollama
+	// backend selects how this agent's model requests are served. Vendor: a model the vendor
+	// hosts (model.vendor), which the harness calls through the agent's egress gateway.
+	// +kubebuilder:validation:Enum=ExternalAPI;VLLM;SGLang;Ollama;Vendor
 	// +required
 	Backend string `json:"backend"`
 
@@ -290,11 +292,31 @@ type ModelSpec struct {
 	// +optional
 	ScaleToZero *bool `json:"scaleToZero,omitempty"`
 
+	// vendor names the vendor hosting the model, for backend Vendor, and the Secret with its
+	// credential. The harness's class must list the vendor in capabilities.vendorModels.
+	// +optional
+	Vendor *ModelVendorSpec `json:"vendor,omitempty"`
+
 	// apiKeySecret names a Secret (in this namespace) holding a provider API key,
 	// materialized by an external secret manager. Never mounted into the sandbox trust
 	// boundary — only the guardian sidecar or the router reads it.
 	// +optional
 	APIKeySecret string `json:"apiKeySecret,omitempty"`
+}
+
+// ModelVendorSpec is a vendor-hosted model's vendor and credential. The credential stays with the
+// agent's egress gateway: the harness reaches the vendor through it, holding a placeholder, and
+// the gateway, which terminates the vendor's TLS with a certificate authority of the agent's own,
+// puts the real one on each request.
+type ModelVendorSpec struct {
+	// name is the vendor.
+	// +kubebuilder:validation:Enum=anthropic
+	// +required
+	Name string `json:"name"`
+
+	// credentialSecretRef selects the Secret key (in this namespace) holding the vendor's API key.
+	// +required
+	CredentialSecretRef SecretKeyRef `json:"credentialSecretRef"`
 }
 
 // LoraAdapterRef names one LoRA adapter to load alongside a ModelPool's base model.

@@ -372,13 +372,15 @@ spec:
                       boundary — only the guardian sidecar or the router reads it.
                     type: string
                   backend:
-                    description: backend selects how this agent's model requests are
-                      served.
+                    description: |-
+                      backend selects how this agent's model requests are served. Vendor: a model the vendor
+                      hosts (model.vendor), which the harness calls through the agent's egress gateway.
                     enum:
                     - ExternalAPI
                     - VLLM
                     - SGLang
                     - Ollama
+                    - Vendor
                     type: string
                   hardware:
                     description: hardware configures the accelerator profile for self-hosted
@@ -497,6 +499,38 @@ spec:
                       A pointer so an explicit false survives typed-client round trips — see
                       GuardrailDLPSpec.Secrets for what a plain omitempty bool does here. nil means true.
                     type: boolean
+                  vendor:
+                    description: |-
+                      vendor names the vendor hosting the model, for backend Vendor, and the Secret with its
+                      credential. The harness's class must list the vendor in capabilities.vendorModels.
+                    properties:
+                      credentialSecretRef:
+                        description: credentialSecretRef selects the Secret key (in
+                          this namespace) holding the vendor's API key.
+                        properties:
+                          key:
+                            description: key is the key within the Secret.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          name:
+                            description: name is the Secret's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      name:
+                        description: name is the vendor.
+                        enum:
+                        - anthropic
+                        type: string
+                    required:
+                    - credentialSecretRef
+                    - name
+                    type: object
                 required:
                 - backend
                 type: object
@@ -511,6 +545,8 @@ spec:
                 - message: model.objective names one of the ModelPool's routing.objectives,
                     so it needs modelPoolRef
                   rule: '!has(self.objective) || has(self.modelPoolRef)'
+                - message: model.vendor is set exactly when backend is Vendor
+                  rule: (self.backend == 'Vendor') == has(self.vendor)
               pipelineBindingRef:
                 description: |-
                   pipelineBindingRef optionally names a PipelineBinding used to onboard/build the
@@ -1117,6 +1153,8 @@ spec:
                       - usd_cost
                       - sandbox_seconds
                       - a2a_calls
+                      - vendor_requests
+                      - vendor_bytes
                       type: string
                     value:
                       anyOf:

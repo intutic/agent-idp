@@ -246,6 +246,9 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 	if err := validateSandboxName(ma); err != nil {
 		return nil, err
 	}
+	if err := validateVendorModel(ma); err != nil {
+		return nil, err
+	}
 	warnings = append(warnings, v.externalWarnings(ma)...)
 	warnings = append(warnings, v.replicasWarnings(ma)...)
 	classWarnings, err := v.validateHarnessClass(ctx, ma)
@@ -730,6 +733,11 @@ func (v *ManagedAgentCustomValidator) validateHarnessClass(ctx context.Context, 
 			return nil, denyf("tools[%q]: kind UTCP needs a harness that reads UTCP manuals, and HarnessClass %q does not list utcp in capabilities.toolProtocols", t.Name, name)
 		}
 	}
+	if vendor := ma.Spec.Model.Vendor; ma.Spec.Model.Backend == platformv1beta1.ModelBackendVendor && vendor != nil &&
+		!slices.Contains(caps.VendorModels, vendor.Name) {
+		return nil, denyf("model.vendor %s: HarnessClass %q does not list %s in capabilities.vendorModels, so its harness does not speak that vendor's protocol",
+			vendor.Name, name, vendor.Name)
+	}
 	if len(ma.Spec.Tools) > 0 && !caps.ToolCalling {
 		warnings = append(warnings, fmt.Sprintf("HarnessClass %q does not call bound tools (capabilities.toolCalling is false): they are listed on the agent card only", name))
 	}
@@ -737,6 +745,26 @@ func (v *ManagedAgentCustomValidator) validateHarnessClass(ctx context.Context, 
 		warnings = append(warnings, fmt.Sprintf("HarnessClass %q does not work in a workspace (capabilities.workspace is false): sandbox.workspace is mounted but unused", name))
 	}
 	return warnings, nil
+}
+
+// validateVendorModel holds a vendor-hosted model (model.backend Vendor) to what makes it work:
+// a class harness that speaks the vendor's protocol (validateHarnessClass checks the class lists
+// the vendor), in the agent's own sandbox, whose egress gateway — run under a GuardrailPolicy —
+// holds the credential and is the sandbox's one way out.
+func validateVendorModel(ma *platformv1beta1.ManagedAgent) error {
+	if ma.Spec.Model.Backend != platformv1beta1.ModelBackendVendor {
+		return nil
+	}
+	if !harness.UsesClass(ma.Spec.Harness.Type) {
+		return denyf("model.backend Vendor needs a catalog harness whose class lists the vendor in capabilities.vendorModels; harness.type %s has no class", ma.Spec.Harness.Type)
+	}
+	if !ma.Spec.Sandbox.IsEnabled() || ma.Spec.Sandbox.WarmPool != "" {
+		return denyf("model.backend Vendor runs in the agent's own sandbox (sandbox enabled, no warmPool): its egress gateway is the sandbox's way to the vendor")
+	}
+	if ma.Spec.Guardrails.PolicyRef == "" {
+		return denyf("model.backend Vendor needs guardrails.policyRef: the egress gateway that holds the vendor's credential runs under a GuardrailPolicy")
+	}
+	return nil
 }
 
 // validateSharedPoolImage requires the harness a shared pool runs to be the one the agent

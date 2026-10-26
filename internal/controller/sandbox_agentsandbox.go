@@ -39,6 +39,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/modelvendor"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
@@ -310,7 +311,14 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 		return "", "", err
 	}
 	modelBaseURL := target.DirectBaseURL
-	if routed {
+	modelName := target.name(routed)
+	switch {
+	case guardian != nil && guardian.Vendor != nil:
+		// The vendor's own API, through the egress gateway, for a harness that speaks OpenAI's
+		// protocol; a vendor CLI goes to the vendor's hosts as it always does.
+		v, _ := modelvendor.Lookup(ma.Spec.Model.Vendor.Name)
+		modelBaseURL, modelName = v.OpenAIBaseURL, ma.Spec.Model.Model
+	case routed:
 		modelBaseURL = fmt.Sprintf("http://localhost:%d/v1", intuticshim.SidecarPort)
 	}
 
@@ -320,7 +328,7 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 	}
 
 	template, err := sandbox.BuildSandboxTemplate(
-		ma, hc, modelBaseURL, target.name(routed), ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma),
+		ma, hc, modelBaseURL, modelName, ma.Namespace, r.kagentNamespace(), r.systemNamespace(), guardian, envTools(resolvedTools), r.a2aURL(ma),
 		r.SystemIngressPodSelectors)
 	if err != nil {
 		return "", "", fmt.Errorf("building SandboxTemplate: %w", err)
@@ -429,7 +437,7 @@ func guardianConfigMapName(ma *platformv1beta1.ManagedAgent) string {
 // posture that a guardrail-provider gap is a platform installation issue, not proof this
 // specific agent is unsafe to run.
 func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv1beta1.ManagedAgent) (*sandbox.GuardianOptions, error) {
-	if r.LiteLLM == nil {
+	if r.LiteLLM == nil && !isVendorModel(ma) {
 		return nil, nil
 	}
 	gp, err := resolveGuardianPolicy(ctx, r.Client, ma)

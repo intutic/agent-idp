@@ -51,6 +51,9 @@ type Usage struct {
 	USDCost        float64 `json:"usdCost"`
 	SandboxSeconds int64   `json:"sandboxSeconds"`
 	A2ACalls       int64   `json:"a2aCalls"`
+	// VendorRequests and VendorBytes are a vendor-hosted model's traffic to its vendor.
+	VendorRequests int64 `json:"vendorRequests"`
+	VendorBytes    int64 `json:"vendorBytes"`
 	// MemberReported is what member clusters reported of placed agents, by cluster: their word,
 	// kept apart from the usage above, which this cluster metered.
 	MemberReported []ClusterUsage `json:"memberReported,omitempty"`
@@ -65,13 +68,17 @@ type ClusterUsage struct {
 	USDCost        float64 `json:"usdCost"`
 	SandboxSeconds int64   `json:"sandboxSeconds"`
 	A2ACalls       int64   `json:"a2aCalls"`
+	VendorRequests int64   `json:"vendorRequests"`
+	VendorBytes    int64   `json:"vendorBytes"`
 }
 
 func usageOf(u metering.AgentUsage, member []metering.ClusterUsage) Usage {
-	out := Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, USDCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls}
+	out := Usage{TokensIn: u.TokensIn, TokensOut: u.TokensOut, USDCost: u.USDCost, SandboxSeconds: u.SandboxSeconds, A2ACalls: u.A2ACalls,
+		VendorRequests: u.VendorRequests, VendorBytes: u.VendorBytes}
 	for _, c := range member {
 		out.MemberReported = append(out.MemberReported, ClusterUsage{Cluster: c.Cluster, Operator: c.Operator, TokensIn: c.TokensIn,
-			TokensOut: c.TokensOut, USDCost: c.USDCost, SandboxSeconds: c.SandboxSeconds, A2ACalls: c.A2ACalls})
+			TokensOut: c.TokensOut, USDCost: c.USDCost, SandboxSeconds: c.SandboxSeconds, A2ACalls: c.A2ACalls,
+			VendorRequests: c.VendorRequests, VendorBytes: c.VendorBytes})
 	}
 	return out
 }

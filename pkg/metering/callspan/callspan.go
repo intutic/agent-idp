@@ -49,9 +49,18 @@ const (
 	AttrCaller  = "agentidp.caller"
 	// AttrMethod is the A2A JSON-RPC method (message/send, SendStreamingMessage, ...).
 	AttrMethod = "a2a.method"
+
+	// A vendor-hosted model's egress gateway reports each request it relayed to the vendor as
+	// one span: MeterVendorRequests, AttrVendor the vendor, AttrBytes the bytes both ways (which
+	// pkg/metering.MapSpan meters as vendor_bytes too).
+	VendorSpanName      = "agentidp.vendor.call"
+	MeterVendorRequests = "vendor_requests"
+	AttrVendor          = "agentidp.vendor"
+	AttrBytes           = "agentidp.bytes"
 )
 
-// Call is one forwarded A2A send.
+// Call is one forwarded A2A send, or, with Vendor set, one request an egress gateway relayed to
+// the vendor (Bytes both ways).
 type Call struct {
 	Time    time.Time
 	Agent   string
@@ -59,6 +68,8 @@ type Call struct {
 	Session string
 	Caller  string
 	Method  string
+	Vendor  string
+	Bytes   int64
 }
 
 // Sink posts Calls without blocking the request path (pkg/metering/batchpost).
@@ -94,13 +105,21 @@ func Encode(calls []Call) *coltracev1.ExportTraceServiceRequest {
 	spans := make([]*tracev1.Span, 0, len(calls))
 	for _, c := range calls {
 		ts := uint64(c.Time.UnixNano()) //nolint:gosec // a wall-clock time is positive
+		name, meter, kind := SpanName, MeterA2ACalls, tracev1.Span_SPAN_KIND_SERVER
+		if c.Vendor != "" {
+			name, meter, kind = VendorSpanName, MeterVendorRequests, tracev1.Span_SPAN_KIND_CLIENT
+		}
+		attrs := []*commonv1.KeyValue{
+			str(AttrMeter, meter), str(AttrAgent, c.Agent), str(AttrTenant, c.Tenant),
+			str(AttrSession, c.Session), str(AttrCaller, c.Caller), str(AttrMethod, c.Method),
+		}
+		if c.Vendor != "" {
+			attrs = append(attrs, str(AttrVendor, c.Vendor),
+				&commonv1.KeyValue{Key: AttrBytes, Value: &commonv1.AnyValue{Value: &commonv1.AnyValue_IntValue{IntValue: c.Bytes}}})
+		}
 		spans = append(spans, &tracev1.Span{
-			TraceId: randomID(16), SpanId: randomID(8), Name: SpanName, Kind: tracev1.Span_SPAN_KIND_SERVER,
-			StartTimeUnixNano: ts, EndTimeUnixNano: ts,
-			Attributes: []*commonv1.KeyValue{
-				str(AttrMeter, MeterA2ACalls), str(AttrAgent, c.Agent), str(AttrTenant, c.Tenant),
-				str(AttrSession, c.Session), str(AttrCaller, c.Caller), str(AttrMethod, c.Method),
-			},
+			TraceId: randomID(16), SpanId: randomID(8), Name: name, Kind: kind,
+			StartTimeUnixNano: ts, EndTimeUnixNano: ts, Attributes: attrs,
 		})
 	}
 	return &coltracev1.ExportTraceServiceRequest{ResourceSpans: []*tracev1.ResourceSpans{{

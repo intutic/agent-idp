@@ -88,6 +88,10 @@ const (
 	ModelBackendVLLM        = "VLLM"
 	ModelBackendSGLang      = "SGLang"
 	ModelBackendOllama      = "Ollama"
+	// ModelBackendVendor is a model a vendor hosts behind its own CLI's protocol (spec.model.vendor):
+	// the harness calls the vendor itself, through the agent's egress gateway, which holds the
+	// credential and inspects what it can.
+	ModelBackendVendor = "Vendor"
 )
 
 // Finalizer is attached to every Agent-IDP CRD instance that owns externally-reconciled

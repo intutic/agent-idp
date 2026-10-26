@@ -97,13 +97,14 @@ func (r *GuardrailReconciler) renderer() guardianRenderer {
 
 func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	g := ma.Spec.Guardrails
-	if (g.DLP == "" || g.DLP == guardrailDisabledValue) && (g.PromptInjection == "" || g.PromptInjection == guardrailDisabledValue) {
+	// A vendor-hosted model's gateway runs whatever the policy inspects: it holds the credential.
+	if (g.DLP == "" || g.DLP == guardrailDisabledValue) && (g.PromptInjection == "" || g.PromptInjection == guardrailDisabledValue) && !isVendorModel(ma) {
 		return subreconcilers.NotRequested("GuardrailsDisabled"), nil
 	}
 	if isExternal(ma) {
 		return r.reconcileExternal(ctx, ma)
 	}
-	if r.LiteLLM == nil {
+	if r.LiteLLM == nil && !isVendorModel(ma) {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "GuardianUnavailable",
 			Message: "guardrails requested but this operator has no LiteLLM configured: no credential for a guardian to hold, so no guardian runs"}, nil
 	}
@@ -165,6 +166,8 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "EgressGatewayNotReady", Message: msg}, nil
 		}
 		return r.sidecarOutcome(ctx, ma)
+	case guardianVendor:
+		return r.reconcileVendorGateway(ctx, ma, gp)
 	case guardianDeployment:
 		if r.Applier == nil {
 			return subreconcilers.Outcome{}, fmt.Errorf("GuardrailReconciler: Applier is required to run a guardian Deployment")
@@ -185,6 +188,25 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "SharedPoolUnguarded",
 			Message: "shared warm pool " + ma.Spec.Sandbox.WarmPool + " runs a fixed template with no guardian; leave sandbox.warmPool empty for the per-agent pool"}, nil
 	}
+}
+
+// reconcileVendorGateway runs a vendor-hosted model's egress gateway alone: the harness calls the
+// vendor through it, and it holds the vendor's credential.
+func (r *GuardrailReconciler) reconcileVendorGateway(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (subreconcilers.Outcome, error) {
+	if r.Applier == nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("GuardrailReconciler: Applier is required to run a vendor agent's egress gateway")
+	}
+	ready, msg, err := r.renderer().ensureDeployment(ctx, ma, gp, false, true)
+	if o, ok := modelTargetOutcome(err); ok {
+		return o, nil
+	}
+	if err != nil {
+		return subreconcilers.Outcome{}, err
+	}
+	if !ready {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "EgressGatewayNotReady", Message: msg}, nil
+	}
+	return subreconcilers.Reconciled("VendorEgressGatewayReady"), nil
 }
 
 // sidecarOutcome verifies the guardian container is in the agent's own SandboxTemplate — the

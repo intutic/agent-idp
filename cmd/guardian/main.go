@@ -39,6 +39,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/metering/callspan"
 	"github.com/intutic/agent-idp/pkg/metering/decisionlog"
 )
 
@@ -49,13 +50,17 @@ func main() {
 		"path to guardian.yaml (sidecar mode; hot-reloaded on change)")
 	egressAllow := flag.String("egress-allow", "", "comma-separated FQDN allowlist (egress-gateway mode)")
 	egressDefaultPolicy := flag.String("egress-default-policy", "deny", "deny | allow (egress-gateway mode)")
+	vendor := vendorFiles{}
+	flag.StringVar(&vendor.caCert, "egress-ca-cert", "", "the agent's egress CA certificate, for intercepting its vendor's hosts (egress-gateway mode)")
+	flag.StringVar(&vendor.caKey, "egress-ca-key", "", "the egress CA's key (egress-gateway mode)")
+	flag.StringVar(&vendor.credential, "vendor-credential", "", "the vendor's API key file (egress-gateway mode)")
 	flag.Parse()
 
 	switch *mode {
 	case "sidecar":
 		runSidecar(*addr, *configPath)
 	case "egress-gateway":
-		runEgressGateway(*addr, *egressAllow, *egressDefaultPolicy, *configPath)
+		runEgressGateway(*addr, *egressAllow, *egressDefaultPolicy, *configPath, vendor)
 	default:
 		log.Fatalf("unknown -mode %q: want sidecar or egress-gateway", *mode)
 	}
@@ -82,28 +87,7 @@ func runSidecar(addr, configPath string) {
 	}
 
 	proxy := intuticshim.NewProxy(upstreamBaseURL, upstreamAPIKey, cfg)
-	proxy.ApprovalsAPIURL = os.Getenv("GUARDIAN_APPROVALS_API_URL")
-	proxy.Namespace = os.Getenv("GUARDIAN_NAMESPACE")
-	proxy.AgentName = os.Getenv("GUARDIAN_AGENT_NAME")
-	if proxy.ApprovalsAPIURL != "" {
-		log.Printf("guardian: durable-approval path enabled via %s", proxy.ApprovalsAPIURL)
-	}
-	// Slice G: every decision this proxy makes is logged and, when GUARDIAN_DECISION_LOG_URL
-	// is set, posted to usage-ingest, which keeps it if the agent's TelemetryPolicy asks
-	// (decisionLogs). Posting never blocks a model call (decisionlog.Sink).
-	if url := os.Getenv("GUARDIAN_DECISION_LOG_URL"); url != "" && proxy.Namespace != "" && proxy.AgentName != "" {
-		sink := decisionlog.NewSink(url)
-		defer sink.Close()
-		agent, tenant := decisionlog.AgentKey(proxy.Namespace, proxy.AgentName), os.Getenv("GUARDIAN_TENANT")
-		proxy.AuditFunc = func(e intuticshim.AuditEvent) {
-			log.Printf("guardian audit: rule=%s verdict=%s direction=%s session=%q reason=%q", e.Rule, e.Verdict, e.Direction, e.Session, e.Reason)
-			sink.Record(decisionlog.Event{
-				Tenant: tenant, Agent: agent, Session: e.Session, Source: decisionlog.SourceGuardian,
-				Direction: e.Direction, Rule: e.Rule, Verdict: e.Verdict, Reason: e.Reason,
-			})
-		}
-		log.Printf("guardian: decision logs posted to %s", url)
-	}
+	defer wireProxy(proxy)()
 	watchConfig(configPath, proxy.SetConfig)
 
 	mux := http.NewServeMux()
@@ -114,13 +98,63 @@ func runSidecar(addr, configPath string) {
 	serve(addr, mux)
 }
 
+// wireProxy gives proxy the agent's identity from the environment: the durable-approval path
+// (GUARDIAN_APPROVALS_API_URL, GUARDIAN_NAMESPACE, GUARDIAN_AGENT_NAME) and, Slice G, decision
+// logs posted to usage-ingest (GUARDIAN_DECISION_LOG_URL, GUARDIAN_TENANT), which keeps them if
+// the agent's TelemetryPolicy asks. Posting never blocks a call (decisionlog.Sink). The returned
+// func flushes the sink.
+func wireProxy(proxy *intuticshim.Proxy) (closeSink func()) {
+	proxy.ApprovalsAPIURL = os.Getenv("GUARDIAN_APPROVALS_API_URL")
+	proxy.Namespace = os.Getenv("GUARDIAN_NAMESPACE")
+	proxy.AgentName = os.Getenv("GUARDIAN_AGENT_NAME")
+	if proxy.ApprovalsAPIURL != "" {
+		log.Printf("guardian: durable-approval path enabled via %s", proxy.ApprovalsAPIURL)
+	}
+	url := os.Getenv("GUARDIAN_DECISION_LOG_URL")
+	if url == "" || proxy.Namespace == "" || proxy.AgentName == "" {
+		return func() {}
+	}
+	sink := decisionlog.NewSink(url)
+	agent, tenant := decisionlog.AgentKey(proxy.Namespace, proxy.AgentName), os.Getenv("GUARDIAN_TENANT")
+	proxy.AuditFunc = func(e intuticshim.AuditEvent) {
+		log.Printf("guardian audit: rule=%s verdict=%s direction=%s session=%q reason=%q", e.Rule, e.Verdict, e.Direction, e.Session, e.Reason)
+		sink.Record(decisionlog.Event{
+			Tenant: tenant, Agent: agent, Session: e.Session, Source: decisionlog.SourceGuardian,
+			Direction: e.Direction, Rule: e.Rule, Verdict: e.Verdict, Reason: e.Reason,
+		})
+	}
+	log.Printf("guardian: decision logs posted to %s", url)
+	return sink.Close
+}
+
+// meterVendor posts each request ic relays to the vendor to usage-ingest as one span
+// (GUARDIAN_USAGE_URL), metered as vendor_requests and vendor_bytes for the agent. Posting never
+// blocks the request (callspan.Sink). The returned func flushes the sink.
+func meterVendor(ic *intuticshim.Interceptor) (closeSink func()) {
+	url, ns, name := os.Getenv("GUARDIAN_USAGE_URL"), os.Getenv("GUARDIAN_NAMESPACE"), os.Getenv("GUARDIAN_AGENT_NAME")
+	if url == "" || ns == "" || name == "" {
+		return func() {}
+	}
+	sink := callspan.NewSink(url)
+	agent, tenant := decisionlog.AgentKey(ns, name), os.Getenv("GUARDIAN_TENANT")
+	ic.Meter = func(c intuticshim.VendorCall) {
+		sink.Record(callspan.Call{Agent: agent, Tenant: tenant, Vendor: c.Vendor, Method: c.Method, Bytes: c.BytesOut + c.BytesIn})
+	}
+	log.Printf("guardian egress-gateway: vendor traffic metered to %s", url)
+	return sink.Close
+}
+
+// vendorFiles are where the egress gateway finds what intercepting a vendor's hosts needs:
+// the agent's CA and the vendor's key (the operator mounts them from Secrets).
+type vendorFiles struct{ caCert, caKey, credential string }
+
 // runEgressGateway starts the CONNECT forward proxy. allowCSV is a comma-separated FQDN
 // allowlist (exact hostnames or "*.suffix" wildcards) — sourced from a flag rather than the
 // hot-reloadable config file mechanism sidecar mode uses, since the gateway is a shared,
 // cluster-wide Deployment (one process serving every tenant) rather than a per-agent
 // sidecar; re-rendering its allowlist is a rollout, not a live reload, until a real
 // multi-tenant config story lands.
-func runEgressGateway(addr, allowCSV, defaultPolicy, configPath string) {
+func runEgressGateway(addr, allowCSV, defaultPolicy, configPath string, vendor vendorFiles) {
 	var allow []string
 	for h := range strings.SplitSeq(allowCSV, ",") {
 		if h = strings.TrimSpace(h); h != "" {
@@ -135,7 +169,20 @@ func runEgressGateway(addr, allowCSV, defaultPolicy, configPath string) {
 	if cfg, err := loadConfig(configPath); err == nil {
 		gw.SetConfig(cfg)
 		allow, defaultPolicy = cfg.Egress.Allow, cfg.Egress.DefaultPolicy
-		watchConfig(configPath, gw.SetConfig)
+		apply := gw.SetConfig
+		// A vendor-hosted model's gateway: it intercepts the vendor's hosts (Config.Vendor) with
+		// the agent's CA, running each call through the same pipeline as the model proxy.
+		if vendor.caCert != "" {
+			ic := &intuticshim.Interceptor{CertFile: vendor.caCert, KeyFile: vendor.caKey, CredentialFile: vendor.credential,
+				Proxy: intuticshim.NewProxy("", "", cfg)}
+			defer wireProxy(ic.Proxy)()
+			defer meterVendor(ic)()
+			ic.SetConfig(cfg)
+			gw.Interceptor = ic
+			apply = func(c intuticshim.Config) { gw.SetConfig(c); ic.SetConfig(c) }
+			log.Printf("guardian egress-gateway: intercepting vendor hosts with the CA in %s", vendor.caCert)
+		}
+		watchConfig(configPath, apply)
 	} else {
 		log.Printf("guardian egress-gateway: no config at %s (%v); using -egress-allow/-egress-default-policy", configPath, err)
 	}

@@ -88,6 +88,9 @@ message Usage {
   // Usage member clusters reported of placed agents, by cluster: their word, apart from the
   // usage above, which this cluster metered itself.
   repeated ClusterUsage member_reported = 6;
+  // A vendor-hosted model's traffic to its vendor, as its egress gateway relayed it.
+  int64 vendor_requests = 7;
+  int64 vendor_bytes = 8;
 }
 
 message ClusterUsage {
@@ -99,6 +102,8 @@ message ClusterUsage {
   double usd_cost = 5;
   int64 sandbox_seconds = 6;
   int64 a2a_calls = 7;
+  int64 vendor_requests = 8;
+  int64 vendor_bytes = 9;
 }
 
 message Condition {

@@ -95,6 +95,9 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 	if isExternal(ma) {
 		return r.reconcileExternal(ctx, ma)
 	}
+	if isVendorModel(ma) {
+		return r.reconcileVendor(ctx, ma)
+	}
 	routed := r.LiteLLM != nil
 	target, err := resolveModelTarget(ctx, r.Client, routed, ma, r.BaseURLOverride)
 	if o, ok := modelTargetOutcome(err); ok {
@@ -172,6 +175,28 @@ func (r *KagentModelReconciler) Reconcile(ctx context.Context, ma *platformv1bet
 		return subreconcilers.Reconciled("ModelConfigAccepted"), nil
 	}
 	return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ModelConfigNotAccepted", Message: msg}, nil
+}
+
+// reconcileVendor is a vendor-hosted model's facet: no ModelConfig and no router key, as the
+// harness calls the vendor itself through its egress gateway (guardian.go, vendor.go). Ready
+// when the provider policy allows the vendor and its credential Secret exists; a denial also
+// takes the vendor out of the gateway's config (renderConfig), which then refuses its hosts.
+func (r *KagentModelReconciler) reconcileVendor(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	decision, err := providerrouter.CheckAgent(ctx, r.Client, ma, "")
+	if err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("checking model provider policy: %w", err)
+	}
+	if !decision.Allowed {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reasonProviderPolicyDenied, Message: decision.Reason}, nil
+	}
+	err = vendorCredentialPresent(ctx, r.Client, ma)
+	if o, ok := modelTargetOutcome(err); ok {
+		return o, nil
+	}
+	if err != nil {
+		return subreconcilers.Outcome{}, err
+	}
+	return subreconcilers.Reconciled("VendorHosted"), nil
 }
 
 func (r *KagentModelReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {

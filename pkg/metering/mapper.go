@@ -115,6 +115,17 @@ func MapSpan(resourceAttrs []*commonv1.KeyValue, span *tracev1.Span) []UsageEven
 	traceID := hex.EncodeToString(span.GetTraceId())
 	spanID := hex.EncodeToString(span.GetSpanId())
 	ts := time.Unix(0, int64(span.GetEndTimeUnixNano())).UTC()
+	if attrs.str(callspan.AttrMeter) == callspan.MeterVendorRequests {
+		// An egress gateway's account of one request to a vendor: the request, and its bytes.
+		base := UsageEvent{Timestamp: ts, Tenant: attrs.str(callspan.AttrTenant), Agent: attrs.str(callspan.AttrAgent),
+			Session: attrs.str(callspan.AttrSession), Source: SourceEgress, TraceID: traceID, SpanID: spanID}
+		requests, bytes := base, base
+		requests.Meter, requests.Value = MeterVendorRequests, 1
+		requests.IdempotencyKey = BuildSpanIdempotencyKey(traceID, spanID, MeterVendorRequests)
+		bytes.Meter, bytes.IdempotencyKey = MeterVendorBytes, BuildSpanIdempotencyKey(traceID, spanID, MeterVendorBytes)
+		bytes.Value, _ = attrs.num(callspan.AttrBytes)
+		return []UsageEvent{requests, bytes}
+	}
 	if attrs.str(callspan.AttrMeter) == callspan.MeterA2ACalls {
 		// The gateway's account of one call into an agent (pkg/metering/callspan).
 		return []UsageEvent{{

@@ -81,6 +81,47 @@ func TestStore_InsertAndSumByAgent(t *testing.T) {
 	}
 }
 
+func TestStore_SumsAVendorsTrafficFromItsEgressGatewayOnly(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	agent := fmt.Sprintf("test-vendor-%d", time.Now().UnixNano())
+	since := time.Now().Add(-time.Minute)
+	for _, e := range []UsageEvent{
+		{IdempotencyKey: "v1", Timestamp: time.Now(), Tenant: "t1", Agent: agent, Meter: MeterVendorRequests, Value: 1, Source: SourceEgress},
+		{IdempotencyKey: "v2", Timestamp: time.Now(), Tenant: "t1", Agent: agent, Meter: MeterVendorBytes, Value: 2048, Source: SourceEgress},
+		{IdempotencyKey: "v3", Timestamp: time.Now(), Tenant: "t1", Agent: agent, Meter: MeterVendorRequests, Value: 1, Source: SourceEgress},
+		{IdempotencyKey: "v4", Timestamp: time.Now(), Tenant: "t1", Agent: agent, Meter: MeterVendorRequests, Value: 7, Source: SourceGuardian},
+		{IdempotencyKey: "v5", Timestamp: time.Now(), Tenant: "t1", Agent: agent, Meter: MeterA2ACalls, Value: 1, Source: SourceGateway},
+	} {
+		if err := s.Insert(ctx, e); err != nil {
+			t.Fatalf("Insert(%s): %v", e.IdempotencyKey, err)
+		}
+	}
+	for name, sum := range map[string]func() (AgentUsage, error){
+		"agent":       func() (AgentUsage, error) { return s.SumByAgent(ctx, agent) },
+		"agent since": func() (AgentUsage, error) { return s.SumByAgentSince(ctx, agent, since) },
+	} {
+		got, err := sum()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got.VendorRequests != 2 || got.VendorBytes != 2048 || got.A2ACalls != 1 {
+			t.Errorf("%s: %+v, want 2 vendor requests, 2048 bytes and 1 a2a call (no guardian row)", name, got)
+		}
+	}
+	hours, err := s.HourlyTotals(ctx, agent, since.Truncate(time.Hour), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := map[Meter]float64{}
+	for _, h := range hours {
+		reported[h.Meter] += h.Value
+	}
+	if reported[MeterVendorRequests] != 2 || reported[MeterVendorBytes] != 2048 {
+		t.Errorf("hourly totals %v", reported)
+	}
+}
+
 func TestStore_SumBySession(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

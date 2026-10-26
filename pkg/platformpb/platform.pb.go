@@ -332,6 +332,9 @@ type Usage struct {
 	// Usage member clusters reported of placed agents, by cluster: their word, apart from the
 	// usage above, which this cluster metered itself.
 	MemberReported []*ClusterUsage `protobuf:"bytes,6,rep,name=member_reported,json=memberReported,proto3" json:"member_reported,omitempty"`
+	// A vendor-hosted model's traffic to its vendor, as its egress gateway relayed it.
+	VendorRequests int64 `protobuf:"varint,7,opt,name=vendor_requests,json=vendorRequests,proto3" json:"vendor_requests,omitempty"`
+	VendorBytes    int64 `protobuf:"varint,8,opt,name=vendor_bytes,json=vendorBytes,proto3" json:"vendor_bytes,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -408,6 +411,20 @@ func (x *Usage) GetMemberReported() []*ClusterUsage {
 	return nil
 }
 
+func (x *Usage) GetVendorRequests() int64 {
+	if x != nil {
+		return x.VendorRequests
+	}
+	return 0
+}
+
+func (x *Usage) GetVendorBytes() int64 {
+	if x != nil {
+		return x.VendorBytes
+	}
+	return 0
+}
+
 type ClusterUsage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The FleetCluster that reported it, and who runs it (Platform, ThirdParty).
@@ -418,6 +435,8 @@ type ClusterUsage struct {
 	UsdCost        float64 `protobuf:"fixed64,5,opt,name=usd_cost,json=usdCost,proto3" json:"usd_cost,omitempty"`
 	SandboxSeconds int64   `protobuf:"varint,6,opt,name=sandbox_seconds,json=sandboxSeconds,proto3" json:"sandbox_seconds,omitempty"`
 	A2ACalls       int64   `protobuf:"varint,7,opt,name=a2a_calls,json=a2aCalls,proto3" json:"a2a_calls,omitempty"`
+	VendorRequests int64   `protobuf:"varint,8,opt,name=vendor_requests,json=vendorRequests,proto3" json:"vendor_requests,omitempty"`
+	VendorBytes    int64   `protobuf:"varint,9,opt,name=vendor_bytes,json=vendorBytes,proto3" json:"vendor_bytes,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -497,6 +516,20 @@ func (x *ClusterUsage) GetSandboxSeconds() int64 {
 func (x *ClusterUsage) GetA2ACalls() int64 {
 	if x != nil {
 		return x.A2ACalls
+	}
+	return 0
+}
+
+func (x *ClusterUsage) GetVendorRequests() int64 {
+	if x != nil {
+		return x.VendorRequests
+	}
+	return 0
+}
+
+func (x *ClusterUsage) GetVendorBytes() int64 {
+	if x != nil {
+		return x.VendorBytes
 	}
 	return 0
 }
@@ -2581,7 +2614,7 @@ const file_agentidp_platform_v1_platform_proto_rawDesc = "" +
 	"\x16ListNamespacesResponse\x12\x1e\n" +
 	"\n" +
 	"namespaces\x18\x01 \x03(\tR\n" +
-	"namespaces\"\xf1\x01\n" +
+	"namespaces\"\xbd\x02\n" +
 	"\x05Usage\x12\x1b\n" +
 	"\ttokens_in\x18\x01 \x01(\x03R\btokensIn\x12\x1d\n" +
 	"\n" +
@@ -2589,7 +2622,9 @@ const file_agentidp_platform_v1_platform_proto_rawDesc = "" +
 	"\busd_cost\x18\x03 \x01(\x01R\ausdCost\x12'\n" +
 	"\x0fsandbox_seconds\x18\x04 \x01(\x03R\x0esandboxSeconds\x12\x1b\n" +
 	"\ta2a_calls\x18\x05 \x01(\x03R\ba2aCalls\x12K\n" +
-	"\x0fmember_reported\x18\x06 \x03(\v2\".agentidp.platform.v1.ClusterUsageR\x0ememberReported\"\xe1\x01\n" +
+	"\x0fmember_reported\x18\x06 \x03(\v2\".agentidp.platform.v1.ClusterUsageR\x0ememberReported\x12'\n" +
+	"\x0fvendor_requests\x18\a \x01(\x03R\x0evendorRequests\x12!\n" +
+	"\fvendor_bytes\x18\b \x01(\x03R\vvendorBytes\"\xad\x02\n" +
 	"\fClusterUsage\x12\x18\n" +
 	"\acluster\x18\x01 \x01(\tR\acluster\x12\x1a\n" +
 	"\boperator\x18\x02 \x01(\tR\boperator\x12\x1b\n" +
@@ -2598,7 +2633,9 @@ const file_agentidp_platform_v1_platform_proto_rawDesc = "" +
 	"tokens_out\x18\x04 \x01(\x03R\ttokensOut\x12\x19\n" +
 	"\busd_cost\x18\x05 \x01(\x01R\ausdCost\x12'\n" +
 	"\x0fsandbox_seconds\x18\x06 \x01(\x03R\x0esandboxSeconds\x12\x1b\n" +
-	"\ta2a_calls\x18\a \x01(\x03R\ba2aCalls\"\xb7\x01\n" +
+	"\ta2a_calls\x18\a \x01(\x03R\ba2aCalls\x12'\n" +
+	"\x0fvendor_requests\x18\b \x01(\x03R\x0evendorRequests\x12!\n" +
+	"\fvendor_bytes\x18\t \x01(\x03R\vvendorBytes\"\xb7\x01\n" +
 	"\tCondition\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x16\n" +

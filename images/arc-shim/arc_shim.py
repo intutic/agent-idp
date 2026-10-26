@@ -51,8 +51,10 @@ import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -199,10 +201,9 @@ def _model_proxy_handler(upstream):
             body = self.rfile.read(length) if length else None
             headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_HEADERS}
             headers.update(extra)
-            conn_cls = http.client.HTTPSConnection if upstream.scheme == "https" else http.client.HTTPConnection
-            conn = conn_cls(upstream.netloc)
+            conn, target = _model_connection(upstream._replace(path="/" + rest, query=""))
             try:
-                conn.request(self.command, "/" + rest, body=body, headers=headers)
+                conn.request(self.command, target, body=body, headers=headers)
                 resp = conn.getresponse()
                 self.send_response(resp.status, resp.reason)
                 for k, v in resp.getheaders():
@@ -251,13 +252,30 @@ def _timed_out(e: Exception) -> bool:
     return isinstance(e, TimeoutError) or (isinstance(e, urllib.error.URLError) and isinstance(e.reason, TimeoutError))
 
 
+def _model_connection(u: urllib.parse.SplitResult, timeout: Optional[float] = None) -> tuple[http.client.HTTPConnection, str]:
+    """A connection for the model URL u and the request target to send on it. A host NO_PROXY does
+    not cover goes through HTTPS_PROXY / HTTP_PROXY, as every client in the sandbox does: a
+    vendor's API reaches the vendor through the agent's egress gateway (a tunnel for TLS, the
+    absolute URL for plain HTTP). The platform's own model endpoints are in NO_PROXY."""
+    path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+    port = u.port or (443 if u.scheme == "https" else 80)
+    proxy = None if urllib.request.proxy_bypass_environment(u.hostname or "") else urllib.request.getproxies_environment().get(u.scheme)
+    if not proxy:
+        cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        return cls(u.hostname, u.port, timeout=timeout), path
+    p = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    if u.scheme == "https":
+        conn = http.client.HTTPSConnection(p.hostname, p.port or 80, timeout=timeout)
+        conn.set_tunnel(u.hostname, port)
+        return conn, path
+    return http.client.HTTPConnection(p.hostname, p.port or 80, timeout=timeout), f"http://{u.netloc}{path}"
+
+
 def _post_model(url: str, body: bytes, headers: dict, timeout: Optional[float]) -> tuple[int, bytes]:
     """POSTs to the model and answers the status and body. The connection is the task's to
     close: a cancelled or timed-out turn closes it, and the call ends at once rather than when the
     model answers (a model call has no deadline of its own, contract 0.3 ARC-16)."""
-    u = urllib.parse.urlsplit(url)
-    cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-    conn = cls(u.hostname, u.port, timeout=timeout)
+    conn, path = _model_connection(urllib.parse.urlsplit(url), timeout)
     task = current_task()
 
     def close() -> None:
@@ -271,7 +289,6 @@ def _post_model(url: str, body: bytes, headers: dict, timeout: Optional[float]) 
 
     remove = task.on_cancel(close) if task is not None else (lambda: None)
     try:
-        path = (u.path or "/") + (f"?{u.query}" if u.query else "")
         conn.request("POST", path, body=body, headers=headers)
         resp = conn.getresponse()
         return resp.status, resp.read()
@@ -1820,8 +1837,49 @@ def _task_dir() -> Optional[pathlib.Path]:
     return pathlib.Path(workspace) / ".arc" / "tasks"
 
 
+# A vendor-hosted model (ManagedAgent model.backend Vendor): the agent's egress gateway terminates
+# the vendor's TLS with a CA of the agent's own, mounted at AGENTIDP_EGRESS_CA. The harness, and
+# every CLI it starts, trusts it beside the system's roots: a bundle of both for what replaces its
+# roots with a file, the CA alone for Node, which adds it to its own.
+EGRESS_CA_ENV = "AGENTIDP_EGRESS_CA"
+EGRESS_CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS")
+_SYSTEM_ROOTS = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
+
+
+def trust_egress_ca(directory: Optional[str] = None) -> Optional[str]:
+    """Builds the trust bundle for AGENTIDP_EGRESS_CA, when set, and points this process's
+    environment at it (children inherit it). Returns the bundle's path, or None."""
+    ca = os.environ.get(EGRESS_CA_ENV, "")
+    if not ca or not os.path.isfile(ca):
+        return None
+    bundle = os.path.join(directory or tempfile.gettempdir(), "agentidp-egress-ca-bundle.pem")
+    if os.environ.get("SSL_CERT_FILE") != bundle:
+        system = _system_roots()
+        parts = [pathlib.Path(system).read_text()] if system else []
+        parts.append(pathlib.Path(ca).read_text())
+        tmp = bundle + ".tmp"
+        with open(tmp, "w") as f:
+            f.write("\n".join(parts))
+        os.replace(tmp, bundle)
+    for name in EGRESS_CA_VARS:
+        os.environ[name] = bundle
+    os.environ["NODE_EXTRA_CA_CERTS"] = ca
+    return bundle
+
+
+def _system_roots() -> str:
+    """The system's root bundle: what SSL_CERT_FILE names already, else OpenSSL's, else the
+    usual distribution paths. "" when there is none."""
+    paths = ssl.get_default_verify_paths()
+    for path in (os.environ.get("SSL_CERT_FILE", ""), paths.cafile or "", paths.openssl_cafile or "", *_SYSTEM_ROOTS):
+        if path and os.path.isfile(path):
+            return path
+    return ""
+
+
 def serve(adapter_cls: type[Adapter], default_system_message: str = "") -> None:
     """Run the contract server for adapter_cls until the process is stopped."""
+    trust_egress_ca()
     rt = Runtime.from_env(default_system_message)
     adapter = adapter_cls(rt)
 

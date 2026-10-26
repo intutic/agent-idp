@@ -1,0 +1,16 @@
+{{- with .Values.vendors.endpoints }}
+# Vendor endpoint overrides (values vendors.endpoints, pkg/modelvendor.EndpointsConfigMap): the
+# operator reads this ConfigMap when it renders a vendor-hosted model's egress gateway config.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentidp-vendor-endpoints
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+data:
+  {{- range $vendor, $endpoint := . }}
+  {{ $vendor }}: |
+    {{- toYaml $endpoint | nindent 4 }}
+  {{- end }}
+{{- end }}

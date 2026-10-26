@@ -46,7 +46,7 @@ type TelemetryExportSpec struct {
 }
 
 // TelemetryBillingSpec exports every billing-authoritative usage row of this policy's agents
-// (tokens_in, tokens_out, usd_cost from LiteLLM; sandbox_seconds from the operator; a2a_calls from the gateway) to a
+// (tokens_in, tokens_out, usd_cost from LiteLLM; sandbox_seconds from the operator; a2a_calls from the gateway; vendor_requests, vendor_bytes from a vendor-hosted model's egress gateway) to a
 // billing system, once each. usage-ingest keeps an outbox column on usage_events and posts
 // unexported rows in batches; a row is marked exported only after the billing system
 // accepted it, so a restart re-posts at most a batch, under the same idempotency keys.
@@ -76,7 +76,7 @@ type TelemetryBillingSpec struct {
 	SubjectFrom string `json:"subjectFrom,omitempty"`
 
 	// meters restricts what is exported; empty exports every billing-authoritative meter.
-	// +kubebuilder:validation:items:Enum=tokens_in;tokens_out;usd_cost;sandbox_seconds;a2a_calls
+	// +kubebuilder:validation:items:Enum=tokens_in;tokens_out;usd_cost;sandbox_seconds;a2a_calls;vendor_requests;vendor_bytes
 	// +optional
 	Meters []string `json:"meters,omitempty"`
 

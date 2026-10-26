@@ -407,3 +407,36 @@ func TestChatCompletionsFollowUpAfterAttemptCompletion(t *testing.T) {
 		t.Errorf("follow-up turn = %v, want the echo tool called with the follow-up", fn)
 	}
 }
+
+func TestRequireKeyRefusesWhatTheGatewayDidNotSign(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	h := requireKey("real", ok)
+	for _, c := range []struct {
+		apiKey, auth string
+		want         int
+	}{
+		{"real", "", http.StatusOK},
+		{"real", "Bearer real", http.StatusOK},
+		{"real", "Bearer placeholder", http.StatusUnauthorized},
+		{"", "Bearer real", http.StatusUnauthorized},
+		{"placeholder", "", http.StatusUnauthorized},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		if c.apiKey != "" {
+			req.Header.Set("X-Api-Key", c.apiKey)
+		}
+		if c.auth != "" {
+			req.Header.Set("Authorization", c.auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("x-api-key %q, authorization %q: %d, want %d", c.apiKey, c.auth, rec.Code, c.want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/requests", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("the debug log needs no key: %d", rec.Code)
+	}
+}
