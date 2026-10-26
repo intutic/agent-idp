@@ -288,6 +288,53 @@ class FamilyTest(unittest.TestCase):
             self.assertEqual(snap["state"], "completed", snap["error"])
             self.assertTrue(marker.exists(), "the first start exited, and the second served")
         finally:
+            for conv, _ in adapter._conversations._items.values():
+                conv.close()  # its prestart server runs in a session of its own: it outlives the test
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_acp_prestart_state_moved_aside_when_it_will_not_start(self):
+        """A prestart server that will not start on its state (exits, every attempt) has the state
+        moved aside, not deleted, starts on fresh state, and the conversation goes on: the agent's
+        next prompt carries the conversation so far."""
+        root = pathlib.Path(self.tmp.name)
+        server = root / "bin" / "stateful-server"
+        server.write_text(f"#!{sys.executable}\nimport os, sys\n"
+                          "if os.path.exists(os.path.expanduser('~/.state/poisoned')):\n    print('cannot start'); sys.exit(1)\n"
+                          "if not os.path.exists(os.path.expanduser('~/.state/config.json')):\n    print('no config'); sys.exit(2)\n"
+                          f"os.execv({sys.executable!r}, [{sys.executable!r}, '-m', 'http.server', sys.argv[1], '--bind', '127.0.0.1'])\n")
+        server.chmod(0o755)
+        template = root / "state-config.tmpl"
+        template.write_text('{"model": "{model}"}')
+        # The config lives in the state, as OpenClaw's does: it is rendered again after the move.
+        env = {"ACP_PRESTART": "stateful-server {port}", "ACP_PRESTART_STATE": "~/.state", "ACP_COMMAND": "fake-acp",
+               "ACP_CONFIG_TEMPLATE": str(template), "ACP_CONFIG_PATH": "~/.state/config.json"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            adapter = self.adapters["acp"](arc_shim.Runtime.from_env(""))
+            snap = self.run_turn(adapter, "remember the word kiwi", context="stateful").snapshot()
+            self.assertEqual(snap["state"], "completed", snap["error"])
+            conv = adapter._conversations.get("stateful", "s1")
+            home = next(pathlib.Path(os.environ["AGENTIDP_WORKSPACE"], "stateful", ".arc").glob("home-*"))
+            (home / ".state" / "poisoned").write_text("")
+            conv.close()
+            # A new process (a restart): the server will not start on the poisoned state.
+            adapter = self.adapters["acp"](arc_shim.Runtime.from_env(""))
+            snap = self.run_turn(adapter, "what was the word?", context="stateful").snapshot()
+            self.assertEqual(snap["state"], "completed", snap["error"])
+            self.assertIn("remember the word kiwi", snap["output"], "the prompt after the reset carries the conversation")
+            aside = list(home.glob(".state.unstartable-*"))
+            self.assertEqual(len(aside), 1, "the state is moved aside, once")
+            self.assertTrue((aside[0] / "poisoned").exists(), "nothing is deleted")
+            snap = self.run_turn(adapter, "and now?", context="stateful").snapshot()
+            self.assertNotIn("remember the word kiwi", snap["output"], "only the first prompt after the reset is prefaced")
+        finally:
+            for conv, _ in adapter._conversations._items.values():
+                conv.close()  # its prestart server runs in a session of its own: it outlives the test
             for k, v in old.items():
                 if v is None:
                     os.environ.pop(k, None)

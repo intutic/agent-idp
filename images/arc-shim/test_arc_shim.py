@@ -606,3 +606,20 @@ class LastingProcessTest(unittest.TestCase):
                              "the hazard: forked from the turn's thread, the child dies with it")
         self.assertIsNone(self.start_from_a_turn(arc_shim.popen_lasting).poll(),
                           "forked from the shim's lasting thread, it lives on")
+
+
+class TranscriptTest(unittest.TestCase):
+    def test_turns_outlive_the_process_and_preface_the_prompt(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "c" / "transcript.jsonl"
+            self.assertEqual(arc_shim.Transcript(path).preface("hi"), "hi", "no conversation yet: the prompt as it is")
+            arc_shim.Transcript(path).append("first", "one")
+            arc_shim.Transcript(path).append("second", "two")
+            with path.open("a") as f:
+                f.write('{"user": "cut sho')  # a stop mid-write
+            arc_shim.Transcript(path).append("after", "the stop")
+            again = arc_shim.Transcript(path)
+            self.assertEqual([t["user"] for t in again.turns()], ["first", "second", "after"], "a torn line costs only itself")
+            text = again.preface("third")
+            self.assertTrue(text.startswith("The conversation so far:\nUser: first\nYou: one\nUser: second\nYou: two\nUser: after"), text)
+            self.assertTrue(text.endswith("Now:\nthird"))

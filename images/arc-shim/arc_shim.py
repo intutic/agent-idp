@@ -755,6 +755,40 @@ class Adapter:
         return card
 
 
+class Transcript:
+    """A conversation's turns, kept in a file in the workspace, for an agent whose own session does
+    not survive what the conversation must (a restart, or each turn being a new run): append each
+    turn, and hand the agent the conversation so far when it starts without it. One JSON line per
+    turn, {"user": ..., "agent": ...}."""
+
+    def __init__(self, path: pathlib.Path):
+        self.path = path
+
+    def append(self, prompt: str, reply: str) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        torn = self.path.exists() and self.path.stat().st_size > 0 and not self.path.read_bytes().endswith(b"\n")
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(("\n" if torn else "") + json.dumps({"user": prompt, "agent": reply}) + "\n")
+
+    def turns(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        out = []
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            try:
+                turn = json.loads(line)
+            except ValueError:
+                continue  # a line cut short by a stop mid-write
+            if isinstance(turn, dict):
+                out.append(turn)
+        return out
+
+    def preface(self, prompt: str) -> str:
+        """prompt, after the conversation so far when there is any."""
+        lines = [f"User: {t.get('user', '')}\nYou: {t.get('agent', '')}" for t in self.turns()]
+        return ("The conversation so far:\n" + "\n".join(lines) + "\n\nNow:\n" + prompt) if lines else prompt
+
+
 class _Histories:
     def __init__(self) -> None:
         self._h: dict[str, list[dict]] = {}

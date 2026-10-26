@@ -31,6 +31,11 @@ in its defaults.env; images/harness-acp-base is the image to build FROM):
     ACP_PRESTART         a command (shell words) started before the agent, for a CLI that needs a
                          server of its own beside it (a gateway); its port is {port}, and the
                          agent starts once something listens there. Stopped with the agent
+    ACP_PRESTART_STATE   ~/path: the prestart server's state. When the server will not start on it
+                         (it exits before it is ready, attempt after attempt), the state is moved
+                         aside (renamed, never deleted) and the server starts on fresh state; the
+                         conversation goes on, the conversation so far in the agent's next prompt.
+                         Gives the agent a HOME of the conversation's own, as a config template does
     ACP_PRESTART_READY   URLs (space-separated) the prestart server answers 200 on once it is ready,
                          when listening is not yet ready (OpenClaw's Gateway binds before its agent
                          is prepared): the agent starts once every one does
@@ -157,6 +162,10 @@ class _Conversation:
         # One saved session per platform session: two sessions that share a working directory (no
         # contextId) must not load each other's agent session.
         self.session_file = self.cwd / ".arc" / f"acp-session-{arc_shim.state_key(session_id)}"
+        # The conversation's turns, for an agent whose state was moved aside (ACP_PRESTART_STATE):
+        # its first prompt then carries the conversation so far.
+        self.transcript = arc_shim.Transcript(self.cwd / ".arc" / f"acp-transcript-{arc_shim.state_key(session_id)}.jsonl")
+        self.state_reset = False
         self.events: "queue.Queue[dict]" = queue.Queue()
         self.turn_lock = threading.Lock()
         self.last_used = time.monotonic()
@@ -179,7 +188,7 @@ class _Conversation:
             env[os.environ.get("ACP_MODEL_ENV", model_env)] = rt.model_name
         template, prestart = os.environ.get("ACP_CONFIG_TEMPLATE", ""), os.environ.get("ACP_PRESTART", "")
         home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
-        if template:
+        if template or os.environ.get("ACP_PRESTART_STATE"):
             home = self.cwd / ".arc" / f"home-{arc_shim.state_key(session_id)}"
             home.mkdir(parents=True, exist_ok=True)
             env["HOME"] = str(home)
@@ -215,9 +224,13 @@ class _Conversation:
     def _start_prestart(self, prestart: str, values: dict[str, str], env: dict) -> None:
         """Starts the prestart server and waits until it is ready. One that exits first is started
         again, up to _PRESTART_ATTEMPTS times, as a supervisor would: OpenClaw's Gateway has been
-        seen to exit (status 1, nothing printed) on its first start after a restart, on CI only."""
+        seen to exit (status 1, nothing printed) on its first start after a restart, on CI only.
+        After the last attempt its state (ACP_PRESTART_STATE) is moved aside, and it starts once
+        more on fresh state."""
         ready = [_render(u, values) for u in os.environ.get("ACP_PRESTART_READY", "").split()]
-        for attempt in range(1, _PRESTART_ATTEMPTS + 1):
+        attempt, reset = 0, False
+        while True:
+            attempt += 1
             self.prestart_tail.clear()
             self.prestart = arc_shim.popen_lasting([_render(w, values) for w in shlex.split(prestart)], env=env, cwd=self.cwd,
                                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -227,10 +240,36 @@ class _Conversation:
                 _wait_ready(int(values["port"]), ready, self.prestart, _START_TIMEOUT, lambda: "\n".join(self.prestart_tail))
                 return
             except RuntimeError as e:
-                if self.prestart.poll() is None or attempt == _PRESTART_ATTEMPTS:
-                    raise  # not ready in time, or out of attempts
-                self.log(f"acp: prestart attempt {attempt} of {_PRESTART_ATTEMPTS} failed, starting it again: {e}")
-                time.sleep(2 * attempt)
+                if self.prestart.poll() is None:
+                    raise  # not ready in time
+                if attempt < _PRESTART_ATTEMPTS:
+                    self.log(f"acp: prestart attempt {attempt} of {_PRESTART_ATTEMPTS} failed, starting it again: {e}")
+                    time.sleep(2 * attempt)
+                elif reset or not self._move_state_aside(values, e):
+                    raise
+                else:
+                    reset = True
+
+    def _move_state_aside(self, values: dict[str, str], cause: Exception) -> bool:
+        """Moves the prestart server's state (ACP_PRESTART_STATE, under the agent's HOME) aside, to
+        <path>.unstartable-<UTC time>, after it would not start on it: the conversation goes on, on
+        fresh state, carried in its transcript. Nothing is deleted. False with no state named."""
+        name = os.environ.get("ACP_PRESTART_STATE", "")
+        if not name.startswith("~/"):
+            return False
+        state = (pathlib.Path(values["home"]) / name[2:]).resolve()
+        if not state.is_relative_to(self.cwd.resolve()) or not state.exists():
+            return False  # only ever the conversation's own
+        aside = state.with_name(f"{state.name}.unstartable-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}")
+        state.rename(aside)
+        template = os.environ.get("ACP_CONFIG_TEMPLATE", "")
+        if template:
+            self._write_config(template, pathlib.Path(values["home"]), values)  # it may have lived in the state
+        self.log(f"acp: the prestart server would not start on {state} ({str(cause).splitlines()[0]}); "
+                 f"moved it to {aside.name} and starting on fresh state, the conversation so far in its next prompt")
+        self.state_reset = True
+        self.session_file.unlink(missing_ok=True)  # the agent's session went with the state
+        return True
 
     def _relay_prestart(self, proc: subprocess.Popen) -> None:
         """The prestart server's output, in the harness's log, its last lines kept for the error
@@ -331,10 +370,15 @@ class _Conversation:
             self.last_used = time.monotonic()
             while not self.events.empty():
                 self.events.get_nowait()
+            said = prompt
+            if self.state_reset:
+                prompt = self.transcript.preface(prompt)
+                self.state_reset = False
             if not self.instructed and self.rt.system_message:
                 prompt = f"{self.rt.system_message}\n\n{prompt}"
                 self.instructed = True
             outcome: dict = {}
+            answer: list[str] = []
 
             def run() -> None:
                 try:
@@ -349,7 +393,10 @@ class _Conversation:
             remove = task.on_cancel(lambda: self._cancel()) if task is not None else (lambda: None)
             threading.Thread(target=run, daemon=True).start()
             try:
-                yield from self._follow()
+                for ev in self._follow():
+                    if ev.kind == "text":
+                        answer.append(ev.text)
+                    yield ev
             finally:
                 remove()
                 self.last_used = time.monotonic()
@@ -360,6 +407,7 @@ class _Conversation:
                 raise arc_shim.Canceled("the agent cancelled the turn")
             if reason == "refusal":
                 raise RuntimeError("the agent refused the prompt")
+            self.transcript.append(said, "".join(answer))
 
     def _cancel(self) -> None:
         try:
