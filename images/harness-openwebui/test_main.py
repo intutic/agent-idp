@@ -49,6 +49,14 @@ FAKE = textwrap.dedent('''\
                 with open(os.path.join(state, "completion.json"), "w") as f:
                     json.dump(body, f)
                 last = body["messages"][-1]["content"]
+                if last == "answer in json":
+                    raw = json.dumps({"choices": [{"message": {"role": "assistant", "content": "owui-json: " + last}}]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -75,6 +83,14 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual((body["stream"], body["params"]["function_calling"], body["tool_ids"]),
                          (True, "native", [f"server:mcp:{main.TOOL_SERVER}"]))
         self.assertNotIn("tool_ids", main.completion_body("m1", [], "c", "", False))
+
+    def test_a_json_completion_is_its_message(self):
+        # Open WebUI answers a completion it did not stream as one JSON body.
+        self.assertEqual(main.message_text({"choices": [{"message": {"role": "assistant", "content": "hi"}}]}), "hi")
+        with self.assertRaises(RuntimeError):
+            main.message_text({"detail": "Model not found"})
+        with self.assertRaises(RuntimeError):
+            main.message_text({"error": {"message": "boom"}})
 
     def test_a_streams_deltas_and_its_error(self):
         lines = [b'data: {"choices":[{"delta":{"content":"he"}}]}', b"", b'data: {"choices":[{"delta":{"content":"llo"}}]}', b"data: [DONE]"]
@@ -117,6 +133,10 @@ class TurnTest(unittest.TestCase):
         sent = json.loads((self.adapter.state / "completion.json").read_text())
         self.assertEqual([m["content"] for m in sent["messages"]][-3:], ["before", "ok", "hi"])
         self.assertEqual(sent["model"], "m1")
+
+    def test_a_turn_answered_in_json_is_read_whole(self):
+        events = list(self.adapter.reply_stream("answer in json", [], "s2", "ctx"))
+        self.assertEqual("".join(e.text for e in events if e.kind == "text"), "owui-json: answer in json")
 
 
 if __name__ == "__main__":

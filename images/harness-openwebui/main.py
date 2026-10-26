@@ -79,6 +79,20 @@ def deltas(lines):
                 yield delta
 
 
+def message_text(body) -> str:
+    """The answer of a completion Open WebUI did not stream: one OpenAI-format JSON body. An error
+    body fails the turn."""
+    if isinstance(body, dict):
+        if body.get("error") or body.get("detail"):
+            err = body.get("error") or body.get("detail")
+            raise RuntimeError(f"Open WebUI: {err.get('message') if isinstance(err, dict) else err}")
+        for choice in body.get("choices") or []:
+            content = (choice.get("message") or {}).get("content")
+            if isinstance(content, str):
+                return content
+    raise RuntimeError(f"Open WebUI answered no completion: {json.dumps(body)[:300]}")
+
+
 class OpenWebUIAdapter(arc_shim.Adapter):
     name = "harness-openwebui"
     description = "Open WebUI's chat pipeline, model via the platform, the agent's tools as an MCP tool server."
@@ -174,10 +188,26 @@ class OpenWebUIAdapter(arc_shim.Adapter):
                 raise RuntimeError(f"Open WebUI answered {e.code}: {e.read().decode(errors='replace')[:400]}") from None
             # A cancel closes the stream: Open WebUI stops its run of the completion.
             remove = task.on_cancel(resp.close) if task is not None else (lambda: None)
+            ctype = resp.headers.get("Content-Type", "")
+            first: list = []  # the stream's first lines, to say what came back when no text did
+
+            def lines():
+                for raw in resp:
+                    if len(first) < 5:
+                        first.append(raw[:200])
+                    yield raw
+            texted = False
             try:
                 with resp:
-                    for delta in deltas(resp):
-                        yield arc_shim.TaskEvent("text", delta)
+                    if "json" in ctype and "event-stream" not in ctype:
+                        # Open WebUI ran the completion without streaming it: one body.
+                        text = message_text(json.loads(resp.read() or b"{}"))
+                        texted = bool(text)
+                        yield arc_shim.TaskEvent("text", text)
+                    else:
+                        for delta in deltas(lines()):
+                            texted = True
+                            yield arc_shim.TaskEvent("text", delta)
             except (OSError, ValueError, AttributeError):
                 if task is not None and task.cancel_requested:
                     raise arc_shim.Canceled("the turn was cancelled") from None
@@ -186,6 +216,8 @@ class OpenWebUIAdapter(arc_shim.Adapter):
                 remove()
             if task is not None and task.cancel_requested:
                 raise arc_shim.Canceled("the turn was cancelled")
+            if not texted:
+                self._log(f"the completion carried no text ({ctype}): {first}")
 
 
 if __name__ == "__main__":
