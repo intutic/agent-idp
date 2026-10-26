@@ -17,6 +17,7 @@ Open WebUI's branding is left as it is (its licence), so the image may be publis
 import json
 import os
 import pathlib
+import secrets
 import subprocess
 import threading
 import time
@@ -96,8 +97,15 @@ class OpenWebUIAdapter(arc_shim.Adapter):
 
     def _env(self) -> dict:
         self.state.mkdir(parents=True, exist_ok=True)
+        # Its session-signing key, kept with its state: otherwise Open WebUI writes a generated one
+        # beside its working directory (/app, not the harness user's to write) and exits.
+        key_file = self.state / "secret-key"
+        if not key_file.exists():
+            key_file.write_text(secrets.token_hex(32))
+            key_file.chmod(0o600)
         env = dict(os.environ)
         env.update({
+            "WEBUI_SECRET_KEY": key_file.read_text().strip(), "WEBUI_SECRET_KEY_FILE": str(key_file),
             # Open WebUI copies its static assets (its branding among them) into STATIC_DIR at start.
             "DATA_DIR": str(self.state), "STATIC_DIR": str(self.state / "static"), "PORT": str(PORT), "HOST": "127.0.0.1",
             "WEBUI_AUTH": "False", "ENABLE_SIGNUP": "False",
@@ -113,7 +121,7 @@ class OpenWebUIAdapter(arc_shim.Adapter):
         return env
 
     def _start(self) -> None:
-        self.proc = arc_shim.popen_lasting(["open-webui", "serve", "--host", "127.0.0.1", "--port", str(PORT)], env=self._env(),
+        self.proc = arc_shim.popen_lasting(["open-webui", "serve", "--host", "127.0.0.1", "--port", str(PORT)], env=self._env(), cwd=self.state,
                                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                            start_new_session=True)
         threading.Thread(target=self._relay, args=(self.proc,), daemon=True, name="open-webui-log").start()

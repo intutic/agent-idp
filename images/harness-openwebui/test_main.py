@@ -83,6 +83,19 @@ class HelpersTest(unittest.TestCase):
             list(main.deltas([b'data: {"error":{"message":"boom"}}']))
 
 
+class EnvTest(unittest.TestCase):
+    def test_the_secret_key_is_kept_in_the_workspace(self):
+        # Open WebUI writes a generated key beside its working directory otherwise (/app: not the
+        # harness user's to write), and a new key at each start would sign out its own token.
+        adapter = main.OpenWebUIAdapter(arc_shim.Runtime.from_env(""))
+        first = adapter._env()
+        self.assertTrue(first["WEBUI_SECRET_KEY"])
+        self.assertEqual(adapter._env()["WEBUI_SECRET_KEY"], first["WEBUI_SECRET_KEY"])
+        key_file = pathlib.Path(first["WEBUI_SECRET_KEY_FILE"])
+        self.assertTrue(key_file.is_relative_to(adapter.state))
+        self.assertEqual(oct(key_file.stat().st_mode & 0o777), "0o600")
+
+
 class TurnTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
