@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -177,10 +178,9 @@ func TestInterceptStreamsWhatItCannotReadOverH2(t *testing.T) {
 	if seen.Header.Get("X-Api-Key") != "real-vendor-key" || body != "frame-bytes" {
 		t.Errorf("vendor saw key %q, body %q", seen.Header.Get("X-Api-Key"), body)
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.calls) != 1 || f.calls[0].BytesOut != int64(len("frame-bytes")) || f.calls[0].BytesIn == 0 || f.calls[0].Vendor != "anthropic" {
-		t.Errorf("metered %+v", f.calls)
+	calls := f.meteredAtLeast(t, 1)
+	if len(calls) != 1 || calls[0].BytesOut != int64(len("frame-bytes")) || calls[0].BytesIn == 0 || calls[0].Vendor != "anthropic" {
+		t.Errorf("metered %+v", calls)
 	}
 }
 
@@ -302,9 +302,21 @@ func TestTheSessionIsMeteredAndKeptFromTheVendor(t *testing.T) {
 			t.Errorf("%s: the vendor got the platform's session header", ct)
 		}
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.calls) != 2 || f.calls[0].Session != "sess-42" || f.calls[1].Session != "sess-42" {
-		t.Errorf("metered %+v", f.calls)
+	calls := f.meteredAtLeast(t, 2) // metered once the answer is written: after the client has it
+	if len(calls) != 2 || calls[0].Session != "sess-42" || calls[1].Session != "sess-42" {
+		t.Errorf("metered %+v", calls)
+	}
+}
+
+// meteredAtLeast waits up to a second for n metered calls and answers them all.
+func (f *interceptFixture) meteredAtLeast(t *testing.T, n int) []VendorCall {
+	t.Helper()
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+		f.mu.Lock()
+		calls := slices.Clone(f.calls)
+		f.mu.Unlock()
+		if len(calls) >= n || time.Now().After(deadline) {
+			return calls
+		}
 	}
 }
