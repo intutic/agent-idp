@@ -76,6 +76,9 @@ type GuardrailReconciler struct {
 	Defaults intuticshim.Defaults
 	// DecisionLogURL: see guardianRenderer.DecisionLogURL.
 	DecisionLogURL string
+	// GatewayName and GatewayNamespace are the shared Gateway an External agent's model endpoint
+	// is served on (external_agent.go), and whose pods reach its guardian.
+	GatewayName, GatewayNamespace string
 }
 
 // guardrailDisabledValue is GuardrailSpec.DLP/PromptInjection's "off" enum value.
@@ -97,6 +100,14 @@ func (r *GuardrailReconciler) renderer() guardianRenderer {
 			SubstrateOptions{Namespace: r.SubstrateNamespace}.namespace(),
 			KagentOptions{Namespace: r.KagentNamespace}.namespace(),
 		}}
+}
+
+// gatewayNamespace is where the shared Gateway's pods run: its own namespace, or the platform's.
+func (r *GuardrailReconciler) gatewayNamespace() string {
+	if r.GatewayNamespace != "" {
+		return r.GatewayNamespace
+	}
+	return guardianRenderer{SystemNamespace: r.SystemNamespace}.systemNamespace()
 }
 
 func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
@@ -281,13 +292,13 @@ func policyUnenforceable(ctx context.Context, c client.Reader, ma *platformv1bet
 //   - ToolGatesUnavailable, ToolGatesNeedSandbox, ToolGatesUnsupported: the policy asks for
 //     intutic.toolGates, and this install runs no gates image, the agent has no sandbox, or its
 //     harness class does not ask the gate before its tool calls (capabilities.toolGates);
-//   - VendorModelUnsupported or ModelAPIUnsupported: the proxy cannot see the agent's model calls
-//     (a vendor-hosted model's go to the vendor; the proxy does not serve the Gemini API), and
-//     the policy runs no gates to govern its tool calls instead;
+//   - VendorModelUnsupported: a vendor-hosted model, whose calls the proxy cannot see, and no
+//     gates to govern its tool calls instead;
 //   - SOPKeysNeedTheProxy: it runs gates, but the SOPs use keys only the proxy enforces.
 //
-// Every other model API the proxy serves for every model: the guardian names each call's model
-// for its wire (pkg/guardrails/intuticshim, intuticAlias).
+// Every model API a harness calls the proxy serves, for every model: the guardian names each
+// call's model for its wire, and translates the Gemini API to Chat Completions
+// (pkg/guardrails/intuticshim, intuticAlias and gemini.go).
 func intuticProxyProblem(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (reason, message string, err error) {
 	if gp.Spec.Provider != intuticshim.IntuticProxyProviderName {
 		return "", "", nil
@@ -306,22 +317,12 @@ func intuticProxyProblem(ctx context.Context, c client.Reader, ma *platformv1bet
 			return reason, message, err
 		}
 	}
-	api, err := classModelAPI(ctx, c, ma)
-	if err != nil {
-		return "", "", err
-	}
-	blind, why := "", ""
-	switch {
-	case isVendorModel(ma):
-		blind, why = "VendorModelUnsupported", "a vendor-hosted model's calls go to the vendor through the egress gateway, not through the Intutic proxy"
-	case api == harnessModelAPIGemini:
-		blind, why = "ModelAPIUnsupported", fmt.Sprintf("harness class %s calls the Gemini API, which the Intutic proxy does not serve", harness.ClassName(ma.Spec.Harness.Type))
-	}
-	if blind == "" {
+	if !isVendorModel(ma) {
 		return "", "", nil
 	}
+	why := "a vendor-hosted model's calls go to the vendor through the egress gateway, in the vendor's protocol, not through the Intutic proxy"
 	if !gates {
-		return blind, why + ", so it cannot govern this agent's model calls: set intutic.toolGates for Intutic's gates to govern its tool calls (docs/guides/intutic.md)", nil
+		return "VendorModelUnsupported", why + ", so it cannot govern them: set intutic.toolGates for Intutic's gates to govern the agent's tool calls (docs/guides/intutic.md)", nil
 	}
 	if keys := proxyOnlySOPKeys(sops.Data); len(keys) > 0 {
 		return "SOPKeysNeedTheProxy", fmt.Sprintf("%s, and the SOPs use keys only the proxy enforces: %s (docs/guides/intutic.md)", why, strings.Join(keys, ", ")), nil

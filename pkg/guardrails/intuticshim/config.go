@@ -134,6 +134,10 @@ type Config struct {
 	// PlaceholderBearer is the token the operator hands non-credentialed callers; a request
 	// carrying it (or none) always gets UpstreamAPIKey.
 	PlaceholderBearer string `json:"placeholderBearer,omitempty"`
+	// CallerBearerRequired refuses a call that carries no key of its own (none, or
+	// PlaceholderBearer), where PassthroughBearer would swap in UpstreamAPIKey: set for an
+	// External agent's model endpoint, which the gateway exposes off the cluster.
+	CallerBearerRequired bool `json:"callerBearerRequired,omitempty"`
 
 	// Intutic says the upstream is Intutic's proxy (provider intutic-proxy, intutic.go): the
 	// refusals it answers with are recorded as this guardian's decisions.

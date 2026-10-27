@@ -33,7 +33,6 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
-	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
@@ -182,6 +181,9 @@ func (g guardianRenderer) config(ma *platformv1beta1.ManagedAgent, gp *platformv
 	// (ModelConfig.tokenPassthrough), which the guardian must let through.
 	cfg.PassthroughBearer = !ma.Spec.Sandbox.IsEnabled()
 	cfg.PlaceholderBearer = guardianPlaceholderValue
+	// An External agent's guardian is its model endpoint on the gateway, off the cluster: a caller
+	// brings the agent's own key, never gets the guardian's.
+	cfg.CallerBearerRequired = isExternal(ma)
 	return cfg, nil
 }
 
@@ -195,11 +197,7 @@ func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.
 		return "", "", err
 	}
 	// The guardian names models for the Intutic proxy only when it forwards to one.
-	ip, err := intuticProxyFor(ctx, g.Client, ma, gp)
-	if err != nil {
-		return "", "", err
-	}
-	cfg.Intutic = ip != nil
+	cfg.Intutic = intuticProxyFor(ma, gp) != nil
 	vendor := isVendorModel(ma)
 	var denied error
 	if vendor {
@@ -318,35 +316,14 @@ func intuticGatesFor(gp *platformv1beta1.GuardrailPolicy) *intuticshim.IntuticPr
 
 // intuticProxyFor is the Intutic proxy that governs ma's model calls under gp: the registered
 // intutic-proxy provider, or nil when gp names another provider or ma's calls never reach the
-// proxy. A vendor-hosted model's go to the vendor, and the proxy does not serve the Gemini API;
-// the policy's tool gates govern such an agent instead (intuticProxyProblem).
-func intuticProxyFor(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (*intuticshim.IntuticProxy, error) {
-	ip := intuticProxyProvider(gp)
-	if ip == nil || isVendorModel(ma) {
-		return nil, nil
+// proxy: a vendor-hosted model's go to the vendor, and the policy's tool gates govern such an
+// agent instead (intuticProxyProblem). A Gemini-API harness's calls the guardian translates for
+// the proxy (pkg/guardrails/intuticshim, gemini.go).
+func intuticProxyFor(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) *intuticshim.IntuticProxy {
+	if isVendorModel(ma) {
+		return nil
 	}
-	api, err := classModelAPI(ctx, c, ma)
-	if err != nil || api == harnessModelAPIGemini {
-		return nil, err
-	}
-	return ip, nil
-}
-
-// harnessModelAPIGemini is HarnessClass capabilities.modelAPI for a class calling the Gemini API.
-const harnessModelAPIGemini = "gemini"
-
-// classModelAPI is the model API ma's harness class calls (capabilities.modelAPI), "" for the
-// default (Chat Completions), a harness with no class, or a class not found: the harness facet
-// reports that.
-func classModelAPI(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (string, error) {
-	if !harness.UsesClass(ma.Spec.Harness.Type) {
-		return "", nil
-	}
-	class := &platformv1beta1.HarnessClass{}
-	if err := c.Get(ctx, client.ObjectKey{Name: harness.ClassName(ma.Spec.Harness.Type)}, class); err != nil {
-		return "", client.IgnoreNotFound(err)
-	}
-	return class.Spec.Capabilities.ModelAPI, nil
+	return intuticProxyProvider(gp)
 }
 
 // intuticProxyProvider is the registered intutic-proxy provider when gp names it, else nil. Its
@@ -380,11 +357,7 @@ func (g guardianRenderer) ensureDeployment(ctx context.Context, ma *platformv1be
 	if err != nil {
 		return false, "", err
 	}
-	ip, err := intuticProxyFor(ctx, g.Client, ma, gp)
-	if err != nil {
-		return false, "", err
-	}
-	opts := g.options(ma, gp, ip, configMap, keySecret)
+	opts := g.options(ma, gp, intuticProxyFor(ma, gp), configMap, keySecret)
 	objects := []client.Object{
 		buildGuardianDeployment(ma, opts, g.GuardianImage, withProxy, withEgress),
 		buildGuardianService(ma),

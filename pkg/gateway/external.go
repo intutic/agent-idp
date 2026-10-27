@@ -145,3 +145,39 @@ const LLMPath = "/llm/"
 func LLMEndpoint(gatewayName, gatewayNamespace string) string {
 	return fmt.Sprintf("http://%s.%s.svc.cluster.local%sv1", gatewayName, gatewayNamespace, LLMPath)
 }
+
+// ModelPath is an External agent's own model endpoint on the gateway, for an agent whose
+// GuardrailPolicy governs its model calls (provider intutic-proxy): its guardian, with Intutic's
+// proxy beside it, in front of the model router. ModelEndpoint is its OpenAI-compatible base URL.
+func ModelPath(namespace, name string) string {
+	return fmt.Sprintf("%sagents/%s/%s/", LLMPath, namespace, name)
+}
+
+// ModelEndpoint is ModelPath's OpenAI-compatible base URL on the shared Gateway.
+func ModelEndpoint(gatewayName, gatewayNamespace, namespace, name string) string {
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local%sv1", gatewayName, gatewayNamespace, ModelPath(namespace, name))
+}
+
+// ModelRouteName is the HTTPRoute serving ModelPath.
+func ModelRouteName(name string) string { return name + "-llm" }
+
+// BuildModelRoute renders the HTTPRoute serving ModelPath(routeNamespace, name) on the shared
+// Gateway: the prefix rewritten to "/", forwarded to serviceName (the agent's guardian Service)
+// on port. The caller presents the agent's own model key, which the guardian passes on to the
+// router, which checks it.
+func BuildModelRoute(gatewayName, gatewayNamespace, routeNamespace, name, serviceName string, port int32) (*unstructured.Unstructured, error) {
+	if gatewayName == "" {
+		return nil, fmt.Errorf("BuildModelRoute: gatewayName must not be empty")
+	}
+	u, err := buildRewriteRoute(gatewayName, gatewayNamespace, routeNamespace, ModelRouteName(name),
+		ModelPath(routeNamespace, name), "/", serviceName, port)
+	if err != nil {
+		return nil, err
+	}
+	// A Service, not an AgentgatewayBackend: the guardian speaks plain HTTP.
+	refs := []any{map[string]any{"name": serviceName, "port": int64(port)}}
+	rules, _, _ := unstructured.NestedSlice(u.Object, "spec", "rules")
+	rule := rules[0].(map[string]any)
+	rule["backendRefs"] = refs
+	return u, unstructured.SetNestedSlice(u.Object, rules, "spec", "rules")
+}

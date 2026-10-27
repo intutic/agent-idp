@@ -278,6 +278,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.audit(AuditEvent{Rule: rule, Verdict: verdict, Reason: reason, Direction: string(guardrails.DirectionRequest), Session: session})
 	}
 
+	if cfg.CallerBearerRequired && !ownBearer(r, cfg) {
+		writeError(w, http.StatusUnauthorized, "present the agent's own model key (status.modelAccess.apiKeySecret) as a Bearer token")
+		return
+	}
 	if cfg.KillSwitch {
 		decide("killswitch", auditKill, "guardian kill-switch is active")
 		writeError(w, http.StatusServiceUnavailable, "guardian kill-switch is active")
@@ -358,6 +362,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var gemini *geminiCall
+	if cfg.Intutic {
+		var done bool
+		if body, gemini, done = p.intuticGemini(hw, r, body); done {
+			return
+		}
+	}
 	if !p.vendor() {
 		body = injectSessionMetadata(body, session)
 	}
@@ -382,12 +393,62 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if isStreaming(upstreamResp.Header.Get("Content-Type")) {
 		if cfg.Intutic {
-			upstreamResp.Body = p.watchIntuticStream(upstreamResp.Body, session)
+			p.readIntuticStream(upstreamResp, session, gemini)
 		}
 		hw.relayStream(upstreamResp)
 		return
 	}
-	p.relayBuffered(hw, cfg, upstreamResp, session)
+	p.relayBuffered(hw, cfg, upstreamResp, session, gemini)
+}
+
+// readIntuticStream wraps a streamed answer from the Intutic proxy: its refusals recorded as
+// they pass, and, for a Gemini call, translated back to Gemini's stream.
+func (p *Proxy) readIntuticStream(upstreamResp *http.Response, session string, gemini *geminiCall) {
+	upstreamResp.Body = p.watchIntuticStream(upstreamResp.Body, session)
+	if gemini == nil {
+		return
+	}
+	upstreamResp.Body = newGeminiStream(upstreamResp.Body, *gemini)
+	upstreamResp.Header.Del("Content-Length")
+	if !gemini.sse {
+		upstreamResp.Header.Set("Content-Type", "application/json")
+	}
+}
+
+// ownBearer reports whether r carries a key of its own: a Bearer token that is not the
+// placeholder the operator hands callers holding none.
+func ownBearer(r *http.Request, cfg Config) bool {
+	token, isBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return isBearer && token != "" && token != cfg.PlaceholderBearer
+}
+
+// intuticGemini readies a Gemini API call for the Intutic proxy (gemini.go): a model call is
+// translated to Chat Completions, answering its body and the call to translate the answer for;
+// any other Gemini call goes past the proxy, to the router through the relay, and done says it was
+// answered. Other calls pass as they came.
+func (p *Proxy) intuticGemini(hw *heldResponse, r *http.Request, body []byte) (out []byte, gemini *geminiCall, done bool) {
+	call, isGemini, generation := geminiGeneration(r)
+	switch {
+	case generation:
+		chat, err := geminiToChat(call, body)
+		if err != nil {
+			hw.fail(http.StatusBadRequest, err.Error())
+			return nil, nil, true
+		}
+		r.URL.Path, r.URL.RawQuery = geminiChatPath, ""
+		return chat, &call, false
+	case isGemini:
+		r.Header.Set(intuticRelayHeader, p.relayToken)
+		upstreamResp, err := p.forwardTo(IntuticRelayURL, r, body)
+		if err != nil {
+			hw.fail(http.StatusBadGateway, "upstream request failed: "+err.Error())
+			return nil, nil, true
+		}
+		defer func() { _ = upstreamResp.Body.Close() }()
+		hw.relayStream(upstreamResp)
+		return nil, nil, true
+	}
+	return body, nil, false
 }
 
 // dlpOutcome is applyDLP's disposition for one scanned payload.
@@ -771,7 +832,11 @@ func (p *Proxy) audit(event AuditEvent) {
 // but overwriting Authorization with UpstreamAPIKey (see the type doc: this is the
 // fail-closed credential swap).
 func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
-	base := p.UpstreamBaseURL
+	return p.forwardTo(p.UpstreamBaseURL, r, body)
+}
+
+// forwardTo is forward to base in place of UpstreamBaseURL.
+func (p *Proxy) forwardTo(base string, r *http.Request, body []byte) (*http.Response, error) {
 	if base == "" {
 		base = "https://" + r.Host
 	}
@@ -853,7 +918,7 @@ func (p *Proxy) swapVendorCredential(h http.Header) (string, error) {
 
 // relayBuffered handles a non-streaming upstream response: DLP-scans it, estimates cost
 // for the circuit breaker, and writes it to w.
-func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.Response, session string) {
+func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.Response, session string, gemini *geminiCall) {
 	respBody, err := io.ReadAll(io.LimitReader(upstreamResp.Body, maxBufferedBody+1))
 	if err != nil {
 		hw.fail(http.StatusBadGateway, "reading upstream response: "+err.Error())
@@ -881,6 +946,20 @@ func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.R
 	}
 
 	p.breaker.RecordSpend(EstimateCostUSD(respBody))
+	if gemini != nil {
+		// The caller asked in Gemini's API: its answer, refusals and errors included, in Gemini's.
+		respBody = chatToGemini(upstreamResp.StatusCode, respBody)
+		upstreamResp.Header.Set("Content-Type", "application/json")
+		if gemini.stream && gemini.sse {
+			// A streamed call answered whole (an error, a refusal): one event.
+			if upstreamResp.StatusCode < http.StatusBadRequest {
+				respBody = append(append([]byte("data: "), respBody...), "\n\n"...)
+				upstreamResp.Header.Set("Content-Type", "text/event-stream")
+			}
+		} else if gemini.stream {
+			respBody = append(append([]byte("["), respBody...), ']')
+		}
+	}
 
 	if hw.headersSent() {
 		// A streamed call kept alive through its hold, answered without a stream: an error.

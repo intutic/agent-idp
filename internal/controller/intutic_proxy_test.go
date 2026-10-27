@@ -95,7 +95,7 @@ func TestIntuticProxyProblem(t *testing.T) {
 		{"another provider", agent("gemini", "m"), policy("intutic", ""), ""},
 		{"a Chat Completions class on any model", agent("chat", "claude-sonnet-5-5"), policy("intutic-proxy", "sops"), ""},
 		{"the SOPs ConfigMap is missing", agent("chat", "m"), policy("intutic-proxy", "nope"), "SOPsNotFound"},
-		{"the Gemini API", agent("gemini", "gemini-3"), policy("intutic-proxy", ""), "ModelAPIUnsupported"},
+		{"the Gemini API, which the guardian translates for the proxy", agent("gemini", "gemini-3"), policy("intutic-proxy", ""), ""},
 		// The guardian names each call's model for its wire, so the proxy serves both on any model.
 		{"Messages on a Claude model", agent("messages", "claude-sonnet-5-5"), policy("intutic-proxy", ""), ""},
 		{"Messages on another model", agent("messages", "qwen3"), policy("intutic-proxy", ""), ""},
@@ -104,9 +104,9 @@ func TestIntuticProxyProblem(t *testing.T) {
 		{"a class not there yet", agent("missing", "m"), policy("intutic-proxy", ""), ""},
 		{"a vendor-hosted model", vendor("chat"), policy("intutic-proxy", ""), "VendorModelUnsupported"},
 		// The gates govern what the proxy cannot see, with the SOP keys they enforce.
-		{"the Gemini API, gated", agent("gated", "gemini-3"), withGates(policy("intutic-proxy", "sops")), ""},
+		{"the Gemini API, gated", agent("gated", "gemini-3"), withGates(policy("intutic-proxy", "deny")), ""},
 		{"a vendor-hosted model, gated", vendor("gated"), withGates(policy("intutic-proxy", "sops")), ""},
-		{"gated, with keys only the proxy enforces", agent("gated", "gemini-3"), withGates(policy("intutic-proxy", "deny")), "SOPKeysNeedTheProxy"},
+		{"gated, with keys only the proxy enforces", vendor("gated"), withGates(policy("intutic-proxy", "deny")), "SOPKeysNeedTheProxy"},
 		{"gated, with deny_tools and hook_rule, which the gates enforce", vendor("gated"), withGates(policy("intutic-proxy", "gate-keys")), ""},
 		{"gated where the proxy sees the calls too", agent("gated-chat", "m"), withGates(policy("intutic-proxy", "deny")), ""},
 		{"gates for a class that does not ask them", agent("chat", "m"), withGates(policy("intutic-proxy", "")), "ToolGatesUnsupported"},
@@ -126,12 +126,12 @@ func TestIntuticProxyProblem(t *testing.T) {
 		want bool
 	}{
 		{agent("messages", "qwen3"), policy("intutic-proxy", ""), true},
-		{agent("gemini", "gemini-3"), policy("intutic-proxy", ""), false},
+		{agent("gemini", "gemini-3"), policy("intutic-proxy", ""), true}, // the guardian translates the Gemini API
+		{vendor("chat"), policy("intutic-proxy", ""), false},
 		{agent("chat", "m"), policy("intutic", ""), false},
 	} {
-		ip, err := intuticProxyFor(context.Background(), c, tc.ma, tc.gp)
-		if err != nil || (ip != nil) != tc.want {
-			t.Errorf("%s under %s: proxy %v (%v), want %v", tc.ma.Spec.Harness.Type, tc.gp.Spec.Provider, ip != nil, err, tc.want)
+		if ip := intuticProxyFor(tc.ma, tc.gp); (ip != nil) != tc.want {
+			t.Errorf("%s under %s: proxy %v, want %v", tc.ma.Spec.Harness.Type, tc.gp.Spec.Provider, ip != nil, tc.want)
 		}
 	}
 }
@@ -166,8 +166,9 @@ func TestTheGuardianDeploymentCarriesTheIntuticProxy(t *testing.T) {
 	}
 }
 
-// An external agent's model calls run off the platform: no Intutic proxy can front them.
-func TestAnExternalAgentUnderTheIntuticProxyIsNotReady(t *testing.T) {
+// An external agent's own model's calls run off the platform: no Intutic proxy can front them,
+// unless it calls the platform's models (spec.model) through its own endpoint.
+func TestAnExternalAgentUnderTheIntuticProxyCallsItsOwnModelEndpoint(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := platformv1beta1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -179,10 +180,28 @@ func TestAnExternalAgentUnderTheIntuticProxyIsNotReady(t *testing.T) {
 			External: &platformv1beta1.ExternalHarness{URL: "https://agent.example.com/"}},
 			Guardrails: platformv1beta1.GuardrailSpec{PolicyRef: "p"}}}
 	guardrails.Register(intuticshim.IntuticProxyProviderName, func() guardrails.Provider { return &intuticshim.IntuticProxy{} })
-	r := &GuardrailReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(gp).Build()}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(gp).Build()
+	r := &GuardrailReconciler{Client: c}
 	o, err := r.reconcileExternal(context.Background(), ma)
 	if err != nil || o.Reason != "ExternalAgentUnsupported" || o.Status != metav1.ConditionFalse {
-		t.Errorf("outcome = %+v, %v; want ExternalAgentUnsupported", o, err)
+		t.Errorf("an agent bringing its own model: outcome = %+v, %v; want ExternalAgentUnsupported", o, err)
+	}
+	// With a spec.model it calls the platform's models, through its own endpoint: a guardian with
+	// the Intutic proxy, on the gateway.
+	ma.Spec.Model = platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "m"}
+	if o, err := r.reconcileExternal(context.Background(), ma); err != nil || o.Reason != "ModelRouterNotConfigured" {
+		t.Errorf("no router or gateway: outcome = %+v, %v; want ModelRouterNotConfigured", o, err)
+	}
+	if got, err := externalModelEndpoint(context.Background(), c, ma, "agentidp-gateway", "agentidp-system"); err != nil ||
+		got != "http://agentidp-gateway.agentidp-system.svc.cluster.local/llm/agents/team/ext/v1" {
+		t.Errorf("endpoint = %q, %v; want the agent's own", got, err)
+	}
+	gp.Spec.Provider = "intutic"
+	if err := c.Update(context.Background(), gp); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := externalModelEndpoint(context.Background(), c, ma, "agentidp-gateway", "agentidp-system"); got != "http://agentidp-gateway.agentidp-system.svc.cluster.local/llm/v1" {
+		t.Errorf("under provider intutic, endpoint = %q; want the gateway's model router route", got)
 	}
 }
 

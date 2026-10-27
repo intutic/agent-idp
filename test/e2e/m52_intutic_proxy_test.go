@@ -20,8 +20,10 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,13 +36,16 @@ import (
 // M52: Intutic's own proxy governs an agent's model calls (GuardrailPolicy provider
 // intutic-proxy). The guardian forwards every call to it, beside it in the sandbox pod, and it to
 // the router; an SOP from the policy's ConfigMap denies mock-mcp's reverse tool under the names
-// the two harnesses offer it (Claude Code mcp__agentidp__reverse, LangGraph reverse). The echo
-// tool still makes the round trip; a turn whose model calls reverse ends with Intutic's refusal
+// the harnesses offer it (Claude Code mcp__agentidp__reverse, Gemini CLI mcp_agentidp_reverse,
+// LangGraph reverse). The echo tool still makes the round trip; a turn whose model calls reverse
+// ends with Intutic's refusal
 // and the tool never runs; and the guardian records the refusal in the agent's decision log, on
-// a stream (Claude Code) and in a whole answer (LangGraph). Both run on mockllm: Claude Code's
-// Messages calls reach it as they came, the guardian naming the model for the proxy and its relay
-// restoring the name. With intutic.toolGates, Intutic's gates in the sandbox hold a review_before:
-// call as an ApprovalRequest, and it runs once a person approves it (LangGraph).
+// a stream (Claude Code, Gemini CLI) and in a whole answer (LangGraph). All run on mockllm:
+// Claude Code's Messages calls reach it as they came, the guardian naming the model for the proxy
+// and its relay restoring the name, and Gemini CLI's Gemini API calls translated to Chat
+// Completions. With intutic.toolGates, Intutic's gates in the sandbox hold a review_before:
+// call as an ApprovalRequest, and it runs once a person approves it (LangGraph). An External
+// agent with a spec.model calls the platform's models through its own endpoint, governed alike.
 var _ = Describe("M52: the Intutic proxy and its tool-call gates as a guardrail provider (an SOP refuses or holds a tool call, the guardian records it)", Ordered, func() {
 	const (
 		testNamespace = "e2e-m52"
@@ -67,7 +72,7 @@ metadata: {name: m52-sops, namespace: %[1]s}
 data:
   no-reverse.md: |
     ---
-    deny_tools: reverse, mcp__agentidp__reverse
+    deny_tools: reverse, mcp__agentidp__reverse, mcp_agentidp_reverse
     ---
     # No reversing
 
@@ -128,10 +133,12 @@ spec: {decisionLogs: true}
 		return strings.TrimSpace(out)
 	}
 
-	// Claude Code's image is the catalog's nightly tier (built locally, not in the fast lane's set).
+	// Claude Code's and Gemini CLI's images are the catalog's nightly tier (not in the fast lane's set).
 	for _, tc := range []struct{ agent, harness, model, tool, tag string }{
 		{"langgraph", "    type: LangGraph", "mockllm", "reverse", ""},
 		{"claudecode", "    type: ClaudeCode", "mockllm", "mcp__agentidp__reverse", " [nightly]"},
+		// Gemini CLI calls the Gemini API, which the guardian translates for the proxy.
+		{"gemini", "    type: Gemini", "mockllm", "mcp_agentidp_reverse", " [nightly]"},
 	} {
 		It(fmt.Sprintf("%s%s: echo runs, reverse is refused by the SOP and the refusal is in the decision log", tc.agent, tc.tag), func() {
 			model := fmt.Sprintf("  model: {backend: ExternalAPI, provider: openai, model: %s, apiKeySecret: m31-key}\n"+
@@ -171,6 +178,77 @@ spec: {decisionLogs: true}
 			}, 4*time.Minute, 5*time.Second).Should(Succeed())
 		})
 	}
+
+	// An External agent with a spec.model calls the platform's models through its own endpoint on
+	// the gateway: its guardian, with the Intutic proxy, in front of the router. The caller brings
+	// the agent's key; a call without it is refused, and the SOP governs the model's answer.
+	It("an External agent's model calls go through its own endpoint, its guardian and the Intutic proxy", func() {
+		const agent = "partner"
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: %[2]s, namespace: %[1]s}
+spec:
+  harness: {type: External, external: {url: "https://partner.example/a2a/"}}
+  model: {backend: ExternalAPI, provider: openai, model: mockllm}
+  guardrails: {policyRef: %[3]s}
+  telemetry: {policyRef: %[4]s}
+`, testNamespace, agent, policy, telemetry))
+
+		By("the guardrail facet serves its model endpoint, and status.modelAccess names it")
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agent,
+				"-o", `jsonpath={.status.conditions[?(@.type=="GuardrailReady")].reason} {.status.modelAccess.baseURL}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("GovernedAtModelEndpoint http://agentidp-gateway.agentidp-system.svc.cluster.local/llm/agents/" + testNamespace + "/" + agent + "/v1"))
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+		var key string
+		Eventually(func(g Gomega) {
+			secret, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agent, "-o", "jsonpath={.status.modelAccess.apiKeySecret}"))
+			raw, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "secret", strings.TrimSpace(secret), "-o", "jsonpath={.data.api-key}"))
+			b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
+			g.Expect(err).NotTo(HaveOccurred())
+			key = string(b)
+			g.Expect(key).NotTo(BeEmpty())
+		}, 2*time.Minute, 3*time.Second).Should(Succeed())
+		agentKey := waitForDecisionLogs(agent)
+
+		endpoint := "http://agentidp-gateway.agentidp-system.svc.cluster.local/llm/agents/" + testNamespace + "/" + agent + "/v1/chat/completions"
+		chat := func(auth, body string) (int, string) {
+			args := []string{"-n", testNamespace, "exec", curlPodNameM15, "--", "curl", "-sS", "-m", "120", "-o", "/tmp/out", "-w", "%{http_code}",
+				"-X", "POST", endpoint, "-H", "Content-Type: application/json", "-d", body}
+			if auth != "" {
+				args = append(args, "-H", "Authorization: "+auth)
+			}
+			code, err := utils.Run(exec.Command("kubectl", args...))
+			Expect(err).NotTo(HaveOccurred())
+			out, _ := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "cat", "/tmp/out"))
+			status, _ := strconv.Atoi(strings.TrimSpace(code))
+			return status, out
+		}
+		hello := `{"model":"mockllm","messages":[{"role":"user","content":"hello from the partner"}]}`
+
+		By("a call without the agent's key is refused, never given the guardian's")
+		status, out := chat("", hello)
+		Expect(status).To(Equal(401), out)
+
+		By("the agent's key reaches the model, through the guardian and the Intutic proxy")
+		Eventually(func(g Gomega) {
+			status, out := chat("Bearer "+key, hello)
+			g.Expect(status).To(Equal(200), out)
+			g.Expect(out).To(ContainSubstring("mockllm-echo:"))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+
+		By("the SOP refuses the model's call to the reverse tool")
+		tools := `[{"type":"function","function":{"name":"reverse","description":"reverses text","parameters":{"type":"object","properties":{"text":{"type":"string"}}}}}]`
+		status, out = chat("Bearer "+key, fmt.Sprintf(`{"model":"mockllm","tools":%s,"messages":[{"role":"user","content":%q}]}`, tools, probe))
+		Expect(status).To(Equal(200), out)
+		Expect(out).To(ContainSubstring("[Intutic] Blocked tool call: reverse"), "the answer is Intutic's refusal")
+		Eventually(func(g Gomega) {
+			rows := psql(fmt.Sprintf(`SELECT source, direction, rule, verdict FROM decision_logs WHERE agent = '%s' AND ts >= '%s';`, agentKey, specStart))
+			g.Expect(rows).To(ContainSubstring("guardian|response|intutic.deny_tools.reverse|HIJACK"), rows)
+		}, 4*time.Minute, 5*time.Second).Should(Succeed())
+	})
 
 	// intutic.toolGates: Intutic's gates beside the harness hold the reverse tool (review_before:)
 	// before it runs. The hold is an ApprovalRequest for the tool; once a person approves it, the

@@ -801,7 +801,10 @@ type ManagedAgentStatus struct {
 
 // ModelAccessStatus is how an External agent reaches the platform's model router.
 type ModelAccessStatus struct {
-	// baseURL is the OpenAI-compatible base URL on the gateway (…/llm/v1).
+	// baseURL is the OpenAI-compatible base URL on the gateway: the model router's (…/llm/v1),
+	// or, under an intutic-proxy GuardrailPolicy, the agent's own endpoint
+	// (…/llm/agents/<namespace>/<name>/v1), its guardian and the Intutic proxy in front of the
+	// router.
 	BaseURL string `json:"baseURL"`
 	// apiKeySecret names the Secret in the agent's namespace whose api-key is the agent's
 	// virtual key, sent as Authorization: Bearer <key>. Its budget is

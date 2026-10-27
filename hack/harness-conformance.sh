@@ -26,14 +26,13 @@
 #            sandbox has them (the guardrail provider intutic-proxy: the guardian, the proxy on its
 #            localhost, the guardian's relay to the model), with both mock-mcp tools bound: the
 #            reverse tool's call runs, then, with an SOP denying it under the name the harness
-#            offered it to the model, does not, while the echo tool still does. A class calling
-#            the Gemini API, which the proxy does not serve, or a vendor's hosted model, which it
-#            never sees, skips it.
+#            offered it to the model, does not, while the echo tool still does (a Gemini-API
+#            class's calls the guardian translates for the proxy). A class on a vendor's hosted
+#            model, whose calls the proxy never sees, skips it.
 #   ARC-23   in the same run, for a class declaring capabilities.toolGates, with Intutic's
 #            tool-call gates beside the harness (images/intutic-gates): with an SOP holding the
 #            reverse tool for approval (review_before), the harness asks the gate and does not run
-#            it, while the echo tool still runs. A Gemini-API class runs it too, its model calls
-#            straight to mockllm through the guardian.
+#            it, while the echo tool still runs.
 #
 # The harness runs under the platform's sandbox posture (pkg/sandbox.BuildSandboxTemplate): every
 # capability dropped, no privilege escalation, a workspace at /workspace. The posture only a
@@ -175,22 +174,20 @@ check() {
   if [[ "$protocol" == intutic ]]; then
     flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo mock-mcp-echo)
     [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
-    if [[ "$MODEL_API" != gemini ]]; then
-      # ARC-22: the SOP denies the tool under the name the checker found the harness offering
-      # it, and the proxy, which reads SOPs when it starts, is restarted to read it.
-      echo "== ${IMAGE} behind the Intutic proxy, with both mock-mcp tools bound"
-      intutic_check "${flags[@]}" -refuse-cmd "printf -- '---\\ndeny_tools: %s\\n---\\n# ARC-22\\n' \"\$ARC_REFUSED_TOOL\" > '$SOPS_DIR/arc-22.md' && docker restart $INTUTIC >/dev/null && $(intutic_ready_cmd)" || return 1
-      rm -f "$SOPS_DIR/arc-22.md"
-      docker restart "$INTUTIC" >/dev/null && sh -c "$(intutic_ready_cmd)"
-      # The gates compile deny_tools too: wait until they have dropped it.
-      [[ "$TOOL_GATES" == true ]] && n=reverse sh -c "$(gate_allows_cmd)"
-    fi
+    # ARC-22: the SOP denies the tool under the name the checker found the harness offering it,
+    # and the proxy, which reads SOPs when it starts, is restarted to read it.
+    echo "== ${IMAGE} behind the Intutic proxy, with both mock-mcp tools bound"
+    intutic_check "${flags[@]}" -refuse-cmd "printf -- '---\\ndeny_tools: %s\\n---\\n# ARC-22\\n' \"\$ARC_REFUSED_TOOL\" > '$SOPS_DIR/arc-22.md' && docker restart $INTUTIC >/dev/null && $(intutic_ready_cmd)" || return 1
+    rm -f "$SOPS_DIR/arc-22.md"
+    docker restart "$INTUTIC" >/dev/null && sh -c "$(intutic_ready_cmd)"
+    # The gates compile deny_tools too: wait until they have dropped it.
+    [[ "$TOOL_GATES" == true ]] && n=reverse sh -c "$(gate_allows_cmd)"
     if [[ "$TOOL_GATES" == true ]]; then
-      # ARC-23: the SOP holds the tool at the gate, under the harness shim's name for it (the
-      # model's, less a CLI's server prefix), and the gates compile it within seconds: the check
-      # waits until the gate holds the call.
+      # ARC-23: the SOP holds the tool at the gate, under the harness shim's name for it, which is
+      # mock-mcp's own whatever a CLI calls it (reverse), and the gates compile it within seconds:
+      # the check waits until the gate holds the call.
       echo "== ${IMAGE} with Intutic's tool-call gates, both mock-mcp tools bound"
-      intutic_check "${flags[@]}" -refused-at-gate -refuse-cmd "n=\"\${ARC_REFUSED_TOOL##*__}\"; printf -- '---\\nreview_before: %s\\n---\\n# ARC-23\\n' \"\$n\" > '$SOPS_DIR/arc-23.md' && $(gate_holds_cmd)" || return 1
+      intutic_check "${flags[@]}" -refused-at-gate -refuse-cmd "n=reverse; printf -- '---\\nreview_before: %s\\n---\\n# ARC-23\\n' \"\$n\" > '$SOPS_DIR/arc-23.md' && $(gate_holds_cmd)" || return 1
     fi
     return 0
   fi
@@ -256,9 +253,6 @@ if [[ "${ARC_INTUTIC:-}" == 1 ]]; then
   if [[ "$MODEL_API" == vendor ]]; then
     echo "  SKIP ARC-22 SHOULD  the harness runs on a vendor's hosted model, whose calls the Intutic proxy never sees"
     echo "  SKIP ARC-23 SHOULD  the harness runs on a vendor's hosted model, which this run cannot answer for"
-  elif [[ "$MODEL_API" == gemini && "$TOOL_GATES" != true ]]; then
-    echo "  SKIP ARC-22 SHOULD  the harness calls the Gemini API, which the Intutic proxy does not serve"
-    echo "  SKIP ARC-23 SHOULD  the harness does not ask Intutic's tool-call gate (capabilities.toolGates)"
   else
     set -a; . "$ROOT_DIR/hack/versions.env"; set +a
     docker image inspect "$INTUTIC_IMAGE" >/dev/null 2>&1 ||
@@ -273,25 +267,21 @@ if [[ "${ARC_INTUTIC:-}" == 1 ]]; then
     chmod 0755 "$SOPS_DIR" "$GUARDIAN_DIR"
     # The sandbox pod (pkg/sandbox.BuildSandboxTemplate): one network namespace, the guardian's,
     # which publishes the harness's ports. In it the Intutic proxy beside the guardian, with the
-    # guardian's relay to the model, as the controller renders them (a Gemini-API class has no
-    # proxy: the guardian forwards to the model), and Intutic's tool-call gates, their control
-    # plane the guardian (with no approvals API here, a held call stays held). With the gates on,
-    # the proxy leaves review_before: to them.
-    upstream=http://127.0.0.1:4100 guardian_cfg='intutic: true'
-    [[ "$MODEL_API" == gemini ]] && upstream="http://${MOCK}:8000" guardian_cfg='intutic: false'
-    printf '%s\n' "$guardian_cfg" > "$GUARDIAN_DIR/guardian.yaml"
+    # guardian's relay to the model (the guardian translates a Gemini-API class's calls for the
+    # proxy), as the controller renders them, and Intutic's tool-call gates, their control plane
+    # the guardian (with no approvals API here, a held call stays held). With the gates on, the
+    # proxy leaves review_before: to them.
+    printf 'intutic: true\n' > "$GUARDIAN_DIR/guardian.yaml"
     docker rm -f "$BRIDGE" "$HARNESS" >/dev/null 2>&1 || true # the last run's, on the ports the guardian publishes now
     docker run -d --rm --name "$GUARDIAN" --network "$NET" -p "127.0.0.1:${PORT}:${A2A_PORT}" -p "127.0.0.1:${GRPC_PORT}:9090" \
       -p "127.0.0.1:${INTUTIC_PORT}:4100" -p "127.0.0.1:${GATE_PORT}:4102" \
-      -v "$GUARDIAN_DIR:/etc/guardian:ro" -e GUARDIAN_UPSTREAM_BASE_URL="$upstream" \
+      -v "$GUARDIAN_DIR:/etc/guardian:ro" -e GUARDIAN_UPSTREAM_BASE_URL=http://127.0.0.1:4100 \
       -e GUARDIAN_UPSTREAM_API_KEY=sk-arc-conformance -e GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL="http://${MOCK}:8000" \
       "$GUARDIAN_IMAGE" -config /etc/guardian/guardian.yaml >/dev/null
-    if [[ "$MODEL_API" != gemini ]]; then
-      docker run -d --rm --name "$INTUTIC" --network "container:$GUARDIAN" -v "$SOPS_DIR:/etc/intutic-sops:ro" \
-        -e UPSTREAM_URL=http://127.0.0.1:4101 -e INTUTIC_LOCAL_BUDGET_ENFORCE=0 -e INTUTIC_HOLDS_AT_GATES=1 \
-        "$INTUTIC_IMAGE" >/dev/null
-      sh -c "$(intutic_ready_cmd)"
-    fi
+    docker run -d --rm --name "$INTUTIC" --network "container:$GUARDIAN" -v "$SOPS_DIR:/etc/intutic-sops:ro" \
+      -e UPSTREAM_URL=http://127.0.0.1:4101 -e INTUTIC_LOCAL_BUDGET_ENFORCE=0 -e INTUTIC_HOLDS_AT_GATES=1 \
+      "$INTUTIC_IMAGE" >/dev/null
+    sh -c "$(intutic_ready_cmd)"
     if [[ "$TOOL_GATES" == true ]]; then
       docker volume create "$GATES" >/dev/null
       docker run -d --rm --name "$GATES" --network "container:$GUARDIAN" -v "$SOPS_DIR:/etc/intutic-sops:ro" \

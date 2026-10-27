@@ -128,9 +128,9 @@ everything, the rest on the model's answer with the session's tool sequence behi
 gates on, the proxy leaves `review_before` and `closed_lanes` to them (`INTUTIC_HOLDS_AT_GATES`).
 
 **Where the proxy cannot see the model's calls**, the gates are the governance: an agent on a
-vendor-hosted model, or a harness calling the Gemini API. Such an agent under an `intutic-proxy`
-policy needs `toolGates`, and its SOPs may use only the keys the gates enforce
-(`SOPKeysNeedTheProxy` otherwise).
+vendor-hosted model, whose calls go to the vendor in the vendor's own protocol (Cursor's,
+Anthropic's hosted agent loop). Such an agent under an `intutic-proxy` policy needs `toolGates`,
+and its SOPs may use only the keys the gates enforce (`SOPKeysNeedTheProxy` otherwise).
 
 The gates also cover a coding CLI's tool calls to platform tools, through the shim's local MCP
 server. A CLI's built-in tools (its shell, file edits) are its own; Intutic's hook gates for them
@@ -153,6 +153,7 @@ harnesses name a bound tool differently. mock-mcp's `reverse` tool, for example:
 | :--- | :--- |
 | Claude Code | `mcp__agentidp__reverse` (the shim's MCP server is `agentidp`) |
 | Codex | `reverse` (its namespace, `mcp__agentidp`, is separate) |
+| Gemini CLI | `mcp_agentidp_reverse` |
 | LangGraph and the other frameworks on arc-shim | `reverse`, or `<binding>_reverse` when two bindings offer the same name |
 
 List every name your harnesses use. The ARC-22 check (below) learns each harness's name from
@@ -193,6 +194,15 @@ proxy. The two Intutic bugs behind this have fixes open upstream
 ([intutic/intutic#387](https://github.com/intutic/intutic/pull/387),
 [intutic/intutic#388](https://github.com/intutic/intutic/pull/388); `docs/ecosystem/intutic-upstream.md`).
 
+**The Gemini API.** The proxy does not serve Gemini's route (`/v1beta`), and its response gate
+reads tool calls only in Chat Completions, Responses and Messages. So the guardian translates a
+Gemini harness's `generateContent` and `streamGenerateContent` (Gemini CLI, Antigravity) to Chat
+Completions for the proxy, and the answer back, a stream as a stream. A Gemini 3 model's thought
+signatures travel as the router carries them in Chat Completions: LiteLLM puts them on a tool
+call's `provider_specific_fields.thought_signature`, or on its id after `__thought__`. Gemini's
+other calls (`countTokens`, the model list) are no model's answer, so the guardian sends them past
+the proxy to the router.
+
 In the proxy's own logs and traces a model therefore appears under that name. Nothing it
 enforces standalone depends on the name: its model allowlist and cost gate need a control
 plane, and its local spend cap is off (below).
@@ -202,16 +212,36 @@ cannot, the agent is not Ready, with one of these reasons:
 
 | The agent | Reason |
 | :--- | :--- |
-| calls the Gemini API (`capabilities.modelAPI: gemini`: Gemini CLI, Antigravity), with no `toolGates` | `ModelAPIUnsupported`: the proxy does not serve `/v1beta` |
 | runs on a vendor's hosted model (`model.backend: Vendor`), with no `toolGates` | `VendorModelUnsupported`: its calls go to the vendor through the egress gateway |
-| either of those, with `toolGates`, and SOPs using a key only the proxy enforces | `SOPKeysNeedTheProxy` |
+| runs on a vendor's hosted model, with `toolGates`, and SOPs using a key only the proxy enforces | `SOPKeysNeedTheProxy` |
 | has `toolGates` but no sandbox | `ToolGatesNeedSandbox` |
 | has `toolGates` and a harness class without `capabilities.toolGates` | `ToolGatesUnsupported` |
 | has `toolGates` on an install with no gates image (`guardrails.intuticProxy.gatesImage`) | `ToolGatesUnavailable` |
-| is external (`harness.type: External`) | `ExternalAgentUnsupported`: its model calls run off the platform; the gateway applies provider `intutic` to its requests and replies instead |
+| is external (`harness.type: External`) with no `spec.model` | `ExternalAgentUnsupported`: it brings its own model, whose calls nothing on the platform sees |
+| is external, with `toolGates` | `ToolGatesNeedSandbox`: its tool calls run off the platform |
 
 A missing SOPs ConfigMap is `SOPsNotFound`. Chat Completions, OpenAI's Responses API and
-Anthropic's Messages API are governed on every model.
+Anthropic's Messages API and the Gemini API are governed on every model.
+
+## External agents
+
+An External agent (`harness.type: External`) runs off the platform. Give it a `spec.model` and it
+calls the platform's models, and under an `intutic-proxy` policy its model endpoint is its own:
+
+- `status.modelAccess.baseURL` is `<gateway>/llm/agents/<namespace>/<name>/v1`, an
+  OpenAI-compatible base URL. A Messages client uses the same base without `/v1`, and a Gemini
+  client the same base with `/v1beta` paths, as for a sandboxed agent.
+- Behind it is a guardian Deployment for the agent, with Intutic's proxy beside it, in front of
+  the model router. Every call is governed as a sandboxed agent's is: the guardian's DLP and
+  breakers, then the SOPs. Refusals go to the agent's decision log.
+- The caller presents the agent's key (`status.modelAccess.apiKeySecret`) as a Bearer token. The
+  guardian passes it on to the router, which checks it and bills its budget. A call without it is
+  refused (`401`): the endpoint is off the cluster, so the guardian never lends its own key.
+- Send `x-agentidp-session` with each conversation's own id. The proxy keys its loop detectors
+  by session, and calls that name none are one session.
+
+The gateway applies the policy to the agent's A2A requests and replies, as for any External agent.
+Its tool calls run off the platform, so `toolGates` is not for it.
 
 ## Settings the platform makes
 
@@ -239,8 +269,8 @@ beside the harness: with an SOP holding the reverse tool (`review_before`, under
 shim's name for it), the turn completes without running it, and the echo tool still runs. There
 is no approvals API in this run, so the hold stays held.
 
-CI's harness-conformance matrix runs both for every image. ARC-22 skips harnesses on the Gemini
-API, and both skip harnesses on a vendor's model. The e2e spec `M52` runs them live:
+CI's harness-conformance matrix runs both for every image. Both skip harnesses on a vendor's
+model. The e2e spec `M52` runs them live:
 
 - ARC-22 on LangGraph in the fast lane and on Claude Code in the nightly lane, the refusal checked
   in the decision log;
@@ -252,8 +282,10 @@ API, and both skip harnesses on a vendor's model. The e2e spec `M52` runs them l
 - **Standalone only.** An Intutic control plane (workspaces, dashboards, `INTUTIC_DECIDE_*`
   engines) is not wired. A policy's SOPs are the whole rule set. Approvals are the platform's
   ApprovalRequests, through the guardian (see Tool-call gates).
-- **Gemini.** The proxy does not serve the Gemini API's route, and Intutic's response gate does
-  not read Gemini's `functionCall` parts. A Gemini-API harness is governed by the gates.
+- **Gemini.** The guardian's translation carries what Chat Completions can express: text,
+  images, function calls and their results, thought signatures, and the generation settings
+  that have a counterpart. Gemini's built-in tools (Google Search, code execution) do not
+  translate, and are not sent.
 - **CLI built-in tools.** The gates see the platform's tools. A coding CLI's own shell and file
   tools are not gated yet.
 - **Streaming.** On a stream, the proxy matches tool calls by name only, except for `sql_guard`

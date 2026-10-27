@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -226,9 +227,11 @@ func (r *KagentModelReconciler) reconcileExternal(ctx context.Context, ma *platf
 	if err != nil {
 		return subreconcilers.Outcome{}, fmt.Errorf("ensuring LiteLLM virtual key: %w", err)
 	}
-	ma.Status.ModelAccess = &platformv1beta1.ModelAccessStatus{
-		BaseURL: gateway.LLMEndpoint(r.GatewayName, r.GatewayNamespace), APIKeySecret: secret,
+	baseURL, err := externalModelEndpoint(ctx, r.Client, ma, r.GatewayName, r.GatewayNamespace)
+	if err != nil {
+		return subreconcilers.Outcome{}, err
 	}
+	ma.Status.ModelAccess = &platformv1beta1.ModelAccessStatus{BaseURL: baseURL, APIKeySecret: secret}
 	return subreconcilers.Reconciled("VirtualKeyIssued"), nil
 }
 
@@ -252,10 +255,82 @@ func (r *GuardrailReconciler) reconcileExternal(ctx context.Context, ma *platfor
 			Message: "guardrail provider " + gp.Spec.Provider + " is not registered in this operator build"}, nil
 	}
 	if gp.Spec.Provider == intuticshim.IntuticProxyProviderName {
-		// Its proxy fronts the agent's model calls, which an external agent makes off the platform.
-		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ExternalAgentUnsupported",
-			Message: "provider intutic-proxy governs the model calls an agent makes through the platform; an external agent's run off it: use provider intutic, which the gateway applies"}, nil
+		return r.reconcileExternalModelEndpoint(ctx, ma, gp)
+	}
+	if err := r.deleteExternalModelEndpoint(ctx, ma); err != nil {
+		return subreconcilers.Outcome{}, err
 	}
 	return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "EnforcedAtGateway",
 		Message: "the gateway applies GuardrailPolicy " + ref + " to the agent's requests and replies; its own model and tool calls run off the platform"}, nil
+}
+
+// reconcileExternalModelEndpoint is the guardrail facet for an External agent under an
+// intutic-proxy policy, which governs model calls. An agent with a spec.model calls the
+// platform's models, and its model endpoint (status.modelAccess) is its own: the gateway's
+// ModelPath, served by a guardian Deployment with Intutic's proxy beside it, in front of the
+// model router. The caller presents the agent's key, which the guardian passes on. An agent with
+// no spec.model brings its own model, whose calls nothing on the platform sees.
+func (r *GuardrailReconciler) reconcileExternalModelEndpoint(ctx context.Context, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (subreconcilers.Outcome, error) {
+	if ma.Spec.Model.Backend == "" {
+		if err := r.deleteExternalModelEndpoint(ctx, ma); err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ExternalAgentUnsupported",
+			Message: "provider intutic-proxy governs model calls, and this External agent brings its own model: give it a spec.model, and it calls the platform's models through its own endpoint (status.modelAccess), behind its guardian and the Intutic proxy"}, nil
+	}
+	if r.Applier == nil || r.LiteLLM == nil || r.GatewayName == "" {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ModelRouterNotConfigured",
+			Message: "an External agent's model endpoint is its guardian on the gateway, in front of the model router, and this operator runs without one of them"}, nil
+	}
+	if reason, msg, err := intuticProxyProblem(ctx, r.Client, ma, gp); err != nil || reason != "" {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reason, Message: msg, RequeueAfter: time.Minute}, err
+	}
+	// Its model calls come through the gateway, whose pods its guardian admits.
+	g := r.renderer()
+	g.CallerNamespaces = append(g.CallerNamespaces, r.gatewayNamespace())
+	ready, msg, err := g.ensureDeployment(ctx, ma, gp, true, false)
+	if err != nil {
+		return subreconcilers.Outcome{}, err
+	}
+	route, err := gateway.BuildModelRoute(r.GatewayName, r.GatewayNamespace, ma.Namespace, ma.Name, guardianServiceName(ma), intuticshim.SidecarPort)
+	if err != nil {
+		return subreconcilers.Outcome{}, err
+	}
+	if err := r.Applier.Apply(ctx, route, ma); err != nil {
+		return subreconcilers.Outcome{}, fmt.Errorf("applying the model endpoint's route: %w", err)
+	}
+	if !ready {
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "GuardianNotReady", Message: msg, RequeueAfter: 10 * time.Second}, nil
+	}
+	return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "GovernedAtModelEndpoint",
+		Message: "the agent's model calls go through its endpoint (status.modelAccess), its guardian and the Intutic proxy; the gateway applies GuardrailPolicy " + gp.Name + " to its requests and replies"}, nil
+}
+
+// deleteExternalModelEndpoint removes an External agent's model endpoint: its route and guardian.
+func (r *GuardrailReconciler) deleteExternalModelEndpoint(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {
+	if r.Applier == nil {
+		return nil
+	}
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(gateway.HTTPRouteGVK)
+	route.SetName(gateway.ModelRouteName(ma.Name))
+	route.SetNamespace(ma.Namespace)
+	if err := r.Client.Delete(ctx, route); client.IgnoreNotFound(err) != nil && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("deleting the model endpoint's route: %w", err)
+	}
+	return r.renderer().deleteDeployment(ctx, ma)
+}
+
+// externalModelEndpoint is where an External agent with a spec.model calls the platform's
+// models: its own endpoint when its GuardrailPolicy is intutic-proxy's, else the gateway's model
+// router route.
+func externalModelEndpoint(ctx context.Context, c client.Client, ma *platformv1beta1.ManagedAgent, gatewayName, gatewayNamespace string) (string, error) {
+	gp, err := resolveGuardianPolicy(ctx, c, ma)
+	if err != nil {
+		return "", err
+	}
+	if gp != nil && gp.Spec.Provider == intuticshim.IntuticProxyProviderName {
+		return gateway.ModelEndpoint(gatewayName, gatewayNamespace, ma.Namespace, ma.Name), nil
+	}
+	return gateway.LLMEndpoint(gatewayName, gatewayNamespace), nil
 }

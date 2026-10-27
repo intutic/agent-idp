@@ -114,3 +114,23 @@ func TestRewriteHostname(t *testing.T) {
 		}
 	}
 }
+
+func TestModelRouteForwardsTheAgentsModelPathToItsGuardian(t *testing.T) {
+	u, err := BuildModelRoute("agentidp-gateway", "agentidp-system", "team", "ext", "ext-guardian", 4000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, _, _ := unstructured.NestedSlice(u.Object, "spec", "rules")
+	rule := rules[0].(map[string]any)
+	match := rule["matches"].([]any)[0].(map[string]any)["path"].(map[string]any)
+	rewrite := rule["filters"].([]any)[0].(map[string]any)["urlRewrite"].(map[string]any)["path"].(map[string]any)
+	ref := rule["backendRefs"].([]any)[0].(map[string]any)
+	if match["value"] != "/llm/agents/team/ext/" || rewrite["replacePrefixMatch"] != "/" || ref["name"] != "ext-guardian" ||
+		ref["port"] != int64(4000) || ref["kind"] != nil || u.GetName() != "ext-llm" {
+		t.Errorf("route = %v", u.Object)
+	}
+	want := "http://agentidp-gateway.agentidp-system.svc.cluster.local/llm/agents/team/ext/v1"
+	if got := ModelEndpoint("agentidp-gateway", "agentidp-system", "team", "ext"); got != want {
+		t.Errorf("endpoint = %s", got)
+	}
+}

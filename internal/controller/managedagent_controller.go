@@ -498,7 +498,8 @@ func defaultSubReconcilers(c client.Client, scheme *runtime.Scheme, o SubReconci
 		},
 		facetGuardrail: &GuardrailReconciler{Client: c, Applier: applier,
 			LiteLLM: o.LiteLLM, LiteLLMBaseURL: o.LiteLLMBaseURL, GuardianImage: o.GuardianImage, Defaults: o.GuardianDefaults, DecisionLogURL: o.DecisionLogURL,
-			SubstrateNamespace: o.SubstrateNamespace, KagentNamespace: o.Kagent.namespace()},
+			SubstrateNamespace: o.SubstrateNamespace, KagentNamespace: o.Kagent.namespace(),
+			GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace},
 		facetGateway: &GatewayReconciler{
 			Client: c, Applier: applier, GatewayName: o.GatewayName, GatewayNamespace: o.GatewayNamespace,
 			SessionRouterHost: routerHost, SessionRouterPort: routerPort, Kagent: o.Kagent, InboundAuth: o.InboundAuth,

@@ -627,3 +627,30 @@ func TestProxy_PassthroughBearerOnlyForRealTokensWhenEnabled(t *testing.T) {
 		}
 	}
 }
+
+// An External agent's model endpoint is on the gateway, off the cluster: a call that brings no key
+// of its own is refused, never given the guardian's.
+func TestACallerWithoutItsOwnKeyIsRefusedWhereOneIsRequired(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-agent-own" {
+			t.Errorf("the upstream got %q, want the caller's own key", got)
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(upstream.Close)
+	p := NewProxy(upstream.URL, testUpstreamKey, Config{PassthroughBearer: true, PlaceholderBearer: "placeholder", CallerBearerRequired: true})
+	for _, tc := range []struct {
+		auth string
+		want int
+	}{{"", http.StatusUnauthorized}, {"Bearer placeholder", http.StatusUnauthorized}, {"Bearer sk-agent-own", http.StatusOK}} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+		if tc.auth != "" {
+			req.Header.Set("Authorization", tc.auth)
+		}
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("Authorization %q: %d, want %d", tc.auth, rec.Code, tc.want)
+		}
+	}
+}

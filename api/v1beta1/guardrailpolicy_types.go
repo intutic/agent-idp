@@ -169,8 +169,8 @@ type GuardrailIntuticSpec struct {
 	// ApprovalRequest (kind ToolCall, the gate's rule its risk class), and once a person approves
 	// it the identical call runs. The gates enforce scope_paths, requires_before on test outcomes,
 	// plan_approval and decide: rules besides; the proxy enforces the rest of an SOP's keys. They
-	// govern an agent whose model calls the proxy cannot see too (a vendor-hosted model, the
-	// Gemini API). Needs a sandboxed agent whose harness class declares
+	// govern an agent whose model calls the proxy cannot see too (a vendor-hosted model's). Needs
+	// a sandboxed agent whose harness class declares
 	// capabilities.toolGates.
 	// +optional
 	ToolGates bool `json:"toolGates,omitempty"`
