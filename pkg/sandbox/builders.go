@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/harness"
 )
 
@@ -157,6 +158,10 @@ func BuildSandboxTemplate(
 	if vendor {
 		env = append(env, map[string]any{jsonKeyName: EgressCAEnvVar, "value": EgressCAMountDir + "/" + guardian.Vendor.CACertKey})
 	}
+	gates := guardian != nil && guardian.Gates != nil
+	if gates {
+		env = append(env, map[string]any{jsonKeyName: harness.IntuticGateURLEnvVar, "value": intuticshim.IntuticGateURL})
+	}
 	workspace := ma.Spec.Sandbox.Workspace
 	if workspace != nil {
 		env = append(env, map[string]any{jsonKeyName: harness.WorkspaceEnvVar, "value": workspaceMountPath(workspace)})
@@ -208,6 +213,11 @@ func BuildSandboxTemplate(
 	} else if guardian != nil {
 		if err := applyGuardian(podSpec, guardian); err != nil {
 			return nil, fmt.Errorf("applying guardian sidecar: %w", err)
+		}
+	}
+	if gates {
+		if err := applyGates(podSpec, container, guardian.Gates); err != nil {
+			return nil, err
 		}
 	}
 

@@ -27,6 +27,11 @@ import (
 // mountPath). The coding harnesses read it; it is set only when a workspace is mounted.
 const WorkspaceEnvVar = "AGENTIDP_WORKSPACE"
 
+// IntuticGateURLEnvVar names Intutic's tool-call gate the harness asks before each call to a
+// platform tool (GuardrailPolicy intutic.toolGates): set only when the policy runs them. A
+// platform name, so an agent's own env cannot unset it.
+const IntuticGateURLEnvVar = "AGENTIDP_INTUTIC_GATE_URL"
+
 // UserEnv renders a harness's own env (its class's defaults and the agent's spec.harness.env,
 // merged by Resolve) in the unstructured shape BuildEnv's output uses, so a builder can append
 // it to the platform's env. Admission has already refused reserved names in both.

@@ -284,11 +284,12 @@ func main() {
 		return &intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}
 	})
 
-	// intutic-proxy is the guardian with Intutic's own proxy beside it, registered when the chart
-	// names its image (guardrails.intuticProxy).
+	// intutic-proxy is the guardian with Intutic's own proxy beside it, and its tool-call gates in
+	// the sandbox, registered when the chart names their images (guardrails.intuticProxy).
 	if image := os.Getenv("INTUTIC_PROXY_IMAGE"); image != "" {
+		gates := os.Getenv("INTUTIC_GATES_IMAGE")
 		guardrails.Register(intuticshim.IntuticProxyProviderName, func() guardrails.Provider {
-			return &intuticshim.IntuticProxy{Intutic: intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}, ProxyImage: image}
+			return &intuticshim.IntuticProxy{Intutic: intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}, ProxyImage: image, GatesImage: gates}
 		})
 	}
 

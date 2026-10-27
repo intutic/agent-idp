@@ -217,7 +217,9 @@ the traffic ([docs/guides/vendor-models.md](docs/guides/vendor-models.md)).
 A GuardrailPolicy with `provider: intutic-proxy` runs [Intutic](https://github.com/intutic/intutic)'s own
 governance proxy beside the agent's guardian. Each model call then passes through both, the guardian holding the
 key, and Intutic enforcing the SOPs from the policy's ConfigMap. A tool call an SOP refuses never reaches the
-harness, and it is recorded in the agent's decision log ([docs/guides/intutic.md](docs/guides/intutic.md)).
+harness, and it is recorded in the agent's decision log. With `intutic.toolGates`, Intutic's own tool-call gates run
+in the agent's sandbox too: the harness asks them before each bound tool call, and a call an SOP holds for review
+waits for a person's approval as an ApprovalRequest ([docs/guides/intutic.md](docs/guides/intutic.md)).
 
 A `ManagedAgent` with `spec.placement` runs on member clusters instead of the hub. The hub chooses them from its own
 `FleetCluster` records (jurisdiction, region, tenant reservation, who runs the cluster), and Open Cluster Management or

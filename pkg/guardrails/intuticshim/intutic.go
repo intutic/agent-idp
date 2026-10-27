@@ -18,6 +18,8 @@ package intuticshim
 
 import (
 	"bytes"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +29,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
@@ -50,18 +53,47 @@ const (
 	// pins and local trace logs, which the image's entrypoint keeps to two days).
 	IntuticHomeVolumeName = "intutic-home"
 	IntuticHomeMountPath  = "/home/intutic"
+	// IntuticRelayPort is the guardian's relay, the Intutic proxy's UPSTREAM_URL: it restores
+	// each call's model name (intuticAlias) and forwards it to the model router.
+	IntuticRelayPort = 4101
+	// IntuticGatesContainerName/IntuticGatePort: the tool-call gates' sidecar (images/intutic-gates)
+	// and its check endpoint on the pod's localhost, which the harness asks before each call to a
+	// platform tool (INTUTIC_GATE_URL).
+	IntuticGatesContainerName = "intutic-gates"
+	IntuticGatePort           = 4102
+	// IntuticGatesHealthPort is the sidecar's /healthz on the pod's IP, for the kubelet's probe:
+	// the check endpoint itself answers only on localhost.
+	IntuticGatesHealthPort = 4103
+	// IntuticGatesVolumeName/IntuticGatesMountPath: the gates' workspace and home (the compiled
+	// policy snapshot, the approvals cache), which the harness container mounts too.
+	IntuticGatesVolumeName = "intutic-gates"
+	IntuticGatesMountPath  = "/var/run/intutic"
+	// IntuticGatesAPIKey is the token the gates present to their control plane, the guardian. The
+	// guardian takes any: what the gates can do there (record a hold, report a decision) is no
+	// more than the harness beside them could, and an approval comes only from an ApprovalRequest.
+	IntuticGatesAPIKey = "agentidp-gates"
 )
 
-// IntuticProxyURL is where the guardian reaches the Intutic proxy in its pod.
-var IntuticProxyURL = fmt.Sprintf("http://127.0.0.1:%d", IntuticProxyPort)
+// IntuticProxyURL is where the guardian reaches the Intutic proxy in its pod, and
+// IntuticRelayURL where the Intutic proxy reaches the guardian's relay.
+var (
+	IntuticProxyURL = fmt.Sprintf("http://127.0.0.1:%d", IntuticProxyPort)
+	IntuticRelayURL = fmt.Sprintf("http://127.0.0.1:%d", IntuticRelayPort)
+)
 
 // IntuticProxy is the "intutic-proxy" GuardrailProvider: the guardian (Intutic, embedded) with
-// the Intutic proxy container rendered beside it.
+// the Intutic proxy container rendered beside it, and its tool-call gates in the sandbox.
 type IntuticProxy struct {
 	Intutic
 	// ProxyImage is the Intutic proxy image (images/intutic-proxy).
 	ProxyImage string
+	// GatesImage is the tool-call gates' image (images/intutic-gates); empty, the provider's
+	// policies cannot ask for intutic.toolGates.
+	GatesImage string
 }
+
+// IntuticGateURL is where the harness asks the gates about a call (INTUTIC_GATE_URL).
+var IntuticGateURL = fmt.Sprintf("http://127.0.0.1:%d/check", IntuticGatePort)
 
 var _ guardrails.Provider = (*IntuticProxy)(nil)
 
@@ -73,8 +105,9 @@ func (p *IntuticProxy) MapPolicy(gp platformv1beta1.GuardrailPolicy) (guardrails
 }
 
 // RenderProxyContainer is the Intutic proxy container: on localhost only, forwarding to
-// upstreamURL (the model router's origin), its SOPs and home from the volumes IntuticVolumes
-// names. Its local daily spend cap is off: budgets are the router's and the guardian's.
+// upstreamURL (the guardian's relay, IntuticRelayURL), its SOPs and home from the volumes
+// IntuticVolumes names. Its local daily spend cap is off: budgets are the router's and the
+// guardian's.
 func (p *IntuticProxy) RenderProxyContainer(upstreamURL string) corev1.Container {
 	return corev1.Container{
 		Name:  IntuticProxyContainerName,
@@ -101,18 +134,66 @@ func (p *IntuticProxy) RenderProxyContainer(upstreamURL string) corev1.Container
 	}
 }
 
-// IntuticVolumes are the Intutic proxy container's volumes: the SOPs ConfigMap (none named, an
-// empty directory: no SOP is in force) and its home, bounded by the entrypoint's pruning.
-func IntuticVolumes(sopsConfigMap string) []corev1.Volume {
+// RenderGatesContainer is the tool-call gates' sidecar: Intutic's gates compiled from the SOPs
+// (mounted as the proxy's are), their check endpoint on localhost, and controlPlaneURL the
+// guardian that records their holds and decisions: the sidecar's, or a vendor-hosted agent's
+// egress gateway.
+func (p *IntuticProxy) RenderGatesContainer(controlPlaneURL string) corev1.Container {
+	return corev1.Container{
+		Name:  IntuticGatesContainerName,
+		Image: p.GatesImage,
+		Env: []corev1.EnvVar{
+			{Name: "INTUTIC_CONTROL_PLANE_URL", Value: controlPlaneURL},
+			{Name: "INTUTIC_API_KEY", Value: IntuticGatesAPIKey},
+			{Name: "INTUTIC_GATE_PORT", Value: fmt.Sprint(IntuticGatePort)},
+			{Name: "INTUTIC_GATES_DIR", Value: IntuticGatesMountPath},
+			{Name: "INTUTIC_SOPS_DIR", Value: IntuticSOPsMountPath},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: IntuticSOPsVolumeName, MountPath: IntuticSOPsMountPath, ReadOnly: true},
+			{Name: IntuticGatesVolumeName, MountPath: IntuticGatesMountPath},
+		},
+		// Not ready until the SOPs are compiled: a pod whose gates are not is not sent turns.
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(IntuticGatesHealthPort)}},
+			PeriodSeconds: 2,
+		},
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
+		},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: boolPtr(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			ReadOnlyRootFilesystem:   boolPtr(true),
+		},
+	}
+}
+
+// IntuticGatesVolume is the gates' workspace and home, shared with the harness container.
+func IntuticGatesVolume() corev1.Volume {
+	size := resource.MustParse("64Mi")
+	return corev1.Volume{Name: IntuticGatesVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &size}}}
+}
+
+// IntuticSOPsVolume is the policy's SOPs, for the proxy and the gates: the ConfigMap, or (none
+// named) an empty directory, which enforces no SOP.
+func IntuticSOPsVolume(sopsConfigMap string) corev1.Volume {
 	sops := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
 	if sopsConfigMap != "" {
 		sops = corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: sopsConfigMap},
 		}}
 	}
+	return corev1.Volume{Name: IntuticSOPsVolumeName, VolumeSource: sops}
+}
+
+// IntuticVolumes are the Intutic proxy container's volumes: the SOPs ConfigMap (none named, an
+// empty directory: no SOP is in force) and its home, bounded by the entrypoint's pruning.
+func IntuticVolumes(sopsConfigMap string) []corev1.Volume {
 	home := resource.MustParse("256Mi")
 	return []corev1.Volume{
-		{Name: IntuticSOPsVolumeName, VolumeSource: sops},
+		IntuticSOPsVolume(sopsConfigMap),
 		{Name: IntuticHomeVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &home}}},
 	}
 }
@@ -250,6 +331,99 @@ func (w *refusalWatcher) keep(part []byte) {
 		return
 	}
 	w.line = append(w.line, part...)
+}
+
+// The Intutic proxy picks a call's provider from its model's name (get_model_provider, 3.0.5):
+// "claude" in it is Anthropic's, "gemini" Google's, a bedrock/, vertex/ or azure/ prefix a
+// cloud's, anything else OpenAI's. A call in another provider's wire it translates (OpenAI's
+// to Messages, losing a Responses call's input) or refuses (Messages for any other model), and
+// a Gemini or cloud model it sends to that provider's own API, not to its upstream. So the
+// guardian names every call's model for the wire it came in on: Messages as
+// claude-agentidp-<hex>, the rest as agentidp-<hex>. Each then reaches the relay as it came,
+// whatever the model, and the relay restores the name. The router, not the proxy, decides
+// where the call goes, as it does without the proxy.
+const (
+	intuticAliasPrefix         = "agentidp-"
+	intuticMessagesAliasPrefix = "claude-agentidp-"
+	// intuticRelayHeader carries the guardian's relay token through the Intutic proxy, which
+	// forwards a caller's headers: the relay serves no call without it, so nothing else in
+	// the pod reaches the router through it.
+	intuticRelayHeader = "X-Agentidp-Relay"
+)
+
+// intuticAlias is model's name for the Intutic proxy, for a call on path.
+func intuticAlias(path, model string) string {
+	prefix := intuticAliasPrefix
+	if strings.HasPrefix(path, "/v1/messages") {
+		prefix = intuticMessagesAliasPrefix
+	}
+	return prefix + hex.EncodeToString([]byte(model))
+}
+
+// intuticModelName is the model an alias names, or alias itself when it is none.
+func intuticModelName(alias string) string {
+	for _, prefix := range []string{intuticMessagesAliasPrefix, intuticAliasPrefix} {
+		if h, ok := strings.CutPrefix(alias, prefix); ok {
+			if b, err := hex.DecodeString(h); err == nil {
+				return string(b)
+			}
+		}
+	}
+	return alias
+}
+
+// renameModel rewrites a JSON request body's top-level "model" with rename; a body that is no
+// JSON object, or names no model, is returned as it is.
+func renameModel(body []byte, rename func(string) string) []byte {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return body
+	}
+	var model string
+	if json.Unmarshal(fields["model"], &model) != nil || model == "" {
+		return body
+	}
+	fields["model"], _ = json.Marshal(rename(model))
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// IntuticRelay is the handler the Intutic proxy forwards to (its UPSTREAM_URL, IntuticRelayURL):
+// each call, carrying p's relay token, goes on to routerURL with its model's name restored and
+// its answer relayed as it comes, streamed or not. The guardian checked the call before the
+// Intutic proxy did, and checks the answer after it.
+func (p *Proxy) IntuticRelay(routerURL string) http.Handler {
+	router := strings.TrimRight(routerURL, "/")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(intuticRelayHeader)), []byte(p.relayToken)) != 1 {
+			writeError(w, http.StatusForbidden, "the relay serves only the Intutic proxy's calls from this guardian")
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBufferedBody+1))
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "reading request body: "+err.Error())
+			return
+		}
+		body = renameModel(body, intuticModelName)
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, router+r.URL.RequestURI(), bytes.NewReader(body))
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "building the router request: "+err.Error())
+			return
+		}
+		req.Header = r.Header.Clone()
+		req.Header.Del(intuticRelayHeader)
+		req.ContentLength = int64(len(body))
+		resp, err := p.upstreamClient().Do(req)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, "router request failed: "+err.Error())
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		relayStreaming(w, resp)
+	})
 }
 
 func truncate(s string, n int) string {

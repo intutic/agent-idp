@@ -9,9 +9,9 @@ A GuardrailPolicy with `provider: intutic-proxy` runs that proxy for each agent 
 covers. Every model call then passes through both enforcement points, in this order:
 
 ```
-harness ──► guardian ──► Intutic proxy ──► model router (LiteLLM) ──► model
-            (key, DLP,   (SOPs, DLP,
-             breakers,    detectors)
+harness ──► guardian ──► Intutic proxy ──► guardian's relay ──► model router (LiteLLM) ──► model
+            (key, DLP,   (SOPs, DLP,       (the model's
+             breakers,    detectors)        name restored)
              holds)
 ```
 
@@ -23,7 +23,9 @@ harness ──► guardian ──► Intutic proxy ──► model router (LiteL
 
 Both run as containers of one pod: the sandbox's, or the agent's guardian Deployment for a
 kagent-routed agent. They talk over localhost: the guardian on port 4000, the Intutic proxy on
-port 4100.
+port 4100, and the guardian's relay on port 4101. The relay serves only the calls that carry the
+guardian's token, which the Intutic proxy forwards as it came. Nothing else in the pod, the
+harness included, reaches the router through it.
 
 ## Turn it on
 
@@ -68,15 +70,81 @@ Each key of the ConfigMap is one SOP file in [Intutic's format](https://docs.int
   kubelet's ConfigMap sync.
 - **With no `sopsConfigMapRef`**, the proxy runs with no SOP. Its DLP and detectors still apply.
 
-Two SOP keys need an Intutic control plane, so here they refuse instead of holding:
+Two SOP keys ask for a person's approval: `review_before` and `closed_lanes`. Intutic holds such
+a call for approval at its tool-call gates, so turn those on (below) and the call waits for a
+person. Without the gates, the proxy can check these keys only after the call has run, and with
+no control plane to approve, it refuses the run's next model call. The platform's own holds on
+model calls are the guardian's, in the same policy (`dlp.action: approve`, `loopBurn.action:
+approve`).
 
-- `review_before` (a person's approval);
-- `closed_lanes`.
+## Tool-call gates
 
-The platform's own holds are the guardian's, in the same policy (`dlp.action: approve`,
-`loopBurn.action: approve`).
+```yaml
+spec:
+  provider: intutic-proxy
+  intutic: {sopsConfigMapRef: team-sops, toolGates: true}
+```
 
-### Tool names
+With `toolGates`, Intutic's own gates run in the agent's sandbox, as the `intutic-gates`
+sidecar (`images/intutic-gates`: `@intutic/cli`, `@intutic/sync-daemon` and `@intutic/gate` at the
+pinned release). They read the same SOPs. Before each call to a platform tool (a ToolBinding's MCP
+or UTCP tool), the harness asks the gate (`AGENTIDP_INTUTIC_GATE_URL`). A call the gate refuses
+or holds is not run: it answers as a tool's own error does (`error: ` and Intutic's reason), so
+the model reads why and the turn goes on. The harness shim
+and both harness SDKs (`sdk/go/arc`, `sdk/ts/arc`) ask the gate. A harness class says so with
+`capabilities.toolGates`, which is true for every catalog class except `agentcore`, whose tool
+calls are the AgentCore image's own.
+
+**Holds.** A `review_before:` or `closed_lanes:` call is held. The guardian makes it an
+ApprovalRequest of kind `ToolCall`, for the tool, with the gate's rule as its risk class
+(`intutic.sop.local.review_before.<token>`). Match it with an ApprovalPolicy:
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: ApprovalPolicy
+metadata: {name: reviews, namespace: team-a}
+spec:
+  match: {riskClasses: ["intutic.sop.local.review_before.deploy"]}
+  minApprovals: 1
+  ttlSeconds: 3600
+```
+
+Once a person approves it, the identical call runs: the same tool with the same arguments, until
+the request expires. Any other call is held again. With no matching ApprovalPolicy, the call
+stays held. The guardian is the gates' control plane: it serves the routes of Intutic's published
+API the gates call (`/api/v1/decisions`, `/api/v1/decisions/approved-bypasses`,
+`/api/v1/hook-events`), from the platform's ApprovalRequests. For a vendor-hosted agent, whose
+sandbox has no guardian sidecar, its egress gateway does.
+
+**Which keys each part enforces.** Run standalone, Intutic's gates enforce `review_before`,
+`closed_lanes`, `scope_paths` with `scope_paths_mode: enforce`, `plan_approval`, `decide:`
+rules, and a `requires_before` whose every rule waits on a test outcome
+(`action:run_tests[ok] -> …`). The sidecar also compiles `deny_tools` and `hook_rule` into the
+gates' rules, as Intutic's control plane does for connected gates (`renderToolPattern`,
+`renderArgPattern`), so the gates refuse those calls too. An SOP in `mode: shadow`, or scoped
+to `roles:`, compiles no gate rule, because the gate knows no agent role. The proxy enforces
+everything, the rest on the model's answer with the session's tool sequence behind it:
+`max_calls`, `forbid_after`, `forbid_with`, `sql_guard`, and any other `requires_before`. With the
+gates on, the proxy leaves `review_before` and `closed_lanes` to them (`INTUTIC_HOLDS_AT_GATES`).
+
+**Where the proxy cannot see the model's calls**, the gates are the governance: an agent on a
+vendor-hosted model, or a harness calling the Gemini API. Such an agent under an `intutic-proxy`
+policy needs `toolGates`, and its SOPs may use only the keys the gates enforce
+(`SOPKeysNeedTheProxy` otherwise).
+
+The gates also cover a coding CLI's tool calls to platform tools, through the shim's local MCP
+server. A CLI's built-in tools (its shell, file edits) are its own; Intutic's hook gates for them
+are not wired yet.
+
+The gates' decisions go to the agent's decision log as the guardian's, direction `tool`:
+
+| The gate | Decision log |
+| :--- | :--- |
+| refuses a call (`tool_blocked`) | verdict `KILL`, rule `intutic.<rule>` |
+| holds a call (`tool_held`) | `HOLD`, and `HOLD_CREATED` naming its ApprovalRequest |
+| lets an approved call through (`hold_approved_bypass_used`) | `HOLD_APPROVED` |
+
+## Tool names
 
 `deny_tools` and `hook_rule` match the tool's name as the harness offers it to the model, and
 harnesses name a bound tool differently. mock-mcp's `reverse` tool, for example:
@@ -88,7 +156,8 @@ harnesses name a bound tool differently. mock-mcp's `reverse` tool, for example:
 | LangGraph and the other frameworks on arc-shim | `reverse`, or `<binding>_reverse` when two bindings offer the same name |
 
 List every name your harnesses use. The ARC-22 check (below) learns each harness's name from
-the model's request log.
+the model's request log. The tool-call gates, asked by the harness shim, see the shim's own name
+for a platform tool: `reverse`, or `<binding>_reverse`, whatever the harness calls it.
 
 ## What a refusal looks like
 
@@ -112,57 +181,81 @@ keys its per-session state by, including the tool sequence its loop detectors re
 
 ## What it can govern
 
-The proxy chooses the model API from the model's name, and it does not serve every API. The
-guardrail facet compares the agent's harness class (`capabilities.modelAPI`) with the agent's
-model. If the proxy cannot govern the calls, the agent is not Ready, with one of these reasons:
+The Intutic proxy picks a call's provider from its model's name: `claude` in it is
+Anthropic's, `gemini` Google's, a `bedrock/`, `vertex/` or `azure/` prefix a cloud's, anything
+else OpenAI's. A call in another provider's format it translates or refuses, and a Gemini or
+cloud model it sends to that provider's own API rather than to the router. So the guardian names
+each call's model for the format the call came in: a Messages call's as
+`claude-agentidp-<hex>`, every other call's as `agentidp-<hex>`. The proxy then forwards every
+call as it came, whatever the model, and the guardian's relay restores the name before the
+router sees it. The router, not the proxy, decides where the call goes, as it does without the
+proxy. The two Intutic bugs behind this have fixes open upstream
+([intutic/intutic#387](https://github.com/intutic/intutic/pull/387),
+[intutic/intutic#388](https://github.com/intutic/intutic/pull/388); `docs/ecosystem/intutic-upstream.md`).
 
-| The class calls | Governed when | Otherwise |
-| :--- | :--- | :--- |
-| Chat Completions (`openai`, the default) | always | — |
-| OpenAI's Responses API (`responses`: Codex) | the model's name does not contain `claude` | `ModelAPIUnsupported`: Intutic 3.0.5 translates such a call to Messages and drops its input |
-| Anthropic's Messages API (`anthropic`: Claude Code, dsh) | the model's name contains `claude` | `ModelAPIUnsupported`: the proxy answers `unsupported_route` for any other model |
-| the Gemini API (`gemini`: Gemini CLI, Antigravity) | never | `ModelAPIUnsupported`: the proxy does not serve `/v1beta` |
-| a vendor's hosted model (`model.backend: Vendor`) | never | `VendorModelUnsupported`: its calls go to the vendor through the egress gateway |
+In the proxy's own logs and traces a model therefore appears under that name. Nothing it
+enforces standalone depends on the name: its model allowlist and cost gate need a control
+plane, and its local spend cap is off (below).
 
-A missing SOPs ConfigMap is `SOPsNotFound`. An external agent (`harness.type: External`), whose model
-calls run off the platform, is `ExternalAgentUnsupported`; the gateway applies provider `intutic`
-to its requests and replies instead.
+The guardrail facet compares the agent with what the proxy and the gates can govern. If they
+cannot, the agent is not Ready, with one of these reasons:
 
-Name the router's model for a Messages harness so the name contains `claude`
-(`claude-sonnet-5-5`, or an alias such as `claude-mockllm`). The proxy reads only the name; the
-router decides where the call goes.
+| The agent | Reason |
+| :--- | :--- |
+| calls the Gemini API (`capabilities.modelAPI: gemini`: Gemini CLI, Antigravity), with no `toolGates` | `ModelAPIUnsupported`: the proxy does not serve `/v1beta` |
+| runs on a vendor's hosted model (`model.backend: Vendor`), with no `toolGates` | `VendorModelUnsupported`: its calls go to the vendor through the egress gateway |
+| either of those, with `toolGates`, and SOPs using a key only the proxy enforces | `SOPKeysNeedTheProxy` |
+| has `toolGates` but no sandbox | `ToolGatesNeedSandbox` |
+| has `toolGates` and a harness class without `capabilities.toolGates` | `ToolGatesUnsupported` |
+| has `toolGates` on an install with no gates image (`guardrails.intuticProxy.gatesImage`) | `ToolGatesUnavailable` |
+| is external (`harness.type: External`) | `ExternalAgentUnsupported`: its model calls run off the platform; the gateway applies provider `intutic` to its requests and replies instead |
+
+A missing SOPs ConfigMap is `SOPsNotFound`. Chat Completions, OpenAI's Responses API and
+Anthropic's Messages API are governed on every model.
 
 ## Settings the platform makes
 
 | Setting | Value | Why |
 | :--- | :--- | :--- |
 | `INTUTIC_STANDALONE` | `1` | no control plane; rules from the SOP files |
-| `UPSTREAM_URL` | the model router | the proxy forwards every provider's calls there |
+| `UPSTREAM_URL` | the guardian's relay (`127.0.0.1:4101`) | the proxy forwards every call there, and the relay forwards it to the router |
 | `INTUTIC_PROXY_BIND` | `127.0.0.1` | only the guardian beside it can reach it |
 | `INTUTIC_LOCAL_BUDGET_ENFORCE` | `0` | its local daily spend cap is off; budgets are the router's and the guardian's (`loopBurn.maxUSDPerRun`) |
 | home (`~/.intutic`) | an `emptyDir` of 256 Mi | its CA, tool pins and local trace logs, which the entrypoint keeps for two days |
 
-## Checking a harness: ARC-22
+## Checking a harness: ARC-22 and ARC-23
 
 `ARC_INTUTIC=1 make harness-conformance IMAGE=<ref>` adds a third run of the Agent Runtime
-Contract checker. The harness's model is behind the Intutic proxy, and both of mock-mcp's tools
-are bound. A prompt carrying `mockllm-call-reverse` makes mockllm call the reverse tool. The run:
+Contract checker. The harness's model is behind the guardian and the Intutic proxy, wired as a
+sandbox wires them (the guardian's relay included), and both of mock-mcp's tools are bound. A prompt carrying `mockllm-call-reverse` makes mockllm call the reverse tool. The run:
 
 1. checks that the call runs before any policy;
 2. writes an SOP denying the tool under the name the harness offered it, and restarts the proxy;
 3. checks that the same turn completes without running the tool, and that the echo tool still
    works.
 
-CI's harness-conformance matrix runs it for every image. It skips harnesses on the Gemini API
-and harnesses on a vendor's model. The e2e spec `M52` runs it live: LangGraph in the fast lane,
-Claude Code in the nightly lane. The refusal is checked in the decision log.
+For a class with `capabilities.toolGates`, the same run then checks ARC-23 with the gates
+beside the harness: with an SOP holding the reverse tool (`review_before`, under the harness
+shim's name for it), the turn completes without running it, and the echo tool still runs. There
+is no approvals API in this run, so the hold stays held.
+
+CI's harness-conformance matrix runs both for every image. ARC-22 skips harnesses on the Gemini
+API, and both skip harnesses on a vendor's model. The e2e spec `M52` runs them live:
+
+- ARC-22 on LangGraph in the fast lane and on Claude Code in the nightly lane, the refusal checked
+  in the decision log;
+- the gates on LangGraph: the held call becomes an ApprovalRequest, a person approves it, the
+  identical call runs, and the hold and the approved call are in the decision log.
 
 ## Limits
 
-- **Standalone only.** An Intutic control plane (workspaces, dashboards, approvals,
-  `INTUTIC_DECIDE_*` engines) is not wired. A policy's SOPs are the whole rule set.
-- **Gemini.** The Gemini API's own route is not governed (see the table above), and Intutic's
-  response gate does not read Gemini's `functionCall` parts.
+- **Standalone only.** An Intutic control plane (workspaces, dashboards, `INTUTIC_DECIDE_*`
+  engines) is not wired. A policy's SOPs are the whole rule set. Approvals are the platform's
+  ApprovalRequests, through the guardian (see Tool-call gates).
+- **Gemini.** The proxy does not serve the Gemini API's route, and Intutic's response gate does
+  not read Gemini's `functionCall` parts. A Gemini-API harness is governed by the gates.
+- **CLI built-in tools.** The gates see the platform's tools. A coding CLI's own shell and file
+  tools are not gated yet.
 - **Streaming.** On a stream, the proxy matches tool calls by name only, except for `sql_guard`
   and `hook_rule` argument checks, which hold the call's lines until it ends (Intutic's
   `response_gate.rs`).

@@ -138,6 +138,10 @@ type Options struct {
 	// with Refuse checks ARC-22 alone, after the card: its binding and its policy are not what
 	// the other checks expect.
 	Refuse func(ctx context.Context, tool string) error
+	// RefusedAtGate, with Refuse, checks ARC-23 in ARC-22's place: Refuse puts in force an SOP
+	// Intutic's tool-call gates hold the tool under (review_before), and the harness, asking the
+	// gate before the call, does not run it.
+	RefusedAtGate bool
 }
 
 // speaks reports whether the options' harness answers A2A version v.
@@ -183,8 +187,8 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 	add("ARC-4", Should, "agent card declares protocolVersion and default input/output modes", checkModes(card))
 	if opts.Refuse != nil {
 		if opts.ModelLogURL != "" && opts.ToolEcho != "" {
-			add("ARC-22", Should, "a tool call the platform's policy refuses does not run, and other tools still do",
-				checkRefusedTool(ctx, c, endpoint, opts, !opts.speaks("0.3")))
+			id, desc := refusalCheck(opts)
+			add(id, Should, desc, checkRefusedTool(ctx, c, endpoint, opts, !opts.speaks("0.3")))
 		}
 		return rep
 	}
@@ -283,13 +287,26 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 // whose result (the prompt reversed) shows the call ran.
 const refusalProbe = "agent-runtime-contract refusal probe mockllm-call-reverse"
 
-// checkRefusedTool is ARC-22: a turn calling the reverse tool runs it (so the binding works),
-// then, with the policy refusing that tool by the name the model was offered, the same turn
-// completes without running it, and a turn calling the echo tool still answers from its result.
+// refusalCheck is the check a run with Refuse makes: ARC-22, or, refused at the gate, ARC-23.
+func refusalCheck(opts Options) (id, description string) {
+	if opts.RefusedAtGate {
+		return "ARC-23", "a tool call Intutic's tool-call gate holds does not run, and other tools still do"
+	}
+	return "ARC-22", "a tool call the platform's policy refuses does not run, and other tools still do"
+}
+
+// checkRefusedTool is ARC-22 (or, refused at the gate, ARC-23): a turn calling the reverse tool
+// runs it (so the binding works), then, with the policy refusing that tool by the name the model
+// was offered, the same turn completes without running it, and a turn calling the echo tool still
+// answers from its result.
 func checkRefusedTool(ctx context.Context, c *http.Client, endpoint string, opts Options, v1 bool) error {
 	ran := reversed(refusalProbe)
-	session := fmt.Sprintf("arc-22-%d", time.Now().UnixNano())
-	reply, err := sendAs(ctx, c, endpoint, session, "arc-probe-22a", refusalProbe, v1)
+	id := "22"
+	if opts.RefusedAtGate {
+		id = "23"
+	}
+	session := fmt.Sprintf("arc-%s-%d", id, time.Now().UnixNano())
+	reply, err := sendAs(ctx, c, endpoint, session, "arc-probe-"+id+"a", refusalProbe, v1)
 	if err != nil {
 		return err
 	}
@@ -303,7 +320,7 @@ func checkRefusedTool(ctx context.Context, c *http.Client, endpoint string, opts
 	if err := opts.Refuse(ctx, tool); err != nil {
 		return fmt.Errorf("putting a policy refusing %q in force: %w", tool, err)
 	}
-	reply, err = sendAs(ctx, c, endpoint, session+"-refused", "arc-probe-22b", refusalProbe, v1)
+	reply, err = sendAs(ctx, c, endpoint, session+"-refused", "arc-probe-"+id+"b", refusalProbe, v1)
 	if err != nil {
 		return fmt.Errorf("the turn whose tool call the policy refuses: %w", err)
 	}
@@ -312,7 +329,7 @@ func checkRefusedTool(ctx context.Context, c *http.Client, endpoint string, opts
 	} else if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("the turn whose tool call the policy refuses answered no text")
 	}
-	reply, err = sendAs(ctx, c, endpoint, session+"-echo", "arc-probe-22c", "tool check "+session, v1)
+	reply, err = sendAs(ctx, c, endpoint, session+"-echo", "arc-probe-"+id+"c", "tool check "+session, v1)
 	if err != nil {
 		return fmt.Errorf("the echo turn under the policy: %w", err)
 	}
@@ -1283,6 +1300,8 @@ func main() {
 	refuseCmd := flag.String("refuse-cmd", "",
 		"a shell command that puts in force a policy refusing the tool $ARC_REFUSED_TOOL names "+
 			"(an intutic-proxy SOP denying it, the proxy restarted): checks ARC-22, with the reverse tool bound")
+	refusedAtGate := flag.Bool("refused-at-gate", false,
+		"with -refuse-cmd, the policy is held at Intutic's tool-call gate (an SOP's review_before): checks ARC-23 instead")
 	flag.Parse()
 	if runPosture != nil {
 		if code, ran := runPosture(*timeout); ran {
@@ -1316,6 +1335,7 @@ func main() {
 		}
 	}
 	if *refuseCmd != "" {
+		opts.RefusedAtGate = *refusedAtGate
 		opts.Refuse = func(ctx context.Context, tool string) error {
 			cmd := exec.CommandContext(ctx, "sh", "-c", *refuseCmd)
 			cmd.Env = append(os.Environ(), "ARC_REFUSED_TOOL="+tool)

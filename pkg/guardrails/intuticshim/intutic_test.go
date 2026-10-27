@@ -18,6 +18,7 @@ package intuticshim
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -172,15 +173,16 @@ func TestMapPolicyMarksTheIntuticProxysUpstream(t *testing.T) {
 }
 
 func TestTheIntuticProxyContainerListensOnLocalhostBesideTheGuardian(t *testing.T) {
-	c := (&IntuticProxy{ProxyImage: "ghcr.io/intutic/intutic-proxy:dev"}).RenderProxyContainer("http://litellm:4000")
+	c := (&IntuticProxy{ProxyImage: "ghcr.io/intutic/intutic-proxy:dev"}).RenderProxyContainer(IntuticRelayURL)
 	env := map[string]string{}
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
 	}
-	if env["UPSTREAM_URL"] != "http://litellm:4000" || env["INTUTIC_PROXY_BIND"] != "127.0.0.1" || env["PORT"] != "4100" {
+	if env["UPSTREAM_URL"] != IntuticRelayURL || env["INTUTIC_PROXY_BIND"] != "127.0.0.1" || env["PORT"] != "4100" {
 		t.Errorf("env = %v", env)
 	}
-	if IntuticProxyURL != "http://127.0.0.1:4100" || IntuticProxyPort == SidecarPort || IntuticProxyPort == EgressPort {
+	if IntuticProxyURL != "http://127.0.0.1:4100" || IntuticRelayURL != "http://127.0.0.1:4101" ||
+		IntuticProxyPort == SidecarPort || IntuticProxyPort == EgressPort || IntuticRelayPort == SidecarPort || IntuticRelayPort == EgressPort {
 		t.Errorf("the Intutic proxy's port %d must be its own in the guardian's pod", IntuticProxyPort)
 	}
 	if vols := IntuticVolumes(""); vols[0].EmptyDir == nil || vols[1].EmptyDir.SizeLimit == nil {
@@ -202,5 +204,115 @@ func TestTheIntuticProxyIsToldTheSession(t *testing.T) {
 	call(p, "session-7")
 	if got != "session-7" {
 		t.Errorf("x-session-id = %q, want the platform's session", got)
+	}
+}
+
+// The guardian names each call's model so the Intutic proxy, which picks a provider from the
+// name, forwards it in the wire it came in on, and its relay restores the name for the router.
+// fakeIntutic routes as Intutic 3.0.5 does (get_model_provider, wire_route): it forwards a call
+// whose model's provider speaks the call's wire, with the caller's headers, and refuses the rest.
+func TestTheRelayGivesTheRouterTheModelTheHarnessNamed(t *testing.T) {
+	var gotModel, gotRelay string
+	router := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Model string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotModel, gotRelay = body.Model, r.Header.Get(intuticRelayHeader)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+	var p *Proxy
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.IntuticRelay(router.URL).ServeHTTP(w, r) }))
+	t.Cleanup(relay.Close)
+	fakeIntutic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct{ Model string }
+		_ = json.Unmarshal(body, &req)
+		m := strings.ToLower(req.Model)
+		anthropic := strings.Contains(m, "claude")
+		native := anthropic == strings.HasPrefix(r.URL.Path, "/v1/messages") &&
+			!strings.Contains(m, "gemini") && !strings.Contains(m, "/")
+		if !native {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"type":"unsupported_route"}}`)
+			return
+		}
+		fwd, _ := http.NewRequest(r.Method, relay.URL+r.URL.Path, bytes.NewReader(body))
+		fwd.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(fwd)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	t.Cleanup(fakeIntutic.Close)
+	p = NewProxy(fakeIntutic.URL, testUpstreamKey, Config{Intutic: true})
+
+	for _, tc := range []struct{ path, model string }{
+		{"/v1/messages", "mockllm"},                    // Claude Code on a model named otherwise
+		{"/v1/responses", "claude-sonnet-5-5"},         // Codex on a Claude model
+		{"/v1/chat/completions", "claude-sonnet-5-5"},  // a framework on a Claude model
+		{"/v1/chat/completions", "gemini-2.5-flash"},   // … on a Gemini model
+		{"/v1/chat/completions", "vertex/claude-opus"}, // … on a router name with a cloud's prefix
+	} {
+		gotModel, gotRelay = "", ""
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"model":"`+tc.model+`","input":"hi"}`))
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || gotModel != tc.model || gotRelay != "" {
+			t.Errorf("%s %s: status %d, the router got model %q (relay header %q): %s", tc.path, tc.model, rec.Code, gotModel, gotRelay, rec.Body)
+		}
+	}
+}
+
+// The relay is on the pod's localhost, which the harness shares: a call without the guardian's
+// token, the harness's own, is refused, so the harness cannot reach the router around both proxies.
+func TestTheRelayRefusesACallWithoutTheGuardiansToken(t *testing.T) {
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the router was called")
+	}))
+	t.Cleanup(router.Close)
+	p := NewProxy("http://127.0.0.1:1", testUpstreamKey, Config{Intutic: true})
+	for _, token := range []string{"", "guess"} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"agentidp-6d"}`))
+		if token != "" {
+			req.Header.Set(intuticRelayHeader, token)
+		}
+		rec := httptest.NewRecorder()
+		p.IntuticRelay(router.URL).ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("token %q: status %d, want 403", token, rec.Code)
+		}
+	}
+}
+
+func TestIntuticAliasesRoundTrip(t *testing.T) {
+	for _, model := range []string{"mockllm", "claude-sonnet-5-5", "bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0", "qwen3:32b"} {
+		for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
+			alias := intuticAlias(path, model)
+			if got := intuticModelName(alias); got != model {
+				t.Errorf("%s %s: %q restores to %q", path, model, alias, got)
+			}
+			claude := strings.Contains(alias, "claude")
+			if claude != (path == "/v1/messages") || strings.Contains(alias, "gemini") || strings.Contains(alias, "/") {
+				t.Errorf("%s %s: alias %q names another wire's provider", path, model, alias)
+			}
+		}
+	}
+	if got := intuticModelName("mockllm"); got != "mockllm" {
+		t.Errorf("a name that is no alias came back as %q", got)
+	}
+	if got := string(renameModel([]byte(`not json`), strings.ToUpper)); got != "not json" {
+		t.Errorf("a body that is no JSON changed: %q", got)
+	}
+}
+
+// The kubelet probes the gates on the pod's IP, where only their health endpoint listens: the
+// check endpoint answers on localhost alone.
+func TestTheGatesAreProbedOnTheirHealthPort(t *testing.T) {
+	c := (&IntuticProxy{GatesImage: "ghcr.io/intutic/intutic-gates:dev"}).RenderGatesContainer("http://127.0.0.1:4000")
+	if c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet.Port.IntVal != IntuticGatesHealthPort || IntuticGatesHealthPort == IntuticGatePort {
+		t.Errorf("probe = %+v, want /healthz on %d, apart from the check endpoint's %d", c.ReadinessProbe, IntuticGatesHealthPort, IntuticGatePort)
 	}
 }

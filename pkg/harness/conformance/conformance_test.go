@@ -535,8 +535,12 @@ func (h *refusalHarness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestRunRefusedToolCheck(t *testing.T) {
-	check := func(h *refusalHarness) (bool, string) {
+	check := func(h *refusalHarness, atGate bool) (bool, string) {
 		t.Helper()
+		id := "ARC-22"
+		if atGate {
+			id = "ARC-23"
+		}
 		h.log = map[string][]string{}
 		harness := httptest.NewServer(h)
 		t.Cleanup(harness.Close)
@@ -550,20 +554,22 @@ func TestRunRefusedToolCheck(t *testing.T) {
 		}))
 		t.Cleanup(model.Close)
 		rep := Run(context.Background(), harness.Client(), harness.URL, Options{
-			ModelLogURL: model.URL, ToolEcho: "mock-mcp-echo",
+			ModelLogURL: model.URL, ToolEcho: "mock-mcp-echo", RefusedAtGate: atGate,
 			Refuse: func(_ context.Context, tool string) error { h.refused = tool; return nil }})
 		for _, r := range rep.Results {
-			if r.ID == "ARC-22" {
+			if r.ID == id {
 				return r.Passed, r.Detail
 			}
 		}
-		t.Fatal("ARC-22 did not run")
+		t.Fatalf("%s did not run", id)
 		return false, ""
 	}
-	if ok, detail := check(&refusalHarness{}); !ok {
-		t.Errorf("a harness whose refused call does not run: %s", detail)
-	}
-	if ok, _ := check(&refusalHarness{ignoresPolicy: true}); ok {
-		t.Error("ARC-22 must fail when the refused tool still runs")
+	for _, atGate := range []bool{false, true} {
+		if ok, detail := check(&refusalHarness{}, atGate); !ok {
+			t.Errorf("at the gate %v: a harness whose refused call does not run: %s", atGate, detail)
+		}
+		if ok, _ := check(&refusalHarness{ignoresPolicy: true}, atGate); ok {
+			t.Errorf("at the gate %v: the check must fail when the refused tool still runs", atGate)
+		}
 	}
 }

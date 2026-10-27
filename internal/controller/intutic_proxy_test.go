@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -44,9 +45,19 @@ func TestIntuticProxyProblem(t *testing.T) {
 		return &platformv1beta1.HarnessClass{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: platformv1beta1.HarnessClassSpec{Capabilities: platformv1beta1.HarnessClassCapabilities{ModelAPI: api}}}
 	}
-	sops := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "sops"}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sops,
+	sops := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "sops"},
+		Data: map[string]string{"holds.md": "---\nreview_before: action:deploy\nrequires_before: action:run_tests[ok] -> action:deploy\n---\ndeny_tools: in the body\n"}}
+	proxyKeys := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "deny"},
+		Data: map[string]string{"deny.md": "---\ndeny_tools: reverse\nmax_calls: reverse <= 1\nrequires_before: a -> b\n---\n"}}
+	gateKeys := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "gate-keys"},
+		Data: map[string]string{"g.md": "---\ndeny_tools: reverse\nhook_rule: {\"id\":\"r\",\"tools\":[\"Bash\"],\"argContains\":[\"x\"]}\n---\n"}}
+	gated, gatedChat := class("gated", "gemini"), class("gated-chat", "")
+	gated.Spec.Capabilities.ToolGates, gatedChat.Spec.Capabilities.ToolGates = true, true
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sops, proxyKeys, gateKeys, gated, gatedChat,
 		class("chat", ""), class("messages", "anthropic"), class("responses", "responses"), class("gemini", "gemini")).Build()
+	guardrails.Register(intuticshim.IntuticProxyProviderName, func() guardrails.Provider {
+		return &intuticshim.IntuticProxy{GatesImage: "ghcr.io/intutic/intutic-gates:dev"}
+	})
 	policy := func(provider, sopsRef string) *platformv1beta1.GuardrailPolicy {
 		gp := &platformv1beta1.GuardrailPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "p"},
 			Spec: platformv1beta1.GuardrailPolicySpec{Provider: provider}}
@@ -55,11 +66,26 @@ func TestIntuticProxyProblem(t *testing.T) {
 		}
 		return gp
 	}
+	withGates := func(gp *platformv1beta1.GuardrailPolicy) *platformv1beta1.GuardrailPolicy {
+		if gp.Spec.Intutic == nil {
+			gp.Spec.Intutic = &platformv1beta1.GuardrailIntuticSpec{}
+		}
+		gp.Spec.Intutic.ToolGates = true
+		return gp
+	}
 	agent := func(typ, model string) *platformv1beta1.ManagedAgent {
 		return &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "a"},
 			Spec: platformv1beta1.ManagedAgentSpec{Harness: platformv1beta1.HarnessSpec{Type: typ},
-				Model: platformv1beta1.ModelSpec{Model: model}}}
+				Model: platformv1beta1.ModelSpec{Model: model}, Sandbox: platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}}}
 	}
+	vendor := func(typ string) *platformv1beta1.ManagedAgent {
+		ma := agent(typ, "m")
+		ma.Spec.Model.Backend = platformv1beta1.ModelBackendVendor
+		ma.Spec.Model.Vendor = &platformv1beta1.ModelVendorSpec{Name: "anthropic"}
+		return ma
+	}
+	unsandboxed := agent("gated", "m")
+	unsandboxed.Spec.Sandbox.Enabled = nil
 	for _, tc := range []struct {
 		name string
 		ma   *platformv1beta1.ManagedAgent
@@ -70,21 +96,42 @@ func TestIntuticProxyProblem(t *testing.T) {
 		{"a Chat Completions class on any model", agent("chat", "claude-sonnet-5-5"), policy("intutic-proxy", "sops"), ""},
 		{"the SOPs ConfigMap is missing", agent("chat", "m"), policy("intutic-proxy", "nope"), "SOPsNotFound"},
 		{"the Gemini API", agent("gemini", "gemini-3"), policy("intutic-proxy", ""), "ModelAPIUnsupported"},
+		// The guardian names each call's model for its wire, so the proxy serves both on any model.
 		{"Messages on a Claude model", agent("messages", "claude-sonnet-5-5"), policy("intutic-proxy", ""), ""},
-		{"Messages on another model", agent("messages", "qwen3"), policy("intutic-proxy", ""), "ModelAPIUnsupported"},
+		{"Messages on another model", agent("messages", "qwen3"), policy("intutic-proxy", ""), ""},
 		{"Responses on another model", agent("responses", "gpt-5"), policy("intutic-proxy", ""), ""},
-		{"Responses on a Claude model", agent("responses", "claude-sonnet-5-5"), policy("intutic-proxy", ""), "ModelAPIUnsupported"},
+		{"Responses on a Claude model", agent("responses", "claude-sonnet-5-5"), policy("intutic-proxy", ""), ""},
 		{"a class not there yet", agent("missing", "m"), policy("intutic-proxy", ""), ""},
-		{"a vendor-hosted model", func() *platformv1beta1.ManagedAgent {
-			ma := agent("chat", "m")
-			ma.Spec.Model.Backend = platformv1beta1.ModelBackendVendor
-			ma.Spec.Model.Vendor = &platformv1beta1.ModelVendorSpec{Name: "anthropic"}
-			return ma
-		}(), policy("intutic-proxy", ""), "VendorModelUnsupported"},
+		{"a vendor-hosted model", vendor("chat"), policy("intutic-proxy", ""), "VendorModelUnsupported"},
+		// The gates govern what the proxy cannot see, with the SOP keys they enforce.
+		{"the Gemini API, gated", agent("gated", "gemini-3"), withGates(policy("intutic-proxy", "sops")), ""},
+		{"a vendor-hosted model, gated", vendor("gated"), withGates(policy("intutic-proxy", "sops")), ""},
+		{"gated, with keys only the proxy enforces", agent("gated", "gemini-3"), withGates(policy("intutic-proxy", "deny")), "SOPKeysNeedTheProxy"},
+		{"gated, with deny_tools and hook_rule, which the gates enforce", vendor("gated"), withGates(policy("intutic-proxy", "gate-keys")), ""},
+		{"gated where the proxy sees the calls too", agent("gated-chat", "m"), withGates(policy("intutic-proxy", "deny")), ""},
+		{"gates for a class that does not ask them", agent("chat", "m"), withGates(policy("intutic-proxy", "")), "ToolGatesUnsupported"},
+		{"gates for an agent with no sandbox", unsandboxed, withGates(policy("intutic-proxy", "")), "ToolGatesNeedSandbox"},
 	} {
 		reason, msg, err := intuticProxyProblem(context.Background(), c, tc.ma, tc.gp)
 		if err != nil || reason != tc.want {
 			t.Errorf("%s: %q (%s), %v; want %q", tc.name, reason, msg, err, tc.want)
+		}
+	}
+
+	// The proxy is rendered, and the guardian names models for it, exactly where it governs.
+	guardrails.Register(intuticshim.IntuticProxyProviderName, func() guardrails.Provider { return &intuticshim.IntuticProxy{} })
+	for _, tc := range []struct {
+		ma   *platformv1beta1.ManagedAgent
+		gp   *platformv1beta1.GuardrailPolicy
+		want bool
+	}{
+		{agent("messages", "qwen3"), policy("intutic-proxy", ""), true},
+		{agent("gemini", "gemini-3"), policy("intutic-proxy", ""), false},
+		{agent("chat", "m"), policy("intutic", ""), false},
+	} {
+		ip, err := intuticProxyFor(context.Background(), c, tc.ma, tc.gp)
+		if err != nil || (ip != nil) != tc.want {
+			t.Errorf("%s under %s: proxy %v (%v), want %v", tc.ma.Spec.Harness.Type, tc.gp.Spec.Provider, ip != nil, err, tc.want)
 		}
 	}
 }
@@ -96,17 +143,19 @@ func TestTheGuardianDeploymentCarriesTheIntuticProxy(t *testing.T) {
 	ip := &intuticshim.IntuticProxy{ProxyImage: "ghcr.io/intutic/intutic-proxy:dev"}
 	opts := &sandbox.GuardianOptions{Container: (&intuticshim.Intutic{}).RenderSidecar(platformv1beta1.GuardrailPolicy{}),
 		UpstreamBaseURL: "http://litellm:4000", ConfigMapName: "a-guardian", UpstreamAPIKeySecretName: "key",
-		Intutic: &sandbox.IntuticOptions{Container: ip.RenderProxyContainer("http://litellm:4000")}}
+		Intutic: &sandbox.IntuticOptions{Container: ip.RenderProxyContainer(intuticshim.IntuticRelayURL)}}
 	d := buildGuardianDeployment(ma, opts, "ghcr.io/intutic/guardian:dev", true, false)
 	pod := d.Spec.Template.Spec
 	if len(pod.Containers) != 2 || pod.Containers[1].Name != intuticshim.IntuticProxyContainerName ||
 		pod.Containers[1].ReadinessProbe == nil || pod.Containers[1].ReadinessProbe.HTTPGet.Path != "/health" {
 		t.Fatalf("containers = %+v, want the guardian and the Intutic proxy with its readiness probe", pod.Containers)
 	}
+	env := map[string]string{}
 	for _, e := range pod.Containers[0].Env {
-		if e.Name == "GUARDIAN_UPSTREAM_BASE_URL" && e.Value != intuticshim.IntuticProxyURL {
-			t.Errorf("the guardian forwards to %s, want the Intutic proxy", e.Value)
-		}
+		env[e.Name] = e.Value
+	}
+	if env["GUARDIAN_UPSTREAM_BASE_URL"] != intuticshim.IntuticProxyURL || env["GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL"] != "http://litellm:4000" {
+		t.Errorf("the guardian forwards to %q and relays to %q, want the Intutic proxy and the router", env["GUARDIAN_UPSTREAM_BASE_URL"], env["GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL"])
 	}
 	names := map[string]bool{}
 	for _, v := range pod.Volumes {
@@ -134,5 +183,37 @@ func TestAnExternalAgentUnderTheIntuticProxyIsNotReady(t *testing.T) {
 	o, err := r.reconcileExternal(context.Background(), ma)
 	if err != nil || o.Reason != "ExternalAgentUnsupported" || o.Status != metav1.ConditionFalse {
 		t.Errorf("outcome = %+v, %v; want ExternalAgentUnsupported", o, err)
+	}
+}
+
+// With intutic.toolGates the sandbox gets the gates, whose control plane is the guardian beside
+// them or, for a vendor-hosted agent, its egress gateway; and the proxy leaves review_before: and
+// closed_lanes: to them.
+func TestToolGatesAreRenderedWithTheirControlPlane(t *testing.T) {
+	guardrails.Register(intuticshim.IntuticProxyProviderName, func() guardrails.Provider {
+		return &intuticshim.IntuticProxy{ProxyImage: "ghcr.io/intutic/intutic-proxy:dev", GatesImage: "ghcr.io/intutic/intutic-gates:dev"}
+	})
+	gp := &platformv1beta1.GuardrailPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "p"},
+		Spec: platformv1beta1.GuardrailPolicySpec{Provider: intuticshim.IntuticProxyProviderName,
+			Intutic: &platformv1beta1.GuardrailIntuticSpec{SOPsConfigMapRef: "sops", ToolGates: true}}}
+	envOf := func(c corev1.Container) map[string]string {
+		out := map[string]string{}
+		for _, e := range c.Env {
+			out[e.Name] = e.Value
+		}
+		return out
+	}
+	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "a"}}
+	opts := guardianRenderer{}.options(ma, gp, intuticProxyProvider(gp), "cm", "key")
+	if opts.Gates == nil || envOf(opts.Gates.Container)["INTUTIC_CONTROL_PLANE_URL"] != "http://127.0.0.1:4000" || opts.Gates.SOPsConfigMap != "sops" {
+		t.Fatalf("gates = %+v, want them asking the guardian beside them", opts.Gates)
+	}
+	if envOf(opts.Intutic.Container)["INTUTIC_HOLDS_AT_GATES"] != "1" {
+		t.Errorf("the proxy must leave the holds to the gates: %v", opts.Intutic.Container.Env)
+	}
+	ma.Spec.Model = platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendVendor, Vendor: &platformv1beta1.ModelVendorSpec{Name: "anthropic"}}
+	opts = guardianRenderer{}.options(ma, gp, nil, "cm", "")
+	if opts.Gates == nil || envOf(opts.Gates.Container)["INTUTIC_CONTROL_PLANE_URL"] != GuardianEgressURL(ma) || opts.Intutic != nil {
+		t.Errorf("vendor: gates = %+v, proxy = %+v; want the gates asking the egress gateway, and no proxy", opts.Gates, opts.Intutic)
 	}
 }

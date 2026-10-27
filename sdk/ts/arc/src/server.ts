@@ -16,6 +16,7 @@ import {
 import { UserBuilder, agentCardHandler, jsonRpcHandler } from "@a2a-js/sdk/server/express";
 import { holds, type ChatMessage, type Hold } from "./model.ts";
 import { type Runtime, SESSION_HEADER } from "./runtime.ts";
+import { turnSession } from "./tools.ts";
 import { WorkspaceTaskStore, terminal } from "./taskstore.ts";
 
 /** The kinds of Event (ARC v0.3 §5): answer text, or what the agent did on the way. */
@@ -203,7 +204,7 @@ class Executor implements AgentExecutor {
   /** The agent's reply, a turn that ran out of time named as such. */
   private async reply(turn: Turn, timeout?: AbortSignal): Promise<Reply> {
     try {
-      const out = await this.agent.reply(turn);
+      const out = await turnSession.run(turn.sessionID, () => this.agent.reply(turn));
       return typeof out === "string" ? { text: out } : out;
     } catch (e) {
       if (timeout?.aborted) {

@@ -80,13 +80,25 @@ type GuardianOptions struct {
 	// certificate it gets from this ConfigMap.
 	Vendor *VendorOptions
 	// Intutic, set for provider intutic-proxy, puts Intutic's proxy beside the guardian: the
-	// guardian forwards to it on localhost, and it forwards to UpstreamBaseURL.
+	// guardian forwards to it on localhost, and it forwards to the guardian's relay, which
+	// forwards to UpstreamBaseURL.
 	Intutic *IntuticOptions
+	// Gates, set for an intutic-proxy policy's toolGates, runs Intutic's tool-call gates beside
+	// the harness, which asks them before each call to a platform tool.
+	Gates *IntuticGatesOptions
+}
+
+// IntuticGatesOptions is the tool-call gates' sidecar (provider intutic-proxy, toolGates).
+type IntuticGatesOptions struct {
+	// Container is intuticshim.IntuticProxy.RenderGatesContainer's.
+	Container corev1.Container
+	// SOPsConfigMap names the policy's SOPs ConfigMap; empty, the gates compile none.
+	SOPsConfigMap string
 }
 
 // IntuticOptions is the Intutic proxy the guardian forwards to (provider intutic-proxy).
 type IntuticOptions struct {
-	// Container is intuticshim.IntuticProxy.RenderProxyContainer's, upstream already set.
+	// Container is intuticshim.IntuticProxy.RenderProxyContainer's, its upstream the relay.
 	Container corev1.Container
 	// SOPsConfigMap names the policy's SOPs ConfigMap; empty runs the proxy with none.
 	SOPsConfigMap string
@@ -149,6 +161,9 @@ func GuardianEnv(opts *GuardianOptions) []corev1.EnvVar {
 			corev1.EnvVar{Name: "GUARDIAN_AGENT_NAME", Value: opts.AgentName},
 		)
 	}
+	if opts.Intutic != nil {
+		env = append(env, corev1.EnvVar{Name: "GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL", Value: opts.UpstreamBaseURL})
+	}
 	// Slice G: decision logs. Same omit-when-unset rule; the identity vars above are what
 	// the guardian keys its records by, so a decision-log URL without them is not rendered.
 	if opts.DecisionLogURL != "" && opts.ApprovalsAPIURL != "" {
@@ -196,5 +211,40 @@ func applyGuardian(podSpec map[string]any, opts *GuardianOptions) error {
 		}
 		podSpec["volumes"] = append(podSpec["volumes"].([]any), m)
 	}
+	return nil
+}
+
+// applyGates adds the tool-call gates' sidecar to podSpec, with their shared volume and the
+// SOPs (unless the Intutic proxy's already brought them), and mounts the shared volume into the
+// harness container read-only: the gates' snapshot and approvals are theirs to write.
+func applyGates(podSpec map[string]any, harnessContainer map[string]any, gates *IntuticGatesOptions) error {
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&gates.Container)
+	if err != nil {
+		return fmt.Errorf("converting the Intutic gates container: %w", err)
+	}
+	containers, _ := podSpec["containers"].([]any)
+	podSpec["containers"] = append(containers, m)
+	volumes, _ := podSpec["volumes"].([]any)
+	wanted := []corev1.Volume{intuticshim.IntuticGatesVolume()}
+	hasSOPs := false
+	for _, v := range volumes {
+		if vm, _ := v.(map[string]any); vm[jsonKeyName] == intuticshim.IntuticSOPsVolumeName {
+			hasSOPs = true
+		}
+	}
+	if !hasSOPs {
+		wanted = append(wanted, intuticshim.IntuticSOPsVolume(gates.SOPsConfigMap))
+	}
+	for _, v := range wanted {
+		vm, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&v)
+		if err != nil {
+			return fmt.Errorf("converting the Intutic gates volume: %w", err)
+		}
+		volumes = append(volumes, vm)
+	}
+	podSpec["volumes"] = volumes
+	mounts, _ := harnessContainer["volumeMounts"].([]any)
+	harnessContainer["volumeMounts"] = append(mounts, map[string]any{
+		jsonKeyName: intuticshim.IntuticGatesVolumeName, "mountPath": intuticshim.IntuticGatesMountPath, "readOnly": true})
 	return nil
 }

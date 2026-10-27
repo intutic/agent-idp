@@ -1,0 +1,13 @@
+{
+  "name": "agentidp-intutic-gates",
+  "private": true,
+  "description": "Intutic's tool-call gates for one sandbox, standalone (docs/guides/intutic.md)",
+  "type": "module",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@intutic/cli": "3.0.5",
+    "@intutic/gate": "3.0.5",
+    "@intutic/shared-types": "3.0.5",
+    "@intutic/sync-daemon": "3.0.5"
+  }
+}

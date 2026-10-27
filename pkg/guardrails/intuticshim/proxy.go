@@ -39,6 +39,7 @@ package intuticshim
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -192,6 +193,13 @@ type Proxy struct {
 
 	holdsMu sync.Mutex
 	holds   map[string][]Hold // by session: the durable holds its calls wait on now
+
+	// gateHolds are the holds the agent's Intutic gates recorded with this guardian (gates.go).
+	gateHolds gateHolds
+
+	// relayToken authenticates the guardian's calls to its own relay through the Intutic proxy
+	// (IntuticRelay): random per process, never leaving the pod.
+	relayToken string
 }
 
 // HoldsPath is where a harness asks which of its session's model calls are held for approval
@@ -215,7 +223,7 @@ type Hold struct {
 // doc on why config hot-reload (SetConfig) only affects KillSwitch/DLP dynamically, not
 // loop-burn/circuit-breaker thresholds.
 func NewProxy(upstreamBaseURL, upstreamAPIKey string, cfg Config) *Proxy {
-	p := &Proxy{UpstreamBaseURL: strings.TrimRight(upstreamBaseURL, "/"), UpstreamAPIKey: upstreamAPIKey}
+	p := &Proxy{UpstreamBaseURL: strings.TrimRight(upstreamBaseURL, "/"), UpstreamAPIKey: upstreamAPIKey, relayToken: rand.Text()}
 	p.config.Store(&cfg)
 	p.breaker = NewCircuitBreaker(cfg.LoopBurn.MaxCallsPerMin, cfg.LoopBurn.MaxUSDPerRun, cfg.LoopBurn.Action)
 	p.breaker.SetSessionCap(cfg.LoopBurn.MaxCallsPerSession)
@@ -259,6 +267,9 @@ func (p *Proxy) upstreamClient() *http.Client {
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == HoldsPath {
 		p.serveHolds(w, r)
+		return
+	}
+	if p.ServeGates(w, r) {
 		return
 	}
 	cfg := p.currentConfig()
@@ -350,10 +361,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !p.vendor() {
 		body = injectSessionMetadata(body, session)
 	}
-	if cfg.Intutic && session != "" {
-		// The Intutic proxy keys its per-session state (the tool sequence its loop detectors
-		// read) by this header: without it every conversation is one session, "unknown".
-		r.Header.Set(intuticSessionHeader, session)
+	if cfg.Intutic {
+		if session != "" {
+			// The Intutic proxy keys its per-session state (the tool sequence its loop
+			// detectors read) by this header: without it every conversation is one session.
+			r.Header.Set(intuticSessionHeader, session)
+		}
+		body = renameModel(body, func(model string) string { return intuticAlias(r.URL.Path, model) })
+		r.Header.Set(intuticRelayHeader, p.relayToken)
 	}
 
 	upstreamResp, err := p.forward(r, body)
@@ -534,6 +549,7 @@ type approvalCreateRequest struct {
 
 type approvalSubject struct {
 	Kind        string   `json:"kind"`
+	Tool        string   `json:"tool,omitempty"`
 	Summary     string   `json:"summary,omitempty"`
 	RiskClasses []string `json:"riskClasses,omitempty"`
 }

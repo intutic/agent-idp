@@ -514,6 +514,60 @@ class TurnToolsTest(unittest.TestCase):
         self.assertEqual(steps[3][0::2], ("tool-result", True))
 
 
+class IntuticGateTest(unittest.TestCase):
+    """With AGENTIDP_INTUTIC_GATE_URL set, Intutic's gate is asked before each platform tool runs; a call it
+    refuses or holds answers as the tool's own error, and a gate that cannot answer refuses."""
+
+    def serve_gate(self, answer):
+        asked = []
+
+        class Gate(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):  # noqa: N802
+                asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                raw = json.dumps(answer(asked[-1])).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Gate)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_address[1]}/check", asked
+
+    def gated(self, url):
+        os.environ[arc_shim.INTUTIC_GATE_URL_ENV] = url
+        self.addCleanup(os.environ.pop, arc_shim.INTUTIC_GATE_URL_ENV, None)
+        ran = []
+        return arc_shim._gated(arc_shim.BoundTool("reverse", "", {}, lambda a: ran.append(a) or "cba")), ran
+
+    def test_a_refused_call_does_not_run(self):
+        url, asked = self.serve_gate(lambda q: {"allowed": q["tool"] != "reverse",
+                                                "message": "[Intutic Governance] HELD: reverse needs approval"})
+        tool, ran = self.gated(url)
+        task = arc_shim.Task("t-gate", "ctx", "s-gate", "q", "m")
+        arc_shim._current.task = task
+        self.addCleanup(setattr, arc_shim._current, "task", None)
+        self.assertEqual(tool.call({"text": "abc"}), "error: [Intutic Governance] HELD: reverse needs approval",
+                         "a refusal answers as a tool's own error does")
+        self.assertEqual(ran, [], "the refused tool ran")
+        self.assertEqual(asked, [{"tool": "reverse", "input": {"text": "abc"}, "session": "s-gate"}])
+
+    def test_an_allowed_call_runs(self):
+        url, _ = self.serve_gate(lambda q: {"allowed": True})
+        tool, ran = self.gated(url)
+        self.assertEqual(tool.call({"text": "abc"}), "cba")
+        self.assertEqual(ran, [{"text": "abc"}])
+
+    def test_a_gate_that_cannot_answer_refuses(self):
+        tool, ran = self.gated("http://127.0.0.1:9/check")
+        self.assertRegex(tool.call({}), "^error: .*could not be reached")
+        self.assertEqual(ran, [])
+
+
 class TaskBriefTest(unittest.TestCase):
     def test_a_sends_task_part_reaches_the_workspace_the_turns_processes_and_its_tools(self):
         from http.server import BaseHTTPRequestHandler

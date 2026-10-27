@@ -3,6 +3,7 @@ that speak each protocol: a turn's steps map to TaskEvents, a cancel reaches the
 and a conversation keeps its process and resumes its session. Standard library only."""
 
 import os
+import socket
 import pathlib
 import stat
 import sys
@@ -217,7 +218,11 @@ class FamilyTest(unittest.TestCase):
         os.environ["AGENTIDP_WORKSPACE"] = str(root / "workspace")
         os.environ["ACP_COMMAND"] = "fake-acp"
         os.environ["AGENTIDP_MODEL_BASE_URL"] = "http://127.0.0.1:9/v1"
-        os.environ["TRUEFORGE_PORT"] = "18799"
+        # A free port, never a fixed one: a fake left running by an earlier run would answer this
+        # one's turns, its state not this run's.
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            os.environ["TRUEFORGE_PORT"] = str(free.getsockname()[1])
         for mod in ("arc_acp", "arc_codex", "arc_claude", "arc_trueforge", "arc_pi"):
             sys.modules.pop(mod, None)
         import arc_acp, arc_claude, arc_codex, arc_pi, arc_trueforge  # noqa: E401 - read AGENTIDP_WORKSPACE at import

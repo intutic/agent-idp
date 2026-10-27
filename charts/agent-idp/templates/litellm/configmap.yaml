@@ -19,16 +19,6 @@ data:
           # as $0/call and budget enforcement would never trigger.
           input_cost_per_token: 0.01
           output_cost_per_token: 0.01
-      # claude-mockllm: the same double under a name that says Claude. Intutic's proxy (provider
-      # intutic-proxy) serves Anthropic's Messages API only for such a name, so an agent on a
-      # Messages harness behind it names this one (M52, docs/guides/intutic.md).
-      - model_name: claude-mockllm
-        litellm_params:
-          model: openai/mockllm
-          api_base: http://mockllm.{{ .Release.Namespace }}.svc.cluster.local:8000/v1
-          api_key: sk-dummy-mockllm-not-real
-          input_cost_per_token: 0.01
-          output_cost_per_token: 0.01
       # mockllm-embed: the deterministic embedding model the dev/e2e MemoryClasses embed with
       # (images/mockllm's /v1/embeddings), fronted by LiteLLM so memory-mcp's embedding calls
       # use the same credential path as every model call.

@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AddressInfo } from "node:net";
 import { Runtime, chat, createApp, localMCPURL, mcpHeaderValue, sessionModelURL, toolsFromEnv, type Agent, type Turn } from "../src/index.ts";
+import { turnSession } from "../src/tools.ts";
 
 /** Serves handler on a free localhost port; answers its base URL and a close function. */
 async function listen(handler: http.RequestListener): Promise<{ url: string; close: () => void }> {
@@ -77,6 +78,34 @@ test("bound tools are narrowed to the allowlist, and named apart only where two 
   } finally {
     mcp.close();
     utcp.close();
+  }
+});
+
+test("with Intutic's gate, a tool it refuses does not run, one it allows does, and an unreachable gate refuses", async () => {
+  const mcp = await fakeMCP();
+  const asked: any[] = [];
+  const gate = await listen(async (req, res) => {
+    const q = await body(req);
+    asked.push(q);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(q.tool === "reverse" ? { allowed: false, message: "[Intutic Governance] HELD: reverse" } : { allowed: true }));
+  });
+  const before = process.env.AGENTIDP_INTUTIC_GATE_URL;
+  try {
+    process.env.AGENTIDP_INTUTIC_GATE_URL = `${gate.url}/check`;
+    const rt = new Runtime();
+    rt.tools = [{ name: "a", url: `${mcp.url}/mcp`, token: "t", protocol: "mcp", allowed: [] }];
+    const byName = Object.fromEntries((await rt.boundTools()).map((t) => [t.name, t]));
+    assert.equal(await turnSession.run("s9", () => byName.reverse.call({ text: "abc" })), "error: [Intutic Governance] HELD: reverse");
+    assert.equal(await byName.echo.call({ text: "hi" }), "echo: hi");
+    assert.deepEqual(asked[0], { tool: "reverse", input: { text: "abc" }, session: "s9" }, "the gate is asked with the turn's session");
+    process.env.AGENTIDP_INTUTIC_GATE_URL = "http://127.0.0.1:9/check";
+    assert.match(await byName.echo.call({ text: "hi" }), /^error: .*could not be reached/);
+  } finally {
+    if (before === undefined) delete process.env.AGENTIDP_INTUTIC_GATE_URL;
+    else process.env.AGENTIDP_INTUTIC_GATE_URL = before;
+    mcp.close();
+    gate.close();
   }
 });
 

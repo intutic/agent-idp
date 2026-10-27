@@ -6,7 +6,7 @@
 // bound MCP and UTCP tools (Runtime.boundTools). The TypeScript twin of sdk/go/arc.
 
 export { Runtime, SESSION_HEADER, toolsFromEnv, type ToolBinding } from "./runtime.ts";
-export { MCP_PROTOCOL_VERSION, boundTools, mcpHeaderValue, type BoundTool } from "./tools.ts";
+export { GATE_URL_ENV, MCP_PROTOCOL_VERSION, boundTools, intuticGate, mcpHeaderValue, type BoundTool } from "./tools.ts";
 export { HOLDS_PATH, MAX_TOOL_ROUNDS, chat, holds, modelFetch, type ChatMessage, type Hold, type ToolCall } from "./model.ts";
 export { WorkspaceTaskStore, KEEP_TASKS } from "./taskstore.ts";
 export { MCP_LEGACY_PROTOCOL_VERSION, localMCPURL } from "./localmcp.ts";

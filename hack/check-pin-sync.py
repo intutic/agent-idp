@@ -30,6 +30,27 @@ COPIES = {
 }
 
 
+# The Intutic packages images/intutic-gates installs are pinned exactly to INTUTIC_VERSION, the
+# release its proxy image is built from: the gates and the proxy read the same SOPs.
+INTUTIC_PACKAGE_JSONS = ["images/intutic-gates/package.json"]
+
+
+def intutic_package_problems(version):
+    import json
+    problems = []
+    for f in INTUTIC_PACKAGE_JSONS:
+        deps = json.loads((ROOT / f).read_text()).get("dependencies", {})
+        for name, pin in deps.items():
+            if name.startswith("@intutic/") and pin != version:
+                problems.append(f"{f}: {name} is {pin}, not INTUTIC_VERSION={version}")
+        lock = json.loads((ROOT / f).with_name("package-lock.json").read_text())
+        for name in deps:
+            got = lock.get("packages", {}).get(f"node_modules/{name}", {}).get("version")
+            if name.startswith("@intutic/") and got != version:
+                problems.append(f"{f.replace('package.json', 'package-lock.json')}: {name} is locked at {got}, not {version}")
+    return problems
+
+
 def pins():
     out = {}
     for line in (ROOT / "hack" / "versions.env").read_text().splitlines():
@@ -49,12 +70,14 @@ def main():
         for f in files:
             if want not in (ROOT / f).read_text():
                 problems.append(f"{f}: does not carry {var}={values[var]}")
+    problems += intutic_package_problems(values.get("INTUTIC_VERSION", ""))
     if problems:
         print("Image pins out of sync with hack/versions.env:", file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 1
-    print(f"OK: {sum(len(f) for f in COPIES.values())} copies of {len(COPIES)} pins match hack/versions.env")
+    print(f"OK: {sum(len(f) for f in COPIES.values())} copies of {len(COPIES)} pins match hack/versions.env, "
+          f"and the Intutic packages INTUTIC_VERSION")
     return 0
 
 

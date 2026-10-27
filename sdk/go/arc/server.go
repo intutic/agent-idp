@@ -296,7 +296,7 @@ func (s *Server) execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.S
 				headers[strings.ToLower(k)] = v
 			}
 		}
-		turnCtx, stop := context.WithCancel(ctx)
+		turnCtx, stop := context.WithCancel(withTurnSession(ctx, session))
 		defer stop()
 		if s.rt.TurnTimeout > 0 {
 			var cancelTimeout context.CancelFunc

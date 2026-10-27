@@ -291,7 +291,7 @@ func TestBuildSandboxTemplate_WithGuardianBehindTheIntuticProxy(t *testing.T) {
 		UpstreamBaseURL:          upstream,
 		UpstreamAPIKeySecretName: "ma-default-coding-helper",
 		ConfigMapName:            "coding-helper-guardian-config",
-		Intutic:                  &IntuticOptions{Container: ip.RenderProxyContainer(upstream), SOPsConfigMap: "team-sops"},
+		Intutic:                  &IntuticOptions{Container: ip.RenderProxyContainer(intuticshim.IntuticRelayURL), SOPsConfigMap: "team-sops"},
 	}
 	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://localhost:4000/v1", ma.Spec.Model.Model,
 		"default", "kagent", "agentidp-system", guardian, nil, "", nil)
@@ -315,8 +315,12 @@ func TestBuildSandboxTemplate_WithGuardianBehindTheIntuticProxy(t *testing.T) {
 	if got := envOf(containers[1])["GUARDIAN_UPSTREAM_BASE_URL"]; got != intuticshim.IntuticProxyURL {
 		t.Errorf("the guardian forwards to %s, want the Intutic proxy at %s", got, intuticshim.IntuticProxyURL)
 	}
-	if got := envOf(containers[2])["UPSTREAM_URL"]; got != upstream {
-		t.Errorf("the Intutic proxy forwards to %s, want %s", got, upstream)
+	// The Intutic proxy forwards to the guardian's relay, which forwards to the router.
+	if got := envOf(containers[2])["UPSTREAM_URL"]; got != intuticshim.IntuticRelayURL {
+		t.Errorf("the Intutic proxy forwards to %s, want the guardian's relay at %s", got, intuticshim.IntuticRelayURL)
+	}
+	if got := envOf(containers[1])["GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL"]; got != upstream {
+		t.Errorf("the guardian's relay forwards to %s, want %s", got, upstream)
 	}
 	volumes, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "volumes")
 	var sops, home bool
@@ -745,4 +749,67 @@ func anyStrings(v any) []string {
 		out = append(out, e.(string))
 	}
 	return out
+}
+
+// intutic.toolGates: the gates' sidecar beside the harness, which is told where to ask them and
+// mounts their volume read-only; the SOPs come once, whether or not the Intutic proxy is there
+// (a vendor-hosted agent's pod has no guardian sidecar and no proxy, only the gates).
+func TestBuildSandboxTemplate_WithIntuticGates(t *testing.T) {
+	ip := &intuticshim.IntuticProxy{ProxyImage: "ghcr.io/intutic/intutic-proxy:dev", GatesImage: "ghcr.io/intutic/intutic-gates:dev"}
+	for _, tc := range []struct {
+		name   string
+		opts   *GuardianOptions
+		gates  int // the gates container's index
+		volume int // how many intutic-sops volumes the pod should have
+	}{
+		{"beside the guardian and the proxy", &GuardianOptions{
+			Container: corev1.Container{Name: "guardian"}, UpstreamBaseURL: "http://litellm:4000", ConfigMapName: "g",
+			Intutic: &IntuticOptions{Container: ip.RenderProxyContainer(intuticshim.IntuticRelayURL), SOPsConfigMap: "team-sops"},
+			Gates:   &IntuticGatesOptions{Container: ip.RenderGatesContainer("http://127.0.0.1:4000"), SOPsConfigMap: "team-sops"},
+		}, 3, 1},
+		{"a vendor-hosted agent's", &GuardianOptions{
+			Vendor: &VendorOptions{CACertConfigMap: "ca", CACertKey: "ca.crt"},
+			Gates:  &IntuticGatesOptions{Container: ip.RenderGatesContainer("http://a-guardian.team.svc.cluster.local:4001"), SOPsConfigMap: "team-sops"},
+		}, 1, 1},
+	} {
+		ma := testAgent()
+		u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://localhost:4000/v1", ma.Spec.Model.Model,
+			"default", "kagent", "agentidp-system", tc.opts, nil, "", nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+		if len(containers) != tc.gates+1 || containers[tc.gates].(map[string]any)["name"] != intuticshim.IntuticGatesContainerName {
+			t.Fatalf("%s: %d containers, want the gates at %d", tc.name, len(containers), tc.gates)
+		}
+		h := containers[0].(map[string]any)
+		gateURL := ""
+		for _, e := range h["env"].([]any) {
+			if e.(map[string]any)["name"] == harness.IntuticGateURLEnvVar {
+				gateURL, _ = e.(map[string]any)["value"].(string)
+			}
+		}
+		if gateURL != intuticshim.IntuticGateURL {
+			t.Errorf("%s: the harness asks %q, want the gates' %s", tc.name, gateURL, intuticshim.IntuticGateURL)
+		}
+		readOnly := false
+		for _, m := range h["volumeMounts"].([]any) {
+			if mm := m.(map[string]any); mm["name"] == intuticshim.IntuticGatesVolumeName {
+				readOnly, _ = mm["readOnly"].(bool)
+			}
+		}
+		if !readOnly {
+			t.Errorf("%s: the harness must mount the gates' volume read-only: %v", tc.name, h["volumeMounts"])
+		}
+		volumes, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "volumes")
+		sops := 0
+		for _, v := range volumes {
+			if v.(map[string]any)["name"] == intuticshim.IntuticSOPsVolumeName {
+				sops++
+			}
+		}
+		if sops != tc.volume {
+			t.Errorf("%s: %d SOPs volumes, want %d", tc.name, sops, tc.volume)
+		}
+	}
 }

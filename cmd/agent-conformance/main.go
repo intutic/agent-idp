@@ -65,6 +65,8 @@ func main() {
 	refuseCmd := flag.String("refuse-cmd", "",
 		"a shell command that puts in force a policy refusing the tool $ARC_REFUSED_TOOL names "+
 			"(an intutic-proxy SOP denying it, the proxy restarted): checks ARC-22, with the reverse tool bound")
+	refusedAtGate := flag.Bool("refused-at-gate", false,
+		"with -refuse-cmd, the policy is held at Intutic's tool-call gate (an SOP's review_before): checks ARC-23 instead")
 	flag.Parse()
 	if runPosture != nil {
 		if code, ran := runPosture(*timeout); ran {
@@ -98,6 +100,7 @@ func main() {
 		}
 	}
 	if *refuseCmd != "" {
+		opts.RefusedAtGate = *refusedAtGate
 		opts.Refuse = func(ctx context.Context, tool string) error {
 			cmd := exec.CommandContext(ctx, "sh", "-c", *refuseCmd)
 			cmd.Env = append(os.Environ(), "ARC_REFUSED_TOOL="+tool)

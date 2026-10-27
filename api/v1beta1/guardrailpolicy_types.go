@@ -162,6 +162,18 @@ type GuardrailIntuticSpec struct {
 	// SOP: its DLP and detectors still apply.
 	// +optional
 	SOPsConfigMapRef string `json:"sopsConfigMapRef,omitempty"`
+
+	// toolGates runs Intutic's tool-call gates in the agent's sandbox, on the same SOPs: the
+	// harness asks them before each call to a platform tool, and a call they refuse answers as a
+	// tool's own error does. A review_before: or closed_lanes: call is held for approval as an
+	// ApprovalRequest (kind ToolCall, the gate's rule its risk class), and once a person approves
+	// it the identical call runs. The gates enforce scope_paths, requires_before on test outcomes,
+	// plan_approval and decide: rules besides; the proxy enforces the rest of an SOP's keys. They
+	// govern an agent whose model calls the proxy cannot see too (a vendor-hosted model, the
+	// Gemini API). Needs a sandboxed agent whose harness class declares
+	// capabilities.toolGates.
+	// +optional
+	ToolGates bool `json:"toolGates,omitempty"`
 }
 
 // GuardrailPolicySpec defines the desired state of GuardrailPolicy — a reusable guardrail

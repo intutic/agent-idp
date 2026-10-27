@@ -24,7 +24,9 @@
 #               run with your account)
 #   tools       the tool protocol M31b binds it over (mcp or utcp)
 #   capabilities  merged over capabilityDefaults; modelAPI is the model API the harness calls
-#               (openai, the Chat Completions default; responses; anthropic; gemini)
+#               (openai, the Chat Completions default; responses; anthropic; gemini); toolGates
+#               says the harness asks Intutic's tool-call gate before each platform tool call (the
+#               shim and both SDKs do), so a GuardrailPolicy's intutic.toolGates can govern it
 #   env         the class's defaults.env (the conformance script passes it too)
 #   a2aPort     the port the class's agents serve the contract on (default 8080); with
 #   bridge      the image (an entry of images) that serves it beside the harness container, whose
@@ -41,6 +43,7 @@
 capabilityDefaults:
   toolCalling: true
   toolProtocols: [mcp, utcp]
+  toolGates: true
   kagentBYO: true
   asyncTasks: true
   cancel: true
@@ -235,7 +238,8 @@ classes:
     tools: mcp
     a2aPort: 8081
     bridge: agentcore-bridge
-    capabilities: {kagentBYO: false, inputRequired: false}
+    # Its tool calls are the AgentCore image's own: no platform gate sees them.
+    capabilities: {kagentBYO: false, inputRequired: false, toolGates: false}
     intutic: [agentcore-runtime]
   - class: openwebui
     type: OpenWebUI

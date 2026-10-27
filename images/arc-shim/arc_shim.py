@@ -31,7 +31,8 @@ agent driven through its CLI. Everything the contract asks for lives here, once:
     (Streamable HTTP, JSON or SSE replies) or a UTCP manual's http tools — narrowed to the
     binding's TOOL_<NAME>_TOOLS, each with a `call` that presents the binding's token as
     "Authorization: Bearer <token>" (ARC §4b). A framework adapter wraps them as its own
-    function tools; `openai_chat_with_tools` is the loop for an adapter that has none.
+    function tools; `openai_chat_with_tools` is the loop for an adapter that has none. With
+    AGENTIDP_INTUTIC_GATE_URL set, Intutic's tool-call gate is asked before each call runs.
   - The inbound X-AgentIDP-Session header is handed to the adapter and, through
     `Runtime.model_headers`, forwarded on model calls so the guardian attributes usage to the
     session (M16/D17).
@@ -690,6 +691,60 @@ def _local_mcp_handler(rt: Runtime):
     return Handler
 
 
+# AGENTIDP_INTUTIC_GATE_URL, set when the agent's GuardrailPolicy turns on Intutic's tool-call gates
+# (spec.intutic.toolGates), is the gates sidecar's check endpoint on localhost: every call to a
+# platform tool is asked about first, and one the gate refuses or holds fails as the tool's error.
+# Fail-closed: a gate that cannot answer refuses the call.
+INTUTIC_GATE_URL_ENV = "AGENTIDP_INTUTIC_GATE_URL"
+_no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_running_lock = threading.Lock()
+_running_sessions: list[str] = []
+
+
+def _gate_session() -> str:
+    """The session a tool call belongs to: the calling thread's task's, else the one task running
+    (a CLI calls the local MCP server from its own process), else none."""
+    task = current_task()
+    if task is not None:
+        return task.session_id
+    with _running_lock:
+        return _running_sessions[0] if len(set(_running_sessions)) == 1 else ""
+
+
+def intutic_gate(tool: str, args: dict) -> str:
+    """Asks Intutic's gate whether a call to tool may run: "" when it may (or no gate is set, no
+    AGENTIDP_INTUTIC_GATE_URL), else the gate's refusal."""
+    url = os.environ.get(INTUTIC_GATE_URL_ENV, "")
+    if not url:
+        return ""
+    body = json.dumps({"tool": tool, "input": args, "session": _gate_session()}).encode()
+    try:
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        # The sidecar is on localhost: never through the egress proxy HTTP_PROXY names.
+        with _no_proxy.open(req, timeout=30) as resp:
+            answer = json.loads(resp.read() or b"{}")
+    except Exception as e:  # noqa: BLE001 - fail-closed: no answer is no permission
+        return f"[Intutic Governance] BLOCKED: the tool-call gate could not be reached ({e}); {tool} was not run"
+    if answer.get("allowed"):
+        return ""
+    return answer.get("message") or f"[Intutic Governance] BLOCKED: {tool} was refused"
+
+
+def _gated(tool: BoundTool) -> BoundTool:
+    """tool, asking the gate first: a refused call answers as a tool's own error does ("error: "
+    and the gate's reason), so the model reads why, and the turn goes on."""
+    call = tool.call
+
+    def gated(args: dict) -> str:
+        refusal = intutic_gate(tool.name, args)
+        if refusal:
+            return "error: " + refusal
+        return call(args)
+
+    tool.call = gated
+    return tool
+
+
 _tools_lock = threading.Lock()
 _tools_cache: Optional[list[BoundTool]] = None
 
@@ -719,6 +774,7 @@ def bound_tools(rt: Runtime) -> list[BoundTool]:
         for t in tools:
             if counts[t.name] > 1:
                 t.name = f"{t.binding}_{t.name}"
+        tools = [_gated(t) for t in tools]
         if complete:
             _tools_cache = tools
         return tools
@@ -1446,6 +1502,8 @@ def _run_task(adapter: Adapter, histories: _Histories, task: Task, log: Callable
     turn timeout stops the task's subprocesses when it passes; a turn with none still ends failed
     the moment it next reports, and its late answer is discarded."""
     _current.task = task
+    with _running_lock:
+        _running_sessions.append(task.session_id)
     if task.session_id and adapter.rt.model_base_url:
         threading.Thread(target=_watch_holds, args=(adapter.rt, task), daemon=True, name=f"holds-{task.id}").start()
     timer = None
@@ -1474,6 +1532,8 @@ def _run_task(adapter: Adapter, histories: _Histories, task: Task, log: Callable
     finally:
         if timer is not None:
             timer.cancel()
+        with _running_lock:
+            _running_sessions.remove(task.session_id)
         _current.task = None
 
 

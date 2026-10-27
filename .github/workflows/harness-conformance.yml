@@ -17,6 +17,9 @@ on:
       - hack/harness-conformance.sh
       - hack/versions.env
       - images/intutic-proxy/**
+      - images/intutic-gates/**
+      - Dockerfile.guardian
+      - pkg/guardrails/intuticshim/**
       - cmd/agent-conformance/**
       - pkg/harness/conformance/**
       - .github/workflows/harness-conformance.yml
@@ -30,6 +33,9 @@ on:
       - hack/harness-conformance.sh
       - hack/versions.env
       - images/intutic-proxy/**
+      - images/intutic-gates/**
+      - Dockerfile.guardian
+      - pkg/guardrails/intuticshim/**
       - cmd/agent-conformance/**
       - pkg/harness/conformance/**
       - .github/workflows/harness-conformance.yml
@@ -72,6 +78,7 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-      # ARC_INTUTIC=1 adds the ARC-22 run, behind Intutic's proxy (images/intutic-proxy).
+      # ARC_INTUTIC=1 adds the ARC-22 and ARC-23 run, behind the guardian and Intutic's proxy, with
+      # Intutic's tool-call gates (images/intutic-proxy, images/intutic-gates).
       - name: Build the image and run the Agent Runtime Contract checker against mockllm
         run: CHECK=1 ARC_INTUTIC=1 hack/build-harness-images.sh ${{ matrix.harness }}

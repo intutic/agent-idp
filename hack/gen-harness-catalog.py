@@ -14,6 +14,7 @@
     hack/gen-harness-catalog.py class-command NAME  # the command the class running image NAME starts (a line per word)
     hack/gen-harness-catalog.py class-bridge NAME   # the bridge image and a2aPort of the class running image NAME, if it has one
     hack/gen-harness-catalog.py class-model-api NAME  # the model API the class running image NAME calls (openai by default; vendor for a vendor-hosted model)
+    hack/gen-harness-catalog.py class-tool-gates NAME  # whether that class asks Intutic's tool-call gate before its tool calls (true/false)
     hack/gen-harness-catalog.py matrix           # CI's conformance matrix (JSON)
 
 Generated: the harnessClasses block of charts/agent-idp/values.yaml and dev-values.yaml, and
@@ -39,7 +40,7 @@ REGISTRY = "ghcr.io/intutic"
 BEGIN = "# BEGIN harness catalog (hack/gen-harness-catalog.py from hack/harness-catalog.yaml: edit the catalog, not this block)"
 END = "# END harness catalog"
 CAP_ORDER = ["toolCalling", "toolProtocols", "workspace", "kagentBYO", "asyncTasks", "cancel", "inputRequired",
-             "eventStream", "a2aVersions", "modelAPI"]
+             "eventStream", "a2aVersions", "modelAPI", "toolGates"]
 
 
 
@@ -272,6 +273,12 @@ def main(argv: list[str]) -> int:
             if c["image"] == argv[1]:
                 caps = capabilities(cat, c)
                 print("vendor" if caps.get("vendorModels") else caps.get("modelAPI", "openai"))
+                break
+        return 0
+    if argv and argv[0] == "class-tool-gates":
+        for c in cat["classes"]:
+            if c["image"] == argv[1]:
+                print("true" if capabilities(cat, c).get("toolGates") else "false")
                 break
         return 0
     if argv and argv[0] == "class-env":

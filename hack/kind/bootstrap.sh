@@ -410,7 +410,7 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   --version "${EXTERNAL_SECRETS_VERSION}" -n external-secrets --create-namespace \
   --wait --timeout 5m
 
-log "14/15: build + load our own images (controller, guardian, intutic-proxy, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, harness-echo, harness-chat + the light catalog harnesses, a2acaller, memory-mcp)"
+log "14/15: build + load our own images (controller, guardian, intutic-proxy, intutic-gates, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, harness-echo, harness-chat + the light catalog harnesses, a2acaller, memory-mcp)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 # GOTCHA (found live, kind, Aug 2026): a buildx-backed `docker build` attaches a
 # provenance/SBOM attestation manifest to the image by default, turning even a
@@ -434,6 +434,7 @@ image controller "${ROOT_DIR}"
 image guardian "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.guardian"
 image intutic-proxy "${ROOT_DIR}/images/intutic-proxy" --build-arg "INTUTIC_VERSION=${INTUTIC_VERSION}" \
   --build-arg "INTUTIC_PROXY_SHA256_ARM64=${INTUTIC_PROXY_SHA256_ARM64}" --build-arg "INTUTIC_PROXY_SHA256_AMD64=${INTUTIC_PROXY_SHA256_AMD64}"
+image intutic-gates "${ROOT_DIR}/images/intutic-gates"
 image nemo-shim "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.nemo-shim"
 image gateway-extproc "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.gateway-extproc"
 image usage-ingest "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.usage-ingest"

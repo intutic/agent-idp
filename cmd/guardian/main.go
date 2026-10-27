@@ -77,6 +77,10 @@ func main() {
 // exactly):
 //   - GUARDIAN_APPROVALS_API_URL: the operator's ApprovalsAPIServer base URL
 //   - GUARDIAN_NAMESPACE, GUARDIAN_AGENT_NAME: this ManagedAgent's own identity
+//
+// Optional (provider intutic-proxy, where GUARDIAN_UPSTREAM_BASE_URL is the Intutic proxy):
+//   - GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL: the model router, which the relay on
+//     intuticshim.IntuticRelayURL forwards the Intutic proxy's calls to
 func runSidecar(addr, configPath string) {
 	upstreamBaseURL := requireEnv("GUARDIAN_UPSTREAM_BASE_URL")
 	upstreamAPIKey := requireEnv("GUARDIAN_UPSTREAM_API_KEY")
@@ -94,6 +98,11 @@ func runSidecar(addr, configPath string) {
 	mux.HandleFunc("/healthz", healthzHandler)
 	mux.Handle("/", proxy)
 
+	if router := os.Getenv("GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL"); router != "" {
+		relay := strings.TrimPrefix(intuticshim.IntuticRelayURL, "http://")
+		go serve(relay, proxy.IntuticRelay(router))
+		log.Printf("guardian: relaying the Intutic proxy's calls on %s to %s", relay, router)
+	}
 	log.Printf("guardian sidecar listening on %s, forwarding to %s, config %s", addr, upstreamBaseURL, configPath)
 	serve(addr, mux)
 }
@@ -188,7 +197,8 @@ func runEgressGateway(addr, allowCSV, defaultPolicy, configPath string, vendor v
 	}
 	// Not a ServeMux: Go's mux matches CONNECT requests on a path they do not have (the
 	// request-target is host:port), so "/" never matched and every tunnel got the mux's 404 —
-	// found live in the first A3 lane. CONNECT goes to the gateway, /healthz to the probe,
+	// found live in the first A3 lane. CONNECT goes to the gateway, /healthz to the probe, a
+	// vendor-hosted agent's Intutic gates to their routes (its sandbox has no guardian sidecar),
 	// anything else is refused as the gateway itself would.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -196,6 +206,7 @@ func runEgressGateway(addr, allowCSV, defaultPolicy, configPath string, vendor v
 			gw.ServeHTTP(w, r)
 		case r.URL.Path == "/healthz":
 			healthzHandler(w, r)
+		case gw.Interceptor != nil && !r.URL.IsAbs() && gw.Interceptor.Proxy.ServeGates(w, r):
 		default:
 			http.Error(w, "egress gateway only handles CONNECT", http.StatusMethodNotAllowed)
 		}

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -274,53 +275,141 @@ func policyUnenforceable(ctx context.Context, c client.Reader, ma *platformv1bet
 	return subreconcilers.Outcome{}, false, nil
 }
 
-// intuticProxyProblem is why gp's Intutic proxy cannot govern ma's model calls, as a condition
-// reason and message, or "" when it can (or gp is another provider's):
+// intuticProxyProblem is why gp's Intutic proxy and gates cannot govern ma, as a condition
+// reason and message, or "" when they can (or gp is another provider's):
 //   - SOPsNotFound: the policy's sopsConfigMapRef names no ConfigMap in its namespace;
-//   - VendorModelUnsupported: a vendor-hosted model, whose calls go to the vendor;
-//   - ModelAPIUnsupported: the agent's harness class calls a model API the proxy does not serve
-//     under the agent's model name. The Gemini API it does not serve at all; Anthropic's
-//     Messages only for a model whose name contains "claude"; OpenAI's Responses only for one
-//     whose name does not (3.0.5 translates that call to Messages without its input).
+//   - ToolGatesUnavailable, ToolGatesNeedSandbox, ToolGatesUnsupported: the policy asks for
+//     intutic.toolGates, and this install runs no gates image, the agent has no sandbox, or its
+//     harness class does not ask the gate before its tool calls (capabilities.toolGates);
+//   - VendorModelUnsupported or ModelAPIUnsupported: the proxy cannot see the agent's model calls
+//     (a vendor-hosted model's go to the vendor; the proxy does not serve the Gemini API), and
+//     the policy runs no gates to govern its tool calls instead;
+//   - SOPKeysNeedTheProxy: it runs gates, but the SOPs use keys only the proxy enforces.
+//
+// Every other model API the proxy serves for every model: the guardian names each call's model
+// for its wire (pkg/guardrails/intuticshim, intuticAlias).
 func intuticProxyProblem(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (reason, message string, err error) {
 	if gp.Spec.Provider != intuticshim.IntuticProxyProviderName {
 		return "", "", nil
 	}
+	sops := &corev1.ConfigMap{}
 	if gp.Spec.Intutic != nil && gp.Spec.Intutic.SOPsConfigMapRef != "" {
-		cm := &corev1.ConfigMap{}
-		if err := c.Get(ctx, client.ObjectKey{Namespace: gp.Namespace, Name: gp.Spec.Intutic.SOPsConfigMapRef}, cm); apierrors.IsNotFound(err) {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: gp.Namespace, Name: gp.Spec.Intutic.SOPsConfigMapRef}, sops); apierrors.IsNotFound(err) {
 			return "SOPsNotFound", fmt.Sprintf("GuardrailPolicy %s names the SOPs ConfigMap %s, which does not exist", gp.Name, gp.Spec.Intutic.SOPsConfigMapRef), nil
 		} else if err != nil {
 			return "", "", fmt.Errorf("reading SOPs ConfigMap %s: %w", gp.Spec.Intutic.SOPsConfigMapRef, err)
 		}
 	}
-	if isVendorModel(ma) {
-		return "VendorModelUnsupported", "a vendor-hosted model's calls go to the vendor through the egress gateway, not through the Intutic proxy, so it cannot govern them: use provider intutic (docs/guides/intutic.md)", nil
+	gates := gp.Spec.Intutic != nil && gp.Spec.Intutic.ToolGates
+	if gates {
+		if reason, message, err := intuticGatesProblem(ctx, c, ma, gp); reason != "" || err != nil {
+			return reason, message, err
+		}
 	}
-	if !harness.UsesClass(ma.Spec.Harness.Type) {
+	api, err := classModelAPI(ctx, c, ma)
+	if err != nil {
+		return "", "", err
+	}
+	blind, why := "", ""
+	switch {
+	case isVendorModel(ma):
+		blind, why = "VendorModelUnsupported", "a vendor-hosted model's calls go to the vendor through the egress gateway, not through the Intutic proxy"
+	case api == harnessModelAPIGemini:
+		blind, why = "ModelAPIUnsupported", fmt.Sprintf("harness class %s calls the Gemini API, which the Intutic proxy does not serve", harness.ClassName(ma.Spec.Harness.Type))
+	}
+	if blind == "" {
 		return "", "", nil
 	}
-	class := &platformv1beta1.HarnessClass{}
-	if err := c.Get(ctx, client.ObjectKey{Name: harness.ClassName(ma.Spec.Harness.Type)}, class); err != nil {
-		return "", "", client.IgnoreNotFound(err) // a missing class is the harness facet's to report
+	if !gates {
+		return blind, why + ", so it cannot govern this agent's model calls: set intutic.toolGates for Intutic's gates to govern its tool calls (docs/guides/intutic.md)", nil
 	}
-	claude := strings.Contains(strings.ToLower(ma.Spec.Model.Model), "claude")
-	unsupported := func(why string) (string, string, error) {
-		return "ModelAPIUnsupported", fmt.Sprintf("harness class %s calls %s, so the Intutic proxy cannot govern this agent's model calls (docs/guides/intutic.md)", class.Name, why), nil
-	}
-	switch class.Spec.Capabilities.ModelAPI {
-	case "gemini":
-		return unsupported("the Gemini API, which the Intutic proxy does not serve")
-	case "anthropic":
-		if !claude {
-			return unsupported(fmt.Sprintf("Anthropic's Messages API, which the Intutic proxy serves only for a model whose name contains \"claude\" (model %q)", ma.Spec.Model.Model))
-		}
-	case "responses":
-		if claude {
-			return unsupported(fmt.Sprintf("OpenAI's Responses API, which the Intutic proxy cannot serve for a Claude model (model %q): it translates the call to Messages without its input", ma.Spec.Model.Model))
-		}
+	if keys := proxyOnlySOPKeys(sops.Data); len(keys) > 0 {
+		return "SOPKeysNeedTheProxy", fmt.Sprintf("%s, and the SOPs use keys only the proxy enforces: %s (docs/guides/intutic.md)", why, strings.Join(keys, ", ")), nil
 	}
 	return "", "", nil
+}
+
+// intuticGatesProblem is why gp's tool-call gates cannot run for ma, or "".
+func intuticGatesProblem(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (reason, message string, err error) {
+	if intuticGatesFor(gp) == nil {
+		return "ToolGatesUnavailable", "this install runs no image for Intutic's tool-call gates (chart guardrails.intuticProxy.gatesImage)", nil
+	}
+	if !ma.Spec.Sandbox.IsEnabled() {
+		return "ToolGatesNeedSandbox", "Intutic's tool-call gates run in the agent's sandbox, and this agent has none (spec.sandbox)", nil
+	}
+	class := &platformv1beta1.HarnessClass{}
+	if harness.UsesClass(ma.Spec.Harness.Type) {
+		if err := c.Get(ctx, client.ObjectKey{Name: harness.ClassName(ma.Spec.Harness.Type)}, class); err != nil {
+			return "", "", client.IgnoreNotFound(err) // a missing class is the harness facet's to report
+		}
+	}
+	if !class.Spec.Capabilities.ToolGates {
+		return "ToolGatesUnsupported", fmt.Sprintf("harness %s does not ask Intutic's gate before its tool calls (HarnessClass capabilities.toolGates)", ma.Spec.Harness.Type), nil
+	}
+	return "", "", nil
+}
+
+// proxyOnlySOPKeys are the front-matter keys of SOP files (sops, a ConfigMap's data) that only
+// Intutic's proxy enforces, in order. Its gates, standalone, enforce review_before:,
+// closed_lanes:, scope_paths:, plan_approval:, decide: and a requires_before: whose every rule
+// waits on a test outcome (action:run_tests[ok] -> …) (Intutic 3.0.5, sync-daemon localGates.ts
+// and policySnapshot.ts), and the gates sidecar compiles deny_tools: and hook_rule: into their
+// rules besides (images/intutic-gates). The rest the proxy checks on the model's answer, with the
+// session's tool sequence behind it.
+func proxyOnlySOPKeys(sops map[string]string) []string {
+	proxyOnly := []string{"max_calls", "forbid_after", "forbid_with", "sql_guard", "requires_before"}
+	found := map[string]bool{}
+	for _, text := range sops {
+		front := sopFrontMatter(text)
+		for line := range strings.SplitSeq(front, "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+			if !ok || !slices.Contains(proxyOnly, key) {
+				continue
+			}
+			if key == "requires_before" && everyRuleWaitsOnATest(value) {
+				continue
+			}
+			found[key] = true
+		}
+	}
+	var out []string
+	for _, k := range proxyOnly {
+		if found[k] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// sopFrontMatter is an SOP file's front matter as Intutic reads it: after an opening ---, up to the
+// next line that starts with ---; "" when there is none.
+func sopFrontMatter(text string) string {
+	rest, ok := strings.CutPrefix(strings.TrimLeft(text, " \t\r\n"), "---")
+	if !ok {
+		return ""
+	}
+	front, _, ok := strings.Cut(rest, "\n---")
+	if !ok {
+		return ""
+	}
+	return front
+}
+
+// everyRuleWaitsOnATest reports whether each of a requires_before: line's rules ("A -> B, …")
+// has a prerequisite qualified [ok], the only form the gates compile.
+func everyRuleWaitsOnATest(rules string) bool {
+	seen := false
+	for rule := range strings.SplitSeq(rules, ",") {
+		before, _, ok := strings.Cut(rule, "->")
+		if !ok {
+			continue
+		}
+		if !strings.HasSuffix(strings.TrimSpace(before), "[ok]") {
+			return false
+		}
+		seen = true
+	}
+	return seen
 }
 
 func (r *GuardrailReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {

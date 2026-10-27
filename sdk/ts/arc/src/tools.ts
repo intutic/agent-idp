@@ -2,10 +2,35 @@
 // stateless) and UTCP manuals with http call templates, each call presenting the binding's
 // token the one way the contract says. The TypeScript twin of sdk/go/arc's tools.go.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { ToolBinding } from "./runtime.ts";
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
 const TOOL_TIMEOUT_MS = 60_000;
+
+/**
+ * Intutic's tool-call gate, set when the agent's GuardrailPolicy runs them (intutic.toolGates):
+ * every call to a bound tool is asked about first, and one it refuses or holds answers as the
+ * tool's own error does. Fail-closed: a gate that cannot answer refuses the call. The twin of arc_shim's
+ * intutic_gate.
+ */
+export const GATE_URL_ENV = "AGENTIDP_INTUTIC_GATE_URL";
+
+/** The session of the turn a tool call is made in, for the gate (the server runs each turn in it). */
+export const turnSession = new AsyncLocalStorage<string>();
+
+/** Asks the gate whether a call to tool may run: "" when it may (or no gate is set), else the gate's refusal. */
+export async function intuticGate(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+  const url = process.env[GATE_URL_ENV];
+  if (!url) return "";
+  let answer: Json;
+  try {
+    answer = await httpJSON("POST", url, "", { tool, input: args, session: turnSession.getStore() ?? "" }, {}, signal);
+  } catch (e) {
+    return `[Intutic Governance] BLOCKED: the tool-call gate could not be reached (${(e as Error).message}); ${tool} was not run`;
+  }
+  return answer.allowed ? "" : answer.message || `[Intutic Governance] BLOCKED: ${tool} was refused`;
+}
 
 /** One tool the model may call: its name, description, JSON-schema parameters, and call, which runs it with the model's arguments and answers its result as text. */
 export interface BoundTool {
@@ -139,5 +164,13 @@ export async function boundTools(bindings: ToolBinding[], signal?: AbortSignal):
   const counts = new Map<string, number>();
   for (const t of tools) counts.set(t.name, (counts.get(t.name) ?? 0) + 1);
   for (const t of tools) if ((counts.get(t.name) ?? 0) > 1) t.name = `${t.binding}_${t.name}`;
+  for (const t of tools) {
+    const call = t.call.bind(t);
+    // A refused call answers as a tool's own error does, so the model reads why.
+    t.call = async (args, signal) => {
+      const refusal = await intuticGate(t.name, args, signal);
+      return refusal ? `error: ${refusal}` : call(args, signal);
+    };
+  }
   return { tools, complete };
 }

@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -323,8 +324,61 @@ func (rt *Runtime) BoundTools(ctx context.Context) []BoundTool {
 			tools[i].Name = tools[i].Binding + "_" + tools[i].Name
 		}
 	}
+	tools = gatedTools(tools)
 	if complete {
 		cache.tools, cache.done = tools, true
 	}
 	return tools
+}
+
+// GateURLEnv names Intutic's tool-call gate, set when the agent's GuardrailPolicy runs them
+// (intutic.toolGates): every call to a bound tool is asked about first, and one it refuses or
+// holds answers as the tool's own error does. Fail-closed: a gate that cannot answer refuses the call. The
+// twin of arc_shim's intutic_gate.
+const GateURLEnv = "AGENTIDP_INTUTIC_GATE_URL"
+
+// gatedTools wraps each tool's call in IntuticGate.
+func gatedTools(tools []BoundTool) []BoundTool {
+	for i := range tools {
+		name, call := tools[i].Name, tools[i].Call
+		tools[i].Call = func(ctx context.Context, args map[string]any) (string, error) {
+			// A refused call answers as a tool's own error does, so the model reads why.
+			if refusal := IntuticGate(ctx, name, args); refusal != "" {
+				return "error: " + refusal, nil
+			}
+			return call(ctx, args)
+		}
+	}
+	return tools
+}
+
+type turnSessionKey struct{}
+
+// withTurnSession is ctx for a turn of session: the gate is told the session a tool call is made in.
+func withTurnSession(ctx context.Context, session string) context.Context {
+	return context.WithValue(ctx, turnSessionKey{}, session)
+}
+
+// IntuticGate asks the gate whether a call to tool may run: "" when it may (or GateURLEnv is not
+// set), else the gate's refusal.
+func IntuticGate(ctx context.Context, tool string, args map[string]any) string {
+	url := os.Getenv(GateURLEnv)
+	if url == "" {
+		return ""
+	}
+	session, _ := ctx.Value(turnSessionKey{}).(string)
+	if args == nil {
+		args = map[string]any{}
+	}
+	answer, _, err := httpJSON(ctx, http.MethodPost, url, "", map[string]any{"tool": tool, "input": args, "session": session}, nil)
+	if err != nil {
+		return fmt.Sprintf("[Intutic Governance] BLOCKED: the tool-call gate could not be reached (%v); %s was not run", err, tool)
+	}
+	if allowed, _ := answer["allowed"].(bool); allowed {
+		return ""
+	}
+	if msg, _ := answer["message"].(string); msg != "" {
+		return msg
+	}
+	return "[Intutic Governance] BLOCKED: " + tool + " was refused"
 }

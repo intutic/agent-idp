@@ -106,6 +106,12 @@ type HarnessClassCapabilities struct {
 	// +optional
 	ModelAPI string `json:"modelAPI,omitempty"`
 
+	// toolGates: the harness asks Intutic's tool-call gate (AGENTIDP_INTUTIC_GATE_URL) before each call to
+	// a platform tool, as the catalog's harness shim does, so a GuardrailPolicy's
+	// intutic.toolGates can govern it (docs/guides/intutic.md).
+	// +optional
+	ToolGates bool `json:"toolGates,omitempty"`
+
 	// eventStream says the harness reports a turn's steps as it runs (§3a "Steps"):
 	// thinking, tool calls and their results, numbered by agentidp.seq.
 	// +optional

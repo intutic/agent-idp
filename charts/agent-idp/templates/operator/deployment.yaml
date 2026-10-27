@@ -109,6 +109,7 @@ spec:
         - {name: GUARDIAN_IMAGE, value: "{{ .Values.guardian.image.repository }}:{{ .Values.guardian.image.tag }}"}
         {{- if .Values.guardrails.intuticProxy.enabled }}
         - {name: INTUTIC_PROXY_IMAGE, value: "{{ .Values.guardrails.intuticProxy.image.repository }}:{{ .Values.guardrails.intuticProxy.image.tag }}"}
+        - {name: INTUTIC_GATES_IMAGE, value: "{{ .Values.guardrails.intuticProxy.gatesImage.repository }}:{{ .Values.guardrails.intuticProxy.gatesImage.tag }}"}
         {{- end }}
         - {name: OPERATOR_NAMESPACE, value: {{ .Release.Namespace | quote }}}
         - {name: OPERATOR_VERSION, value: {{ .Chart.Version | quote }}}

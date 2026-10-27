@@ -160,6 +160,12 @@ spec:
                       toolCalling says the harness lets the model call the tools bound to the agent, as opposed
                       to only listing them on its agent card.
                     type: boolean
+                  toolGates:
+                    description: |-
+                      toolGates: the harness asks Intutic's tool-call gate (AGENTIDP_INTUTIC_GATE_URL) before each call to
+                      a platform tool, as the catalog's harness shim does, so a GuardrailPolicy's
+                      intutic.toolGates can govern it (docs/guides/intutic.md).
+                    type: boolean
                   toolProtocols:
                     description: |-
                       toolProtocols are the tool protocols the harness reads: mcp (TOOL_<NAME>_URL is an MCP

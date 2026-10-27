@@ -176,6 +176,8 @@ spec:
     #                            # vendor's hosted model (docs/guides/vendor-models.md)
     # modelAPI: anthropic     # the model API it calls: openai (Chat Completions, the default),
     #                         # responses, anthropic or gemini (docs/guides/intutic.md)
+    # toolGates: true         # it asks AGENTIDP_INTUTIC_GATE_URL before each bound tool call
+    #                         # (contract ARC-23); the shim and both SDKs do (docs/guides/intutic.md)
   defaults:
     command: [python3, /app/main.py]   # what the sandbox starts, in place of the image's entrypoint
     env:

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +69,38 @@ func TestSameToolFromTwoBindingsIsPrefixed(t *testing.T) {
 	tools := rt.BoundTools(context.Background())
 	if len(tools) != 2 || tools[0].Name != "one_echo" || tools[1].Name != "two_echo" {
 		t.Errorf("tools = %+v", tools)
+	}
+}
+
+// With Intutic's gate set, a call it refuses does not run, one it allows does, a gate that cannot
+// answer refuses, and the gate is told the turn's session.
+func TestIntuticGateIsAskedBeforeEachToolCall(t *testing.T) {
+	var asked []map[string]any
+	gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&q)
+		asked = append(asked, q)
+		_ = json.NewEncoder(w).Encode(map[string]any{"allowed": q["tool"] != "reverse", "message": "[Intutic Governance] HELD: reverse"})
+	}))
+	defer gate.Close()
+	ran := 0
+	tool := func(name string) BoundTool {
+		return BoundTool{Name: name, Call: func(context.Context, map[string]any) (string, error) { ran++; return "ok", nil }}
+	}
+	t.Setenv(GateURLEnv, gate.URL+"/check")
+	ctx := withTurnSession(context.Background(), "s9")
+	gated := gatedTools([]BoundTool{tool("reverse"), tool("echo")})
+	if out, err := gated[0].Call(ctx, map[string]any{"text": "abc"}); err != nil || out != "error: [Intutic Governance] HELD: reverse" || ran != 0 {
+		t.Fatalf("reverse: %q %v, ran %d; want the refusal as the tool's error, and it not run", out, err, ran)
+	}
+	if out, err := gated[1].Call(ctx, nil); err != nil || out != "ok" || ran != 1 {
+		t.Errorf("echo: %q %v, ran %d", out, err, ran)
+	}
+	if asked[0]["session"] != "s9" || asked[0]["tool"] != "reverse" {
+		t.Errorf("asked %v, want the turn's session and the tool", asked[0])
+	}
+	t.Setenv(GateURLEnv, "http://127.0.0.1:9/check")
+	if out, _ := gated[1].Call(ctx, nil); !strings.HasPrefix(out, "error: ") || !strings.Contains(out, "could not be reached") || ran != 1 {
+		t.Errorf("an unreachable gate: %q, ran %d; want it refused", out, ran)
 	}
 }
