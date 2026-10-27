@@ -167,6 +167,7 @@ spec:
                     items:
                       enum:
                       - anthropic
+                      - cursor
                       type: string
                     type: array
                     x-kubernetes-list-type: set

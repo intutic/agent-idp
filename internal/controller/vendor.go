@@ -65,6 +65,9 @@ func vendorGatewayConfig(ctx context.Context, c client.Reader, systemNamespace s
 		return nil, &modelTargetError{Reason: "VendorUnknown", Message: "model.vendor " + ma.Spec.Model.Vendor.Name + " is not a vendor this operator knows"}
 	}
 	cfg := &intuticshim.VendorConfig{Name: v.Name, Hosts: v.Hosts}
+	if v.Placeholder {
+		cfg.Placeholder = modelvendor.PlaceholderKey
+	}
 	for _, cred := range v.Credentials {
 		cfg.Credentials = append(cfg.Credentials, intuticshim.VendorCredential{Header: cred.Header, Prefix: cred.Prefix})
 	}

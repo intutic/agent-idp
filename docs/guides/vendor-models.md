@@ -1,7 +1,7 @@
 # Run a harness on a model its vendor hosts
 
 Some agents can only use a model that their own vendor hosts, through the vendor's own protocol.
-Anthropic is in the vendor table today (`pkg/modelvendor`). The platform's model router
+Anthropic and Cursor are in the vendor table today (`pkg/modelvendor`). The platform's model router
 cannot sit in the middle of those calls. So for these agents, the agent's **egress gateway**
 stands between the sandbox and the vendor instead:
 
@@ -16,10 +16,16 @@ stands between the sandbox and the vendor instead:
   - approval holds;
   - decision logs.
 - **Anything else is relayed as it flows, without inspection.** This covers gRPC, Connect,
-  uploads and other non-JSON traffic. The gateway still swaps the key, honors the kill switch
-  and meters the traffic, but it does not read the content.
-- **Every request is metered** under the meters `vendor_requests` and `vendor_bytes`. The vendor
-  counts and bills the tokens.
+  uploads, other non-JSON traffic, and a request with no JSON body whose answer streams, such as
+  a server-sent event stream. The gateway still swaps the key, honors the kill switch and meters
+  the traffic, but it does not read the content.
+- **The key goes on in one of two ways.** For a vendor whose key headers are documented
+  (Anthropic: `x-api-key`, `Authorization: Bearer`), the gateway sets them. For one whose are not
+  (Cursor), the sandbox's key is a known placeholder, and the gateway replaces it wherever a
+  request carries it: in any header, and in a JSON body.
+- **Every request is metered** under the meters `vendor_requests` and `vendor_bytes`, under its
+  AgentSession when the request names one (`x-agentidp-session`, which the gateway removes before
+  the request leaves). The vendor counts and bills the tokens.
 
 The sandbox's only way out is still the gateway. Hosts the policy does not allow are refused before
 any TLS starts. Hosts the policy allows that are not the vendor's are passed through unopened.
@@ -94,13 +100,79 @@ vendors:
 
 An agent picks up a change on its next reconcile.
 
-## 4. What it does not do
+## 4. Anthropic Managed Agents: the `AnthropicManaged` class
 
-- **Content that is not JSON is not inspected.** A gRPC or Connect stream gets no DLP
-  and no holds. The gateway still swaps the key, honors the kill switch, and meters
-  requests and bytes.
-- **The vendor's traffic is not attributed to sessions.** A vendor's requests carry no session
-  header. The meters count per agent and per tenant, not per AgentSession.
+The `anthropicmanaged` class runs an [Anthropic Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview)
+agent. Anthropic runs the agent's loop, and its built-in tools (bash, files, code execution) run
+in a container Anthropic hosts, not in the sandbox. The harness in the sandbox drives the agent
+over the Managed Agents API, with Anthropic's Python SDK:
+
+```yaml
+spec:
+  harness: {type: AnthropicManaged, systemMessage: "You review pull requests."}
+  sandbox: {enabled: true}
+  guardrails: {policyRef: default-guardrails}
+  model:
+    backend: Vendor
+    model: claude-opus-5-5
+    vendor: {name: anthropic, credentialSecretRef: {name: anthropic-key, key: api-key}}
+  tools: [...]                                    # bound tools: the agent's custom tools
+```
+
+- **One agent, one environment, one session per conversation.** The harness creates a Managed
+  Agents agent (the model, the system message and the bound tools) and a `cloud` environment
+  with `limited` networking, in the workspace the key belongs to. Their ids, and each
+  conversation's session, are kept in the agent's workspace, so a restarted sandbox reuses them.
+  A change of model, system message or tools updates the agent to a new version, and the next turn
+  of each conversation opens a new session on it, with the conversation so far in its first
+  message.
+- **The agent's bound tools run in the sandbox.** Each is a custom tool: the harness calls it
+  over its ToolBinding and answers the result. The built-in tools run in Anthropic's container,
+  with web search and web fetch off. Their permission policy is `auto`: a call Anthropic's
+  evaluation cannot decide pauses the task as `input-required`, and the caller's answer allows or
+  denies it. With no one to answer, it is denied.
+- **What the gateway inspects.** The events the harness sends (messages, tool results,
+  confirmations) are JSON: DLP, holds and decision logs apply. The event stream the agent answers
+  on is a server-sent event stream, relayed without inspection: DLP does not see the agent's
+  messages.
+- **A cancel interrupts the session** (`user.interrupt`); the session stays usable.
+- **Anthropic bills the agent**, its sessions and its container time to the key's account.
+
+## 5. Cursor: the `Cursor` class, after your smoke run
+
+The `cursor` class runs Cursor's agent CLI (`agent acp`) on Cursor's own service. Its image is
+built locally and never published (the CLI is proprietary), and the class is off. Cursor
+documents the hosts its CLI calls (all under `cursor.sh`), how it takes a proxy and a custom CA
+(`HTTPS_PROXY` with `NODE_USE_ENV_PROXY=1`, `NODE_EXTRA_CA_CERTS`), and its ACP sign-in with an
+API key. It does not document how the key goes on the wire, so the gateway swaps the image's
+placeholder key wherever a request carries it. Only Cursor's service can show that works:
+
+1. Build the image and load it into your cluster: `hack/build-harness-images.sh cursor`.
+2. Run the smoke run once with your own Cursor key and a model your account has (`agent models`):
+
+   ```bash
+   VENDOR_KEY_FILE=~/cursor.key MODEL=<model> hack/vendor-smoke.sh cursor
+   ```
+
+   It runs one agent through the platform's gateway, and checks that Cursor answered, that the
+   sandbox holds no key, and that the gateway metered the traffic.
+3. Then set `harnessClasses.cursor.enabled` and `image` in your values.
+
+Cursor's network guide recommends against TLS inspection of its traffic. Its traffic is not
+JSON, so the gateway relays it as it flows: no DLP or holds, the key, the kill switch and
+metering only. Check Cursor's terms before you enable it.
+
+Devin for Terminal and Muse Code have no class yet. Neither CLI's documentation names the hosts
+it calls or how it sends its key, so the gateway has nothing documented to intercept
+(`docs/guides/harness-catalog.md` says what each is waiting on).
+
+## 6. What it does not do
+
+- **Content that is not JSON is not inspected.** A gRPC or Connect stream, or a server-sent event
+  stream answering a GET, gets no DLP and no holds. The gateway still swaps the key, honors the
+  kill switch, and meters requests and bytes.
+- **A vendor's own CLI is not attributed to sessions.** It sends no session header, so its traffic
+  counts per agent and per tenant, not per AgentSession.
 - **Intercepting a vendor's TLS may conflict with the vendor's terms of service.** Check the
   vendor's terms before you enable a vendor-hosted model.
 
@@ -110,4 +182,8 @@ M51 checks all of this on the kind cluster against a mock vendor:
 - the sandbox holds no credential;
 - the gateway redacts a secret the harness sent;
 - the traffic is metered;
-- a host that is not the vendor's is refused.
+- a host that is not the vendor's is refused;
+- every vendor-tier catalog class (`AnthropicManaged`) answers from its bound tool, through the
+  gateway, against the mock vendor's Managed Agents API.
+
+A vendor-account class (`Cursor`) has no test double: `hack/vendor-smoke.sh` is its gate.

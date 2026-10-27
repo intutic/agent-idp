@@ -37,6 +37,7 @@ import (
 	"math/big"
 	"net"
 	"slices"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/yaml"
@@ -60,7 +61,14 @@ type Vendor struct {
 	// OpenAIBaseURL is the vendor's OpenAI-compatible API, when it has one: a harness that speaks
 	// OpenAI's protocol gets it as AGENTIDP_MODEL_BASE_URL.
 	OpenAIBaseURL string
+	// Placeholder says the vendor's credential header is not known: the sandbox's key is
+	// PlaceholderKey, which the gateway replaces wherever a request carries it.
+	Placeholder bool
 }
+
+// PlaceholderKey is what a vendor's CLI holds as its key when the gateway swaps the key by value
+// (Vendor.Placeholder): a class sets its CLI's key variable to it.
+const PlaceholderKey = "agentidp-vendor-key-held-by-the-egress-gateway"
 
 var table = map[string]Vendor{
 	// Anthropic's API (and its OpenAI SDK compatibility at /v1) reads x-api-key, and Authorization
@@ -70,6 +78,15 @@ var table = map[string]Vendor{
 		Hosts:         []string{"api.anthropic.com"},
 		Credentials:   []Credential{{Header: "X-Api-Key"}, {Header: "Authorization", Prefix: "Bearer "}},
 		OpenAIBaseURL: "https://api.anthropic.com/v1",
+	},
+	// Cursor's agent CLI: its API and sign-in hosts are all under cursor.sh (Cursor's published
+	// network configuration, cursor.com/docs/enterprise/network-configuration). How its key goes
+	// on the wire is not documented, so the gateway swaps the sandbox's placeholder wherever a
+	// request carries it.
+	"cursor": {
+		Name:        "cursor",
+		Hosts:       []string{"*.cursor.sh"},
+		Placeholder: true,
 	},
 }
 
@@ -122,8 +139,36 @@ const (
 	caRenewal  = 30 * 24 * time.Hour
 )
 
-// NewCA mints an agent's CA: ECDSA P-256, name-constrained to hosts, so the certificate the
-// sandbox trusts can vouch for the vendor's hosts and nothing else, whoever holds its key.
+// Constraints are the DNS name constraints a CA for hosts carries: each host, a "*.domain"
+// wildcard as its domain (a permitted domain covers its subdomains), and nothing a domain
+// already covers. Sorted.
+func Constraints(hosts []string) []string {
+	domains := map[string]bool{}
+	for _, h := range hosts {
+		if d, ok := strings.CutPrefix(h, "*."); ok {
+			domains[d] = true
+		}
+	}
+	var out []string
+	for _, h := range hosts {
+		h = strings.TrimPrefix(h, "*.")
+		covered := false
+		for d := range domains {
+			if h != d && strings.HasSuffix(h, "."+d) {
+				covered = true
+			}
+		}
+		if !covered && !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// NewCA mints an agent's CA: ECDSA P-256, name-constrained to hosts (Constraints), so the
+// certificate the sandbox trusts can vouch for the vendor's hosts and nothing else, whoever
+// holds its key.
 func NewCA(agent string, hosts []string, now time.Time) (certPEM, keyPEM []byte, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -143,7 +188,7 @@ func NewCA(agent string, hosts []string, now time.Time) (certPEM, keyPEM []byte,
 		IsCA:                        true,
 		MaxPathLenZero:              true,
 		PermittedDNSDomainsCritical: true,
-		PermittedDNSDomains:         slices.Clone(hosts),
+		PermittedDNSDomains:         Constraints(hosts),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -168,5 +213,5 @@ func CANeedsRenewal(certPEM []byte, hosts []string, now time.Time) bool {
 	if err != nil {
 		return true
 	}
-	return now.Add(caRenewal).After(cert.NotAfter) || !slices.Equal(cert.PermittedDNSDomains, hosts)
+	return now.Add(caRenewal).After(cert.NotAfter) || !slices.Equal(cert.PermittedDNSDomains, Constraints(hosts))
 }

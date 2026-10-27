@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -83,5 +84,43 @@ func TestGeminiUnknownMethod(t *testing.T) {
 	handleGemini(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/mockllm:embedContent", strings.NewReader(`{}`)))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("an unserved method: status %d", rec.Code)
+	}
+}
+
+func TestAGeminiEchoIsCalledThroughALazyMCPTool(t *testing.T) {
+	// Antigravity offers its MCP servers' tools through call_mcp_tool, listing them in its system
+	// instruction, and sends the tool's result in a model-role content.
+	system := "Call them with `call_mcp_tool`.\n```\n# <serverName>\nLazy:\n<toolName>\n```\n<mcp_servers>\n# agentidp\nLazy:\necho\nreverse\n</mcp_servers>"
+	first := `{"systemInstruction":{"parts":[{"text":` + strconv.Quote(system) + `}]},"tools":[{"functionDeclarations":[{"name":"run_command"},{"name":"call_mcp_tool"}]}],` +
+		`"contents":[{"role":"user","parts":[{"text":"tool check"}]}]}`
+	rec := httptest.NewRecorder()
+	handleGemini(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3.1-pro-preview:generateContent", strings.NewReader(first)))
+	var out struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text         string `json:"text"`
+					FunctionCall *struct {
+						Name string         `json:"name"`
+						Args map[string]any `json:"args"`
+					} `json:"functionCall"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	call := out.Candidates[0].Content.Parts[0].FunctionCall
+	if call == nil || call.Name != "call_mcp_tool" || call.Args["ServerName"] != "agentidp" || call.Args["ToolName"] != "echo" ||
+		call.Args["Arguments"].(map[string]any)["text"] != "tool check" {
+		t.Fatalf("reply %s", rec.Body.String())
+	}
+	second := strings.TrimSuffix(first, "]}") + `,{"role":"model","parts":[{"functionCall":{"name":"call_mcp_tool"}}]},` +
+		`{"role":"model","parts":[{"functionResponse":{"name":"call_mcp_tool","response":{"output":"mock-mcp-echo: tool check"}}}]}]}`
+	rec = httptest.NewRecorder()
+	handleGemini(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3.1-pro-preview:generateContent", strings.NewReader(second)))
+	out.Candidates = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if got := out.Candidates[0].Content.Parts[0].Text; got != echoPrefix+"mock-mcp-echo: tool check" {
+		t.Errorf("answer %q", got)
 	}
 }

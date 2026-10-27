@@ -7,12 +7,15 @@ package main
 // JSON; :streamGenerateContent answers server-sent events with ?alt=sse (what Gemini's SDKs ask
 // for), or else one JSON array of the same chunks. Offered an echo tool (a functionDeclaration),
 // the reply is a functionCall to it; once the request carries its functionResponse, the reply is
-// "mockllm-echo: <result>".
+// "mockllm-echo: <result>". An agent that offers its MCP servers' tools through one generic tool
+// (Antigravity's call_mcp_tool, the servers' tools listed in its system instruction) gets the call
+// made through that tool.
 
 import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -27,6 +30,9 @@ type geminiResponse struct {
 }
 
 type geminiRequest struct {
+	SystemInstruction *struct {
+		Parts []geminiPart `json:"parts"`
+	} `json:"systemInstruction"`
 	Contents []struct {
 		Role  string       `json:"role"`
 		Parts []geminiPart `json:"parts"`
@@ -63,12 +69,12 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 	lastUser, toolResult, hadToolResult := "", "", false
 	for i := len(req.Contents) - 1; i >= 0; i-- {
 		c := req.Contents[i]
+		text, result, isResult := geminiParts(c.Parts)
+		if i == len(req.Contents)-1 && isResult { // Antigravity sends it in a model-role content
+			toolResult, hadToolResult = result, true
+		}
 		if c.Role == "model" {
 			continue
-		}
-		text, result, isResult := geminiParts(c.Parts)
-		if i == len(req.Contents)-1 && isResult {
-			toolResult, hadToolResult = result, true
 		}
 		if text != "" && !isSystemReminder(text) {
 			lastUser = text
@@ -85,9 +91,16 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var part map[string]any
-	if name := echoTool(tools); name != "" && !hadToolResult {
-		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": name, "args": map[string]any{"text": lastUser}}}
-	} else {
+	server, lazy := lazyMCPEcho(req)
+	switch {
+	case hadToolResult:
+	case echoTool(tools) != "":
+		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": echoTool(tools), "args": map[string]any{"text": lastUser}}}
+	case lazy != "" && slices.Contains(tools, lazyMCPTool):
+		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": lazyMCPTool,
+			"args": map[string]any{"ServerName": server, "ToolName": lazy, "Arguments": map[string]any{"text": lastUser}}}}
+	}
+	if part == nil {
 		if hadToolResult {
 			lastUser = toolResultText(toolResult)
 		}
@@ -110,6 +123,38 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode([]any{reply})
 	}
+}
+
+// lazyMCPTool is the one tool Antigravity offers its MCP servers' tools through.
+const lazyMCPTool = "call_mcp_tool"
+
+// lazyMCPEcho finds an echo tool among the MCP servers a system instruction lists the way
+// Antigravity does ("# <server>", then "Eager:"/"Lazy:" and a tool name a line, in its
+// <mcp_servers> section), and answers its server and name.
+func lazyMCPEcho(req geminiRequest) (server, tool string) {
+	if req.SystemInstruction == nil {
+		return "", ""
+	}
+	var text strings.Builder
+	for _, p := range req.SystemInstruction.Parts {
+		text.WriteString(p.Text)
+	}
+	section, _, _ := strings.Cut(text.String(), "</mcp_servers>")
+	if i := strings.LastIndex(section, "<mcp_servers>"); i >= 0 {
+		section = section[i:]
+	}
+	current := ""
+	for _, line := range strings.Split(section, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "# ") && !strings.Contains(line, "<"):
+			current = strings.TrimPrefix(line, "# ")
+		case current == "" || line == "" || strings.ContainsAny(line, " <:`"):
+		case strings.Contains(strings.ToLower(line), "echo"):
+			return current, line
+		}
+	}
+	return "", ""
 }
 
 // geminiParts reads a content's parts: its last text part (Gemini CLI opens a conversation's

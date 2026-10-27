@@ -138,7 +138,7 @@ func meterVendor(ic *intuticshim.Interceptor) (closeSink func()) {
 	sink := callspan.NewSink(url)
 	agent, tenant := decisionlog.AgentKey(ns, name), os.Getenv("GUARDIAN_TENANT")
 	ic.Meter = func(c intuticshim.VendorCall) {
-		sink.Record(callspan.Call{Agent: agent, Tenant: tenant, Vendor: c.Vendor, Method: c.Method, Bytes: c.BytesOut + c.BytesIn})
+		sink.Record(callspan.Call{Agent: agent, Tenant: tenant, Session: c.Session, Vendor: c.Vendor, Method: c.Method, Bytes: c.BytesOut + c.BytesIn})
 	}
 	log.Printf("guardian egress-gateway: vendor traffic metered to %s", url)
 	return sink.Close

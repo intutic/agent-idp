@@ -133,8 +133,12 @@ type Proxy struct {
 	// each with Credential's key, in place of the Bearer swap. The body is then forwarded as
 	// it came, with no session metadata: a vendor's API may refuse a field it does not know.
 	Credentials []VendorCredential
+	// Placeholder, set for a vendor whose key header is not known (VendorConfig.Placeholder), is
+	// replaced by the key wherever a forwarded request carries it: in any header, and in a JSON
+	// body.
+	Placeholder string
 	// Credential returns the vendor's key, read where the gateway's Secret is mounted, so a
-	// rotated key reaches a running gateway. Used with Credentials.
+	// rotated key reaches a running gateway. Used with Credentials or Placeholder.
 	Credential func() (string, error)
 	// HTTPClient is the client for the guardian's own side calls: Presidio, nemo-shim and the
 	// approvals API. Defaults to a client with a 30s timeout when nil, so a slow guardrail
@@ -342,7 +346,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(p.Credentials) == 0 {
+	if !p.vendor() {
 		body = injectSessionMetadata(body, session)
 	}
 
@@ -758,9 +762,15 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 		return nil, fmt.Errorf("building upstream request: %w", err)
 	}
 	req.Header = r.Header.Clone()
-	if len(p.Credentials) > 0 {
-		if err := p.swapVendorCredential(req.Header); err != nil {
+	if p.vendor() {
+		req.Header.Del(sessionHeader) // the platform's own: the vendor has no use for it
+		key, err := p.swapVendorCredential(req.Header)
+		if err != nil {
 			return nil, err
+		}
+		if p.Placeholder != "" {
+			body = bytes.ReplaceAll(body, []byte(p.Placeholder), []byte(key))
+			req.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		req.ContentLength = int64(len(body))
 		return p.upstreamClient().Do(req)
@@ -788,20 +798,32 @@ func (p *Proxy) forward(r *http.Request, body []byte) (*http.Response, error) {
 	return resp, nil
 }
 
-// swapVendorCredential puts the vendor's key on h: its first credential header always, any other
-// of its headers h already carries replaced. The sandbox holds only a placeholder, so a header
-// left as it came would carry nothing the vendor accepts.
-func (p *Proxy) swapVendorCredential(h http.Header) error {
+// vendor reports whether p forwards to a vendor (the egress gateway's interception) rather than
+// to the model router.
+func (p *Proxy) vendor() bool { return len(p.Credentials) > 0 || p.Placeholder != "" }
+
+// swapVendorCredential puts the vendor's key on h and returns it: its first credential header
+// always, any other of its headers h already carries replaced, and the placeholder replaced in any
+// header carrying it. The sandbox holds only a placeholder, so a header left as it came would
+// carry nothing the vendor accepts.
+func (p *Proxy) swapVendorCredential(h http.Header) (string, error) {
 	key, err := p.Credential()
 	if err != nil {
-		return fmt.Errorf("reading the vendor credential: %w", err)
+		return "", fmt.Errorf("reading the vendor credential: %w", err)
 	}
 	for i, c := range p.Credentials {
 		if i == 0 || h.Get(c.Header) != "" {
 			h.Set(c.Header, c.Prefix+key)
 		}
 	}
-	return nil
+	if p.Placeholder != "" {
+		for name, values := range h {
+			for j, v := range values {
+				h[name][j] = strings.ReplaceAll(v, p.Placeholder, key)
+			}
+		}
+	}
+	return key, nil
 }
 
 // relayBuffered handles a non-streaming upstream response: DLP-scans it, estimates cost

@@ -22,6 +22,8 @@ limitations under the License.
 package harness
 
 import (
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -155,12 +157,21 @@ const credentialSecretKey = "api-key"
 // ProxyEnv routes a harness's outbound tool-call traffic through the guardian egress gateway
 // at proxyURL via the conventional HTTP(S)_PROXY variables, which every mainstream HTTP client
 // honours, while NO_PROXY keeps in-cluster calls (the model via the guardian, tools by their
-// Service names) direct. The pod's NetworkPolicy is what makes the proxy the only way out.
-func ProxyEnv(proxyURL string) []any {
+// Service names) direct. The pod's NetworkPolicy is what makes the proxy the only way out. A
+// tool whose URL names its Service alone (one in the agent's namespace) is listed by name: no
+// suffix covers a name without dots, and the gateway would refuse the call.
+func ProxyEnv(proxyURL string, tools ...ResolvedTool) []any {
 	if proxyURL == "" {
 		return nil
 	}
-	noProxy := "localhost,127.0.0.1,.svc,.svc.cluster.local,.cluster.local"
+	hosts := []string{"localhost", "127.0.0.1", ".svc", ".svc.cluster.local", ".cluster.local"}
+	for _, t := range tools {
+		u, err := url.Parse(t.URL)
+		if host := u.Hostname(); err == nil && host != "" && !strings.Contains(host, ".") && !slices.Contains(hosts, host) {
+			hosts = append(hosts, host)
+		}
+	}
+	noProxy := strings.Join(hosts, ",")
 	return []any{
 		map[string]any{"name": "HTTP_PROXY", "value": proxyURL},
 		map[string]any{"name": "HTTPS_PROXY", "value": proxyURL},

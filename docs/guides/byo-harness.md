@@ -308,10 +308,14 @@ receives that credential itself. `dev-values.yaml` enables the class with the lo
 image for kind and CI.
 
 
-The same goes for `Copilot` (`images/harness-copilot`, GitHub's proprietary CLI) and `N8n`
-(`images/harness-n8n`): n8n's Sustainable Use License allows internal use but not publishing its
-image. Build each with `hack/build-harness-images.sh copilot` or `n8n`, push it to your registry,
-and enable `harnessClasses.copilot` or `harnessClasses.n8n` with your image, as above.
+The same goes for `Copilot` (`images/harness-copilot`, GitHub's proprietary CLI), `Antigravity`
+(`images/harness-antigravity`, Google's proprietary CLI) and `N8n` (`images/harness-n8n`): n8n's
+Sustainable Use License allows internal use but not publishing its image. Build each with
+`hack/build-harness-images.sh copilot`, `antigravity` or `n8n`, push it to your registry, and
+enable `harnessClasses.copilot`, `harnessClasses.antigravity` or `harnessClasses.n8n` with your
+image, as above. `Cursor` (`images/harness-cursor`) is built the same way, and runs only on
+Cursor's own service: run `hack/vendor-smoke.sh cursor` with your key before you enable it
+([vendor-models.md](vendor-models.md#5-cursor-the-cursor-class-after-your-smoke-run)).
 
 ## AWS Bedrock AgentCore: your own AgentCore Runtime image
 

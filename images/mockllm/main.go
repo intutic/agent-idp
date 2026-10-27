@@ -2,7 +2,8 @@
 // in kind/CI e2e tests, so ManagedAgent adapters (kagent, LiteLLM/guardian, ...) can be
 // exercised end-to-end without real provider keys. It implements just enough of the API
 // surface for that: POST /v1/chat/completions (JSON, or SSE when stream=true), the Anthropic
-// Messages, OpenAI Responses and Gemini generateContent equivalents, and GET /v1/models.
+// Messages, OpenAI Responses and Gemini generateContent equivalents, GET /v1/models, and
+// Anthropic's Managed Agents sessions (managed.go).
 //
 // Response content is derived deterministically from the request (last user message,
 // echoed back with a fixed prefix) so e2e assertions can check for known substrings without
@@ -451,6 +452,12 @@ func main() {
 	mux.HandleFunc("/v1/embeddings", handleEmbeddings)
 	mux.HandleFunc("/v1/models", handleModels)
 	mux.HandleFunc("/v1beta/models/", handleGemini)
+	mux.HandleFunc("POST /v1/agents", handleManagedAgents)
+	mux.HandleFunc("POST /v1/agents/{id}", handleManagedAgents)
+	mux.HandleFunc("POST /v1/environments", handleManagedEnvironments)
+	mux.HandleFunc("POST /v1/sessions", handleManagedSessions)
+	mux.HandleFunc("/v1/sessions/{id}/events", handleManagedEvents)
+	mux.HandleFunc("GET /v1/sessions/{id}/events/stream", handleManagedStream)
 	mux.HandleFunc("/debug/requests", handleDebugRequests)
 	mux.HandleFunc("POST /push/", handlePush)
 	mux.HandleFunc("GET /debug/push", handleDebugPush)

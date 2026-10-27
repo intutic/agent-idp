@@ -117,6 +117,14 @@ spec:
 // m31AgentWithTool renders a sandboxed agent of harness (a type, and an image for Custom) bound
 // to one tool over protocol, with its ToolBinding.
 func m31AgentWithTool(namespace, name, harnessBlock, protocol string) string {
+	return m31AgentWithToolOn(namespace, name, harnessBlock, protocol, m31Model)
+}
+
+// m31Model is the model of m31AgentWithTool's agents: mockllm, behind the platform's router.
+const m31Model = "  model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: m31-key}"
+
+// m31AgentWithToolOn is m31AgentWithTool on another model block (M51's vendor-hosted model).
+func m31AgentWithToolOn(namespace, name, harnessBlock, protocol, modelBlock string) string {
 	kind, toolRefBlock := "Service", "    kind: Service\n    name: "+m31MCPService
 	toolURL := "    url: " + m31MCPURL + "\n"
 	bindingExtra, secret := "", "m31-mcp-token"
@@ -142,13 +150,13 @@ metadata: {name: %[1]s, namespace: %[2]s}
 spec:
   harness:
 %[6]s
-  model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: m31-key}
+%[9]s
   sandbox: {enabled: true}
   tools:
   - name: %[1]s-tool
     kind: %[7]s
 %[8]s    toolBindingRef: %[1]s-binding
-`, name, namespace, toolRefBlock, bindingExtra, secret, harnessBlock, kind, toolURL)
+`, name, namespace, toolRefBlock, bindingExtra, secret, harnessBlock, kind, toolURL, modelBlock)
 }
 
 // m31Ask sends one message through the gateway until the reply is the model's answer from the

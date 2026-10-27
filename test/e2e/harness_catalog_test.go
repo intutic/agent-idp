@@ -31,8 +31,8 @@ import (
 )
 
 // catalogClass is one HarnessClass of hack/harness-catalog.yaml, the list the chart installs:
-// the matrices of M25 (the light tier), M25b (the nightly tier), M30, M31b and M45b read it, so a
-// class added to the catalog joins them.
+// the matrices of M25 (the light tier), M25b (the nightly tier), M30, M31b and M45b (those two
+// tiers), and M51 (the vendor tier) read it, so a class added to the catalog joins them.
 type catalogClass struct {
 	Class string `json:"class"`
 	Type  string `json:"type"`

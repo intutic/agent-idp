@@ -4,7 +4,7 @@
     hack/gen-harness-catalog.py                  # rewrite the generated files
     hack/gen-harness-catalog.py --check          # exit 1 if one is out of date (verify-generate)
     hack/gen-harness-catalog.py images           # the images to build, in order (bases first)
-    hack/gen-harness-catalog.py images --tier T  # the images of the classes in e2e tier T (light, nightly)
+    hack/gen-harness-catalog.py images --tier T  # the images of the classes in e2e tier T (light, nightly, vendor)
     hack/gen-harness-catalog.py build-args NAME  # an image's --build-arg values, from versions.env
     hack/gen-harness-catalog.py base-args        # every base image as <NAME>_IMAGE=<ref> (TAG from env)
     hack/gen-harness-catalog.py with-bases NAME... # NAME..., each preceded by the base it is FROM
@@ -175,7 +175,7 @@ def guide(cat: dict) -> str:
     out += ["", "## Intutic's harnesses", "",
             "Every harness and framework [Intutic](https://github.com/intutic/intutic) supports, and the class that runs",
             "it here. A desktop or IDE app runs as its headless sibling. *In progress* marks one whose class is being",
-            "built.", "",
+            "built; *waiting on the vendor*, one whose vendor does not yet document what a class needs (its note says what).", "",
             "| Intutic harness | Intutic gate kind | Class here | Note |", "|---|---|---|---|"]
     for e in cat["intutic"]:
         cls = e.get("class") or served.get(e["id"])
@@ -186,6 +186,8 @@ def guide(cat: dict) -> str:
             where = ", ".join(f"`{by_class[x]['type']}`" for x in siblings) + (" (siblings)" if len(siblings) > 1 else " (sibling)")
         elif e["kind"] == "integration" and e.get("note"):
             where = "—"
+        elif e.get("waiting"):
+            where = "*waiting on the vendor*"
         else:
             where = "*in progress*"
         out.append(f"| {e['name']} | {e['kind']} | {where} | {e.get('note', '')} |")

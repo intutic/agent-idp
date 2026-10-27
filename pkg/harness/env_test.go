@@ -166,6 +166,19 @@ func TestProxyEnv(t *testing.T) {
 	}
 }
 
+func TestProxyEnvKeepsAToolNamedByItsServiceAloneDirect(t *testing.T) {
+	// A tool URL may name its Service alone (a Service in the agent's namespace, which the
+	// sandbox's NetworkPolicy admits): no NO_PROXY suffix covers a name without dots, so it is
+	// listed. A dotted in-cluster name is covered already; a tool off the cluster is not listed.
+	env := ProxyEnv("http://g:4001", ResolvedTool{Name: "a", URL: "http://tools-mcp:8080/mcp"},
+		ResolvedTool{Name: "b", URL: "http://search.tools.svc.cluster.local/mcp"}, ResolvedTool{Name: "c", URL: "https://api.example.com/mcp"},
+		ResolvedTool{Name: "d", URL: "http://tools-mcp:9090/other"}, ResolvedTool{Name: "e"})
+	noProxy := env[2].(map[string]any)["value"].(string)
+	if want := "localhost,127.0.0.1,.svc,.svc.cluster.local,.cluster.local,tools-mcp"; noProxy != want {
+		t.Errorf("NO_PROXY = %q, want %q", noProxy, want)
+	}
+}
+
 func containsAll(s string, parts ...string) bool {
 	for _, p := range parts {
 		if !strings.Contains(s, p) {

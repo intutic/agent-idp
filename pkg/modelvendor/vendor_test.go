@@ -19,15 +19,19 @@ package modelvendor
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestEveryVendorHasHostsAndAKeyHeader(t *testing.T) {
+func TestEveryVendorHasHostsAndAKeyHeaderOrThePlaceholder(t *testing.T) {
 	for _, name := range Names() {
 		v, ok := Lookup(name)
-		if !ok || len(v.Hosts) == 0 || len(v.Credentials) == 0 {
-			t.Errorf("vendor %q: hosts %v, credentials %v", name, v.Hosts, v.Credentials)
+		if !ok || len(v.Hosts) == 0 || (len(v.Credentials) == 0) == !v.Placeholder {
+			t.Errorf("vendor %q: hosts %v, credentials %v, placeholder %v: want the key's headers or the placeholder swap",
+				name, v.Hosts, v.Credentials, v.Placeholder)
 		}
 	}
 	if _, ok := Lookup("nobody"); ok {
@@ -83,5 +87,69 @@ func TestTheCAIsConstrainedToTheVendorsHosts(t *testing.T) {
 	}
 	if !CANeedsRenewal([]byte("junk"), nil, now) {
 		t.Error("an unreadable CA was kept")
+	}
+}
+
+func TestAWildcardHostConstrainsTheCAToItsDomain(t *testing.T) {
+	if got := Constraints([]string{"*.cursor.sh", "api2.cursor.sh", "api.example.com"}); !slices.Equal(got, []string{"api.example.com", "cursor.sh"}) {
+		t.Errorf("constraints %v", got)
+	}
+	certPEM, _, err := NewCA("a/b", []string{"*.cursor.sh"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(certPEM)
+	cert, _ := x509.ParseCertificate(block.Bytes)
+	if !slices.Equal(cert.PermittedDNSDomains, []string{"cursor.sh"}) {
+		t.Errorf("permitted %v", cert.PermittedDNSDomains)
+	}
+	if CANeedsRenewal(certPEM, []string{"*.cursor.sh"}, time.Now()) {
+		t.Error("a CA for the same hosts was renewed")
+	}
+}
+
+func TestCursorIsInterceptedUnderCursorShAndSwappedByPlaceholder(t *testing.T) {
+	v, ok := Lookup("cursor")
+	if !ok || !v.Placeholder || len(v.Credentials) != 0 || v.OpenAIBaseURL != "" {
+		t.Fatalf("cursor %+v", v)
+	}
+	if got := Constraints(v.Hosts); !slices.Equal(got, []string{"cursor.sh"}) {
+		t.Errorf("constraints %v", got)
+	}
+}
+
+func TestAPlaceholderVendorsImageHoldsThePlaceholder(t *testing.T) {
+	// The gateway swaps PlaceholderKey by value: an image whose key is anything else sends the
+	// vendor a key it refuses, and the gateway has nothing to swap.
+	b, err := os.ReadFile("../../images/harness-cursor/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "CURSOR_API_KEY="+PlaceholderKey+" ") {
+		t.Errorf("images/harness-cursor/Dockerfile does not set CURSOR_API_KEY to %q", PlaceholderKey)
+	}
+}
+
+func TestTheAPIsVendorEnumsAreTheTable(t *testing.T) {
+	// ModelVendorSpec.name and HarnessClass capabilities.vendorModels admit exactly the vendors
+	// this table knows: a vendor missing from either cannot be named.
+	want := "Enum=" + strings.Join(Names(), ";")
+	for _, file := range []string{"managedagent_types.go", "harnessclass_types.go"} {
+		b, err := os.ReadFile("../../api/v1beta1/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for line := range strings.SplitSeq(string(b), "\n") {
+			if i := strings.Index(line, "Enum=anthropic"); i >= 0 {
+				found = true
+				if got := strings.TrimSpace(line[i:]); got != want {
+					t.Errorf("%s: %s, want %s", file, got, want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s has no vendor enum", file)
+		}
 	}
 }

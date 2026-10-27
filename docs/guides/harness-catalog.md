@@ -29,6 +29,9 @@ image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) s
 | `Eve` | `eve` | `harness-eve` | Vercel's eve, its app served in the sandbox, one durable eve session per conversation. |  |  |
 | `AgentCore` | `agentcore` | `harness-agentcore` | An image written to the AWS Bedrock AgentCore Runtime contract (POST /invocations), served through its bridge. |  |  |
 | `OpenWebUI` | `openwebui` | `harness-openwebui` | Open WebUI's chat pipeline, the agent's tools as an MCP tool server. |  |  |
+| `AnthropicManaged` | `anthropicmanaged` | `harness-anthropicmanaged` | An Anthropic Managed Agents agent, its loop and tool container Anthropic's, the agent's tools called from the sandbox. |  | yes |
+| `Cursor` | `cursor` | `harness-cursor` (built locally) | Cursor's agent CLI over the Agent Client Protocol, on a model Cursor hosts, working in the agent's workspace. | yes | yes |
+| `Antigravity` | `antigravity` | `harness-antigravity` (built locally) | Google's Antigravity CLI in headless streaming mode, on the Gemini API, working in the agent's workspace. | yes | yes |
 | `N8n` | `n8n` | `harness-n8n` (built locally) | An n8n AI Agent workflow (chat trigger, OpenAI chat model, memory, MCP tools). |  |  |
 | `Agentico` | `agentico` | `harness-agentico` | DoorDash's Agentic Orchestrator, its supervisor on OpenCode, one server per conversation. | yes |  |
 | `OpenHands` | `openhands` | `harness-openhands` | OpenHands, a coding agent, working in the agent's workspace. | yes |  |
@@ -54,14 +57,14 @@ image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) s
 
 Every harness and framework [Intutic](https://github.com/intutic/intutic) supports, and the class that runs
 it here. A desktop or IDE app runs as its headless sibling. *In progress* marks one whose class is being
-built.
+built; *waiting on the vendor*, one whose vendor does not yet document what a class needs (its note says what).
 
 | Intutic harness | Intutic gate kind | Class here | Note |
 |---|---|---|---|
 | Claude Code | hook | `ClaudeCode` |  |
-| Cursor | hook | *in progress* | The IDE runs as Cursor's headless CLI (`agent`). |
-| Windsurf | hook | *in progress* | Windsurf is now Devin Desktop; its headless CLI is Devin for Terminal (`devin`). |
-| Antigravity and Gemini CLI | hook | `Gemini` | The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`. |
+| Cursor | hook | `Cursor` | The IDE runs as Cursor's headless CLI (`agent`), on Cursor's own service: off until your smoke run. |
+| Windsurf | hook | *waiting on the vendor* | Windsurf is now Devin Desktop; its headless CLI, Devin for Terminal (`devin`), runs on Cognition's own service, whose hosts the CLI's documentation does not name: no class until it does. |
+| Antigravity and Gemini CLI | hook | `Antigravity` | The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`. |
 | Codex | hook | `Codex` |  |
 | OpenHands | hook | `OpenHands` |  |
 | n8n | hook | `N8n` |  |
@@ -72,7 +75,7 @@ built.
 | Pi | hook | `Pi` |  |
 | Hermes | hook | `Hermes` |  |
 | GitHub Copilot | hook | `Copilot` | Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key). |
-| Muse Code | hook | *in progress* |  |
+| Muse Code | hook | *waiting on the vendor* | Its session protocol (`muse serve`) is documented; the host and credential header the CLI uses, and its CA setting, are not: no class until they are. |
 | Grok Build | hook | `Grok` |  |
 | OpenCode | hook | `OpenCode` |  |
 | DeepSeek dsh | hook | `DSH` |  |
@@ -102,5 +105,5 @@ built.
 | AWS Bedrock AgentCore Runtime | delegated | `AgentCore` |  |
 | TrueForge (server) | bridge | `TrueForge` |  |
 | QM | integration | — | A text-screening API, not a harness: the Intutic guardrail provider covers it. |
-| Anthropic Managed Agents | integration | *in progress* |  |
+| Anthropic Managed Agents | integration | `AnthropicManaged` | Anthropic runs the agent; the class drives its sessions on a Vendor-hosted model. |
 | AWS Bedrock AgentCore Gateway | integration | — | An MCP endpoint, not a harness: a RemoteMCPServer ToolBinding targets it. |

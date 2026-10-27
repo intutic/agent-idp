@@ -45,7 +45,7 @@ var _ = Describe("M31b: tool calling [nightly] (every catalog harness calls its 
 	})
 	AfterEach(func() { m31DumpOnFailure(testNamespace) })
 
-	for _, c := range harnessCatalog() {
+	for _, c := range harnessCatalog("light", "nightly") { // a vendor-tier class is M51's
 		tc := struct{ harnessType, protocol string }{c.Type, c.Tools}
 		It(fmt.Sprintf("%s answers from its %s tool's result", tc.harnessType, tc.protocol), func() {
 			agent := fmt.Sprintf("tools-%s", strings.ToLower(tc.harnessType))

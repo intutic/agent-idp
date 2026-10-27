@@ -841,6 +841,37 @@ harnessClasses:
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
       cancel: true, inputRequired: false}
     defaults: {command: [python3, /app/main.py]}
+  # anthropicmanaged runs on Anthropic's own models and tool container: its agents set
+  # model.backend Vendor, model.vendor anthropic (docs/guides/vendor-models.md).
+  anthropicmanaged:
+    description: An Anthropic Managed Agents agent, its loop and tool container Anthropic's, the agent's tools called from the sandbox.
+    image: {repository: ghcr.io/intutic/harness-anthropicmanaged, tag: dev}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: false, asyncTasks: true,
+      cancel: true, inputRequired: true, eventStream: true, vendorModels: [anthropic]}
+    defaults: {command: [python3, /app/main.py]}
+  # cursor is off and has no image: the image contains Cursor's agent CLI, which is proprietary,
+  # so this project never publishes it, and it runs only on Cursor's own service (model.backend
+  # Vendor, model.vendor cursor), which no test double answers. Build it yourself, run
+  # hack/vendor-smoke.sh cursor once with your Cursor key, then set enabled and image.
+  cursor:
+    enabled: false
+    description: Cursor's agent CLI over the Agent Client Protocol, on a model Cursor hosts, working in the agent's workspace.
+    image: {repository: "", tag: ""}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: false,
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true,
+      vendorModels: [cursor]}
+    defaults: {command: [python3, /app/main.py]}
+  # antigravity is off and has no image: the image contains Google's Antigravity CLI, which is
+  # proprietary, so this project never publishes it. Build it yourself
+  # (hack/build-harness-images.sh antigravity), push it to your registry, then set enabled and
+  # image. dev-values.yaml enables the locally built image for kind and CI.
+  antigravity:
+    enabled: false
+    description: Google's Antigravity CLI in headless streaming mode, on the Gemini API, working in the agent's workspace.
+    image: {repository: "", tag: ""}
+    capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
+      asyncTasks: true, cancel: true, inputRequired: false, eventStream: true}
+    defaults: {command: [python3, /app/main.py]}
   # n8n's Sustainable Use License forbids publishing its image: build it yourself (docs/guides/byo-harness.md).
   n8n:
     enabled: false

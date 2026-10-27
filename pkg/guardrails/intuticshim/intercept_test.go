@@ -246,3 +246,65 @@ func TestTheCAsNameConstraintsHoldForOtherHosts(t *testing.T) {
 		t.Errorf("the vendor's leaf does not verify: %v", err)
 	}
 }
+
+func TestInterceptMatchesAWildcardVendorHost(t *testing.T) {
+	f := newInterceptFixture(t, func(c *Config) { c.Vendor.Hosts = []string{"*.anthropic.com"} })
+	for hostport, want := range map[string]bool{
+		vendorHost + ":443": true, "a.b.anthropic.com:443": true, "anthropic.com:443": false, "evilanthropic.com:443": false,
+	} {
+		if got := f.ic.Intercepts(hostport); got != want {
+			t.Errorf("Intercepts(%s) = %v, want %v", hostport, got, want)
+		}
+	}
+}
+
+func TestInterceptSwapsThePlaceholderWhereverItIs(t *testing.T) {
+	// A vendor whose key header is not known: the sandbox's placeholder is replaced in any
+	// header that carries it, in its own form, and in a JSON body.
+	f := newInterceptFixture(t, func(c *Config) {
+		c.Vendor.Credentials = nil
+		c.Vendor.Placeholder = "agentidp-placeholder-key"
+	})
+	req, _ := http.NewRequest(http.MethodPost, "https://"+vendorHost+"/auth/exchange",
+		strings.NewReader(`{"apiKey":"agentidp-placeholder-key"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Cursor-Key", "Key agentidp-placeholder-key")
+	req.Header.Set("X-Other", "kept")
+	resp, err := f.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	seen, body := f.last()
+	if seen.Header.Get("X-Cursor-Key") != "Key real-vendor-key" || seen.Header.Get("X-Other") != "kept" {
+		t.Errorf("headers %v", seen.Header)
+	}
+	if body != `{"apiKey":"real-vendor-key"}` {
+		t.Errorf("body %s", body)
+	}
+	if seen.Header.Get("X-Api-Key") != "" {
+		t.Error("a header the request did not send was set")
+	}
+}
+
+func TestTheSessionIsMeteredAndKeptFromTheVendor(t *testing.T) {
+	f := newInterceptFixture(t, nil)
+	for _, ct := range []string{"application/json", "application/grpc"} {
+		req, _ := http.NewRequest(http.MethodPost, "https://"+vendorHost+"/v1/sessions/s/events", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set(sessionHeader, "sess-42")
+		resp, err := f.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if seen, _ := f.last(); seen.Header.Get(sessionHeader) != "" {
+			t.Errorf("%s: the vendor got the platform's session header", ct)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) != 2 || f.calls[0].Session != "sess-42" || f.calls[1].Session != "sess-42" {
+		t.Errorf("metered %+v", f.calls)
+	}
+}

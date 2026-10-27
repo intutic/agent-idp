@@ -28,6 +28,12 @@ harnessClasses:
   claudecode:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+  cursor:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-cursor, tag: dev}
+  antigravity:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-antigravity, tag: dev}
   n8n:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-n8n, tag: dev}

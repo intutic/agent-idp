@@ -310,7 +310,7 @@ type ModelSpec struct {
 // puts the real one on each request.
 type ModelVendorSpec struct {
 	// name is the vendor.
-	// +kubebuilder:validation:Enum=anthropic
+	// +kubebuilder:validation:Enum=anthropic;cursor
 	// +required
 	Name string `json:"name"`
 

@@ -151,7 +151,7 @@ func BuildSandboxTemplate(
 	}
 	env := harness.BuildEnv(ma, modelBaseURL, modelName, tools, a2aURL)
 	if guardian != nil {
-		env = append(env, harness.ProxyEnv(guardian.EgressProxyURL)...)
+		env = append(env, harness.ProxyEnv(guardian.EgressProxyURL, tools...)...)
 	}
 	vendor := guardian != nil && guardian.Vendor != nil
 	if vendor {

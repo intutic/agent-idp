@@ -246,6 +246,28 @@ spec:
 		}, 90*time.Second, 5*time.Second).Should(Succeed())
 	})
 
+	It("runs every vendor-tier catalog class on the vendor, its tool called from the sandbox", func() {
+		// The mock vendor serves Anthropic's Managed Agents API too: the anthropicmanaged class's
+		// agent calls its echo tool, a custom tool the harness runs against the bound MCP server.
+		const classes = "e2e-m51-classes"
+		m31Setup(classes)
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", classes, "--ignore-not-found", "--wait=false"))
+		})
+		DeferCleanup(func() { m31DumpOnFailure(classes) }) // runs first: cleanups run last-in first-out
+		applyManifestM15(fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata: {name: vendor-key, namespace: %s}\nstringData: {api-key: %s}\n",
+			classes, vendorKey))
+		model := "  model:\n    backend: Vendor\n    model: claude-mock\n    vendor: {name: anthropic, credentialSecretRef: {name: vendor-key, key: api-key}}"
+		vendorClasses := harnessCatalog("vendor")
+		Expect(vendorClasses).NotTo(BeEmpty())
+		for _, c := range vendorClasses {
+			By(c.Type)
+			name := "vendor-" + c.Class
+			applyManifestM15(m31AgentWithToolOn(classes, name, "    type: "+c.Type, c.Tools, model))
+			m31Ask(classes, name, "mock-"+c.Tools+"-echo", 10*time.Minute)
+		}
+	})
+
 	It("does not intercept a host that is not the vendor's", func() {
 		// The CA cannot vouch for another host, and the gateway does not try: the tunnel to a
 		// host outside the allowlist is refused before any TLS.

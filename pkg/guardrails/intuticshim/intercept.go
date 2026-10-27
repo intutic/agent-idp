@@ -67,12 +67,19 @@ type VendorConfig struct {
 	// CA it trusts there, in place of the system's.
 	Upstream      string `json:"upstream,omitempty"`
 	UpstreamCAPEM string `json:"upstreamCAPEM,omitempty"`
+	// Placeholder, when set, is the sandbox's stand-in for the key, replaced by the key in any
+	// header that carries it and in a JSON body: for a vendor whose credential header is not
+	// known. Hosts may then name "*.domain" wildcards too, as every host can.
+	Placeholder string `json:"placeholder,omitempty"`
 }
 
 // VendorCall is one request the gateway relayed to the vendor, for metering.
 type VendorCall struct {
 	Vendor, Host, Method string
-	Status               int
+	// Session is the AgentSession the sandbox named on the request (x-agentidp-session), which
+	// the gateway keeps to itself: the vendor never sees the header.
+	Session string
+	Status  int
 	// BytesOut is what the sandbox sent, BytesIn what the vendor answered.
 	BytesOut, BytesIn int64
 }
@@ -134,7 +141,7 @@ func (i *Interceptor) SetConfig(cfg Config) {
 		old.transport.CloseIdleConnections()
 	}
 	if i.Proxy != nil {
-		i.Proxy.Credentials = cfg.Vendor.Credentials
+		i.Proxy.Credentials, i.Proxy.Placeholder = cfg.Vendor.Credentials, cfg.Vendor.Placeholder
 		i.Proxy.Credential = i.credential
 		i.Proxy.UpstreamClient = &http.Client{Transport: routeTransport{i}}
 	}
@@ -201,7 +208,8 @@ func (i *Interceptor) Intercepts(hostport string) bool {
 	if err != nil || port != "443" {
 		return false
 	}
-	return slices.ContainsFunc(route.cfg.Hosts, func(h string) bool { return strings.EqualFold(h, host) })
+	host = strings.ToLower(host)
+	return slices.ContainsFunc(route.cfg.Hosts, func(h string) bool { return matchesFQDN(strings.ToLower(h), host) })
 }
 
 // Serve speaks TLS as host on conn, the client's side of a CONNECT tunnel, and relays the
@@ -241,6 +249,7 @@ func (i *Interceptor) handler(host string) http.Handler {
 			return
 		}
 		r.URL.Scheme, r.URL.Host, r.Host = "https", host, host
+		session := r.Header.Get(sessionHeader)
 		out := &countingBody{ReadCloser: r.Body}
 		r.Body = out
 		cw := &countingWriter{ResponseWriter: w}
@@ -250,7 +259,7 @@ func (i *Interceptor) handler(host string) http.Handler {
 			i.relay(cw, r, host)
 		}
 		if i.Meter != nil {
-			i.Meter(VendorCall{Vendor: route.cfg.Name, Host: host, Method: r.Method, Status: cw.status(),
+			i.Meter(VendorCall{Vendor: route.cfg.Name, Host: host, Method: r.Method, Session: session, Status: cw.status(),
 				BytesOut: out.n.Load(), BytesIn: cw.n})
 		}
 	})
@@ -266,7 +275,7 @@ func (i *Interceptor) relay(w http.ResponseWriter, r *http.Request, host string)
 		return
 	}
 	header := r.Header.Clone()
-	if err := i.Proxy.swapVendorCredential(header); err != nil {
+	if _, err := i.Proxy.swapVendorCredential(header); err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -274,6 +283,7 @@ func (i *Interceptor) relay(w http.ResponseWriter, r *http.Request, host string)
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "https", host, host
 			maps.Copy(pr.Out.Header, header)
+			pr.Out.Header.Del(sessionHeader) // the platform's own
 		},
 		Transport:     routeTransport{i},
 		FlushInterval: -1,

@@ -18,7 +18,10 @@
 # classes: the HarnessClass objects the chart installs.
 #   class       the HarnessClass name (lowercase); type is spec.harness.type's spelling in docs
 #   image       which entry of images it runs
-#   tier        light (the fast e2e lane, M25), nightly (M25b, coding agents and big images)
+#   tier        light (the fast e2e lane, M25), nightly (M25b, coding agents and big images), vendor
+#               (a class on a vendor-hosted model, model.backend Vendor: M51, against a mock vendor),
+#               vendor-account (one only the vendor's own service can answer: hack/vendor-smoke.sh,
+#               run with your account)
 #   tools       the tool protocol M31b binds it over (mcp or utcp)
 #   capabilities  merged over capabilityDefaults
 #   env         the class's defaults.env (the conformance script passes it too)
@@ -30,7 +33,8 @@
 #   intutic     the Intutic HarnessType ids (github.com/intutic/intutic) this class serves
 #
 # intutic: every harness Intutic supports, and where it runs here: a class, or a sibling class
-# (a GUI app runs as its headless CLI; siblings, a list, for an app that runs several).
+# (a GUI app runs as its headless CLI; siblings, a list, for an app that runs several); waiting:
+# true for one no class can serve until its vendor documents what it needs (the note says what).
 # docs/guides/harness-catalog.md is this table.
 
 capabilityDefaults:
@@ -67,6 +71,9 @@ images:
   - {name: agentcore}
   - {name: n8n, from: acp-base, pins: [N8N_VERSION], publishable: false}
   - {name: openwebui, pins: [OPEN_WEBUI_VERSION, TORCH_VERSION]}
+  - {name: anthropicmanaged, pins: [ANTHROPIC_PY_VERSION]}
+  - {name: cursor, from: acp-base, pins: [CURSOR_CLI_VERSION, CURSOR_CLI_SHA256_ARM64, CURSOR_CLI_SHA256_X64], publishable: false, conformance: false}
+  - {name: antigravity, pins: [AGY_CLI_VERSION, AGY_CLI_BUILD, AGY_CLI_SHA512_ARM64, AGY_CLI_SHA512_AMD64], publishable: false}
   - {name: claudecode, pins: [CLAUDE_CODE_VERSION], publishable: false}
   - {name: aider, pins: [AIDER_CHAT_VERSION]}
   - {name: openhands, pins: [OPENHANDS_SDK_VERSION, LITELLM_PY_VERSION]}
@@ -237,6 +244,43 @@ classes:
     tools: mcp
     capabilities: {inputRequired: false}
     intutic: [open-webui]
+  - class: anthropicmanaged
+    type: AnthropicManaged
+    image: anthropicmanaged
+    note: |
+      anthropicmanaged runs on Anthropic's own models and tool container: its agents set
+      model.backend Vendor, model.vendor anthropic (docs/guides/vendor-models.md).
+    description: An Anthropic Managed Agents agent, its loop and tool container Anthropic's, the agent's tools called from the sandbox.
+    tier: vendor
+    tools: mcp
+    capabilities: {kagentBYO: false, eventStream: true, vendorModels: [anthropic]}
+    intutic: [anthropic-managed-agents]
+  - class: cursor
+    type: Cursor
+    image: cursor
+    note: |
+      cursor is off and has no image: the image contains Cursor's agent CLI, which is proprietary,
+      so this project never publishes it, and it runs only on Cursor's own service (model.backend
+      Vendor, model.vendor cursor), which no test double answers. Build it yourself, run
+      hack/vendor-smoke.sh cursor once with your Cursor key, then set enabled and image.
+    description: Cursor's agent CLI over the Agent Client Protocol, on a model Cursor hosts, working in the agent's workspace.
+    tier: vendor-account
+    tools: mcp
+    capabilities: {kagentBYO: false, workspace: true, eventStream: true, vendorModels: [cursor]}
+    intutic: [cursor]
+  - class: antigravity
+    type: Antigravity
+    image: antigravity
+    note: |
+      antigravity is off and has no image: the image contains Google's Antigravity CLI, which is
+      proprietary, so this project never publishes it. Build it yourself
+      (hack/build-harness-images.sh antigravity), push it to your registry, then set enabled and
+      image. dev-values.yaml enables the locally built image for kind and CI.
+    description: Google's Antigravity CLI in headless streaming mode, on the Gemini API, working in the agent's workspace.
+    tier: nightly
+    tools: mcp
+    capabilities: {workspace: true, eventStream: true, inputRequired: false}
+    intutic: [antigravity]
   - class: n8n
     type: N8n
     image: n8n
@@ -319,7 +363,6 @@ classes:
     tier: nightly
     tools: utcp
     capabilities: {workspace: true, eventStream: true}
-    intutic: [antigravity]
   - class: cline
     type: Cline
     image: cline
@@ -417,9 +460,9 @@ classes:
 # what the catalog guide says.
 intutic:
   - {id: claude-code, name: Claude Code, kind: hook}
-  - {id: cursor, name: Cursor, kind: hook, sibling: cursor, note: "The IDE runs as Cursor's headless CLI (`agent`)."}
-  - {id: windsurf, name: Windsurf, kind: hook, sibling: devin, note: "Windsurf is now Devin Desktop; its headless CLI is Devin for Terminal (`devin`)."}
-  - {id: antigravity, name: Antigravity and Gemini CLI, kind: hook, sibling: antigravity, note: "The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`."}
+  - {id: cursor, name: Cursor, kind: hook, note: "The IDE runs as Cursor's headless CLI (`agent`), on Cursor's own service: off until your smoke run."}
+  - {id: windsurf, name: Windsurf, kind: hook, waiting: true, note: "Windsurf is now Devin Desktop; its headless CLI, Devin for Terminal (`devin`), runs on Cognition's own service, whose hosts the CLI's documentation does not name: no class until it does."}
+  - {id: antigravity, name: Antigravity and Gemini CLI, kind: hook, note: "The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`."}
   - {id: codex, name: Codex, kind: hook}
   - {id: openhands, name: OpenHands, kind: hook}
   - {id: n8n, name: n8n, kind: hook}
@@ -430,7 +473,7 @@ intutic:
   - {id: pi, name: Pi, kind: hook}
   - {id: hermes, name: Hermes, kind: hook}
   - {id: github-copilot, name: GitHub Copilot, kind: hook, note: "Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key)."}
-  - {id: muse-code, name: Muse Code, kind: hook}
+  - {id: muse-code, name: Muse Code, kind: hook, waiting: true, note: "Its session protocol (`muse serve`) is documented; the host and credential header the CLI uses, and its CA setting, are not: no class until they are."}
   - {id: grok, name: Grok Build, kind: hook}
   - {id: opencode, name: OpenCode, kind: hook}
   - {id: dsh, name: DeepSeek dsh, kind: hook}
@@ -460,5 +503,5 @@ intutic:
   - {id: agentcore-runtime, name: AWS Bedrock AgentCore Runtime, kind: delegated}
   - {id: trueforge-server, name: TrueForge (server), kind: bridge}
   - {id: qm, name: QM, kind: integration, note: "A text-screening API, not a harness: the Intutic guardrail provider covers it."}
-  - {id: anthropic-managed-agents, name: Anthropic Managed Agents, kind: integration}
+  - {id: anthropic-managed-agents, name: Anthropic Managed Agents, kind: integration, note: "Anthropic runs the agent; the class drives its sessions on a Vendor-hosted model."}
   - {id: agentcore-gateway, name: AWS Bedrock AgentCore Gateway, kind: integration, note: "An MCP endpoint, not a harness: a RemoteMCPServer ToolBinding targets it."}

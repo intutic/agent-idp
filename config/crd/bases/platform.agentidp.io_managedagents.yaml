@@ -526,6 +526,7 @@ spec:
                         description: name is the vendor.
                         enum:
                         - anthropic
+                        - cursor
                         type: string
                     required:
                     - credentialSecretRef

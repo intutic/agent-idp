@@ -40,7 +40,8 @@ import (
 // every capability dropped, no credential in the harness's environment) and what it can reach
 // (ARC-20: DNS, and not the Kubernetes API, the internet or another tenant's pod — a listener in
 // a namespace with no policy of its own, which answers anyone the sandbox's egress lets through).
-// M45 covers the two reference images; M45b, nightly, every catalog class.
+// M45 covers the two reference images; M45b, nightly, every catalog class on the platform's model
+// (a vendor-hosted agent's sandbox is M51's).
 var _ = Describe("M45: sandbox posture (ARC-19, ARC-20) on the reference harnesses", Ordered, func() {
 	postureMatrix("e2e-m45", []postureAgent{
 		{"reference-go", "  harness:\n    type: Custom\n    image: " + e2eImage("harness-echo") + "\n"},
@@ -50,7 +51,7 @@ var _ = Describe("M45: sandbox posture (ARC-19, ARC-20) on the reference harness
 
 var _ = Describe("M45b: sandbox posture [nightly] (ARC-19, ARC-20) on every catalog harness", Ordered, func() {
 	var agents []postureAgent
-	for _, c := range harnessCatalog() {
+	for _, c := range harnessCatalog("light", "nightly") { // a vendor-tier class is M51's
 		agents = append(agents, postureAgent{"catalog-" + c.Class, "  harness:\n    type: " + c.Type + "\n"})
 	}
 	postureMatrix("e2e-m45b", agents)
