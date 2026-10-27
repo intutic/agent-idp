@@ -273,7 +273,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if model == "" {
 		model = "mockllm"
 	}
-	if name := echoTool(tools); name != "" && !hadToolResult {
+	if name := toolFor(tools, lastUser); name != "" && !hadToolResult {
 		writeChatToolCall(w, model, name, echoArguments(lastUser), req.Stream)
 		return
 	}
@@ -584,7 +584,7 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
-	if name := echoTool(tools); name != "" && !hadToolResult {
+	if name := toolFor(tools, lastUser); name != "" && !hadToolResult {
 		writeAnthropicToolUse(w, model, name, lastUser, req.Stream)
 		return
 	}
@@ -708,7 +708,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
-	if name := echoTool(tools); name != "" && !hadToolResult {
+	if name := toolFor(tools, lastUser); name != "" && !hadToolResult {
 		writeResponsesFunctionCall(w, model, name, echoArguments(lastUser), req.Stream)
 		return
 	}

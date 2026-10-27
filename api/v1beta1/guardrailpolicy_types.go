@@ -153,14 +153,28 @@ type GuardrailAuditSpec struct {
 	OTel *bool `json:"otel,omitempty"`
 }
 
+// GuardrailIntuticSpec configures provider intutic-proxy (docs/guides/intutic.md).
+type GuardrailIntuticSpec struct {
+	// sopsConfigMapRef names a ConfigMap in the policy's namespace whose keys are SOP files
+	// (<name>.md, Intutic's format: the front matter's keys, deny_tools and the rest, are
+	// enforced; the Markdown below it is added to the agent's system prompt). The proxy reads
+	// them when it starts and is restarted in place when they change. Unset, it runs with no
+	// SOP: its DLP and detectors still apply.
+	// +optional
+	SOPsConfigMapRef string `json:"sopsConfigMapRef,omitempty"`
+}
+
 // GuardrailPolicySpec defines the desired state of GuardrailPolicy — a reusable guardrail
 // configuration referenced by ManagedAgent.spec.guardrails.policyRef.
+// +kubebuilder:validation:XValidation:rule="!has(self.intutic) || self.provider == 'intutic-proxy'",message="intutic configures provider intutic-proxy only"
 type GuardrailPolicySpec struct {
 	// provider selects the GuardrailProvider implementation. "intutic" is the default
-	// first-party guardian shim; "presidio" and "nemo" are registered as fallback/
-	// complementary providers (PII-only and prompt-injection-only, respectively — neither
-	// implements secret DLP or loop-burn circuit breaking).
-	// +kubebuilder:validation:Enum=intutic;presidio;nemo
+	// first-party guardian shim; "intutic-proxy" is the guardian with Intutic's own proxy
+	// (github.com/intutic/intutic) beside it, every model call passing through both (intutic
+	// below); "presidio" and "nemo" are registered as fallback/complementary providers
+	// (PII-only and prompt-injection-only, respectively — neither implements secret DLP or
+	// loop-burn circuit breaking).
+	// +kubebuilder:validation:Enum=intutic;intutic-proxy;presidio;nemo
 	// +kubebuilder:default=intutic
 	// +optional
 	Provider string `json:"provider,omitempty"`
@@ -199,6 +213,10 @@ type GuardrailPolicySpec struct {
 	// audit configures audit-trail emission.
 	// +optional
 	Audit GuardrailAuditSpec `json:"audit,omitempty"`
+
+	// intutic configures provider intutic-proxy: the SOPs Intutic's proxy enforces.
+	// +optional
+	Intutic *GuardrailIntuticSpec `json:"intutic,omitempty"`
 
 	// providerConfig carries opaque, provider-specific configuration not modeled above.
 	// +optional

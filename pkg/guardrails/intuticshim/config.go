@@ -135,6 +135,10 @@ type Config struct {
 	// carrying it (or none) always gets UpstreamAPIKey.
 	PlaceholderBearer string `json:"placeholderBearer,omitempty"`
 
+	// Intutic says the upstream is Intutic's proxy (provider intutic-proxy, intutic.go): the
+	// refusals it answers with are recorded as this guardian's decisions.
+	Intutic bool `json:"intutic,omitempty"`
+
 	// Audit mirrors GuardrailAuditSpec.
 	Audit struct {
 		OTel bool `json:"otel"`
@@ -220,6 +224,7 @@ func MapPolicy(gp platformv1beta1.GuardrailPolicy) (Config, error) {
 		c.Presidio.Entities = strings.Split(entities, ",")
 	}
 	c.Nemo.ShimURL = gp.Spec.ProviderConfig["nemo.shimUrl"]
+	c.Intutic = gp.Spec.Provider == IntuticProxyProviderName
 
 	return c, nil
 }

@@ -62,6 +62,9 @@ func main() {
 		"checks ARC-16 with mockllm holding the model's answer this long (e.g. 11m, past the old ten-minute CLI cap); give -timeout room for it")
 	held := flag.Duration("held", 0,
 		"checks ARC-18 with mockllm holding the model call this long as the guardian holds one for approval (a streamed call kept alive with SSE comments)")
+	refuseCmd := flag.String("refuse-cmd", "",
+		"a shell command that puts in force a policy refusing the tool $ARC_REFUSED_TOOL names "+
+			"(an intutic-proxy SOP denying it, the proxy restarted): checks ARC-22, with the reverse tool bound")
 	flag.Parse()
 	if runPosture != nil {
 		if code, ran := runPosture(*timeout); ran {
@@ -89,6 +92,16 @@ func main() {
 		opts.Restart = func(ctx context.Context) error {
 			out, err := exec.CommandContext(ctx, "sh", "-c", *restartCmd).CombinedOutput()
 			if err != nil {
+				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+	}
+	if *refuseCmd != "" {
+		opts.Refuse = func(ctx context.Context, tool string) error {
+			cmd := exec.CommandContext(ctx, "sh", "-c", *refuseCmd)
+			cmd.Env = append(os.Environ(), "ARC_REFUSED_TOOL="+tool)
+			if out, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 			}
 			return nil

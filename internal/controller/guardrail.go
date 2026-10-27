@@ -20,7 +20,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +33,7 @@ import (
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 )
@@ -123,21 +126,12 @@ func (r *GuardrailReconciler) Reconcile(ctx context.Context, ma *platformv1beta1
 		}
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "PolicyNotFound", Message: "GuardrailPolicy " + g.PolicyRef + " not found"}, nil
 	}
-	if _, ok := guardrails.Get(gp.Spec.Provider); !ok {
-		return subreconcilers.Outcome{
-			Status: metav1.ConditionFalse, Reason: "ProviderNotRegistered",
-			Message: "guardrail provider " + gp.Spec.Provider + " is not registered in this operator build",
-		}, nil
-	}
 	cfg, err := r.renderer().config(ma, gp)
 	if err != nil {
 		return subreconcilers.Outcome{}, err
 	}
-	if unenforceable := unenforceableFields(cfg); len(unenforceable) > 0 {
-		return subreconcilers.Outcome{
-			Status: metav1.ConditionFalse, Reason: "UnsupportedField",
-			Message: "GuardrailPolicy " + g.PolicyRef + " requests fields this install cannot enforce: " + strings.Join(unenforceable, "; "),
-		}, nil
+	if o, ok, err := policyUnenforceable(ctx, r.Client, ma, gp, cfg); err != nil || ok {
+		return o, err
 	}
 
 	egress := intuticshim.EgressRequested(cfg)
@@ -250,6 +244,83 @@ func unenforceableFields(cfg intuticshim.Config) []string {
 		unenforceable = append(unenforceable, "promptInjection.enabled (no nemo-shim configured: set providerConfig nemo.shimUrl, or enable guardrails.nemo in the chart)")
 	}
 	return unenforceable
+}
+
+// policyUnenforceable is the not-ready outcome when gp cannot be enforced for ma as configured
+// (cfg is gp after the platform defaults and the agent's overrides): its provider is not
+// registered in this operator, cannot govern the agent's calls (intuticProxyProblem), or the
+// policy asks for fields this install cannot enforce.
+func policyUnenforceable(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, cfg intuticshim.Config) (subreconcilers.Outcome, bool, error) {
+	if _, ok := guardrails.Get(gp.Spec.Provider); !ok {
+		return subreconcilers.Outcome{
+			Status: metav1.ConditionFalse, Reason: "ProviderNotRegistered",
+			Message: "guardrail provider " + gp.Spec.Provider + " is not registered in this operator build",
+		}, true, nil
+	}
+	reason, msg, err := intuticProxyProblem(ctx, c, ma, gp)
+	if err != nil {
+		return subreconcilers.Outcome{}, false, err
+	}
+	if reason != "" {
+		// A SOPs ConfigMap created later is seen on the next look.
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: reason, Message: msg, RequeueAfter: time.Minute}, true, nil
+	}
+	if unenforceable := unenforceableFields(cfg); len(unenforceable) > 0 {
+		return subreconcilers.Outcome{
+			Status: metav1.ConditionFalse, Reason: "UnsupportedField",
+			Message: "GuardrailPolicy " + gp.Name + " requests fields this install cannot enforce: " + strings.Join(unenforceable, "; "),
+		}, true, nil
+	}
+	return subreconcilers.Outcome{}, false, nil
+}
+
+// intuticProxyProblem is why gp's Intutic proxy cannot govern ma's model calls, as a condition
+// reason and message, or "" when it can (or gp is another provider's):
+//   - SOPsNotFound: the policy's sopsConfigMapRef names no ConfigMap in its namespace;
+//   - VendorModelUnsupported: a vendor-hosted model, whose calls go to the vendor;
+//   - ModelAPIUnsupported: the agent's harness class calls a model API the proxy does not serve
+//     under the agent's model name. The Gemini API it does not serve at all; Anthropic's
+//     Messages only for a model whose name contains "claude"; OpenAI's Responses only for one
+//     whose name does not (3.0.5 translates that call to Messages without its input).
+func intuticProxyProblem(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (reason, message string, err error) {
+	if gp.Spec.Provider != intuticshim.IntuticProxyProviderName {
+		return "", "", nil
+	}
+	if gp.Spec.Intutic != nil && gp.Spec.Intutic.SOPsConfigMapRef != "" {
+		cm := &corev1.ConfigMap{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: gp.Namespace, Name: gp.Spec.Intutic.SOPsConfigMapRef}, cm); apierrors.IsNotFound(err) {
+			return "SOPsNotFound", fmt.Sprintf("GuardrailPolicy %s names the SOPs ConfigMap %s, which does not exist", gp.Name, gp.Spec.Intutic.SOPsConfigMapRef), nil
+		} else if err != nil {
+			return "", "", fmt.Errorf("reading SOPs ConfigMap %s: %w", gp.Spec.Intutic.SOPsConfigMapRef, err)
+		}
+	}
+	if isVendorModel(ma) {
+		return "VendorModelUnsupported", "a vendor-hosted model's calls go to the vendor through the egress gateway, not through the Intutic proxy, so it cannot govern them: use provider intutic (docs/guides/intutic.md)", nil
+	}
+	if !harness.UsesClass(ma.Spec.Harness.Type) {
+		return "", "", nil
+	}
+	class := &platformv1beta1.HarnessClass{}
+	if err := c.Get(ctx, client.ObjectKey{Name: harness.ClassName(ma.Spec.Harness.Type)}, class); err != nil {
+		return "", "", client.IgnoreNotFound(err) // a missing class is the harness facet's to report
+	}
+	claude := strings.Contains(strings.ToLower(ma.Spec.Model.Model), "claude")
+	unsupported := func(why string) (string, string, error) {
+		return "ModelAPIUnsupported", fmt.Sprintf("harness class %s calls %s, so the Intutic proxy cannot govern this agent's model calls (docs/guides/intutic.md)", class.Name, why), nil
+	}
+	switch class.Spec.Capabilities.ModelAPI {
+	case "gemini":
+		return unsupported("the Gemini API, which the Intutic proxy does not serve")
+	case "anthropic":
+		if !claude {
+			return unsupported(fmt.Sprintf("Anthropic's Messages API, which the Intutic proxy serves only for a model whose name contains \"claude\" (model %q)", ma.Spec.Model.Model))
+		}
+	case "responses":
+		if claude {
+			return unsupported(fmt.Sprintf("OpenAI's Responses API, which the Intutic proxy cannot serve for a Claude model (model %q): it translates the call to Messages without its input", ma.Spec.Model.Model))
+		}
+	}
+	return "", "", nil
 }
 
 func (r *GuardrailReconciler) Teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) error {

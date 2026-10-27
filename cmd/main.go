@@ -284,6 +284,14 @@ func main() {
 		return &intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}
 	})
 
+	// intutic-proxy is the guardian with Intutic's own proxy beside it, registered when the chart
+	// names its image (guardrails.intuticProxy).
+	if image := os.Getenv("INTUTIC_PROXY_IMAGE"); image != "" {
+		guardrails.Register(intuticshim.IntuticProxyProviderName, func() guardrails.Provider {
+			return &intuticshim.IntuticProxy{Intutic: intuticshim.Intutic{Image: os.Getenv("GUARDIAN_IMAGE")}, ProxyImage: image}
+		})
+	}
+
 	// presidio/nemo are registered only when their backing service URLs are actually
 	// configured — deliberately NOT unconditional like intutic above. Registering a
 	// provider guardian has nothing to delegate to would make GuardrailReady/the M3

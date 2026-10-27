@@ -52,6 +52,32 @@ func TestChatCompletionsToolMode(t *testing.T) {
 	}
 }
 
+// A prompt carrying reverseMarker is answered with a call to the offered reverse tool, on every
+// API, and on a tool catalog by searching for it: the call ARC-22 and M52 have a policy refuse.
+func TestReverseMarkerCallsTheReverseTool(t *testing.T) {
+	const prompt = "probe mockllm-call-reverse"
+	chat := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"`+prompt+`"}],
+		"tools":[{"type":"function","function":{"name":"mcp_echo"}},{"type":"function","function":{"name":"mcp_reverse"}}]}`, "")
+	fn := chat["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "mcp_reverse" {
+		t.Errorf("chat completions called %v, want mcp_reverse", fn["name"])
+	}
+	msg := post(t, handleAnthropicMessages, `{"messages":[{"role":"user","content":"`+prompt+`"}],"tools":[{"name":"mcp__t__echo"},{"name":"mcp__t__reverse"}]}`, "")
+	if got := msg["content"].([]any)[0].(map[string]any)["name"]; got != "mcp__t__reverse" {
+		t.Errorf("messages called %v, want mcp__t__reverse", got)
+	}
+	resp := post(t, handleResponses, `{"input":"`+prompt+`","tools":[{"type":"function","name":"echo"},{"type":"function","name":"reverse"}]}`, "")
+	if got := resp["output"].([]any)[0].(map[string]any)["name"]; got != "reverse" {
+		t.Errorf("responses called %v, want reverse", got)
+	}
+	search := post(t, handleChatCompletions, `{"messages":[{"role":"user","content":"`+prompt+`"}],
+		"tools":[{"type":"function","function":{"name":"search_tool"}},{"type":"function","function":{"name":"use_tool"}}]}`, "")
+	fn = search["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["arguments"] != `{"query":"reverse"}` {
+		t.Errorf("a catalog is searched with %v, want the reverse tool", fn["arguments"])
+	}
+}
+
 func TestAnthropicMessagesToolMode(t *testing.T) {
 	call := post(t, handleAnthropicMessages, `{"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"mcp__tools__echo"}]}`, "s-anthropic")
 	block := call["content"].([]any)[0].(map[string]any)

@@ -139,6 +139,13 @@ type Options struct {
 	// Restart, when set, restarts the harness (its workspace kept), which enables ARC-21: a task
 	// that finished before the restart is still answered, completed, after it.
 	Restart func(ctx context.Context) error
+	// Refuse, when set with ModelLogURL and ToolEcho, enables ARC-22: the harness is bound to the
+	// tool server's "reverse" tool as well as its echo tool, and Refuse puts in force a policy
+	// refusing the tool under the name the harness offered it to the model (an intutic-proxy SOP
+	// naming it in deny_tools). A refused call does not run, and the echo tool still does. A run
+	// with Refuse checks ARC-22 alone, after the card: its binding and its policy are not what
+	// the other checks expect.
+	Refuse func(ctx context.Context, tool string) error
 }
 
 // speaks reports whether the options' harness answers A2A version v.
@@ -182,6 +189,13 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 	add("ARC-2", Must, "agent card carries name, description, version, skills", requireFields(card, "name", "description", "version", "skills"))
 	add("ARC-3", Must, "agent card advertises the URL clients should invoke", checkCardURL(card, opts.ExpectedURL))
 	add("ARC-4", Should, "agent card declares protocolVersion and default input/output modes", checkModes(card))
+	if opts.Refuse != nil {
+		if opts.ModelLogURL != "" && opts.ToolEcho != "" {
+			add("ARC-22", Should, "a tool call the platform's policy refuses does not run, and other tools still do",
+				checkRefusedTool(ctx, c, endpoint, opts, !opts.speaks("0.3")))
+		}
+		return rep
+	}
 
 	if opts.speaks("0.3") {
 		reply, err := postJSON(ctx, c, endpoint, map[string]any{
@@ -271,6 +285,84 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 		}
 	}
 	return rep
+}
+
+// refusalProbe is ARC-22's prompt: mockllm answers it with a call to the offered reverse tool,
+// whose result (the prompt reversed) shows the call ran.
+const refusalProbe = "agent-runtime-contract refusal probe mockllm-call-reverse"
+
+// checkRefusedTool is ARC-22: a turn calling the reverse tool runs it (so the binding works),
+// then, with the policy refusing that tool by the name the model was offered, the same turn
+// completes without running it, and a turn calling the echo tool still answers from its result.
+func checkRefusedTool(ctx context.Context, c *http.Client, endpoint string, opts Options, v1 bool) error {
+	ran := reversed(refusalProbe)
+	session := fmt.Sprintf("arc-22-%d", time.Now().UnixNano())
+	reply, err := sendAs(ctx, c, endpoint, session, "arc-probe-22a", refusalProbe, v1)
+	if err != nil {
+		return err
+	}
+	tool, err := offeredTool(ctx, c, opts.ModelLogURL, session, "reverse")
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(agentText(reply), ran) {
+		return fmt.Errorf("before any policy, the turn did not run the reverse tool %q: reply %.160q", tool, agentText(reply))
+	}
+	if err := opts.Refuse(ctx, tool); err != nil {
+		return fmt.Errorf("putting a policy refusing %q in force: %w", tool, err)
+	}
+	reply, err = sendAs(ctx, c, endpoint, session+"-refused", "arc-probe-22b", refusalProbe, v1)
+	if err != nil {
+		return fmt.Errorf("the turn whose tool call the policy refuses: %w", err)
+	}
+	if text := agentText(reply); strings.Contains(text, ran) {
+		return fmt.Errorf("the refused tool %q ran: reply %.160q", tool, text)
+	} else if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("the turn whose tool call the policy refuses answered no text")
+	}
+	reply, err = sendAs(ctx, c, endpoint, session+"-echo", "arc-probe-22c", "tool check "+session, v1)
+	if err != nil {
+		return fmt.Errorf("the echo turn under the policy: %w", err)
+	}
+	return checkToolEcho(agentText(reply), opts.ToolEcho)
+}
+
+// offeredTool names the tool offered to the model on session's calls whose name contains word, as
+// a call names it: mockllm logs a Responses namespace's function as "<namespace>/<name>" (Codex
+// offers each MCP server as one), and a call names the function, its namespace beside it.
+func offeredTool(ctx context.Context, c *http.Client, logURL, session, word string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, logURL+"?session="+session, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("reading the model's request log: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var calls []struct {
+		Tools []string `json:"tools"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&calls); err != nil {
+		return "", fmt.Errorf("decoding the model's request log: %w", err)
+	}
+	for _, call := range calls {
+		for _, t := range call.Tools {
+			if strings.Contains(strings.ToLower(t), word) {
+				return t[strings.LastIndex(t, "/")+1:], nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no model call on session %s was offered a %q tool: bind the tool server's %s tool too", session, word, word)
+}
+
+// reversed is s with its runes in reverse order, as mock-mcp's reverse tool answers.
+func reversed(s string) string {
+	r := []rune(s)
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		r[i], r[j] = r[j], r[i]
+	}
+	return string(r)
 }
 
 // checkToolEcho requires the reply to be the model's answer (mockllm's "mockllm-echo: ") made

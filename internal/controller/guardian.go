@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
@@ -272,7 +273,28 @@ func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platform
 	if isVendorModel(ma) {
 		opts.Vendor = &sandbox.VendorOptions{CACertConfigMap: egressCACertConfigMapName(ma), CACertKey: egressCACertKey}
 	}
+	if ip := intuticProxyProvider(gp); ip != nil && !isVendorModel(ma) {
+		opts.Intutic = &sandbox.IntuticOptions{Container: ip.RenderProxyContainer(opts.UpstreamBaseURL)}
+		if gp.Spec.Intutic != nil {
+			opts.Intutic.SOPsConfigMap = gp.Spec.Intutic.SOPsConfigMapRef
+		}
+	}
 	return opts
+}
+
+// intuticProxyProvider is the registered intutic-proxy provider when gp names it, else nil. Its
+// registration (cmd/main.go, INTUTIC_PROXY_IMAGE) carries the image; an unregistered provider is
+// what the guardrail facet reports as ProviderNotRegistered.
+func intuticProxyProvider(gp *platformv1beta1.GuardrailPolicy) *intuticshim.IntuticProxy {
+	if gp == nil || gp.Spec.Provider != intuticshim.IntuticProxyProviderName {
+		return nil
+	}
+	f, ok := guardrails.Get(gp.Spec.Provider)
+	if !ok {
+		return nil
+	}
+	ip, _ := f().(*intuticshim.IntuticProxy)
+	return ip
 }
 
 func (g guardianRenderer) systemNamespace() string {
@@ -360,6 +382,15 @@ func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.Gua
 		}
 		c.Resources = resources
 		containers = append(containers, c)
+		intuticContainers, intuticVolumes := sandbox.IntuticPodParts(opts)
+		for _, ic := range intuticContainers {
+			ic.ReadinessProbe = &corev1.Probe{
+				ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(intuticshim.IntuticProxyPort)}},
+				PeriodSeconds: 5,
+			}
+			containers = append(containers, ic)
+		}
+		volumes = append(volumes, intuticVolumes...)
 	}
 	if withEgress {
 		c := (&intuticshim.Intutic{Image: image}).RenderEgressContainer()

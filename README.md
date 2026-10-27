@@ -214,6 +214,11 @@ its egress gateway. The gateway terminates the vendor's TLS with a CA of the age
 vendor's key in place of the sandbox, inspects JSON calls the way the model proxy does, and meters
 the traffic ([docs/guides/vendor-models.md](docs/guides/vendor-models.md)).
 
+A GuardrailPolicy with `provider: intutic-proxy` runs [Intutic](https://github.com/intutic/intutic)'s own
+governance proxy beside the agent's guardian. Each model call then passes through both, the guardian holding the
+key, and Intutic enforcing the SOPs from the policy's ConfigMap. A tool call an SOP refuses never reaches the
+harness, and it is recorded in the agent's decision log ([docs/guides/intutic.md](docs/guides/intutic.md)).
+
 A `ManagedAgent` with `spec.placement` runs on member clusters instead of the hub. The hub chooses them from its own
 `FleetCluster` records (jurisdiction, region, tenant reservation, who runs the cluster), and Open Cluster Management or
 Karmada delivers it; one agent may span both. See [docs/guides/fleet.md](docs/guides/fleet.md).

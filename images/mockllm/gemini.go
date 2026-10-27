@@ -94,8 +94,8 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 	server, lazy := lazyMCPEcho(req)
 	switch {
 	case hadToolResult:
-	case echoTool(tools) != "":
-		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": echoTool(tools), "args": map[string]any{"text": lastUser}}}
+	case toolFor(tools, lastUser) != "":
+		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": toolFor(tools, lastUser), "args": map[string]any{"text": lastUser}}}
 	case lazy != "" && slices.Contains(tools, lazyMCPTool):
 		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": lazyMCPTool,
 			"args": map[string]any{"ServerName": server, "ToolName": lazy, "Arguments": map[string]any{"text": lastUser}}}}

@@ -107,6 +107,9 @@ spec:
         - {name: LITELLM_MASTER_KEY, value: {{ .Values.litellm.masterKey | quote }}}
         {{- end }}
         - {name: GUARDIAN_IMAGE, value: "{{ .Values.guardian.image.repository }}:{{ .Values.guardian.image.tag }}"}
+        {{- if .Values.guardrails.intuticProxy.enabled }}
+        - {name: INTUTIC_PROXY_IMAGE, value: "{{ .Values.guardrails.intuticProxy.image.repository }}:{{ .Values.guardrails.intuticProxy.image.tag }}"}
+        {{- end }}
         - {name: OPERATOR_NAMESPACE, value: {{ .Release.Namespace | quote }}}
         - {name: OPERATOR_VERSION, value: {{ .Chart.Version | quote }}}
         {{- if .Values.fleet.spoke }}

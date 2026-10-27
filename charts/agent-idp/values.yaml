@@ -218,8 +218,16 @@ guardrails:
   # templates/guardrails/default-policy.yaml's doc for why this doesn't reach every
   # tenant namespace).
   installDefault: true
-  defaultProvider: intutic # GuardrailPolicySpec.Provider enum: intutic|presidio|nemo
+  defaultProvider: intutic # GuardrailPolicySpec.Provider enum: intutic|intutic-proxy|presidio|nemo
   fallbacks: [presidio, nemo] # documents the intended fallback chain; a GuardrailPolicy still selects one provider explicitly per spec.provider
+
+  # intuticProxy: Intutic's own governance proxy (images/intutic-proxy, MIT; docs/guides/intutic.md).
+  # Enabled registers the "intutic-proxy" GuardrailProvider: a policy naming it runs the image
+  # beside the agent's guardian, which forwards every model call through it. Nothing runs until a
+  # policy names it.
+  intuticProxy:
+    enabled: true
+    image: {repository: ghcr.io/intutic/intutic-proxy, tag: dev}
 
   # presidio: real Microsoft Presidio analyzer+anonymizer Deployments (M14), values-gated —
   # off by default since they're standalone ML-model-backed services with real memory
@@ -729,7 +737,7 @@ harnessClasses:
     description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
     image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, modelAPI: anthropic}
     defaults: {command: [python3, /app/main.py]}
   langgraph:
     description: A LangGraph graph around the agent's model.
@@ -870,7 +878,7 @@ harnessClasses:
     description: Google's Antigravity CLI in headless streaming mode, on the Gemini API, working in the agent's workspace.
     image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: false, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: false, eventStream: true, modelAPI: gemini}
     defaults: {command: [python3, /app/main.py]}
   # n8n's Sustainable Use License forbids publishing its image: build it yourself (docs/guides/byo-harness.md).
   n8n:
@@ -914,7 +922,7 @@ harnessClasses:
     description: Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-codex, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, modelAPI: responses}
     defaults: {command: [python3, /app/main.py]}
   # qwencode: Qwen Code, an Agent Client Protocol agent, on the ACP family (images/harness-acp-base).
   # Another ACP agent runs on the same adapter: an image FROM harness-acp-base carrying it, with
@@ -935,7 +943,7 @@ harnessClasses:
     description: Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-gemini, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, modelAPI: gemini}
     defaults: {command: [python3, /app/main.py]}
   # cline: the Cline CLI in print mode, one run per turn (docs/ecosystem/cline-headless.md: its ACP
   # mode cannot reach the platform's model); each turn carries the conversation so far.
@@ -998,7 +1006,7 @@ harnessClasses:
     description: DeepSeek Harness, DeepSeek's coding agent, in its headless profile, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-dsh, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, modelAPI: anthropic}
     defaults: {command: [python3, /app/main.py]}
   trueforge:
     description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.

@@ -174,6 +174,8 @@ spec:
     #                         # translates the other, so clients still get both
     # vendorModels: [anthropic]  # its CLI speaks that vendor's protocol: agents may use the
     #                            # vendor's hosted model (docs/guides/vendor-models.md)
+    # modelAPI: anthropic     # the model API it calls: openai (Chat Completions, the default),
+    #                         # responses, anthropic or gemini (docs/guides/intutic.md)
   defaults:
     command: [python3, /app/main.py]   # what the sandbox starts, in place of the image's entrypoint
     env:

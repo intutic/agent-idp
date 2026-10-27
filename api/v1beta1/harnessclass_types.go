@@ -98,6 +98,14 @@ type HarnessClassCapabilities struct {
 	// +optional
 	VendorModels []string `json:"vendorModels,omitempty"`
 
+	// modelAPI is the model API the harness calls at its model URL: openai (Chat Completions,
+	// the default), responses (OpenAI's Responses API), anthropic (Messages) or gemini (the
+	// Gemini API). A guardrail provider that cannot govern a class's calls says so on the
+	// agent's GuardrailReady condition (intutic-proxy: docs/guides/intutic.md).
+	// +kubebuilder:validation:Enum=openai;responses;anthropic;gemini
+	// +optional
+	ModelAPI string `json:"modelAPI,omitempty"`
+
 	// eventStream says the harness reports a turn's steps as it runs (§3a "Steps"):
 	// thinking, tool calls and their results, numbered by agentidp.seq.
 	// +optional

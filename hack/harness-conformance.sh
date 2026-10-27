@@ -22,6 +22,13 @@
 #   ARC-21   with a workspace volume, a task that finished before a restart is answered after it
 #   ARC-21b  and a new turn in the same conversation, after the restart, completes
 #   ARC-19   the image's USER is numeric and not root (sandboxes set runAsNonRoot)
+#   ARC-22   with ARC_INTUTIC=1, in a third run behind Intutic's proxy (images/intutic-proxy, the
+#            guardrail provider intutic-proxy) with both mock-mcp tools bound: the reverse tool's
+#            call runs, then, with an SOP denying it under the name the harness offered it to
+#            the model, does not, while the echo tool still does. A class calling the Gemini
+#            API, which the proxy does not serve, or a vendor's hosted model, which it never sees,
+#            skips it; one calling Messages runs on a model whose name says Claude, as the proxy
+#            requires.
 #
 # The harness runs under the platform's sandbox posture (pkg/sandbox.BuildSandboxTemplate): every
 # capability dropped, no privilege escalation, a workspace at /workspace. The posture only a
@@ -46,9 +53,12 @@ MCP="arc-mock-mcp-$$"
 UTCP="arc-mock-utcp-$$"
 HARNESS="arc-harness-$$"
 BRIDGE="arc-bridge-$$"
+INTUTIC="arc-intutic-$$"
+INTUTIC_IMAGE="${INTUTIC_IMAGE:-ghcr.io/intutic/intutic-proxy:dev}"
 PORT="${HARNESS_PORT:-18090}"
 MOCK_PORT=$((PORT + 1000))
 GRPC_PORT=$((PORT + 2000))
+INTUTIC_PORT=$((PORT + 3000))
 MOCKLLM_IMAGE="${MOCKLLM_IMAGE:-ghcr.io/intutic/mockllm:dev}"
 MOCK_MCP_IMAGE="${MOCK_MCP_IMAGE:-ghcr.io/intutic/mock-mcp:dev}"
 MOCK_UTCP_IMAGE="${MOCK_UTCP_IMAGE:-ghcr.io/intutic/mock-utcp:dev}"
@@ -79,9 +89,13 @@ ENTRYPOINT=()
 # the sandbox runs it, one pod); the checker reaches that port.
 read -r BRIDGE_IMAGE A2A_PORT < <(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-bridge "${name%%[:@]*}"; echo)
 A2A_PORT="${A2A_PORT:-8080}"
+MODEL_API="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-model-api "${name%%[:@]*}")"
+MODEL_API="${MODEL_API:-openai}"
+SOPS_DIR=""
 
 cleanup() {
-  docker rm -f "$BRIDGE" "$HARNESS" "$MOCK" "$MCP" "$UTCP" >/dev/null 2>&1 || true
+  docker rm -f "$BRIDGE" "$HARNESS" "$MOCK" "$MCP" "$UTCP" "$INTUTIC" >/dev/null 2>&1 || true
+  [[ -n "$SOPS_DIR" ]] && rm -f "$SOPS_DIR"/*.md && rmdir "$SOPS_DIR"
   docker volume rm "$HARNESS-ws" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
@@ -107,19 +121,27 @@ case "${user%%:*}" in
   *) echo "  PASS ARC-19 MUST   the image runs as a numeric non-root USER (${user})" ;;
 esac
 
-# check runs the harness bound to the echo tool over protocol, then the checker against it.
+# check runs the harness bound to the echo tool over protocol, then the checker against it. The
+# "intutic" run binds mock-mcp's echo and reverse tools, its model behind the Intutic proxy, and
+# checks the contract's basics and ARC-22.
 check() {
   local protocol="$1" tool_env=() flags=(-url "http://127.0.0.1:${PORT}/" -timeout 3m -grpc-addr "127.0.0.1:${GRPC_PORT}")
+  local model_url="http://${MOCK}:8000/v1" model=mockllm
   shift
   case "$protocol" in
     mcp) tool_env=(-e TOOL_ECHO_URL=http://mock-mcp:8080/mcp -e TOOL_ECHO_TOKEN="$MCP_TOKEN" -e TOOL_ECHO_PROTOCOL=mcp -e TOOL_ECHO_TOOLS=echo) ;;
     utcp) tool_env=(-e TOOL_ECHO_URL=http://mock-utcp:8080/utcp -e TOOL_ECHO_TOKEN="$UTCP_TOKEN" -e TOOL_ECHO_PROTOCOL=utcp) ;;
+    intutic)
+      tool_env=(-e TOOL_ECHO_URL=http://mock-mcp:8080/mcp -e TOOL_ECHO_TOKEN="$MCP_TOKEN" -e TOOL_ECHO_PROTOCOL=mcp -e TOOL_ECHO_TOOLS=echo,reverse)
+      model_url="http://${INTUTIC}:4100/v1"
+      [[ "$MODEL_API" == anthropic ]] && model=claude-mockllm
+      ;;
   esac
   docker rm -f "$BRIDGE" "$HARNESS" >/dev/null 2>&1 || true
   docker volume rm "$HARNESS-ws" >/dev/null 2>&1 || true
   # The platform's environment, as a sandbox gives it to the harness container (and its bridge).
   platform_env=(-v "$HARNESS-ws:/workspace" -e AGENTIDP_WORKSPACE=/workspace -e ARC_GRPC_PORT=9090
-    -e AGENTIDP_MODEL_BASE_URL="http://${MOCK}:8000/v1" -e AGENTIDP_MODEL_NAME=mockllm
+    -e AGENTIDP_MODEL_BASE_URL="$model_url" -e AGENTIDP_MODEL_NAME="$model"
     -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" "${tool_env[@]}")
   docker run -d --name "$HARNESS" --network "$NET" -p "127.0.0.1:${PORT}:${A2A_PORT}" -p "127.0.0.1:${GRPC_PORT}:9090" \
     --cap-drop ALL --security-opt no-new-privileges "${platform_env[@]}" \
@@ -136,6 +158,21 @@ check() {
     if curl -sSf -m 2 "http://127.0.0.1:${PORT}/.well-known/agent-card.json" >/dev/null 2>&1; then break; fi
     sleep 1
   done
+  if [[ "$protocol" == intutic ]]; then
+    # The SOP denies the tool under the name the checker found the harness offering it, and the
+    # proxy, which reads SOPs when it starts, is restarted to read it.
+    flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo mock-mcp-echo
+      -refuse-cmd "printf -- '---\\ndeny_tools: %s\\n---\\n# ARC-22\\n' \"\$ARC_REFUSED_TOOL\" > '$SOPS_DIR/arc-22.md' && docker restart $INTUTIC >/dev/null && $(intutic_ready_cmd)")
+    [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
+    echo "== ${IMAGE} behind the Intutic proxy, with both mock-mcp tools bound"
+    if ! (cd "$ROOT_DIR" && go run ./cmd/agent-conformance "${flags[@]}"); then
+      docker logs "$HARNESS" 2>&1 | tail -40 >&2
+      echo "--- Intutic proxy logs ---" >&2
+      docker logs "$INTUTIC" 2>&1 | tail -30 >&2
+      return 1
+    fi
+    return 0
+  fi
   flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo"
     -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60" -restart-cmd "$restart")
   # ARC-18 in the MCP run: a model call held as the guardian holds one for approval (mockllm
@@ -163,7 +200,32 @@ check() {
   fi
 }
 
+# intutic_ready_cmd waits until the Intutic proxy answers its health check.
+intutic_ready_cmd() {
+  echo "for _ in \$(seq 1 30); do curl -sSf -m 2 http://127.0.0.1:${INTUTIC_PORT}/health >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1"
+}
+
 check mcp "$@"
 if reads utcp; then
   check utcp "$@"
+fi
+if [[ "${ARC_INTUTIC:-}" == 1 ]]; then
+  if [[ "$MODEL_API" == gemini ]]; then
+    echo "  SKIP ARC-22 SHOULD  the harness calls the Gemini API, which the Intutic proxy does not serve"
+  elif [[ "$MODEL_API" == vendor ]]; then
+    echo "  SKIP ARC-22 SHOULD  the harness runs on a vendor's hosted model, whose calls the Intutic proxy never sees"
+  else
+    docker image inspect "$INTUTIC_IMAGE" >/dev/null 2>&1 || {
+      set -a; . "$ROOT_DIR/hack/versions.env"; set +a
+      docker build -q --provenance=false -t "$INTUTIC_IMAGE" --build-arg "INTUTIC_VERSION=$INTUTIC_VERSION" \
+        --build-arg "INTUTIC_PROXY_SHA256_ARM64=$INTUTIC_PROXY_SHA256_ARM64" --build-arg "INTUTIC_PROXY_SHA256_AMD64=$INTUTIC_PROXY_SHA256_AMD64" \
+        "$ROOT_DIR/images/intutic-proxy" >/dev/null
+    }
+    SOPS_DIR="$(mktemp -d)"
+    chmod 0755 "$SOPS_DIR"
+    docker run -d --rm --name "$INTUTIC" --network "$NET" -p "127.0.0.1:${INTUTIC_PORT}:4100" -v "$SOPS_DIR:/etc/intutic-sops:ro" \
+      -e UPSTREAM_URL="http://${MOCK}:8000" -e INTUTIC_LOCAL_BUDGET_ENFORCE=0 "$INTUTIC_IMAGE" >/dev/null
+    sh -c "$(intutic_ready_cmd)"
+    check intutic "$@"
+  fi
 fi

@@ -280,6 +280,61 @@ func TestBuildSandboxTemplate_WithGuardian(t *testing.T) {
 	}
 }
 
+// Provider intutic-proxy: Intutic's proxy beside the guardian, which forwards to it on localhost;
+// it forwards to the real upstream, its SOPs and home mounted.
+func TestBuildSandboxTemplate_WithGuardianBehindTheIntuticProxy(t *testing.T) {
+	ma := testAgent()
+	upstream := "http://litellm.agentidp-system.svc.cluster.local:4000"
+	ip := &intuticshim.IntuticProxy{ProxyImage: "ghcr.io/intutic/intutic-proxy:dev"}
+	guardian := &GuardianOptions{
+		Container:                corev1.Container{Name: "guardian", Image: "ghcr.io/intutic/guardian:dev"},
+		UpstreamBaseURL:          upstream,
+		UpstreamAPIKeySecretName: "ma-default-coding-helper",
+		ConfigMapName:            "coding-helper-guardian-config",
+		Intutic:                  &IntuticOptions{Container: ip.RenderProxyContainer(upstream), SOPsConfigMap: "team-sops"},
+	}
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://localhost:4000/v1", ma.Spec.Model.Model,
+		"default", "kagent", "agentidp-system", guardian, nil, "", nil)
+	if err != nil {
+		t.Fatalf("BuildSandboxTemplate: %v", err)
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	envOf := func(c any) map[string]string {
+		out := map[string]string{}
+		for _, e := range c.(map[string]any)["env"].([]any) {
+			entry := e.(map[string]any)
+			if v, ok := entry["value"].(string); ok {
+				out[entry["name"].(string)] = v
+			}
+		}
+		return out
+	}
+	if len(containers) != 3 || containers[2].(map[string]any)["name"] != intuticshim.IntuticProxyContainerName {
+		t.Fatalf("containers = %d, want harness, guardian and the Intutic proxy", len(containers))
+	}
+	if got := envOf(containers[1])["GUARDIAN_UPSTREAM_BASE_URL"]; got != intuticshim.IntuticProxyURL {
+		t.Errorf("the guardian forwards to %s, want the Intutic proxy at %s", got, intuticshim.IntuticProxyURL)
+	}
+	if got := envOf(containers[2])["UPSTREAM_URL"]; got != upstream {
+		t.Errorf("the Intutic proxy forwards to %s, want %s", got, upstream)
+	}
+	volumes, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "volumes")
+	var sops, home bool
+	for _, v := range volumes {
+		vol := v.(map[string]any)
+		switch vol["name"] {
+		case intuticshim.IntuticSOPsVolumeName:
+			cm, _ := vol["configMap"].(map[string]any)
+			sops = cm["name"] == "team-sops"
+		case intuticshim.IntuticHomeVolumeName:
+			_, home = vol["emptyDir"].(map[string]any)
+		}
+	}
+	if !sops || !home {
+		t.Errorf("volumes %v: want the SOPs ConfigMap and the proxy's home", volumes)
+	}
+}
+
 func TestBuildSandboxTemplate_WithGuardian_ApprovalsAPI(t *testing.T) {
 	ma := testAgent()
 	guardian := &GuardianOptions{

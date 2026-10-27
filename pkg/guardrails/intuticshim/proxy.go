@@ -100,7 +100,8 @@ type AuditEvent struct {
 	// "loopburn", "promptinjection.<rule>", "killswitch").
 	Rule string
 	// Verdict is the disposition this event records: ENHANCE (redacted), KILL (blocked),
-	// HOLD_CREATED/HOLD_APPROVED/HOLD_DENIED/HOLD_TIMEOUT (the approval path's outcomes).
+	// HOLD_CREATED/HOLD_APPROVED/HOLD_DENIED/HOLD_TIMEOUT (the approval path's outcomes) and,
+	// behind the Intutic proxy, its refusals: HIJACK (the answer replaced), HOLD, REASK.
 	Verdict string
 	// Reason is a human-readable explanation.
 	Reason string
@@ -349,6 +350,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !p.vendor() {
 		body = injectSessionMetadata(body, session)
 	}
+	if cfg.Intutic && session != "" {
+		// The Intutic proxy keys its per-session state (the tool sequence its loop detectors
+		// read) by this header: without it every conversation is one session, "unknown".
+		r.Header.Set(intuticSessionHeader, session)
+	}
 
 	upstreamResp, err := p.forward(r, body)
 	if err != nil {
@@ -360,6 +366,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.errBreaker.RecordResult(upstreamResp.StatusCode >= http.StatusInternalServerError, p.nowFunc())
 
 	if isStreaming(upstreamResp.Header.Get("Content-Type")) {
+		if cfg.Intutic {
+			upstreamResp.Body = p.watchIntuticStream(upstreamResp.Body, session)
+		}
 		hw.relayStream(upstreamResp)
 		return
 	}
@@ -835,6 +844,9 @@ func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.R
 		return
 	}
 
+	if cfg.Intutic {
+		p.auditIntuticResponse(upstreamResp, respBody, session)
+	}
 	respBody, outcome, rule := p.applyDLP(upstreamResp.Request.Context(), cfg, respBody)
 	switch outcome {
 	case dlpBlock:

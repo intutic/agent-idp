@@ -31,6 +31,7 @@ import (
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/guardrails"
+	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
@@ -249,6 +250,11 @@ func (r *GuardrailReconciler) reconcileExternal(ctx context.Context, ma *platfor
 	if _, ok := guardrails.Get(gp.Spec.Provider); !ok {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ProviderNotRegistered",
 			Message: "guardrail provider " + gp.Spec.Provider + " is not registered in this operator build"}, nil
+	}
+	if gp.Spec.Provider == intuticshim.IntuticProxyProviderName {
+		// Its proxy fronts the agent's model calls, which an external agent makes off the platform.
+		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "ExternalAgentUnsupported",
+			Message: "provider intutic-proxy governs the model calls an agent makes through the platform; an external agent's run off it: use provider intutic, which the gateway applies"}, nil
 	}
 	return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "EnforcedAtGateway",
 		Message: "the gateway applies GuardrailPolicy " + ref + " to the agent's requests and replies; its own model and tool calls run off the platform"}, nil

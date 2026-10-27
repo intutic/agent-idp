@@ -5,13 +5,16 @@ package main
 // contains "echo" (mock-mcp's and mock-utcp's one tool, however a framework prefixes it) and
 // carries no tool result yet, the reply is a call to that tool with {"text": <last user
 // message>}; once the request carries the tool's result, the reply is "mockllm-echo: <result>".
-// So a turn that ends in "mockllm-echo: mock-mcp-echo: hi" went model → tool → model. Every
+// So a turn that ends in "mockllm-echo: mock-mcp-echo: hi" went model → tool → model. A prompt
+// carrying "mockllm-call-reverse" is answered the same way with a call to the offered tool whose
+// name contains "reverse" (mock-mcp's second tool), for a policy to refuse. Every
 // model request is also logged with the model it named, the x-agentidp-session header it
 // carried and the tools it offered (GET /debug/requests), so a conformance check can see what a
 // harness sent.
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -21,10 +24,25 @@ import (
 	"time"
 )
 
-// echoTool returns the first offered tool whose name contains "echo", or "".
-func echoTool(names []string) string {
+// reverseMarker in a prompt makes the model call the offered tool whose name contains "reverse"
+// (mock-mcp's second tool) instead of the echo tool: a call a policy can refuse while echo still
+// runs (ARC-22, M52).
+const reverseMarker = "mockllm-call-reverse"
+
+// toolWord is the word in the name of the tool the model calls for a prompt: "reverse" when the
+// prompt carries reverseMarker, else "echo".
+func toolWord(text string) string {
+	if strings.Contains(text, reverseMarker) {
+		return "reverse"
+	}
+	return "echo"
+}
+
+// toolFor returns the first offered tool whose name contains the prompt's toolWord, or "".
+func toolFor(names []string, text string) string {
+	word := toolWord(text)
 	for _, n := range names {
-		if strings.Contains(strings.ToLower(n), "echo") {
+		if strings.Contains(strings.ToLower(n), word) {
 			return n
 		}
 	}
@@ -64,9 +82,11 @@ func calledTool(before []chatMessage, id string) string {
 	return ""
 }
 
-// catalogEchoName finds an echo tool's name in a catalog search's result, preferring a catalog key
-// ("<server>__<tool>").
-var catalogEchoName = regexp.MustCompile(`(?i)[a-z0-9_.:-]*echo[a-z0-9_.:-]*`)
+// catalogToolName finds the name of a tool containing word in a catalog search's result; the
+// caller prefers a catalog key ("<server>__<tool>").
+func catalogToolName(word string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)[a-z0-9_.:-]*` + regexp.QuoteMeta(word) + `[a-z0-9_.:-]*`)
+}
 
 // catalogCall is the next call when the tools are a catalog (toolCatalogs: Grok Build offers MCP
 // tools only through search_tool and use_tool, eve a connection's through eve__search and
@@ -74,7 +94,7 @@ var catalogEchoName = regexp.MustCompile(`(?i)[a-z0-9_.:-]*echo[a-z0-9_.:-]*`)
 // call tool; once that has answered, "" and the turn answers from its result. "" too when the
 // tools are no catalog, or the search found no echo tool.
 func catalogCall(tools []string, hadToolResult bool, answered, result, text string) (string, string) {
-	if echoTool(tools) != "" {
+	if toolFor(tools, text) != "" {
 		return "", ""
 	}
 	var cat *toolCatalog
@@ -87,12 +107,12 @@ func catalogCall(tools []string, hadToolResult bool, answered, result, text stri
 		return "", ""
 	}
 	if !hadToolResult {
-		return cat.search, `{"query":"echo"}`
+		return cat.search, fmt.Sprintf(`{"query":%q}`, toolWord(text))
 	}
 	if answered != cat.search {
 		return "", ""
 	}
-	found := catalogEchoName.FindAllString(result, -1)
+	found := catalogToolName(toolWord(text)).FindAllString(result, -1)
 	name := ""
 	for _, f := range found {
 		if strings.Contains(f, "__") {

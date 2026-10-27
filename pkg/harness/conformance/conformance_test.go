@@ -487,3 +487,83 @@ func TestCheckCancel(t *testing.T) {
 		}
 	}
 }
+
+// refusalHarness is a harness bound to an echo and a reverse tool, offered to its model under
+// its own names, whose reverse calls stop running once a policy refuses them (unless it is the
+// broken one that ignores the policy).
+type refusalHarness struct {
+	fakeAgent
+	ignoresPolicy bool
+	refused       string
+	log           map[string][]string
+}
+
+func (h *refusalHarness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		h.fakeAgent.ServeHTTP(w, r)
+		return
+	}
+	body, _ := io.ReadAll(r.Body)
+	var req struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+		Params struct {
+			Message struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"message"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(body, &req) != nil || req.Method != "message/send" {
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.fakeAgent.ServeHTTP(w, r)
+		return
+	}
+	prompt := req.Params.Message.Parts[0].Text
+	h.log[r.Header.Get(SessionHeader)] = []string{"mcp__tools__echo", "mcp__tools__reverse"}
+	text := "mockllm-echo: mock-mcp-echo: " + prompt
+	if strings.Contains(prompt, "mockllm-call-reverse") {
+		text = "mockllm-echo: " + reversed(prompt)
+		if h.refused == "mcp__tools__reverse" && !h.ignoresPolicy {
+			text = "[Intutic] Blocked tool call: mcp__tools__reverse."
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{
+		"kind": "message", "role": "agent", "messageId": "m", "parts": []any{map[string]any{"kind": "text", "text": text}}}})
+}
+
+func TestRunRefusedToolCheck(t *testing.T) {
+	check := func(h *refusalHarness) (bool, string) {
+		t.Helper()
+		h.log = map[string][]string{}
+		harness := httptest.NewServer(h)
+		t.Cleanup(harness.Close)
+		h.cardURL = harness.URL + "/"
+		model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var calls []map[string]any
+			if tools, ok := h.log[r.URL.Query().Get("session")]; ok {
+				calls = append(calls, map[string]any{"tools": tools})
+			}
+			_ = json.NewEncoder(w).Encode(calls)
+		}))
+		t.Cleanup(model.Close)
+		rep := Run(context.Background(), harness.Client(), harness.URL, Options{
+			ModelLogURL: model.URL, ToolEcho: "mock-mcp-echo",
+			Refuse: func(_ context.Context, tool string) error { h.refused = tool; return nil }})
+		for _, r := range rep.Results {
+			if r.ID == "ARC-22" {
+				return r.Passed, r.Detail
+			}
+		}
+		t.Fatal("ARC-22 did not run")
+		return false, ""
+	}
+	if ok, detail := check(&refusalHarness{}); !ok {
+		t.Errorf("a harness whose refused call does not run: %s", detail)
+	}
+	if ok, _ := check(&refusalHarness{ignoresPolicy: true}); ok {
+		t.Error("ARC-22 must fail when the refused tool still runs")
+	}
+}

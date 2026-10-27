@@ -23,7 +23,8 @@
 #               vendor-account (one only the vendor's own service can answer: hack/vendor-smoke.sh,
 #               run with your account)
 #   tools       the tool protocol M31b binds it over (mcp or utcp)
-#   capabilities  merged over capabilityDefaults
+#   capabilities  merged over capabilityDefaults; modelAPI is the model API the harness calls
+#               (openai, the Chat Completions default; responses; anthropic; gemini)
 #   env         the class's defaults.env (the conformance script passes it too)
 #   a2aPort     the port the class's agents serve the contract on (default 8080); with
 #   bridge      the image (an entry of images) that serves it beside the harness container, whose
@@ -106,7 +107,7 @@ classes:
     description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, modelAPI: anthropic}
     intutic: [claude-code, claude-desktop]
   - class: langgraph
     type: LangGraph
@@ -279,7 +280,7 @@ classes:
     description: Google's Antigravity CLI in headless streaming mode, on the Gemini API, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true, inputRequired: false}
+    capabilities: {workspace: true, eventStream: true, inputRequired: false, modelAPI: gemini}
     intutic: [antigravity]
   - class: n8n
     type: N8n
@@ -335,7 +336,7 @@ classes:
     description: Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace.
     tier: nightly
     tools: utcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, modelAPI: responses}
     intutic: [codex]
   - class: qwencode
     type: QwenCode
@@ -362,7 +363,7 @@ classes:
     description: Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
     tier: nightly
     tools: utcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, modelAPI: gemini}
   - class: cline
     type: Cline
     image: cline
@@ -444,7 +445,7 @@ classes:
     description: DeepSeek Harness, DeepSeek's coding agent, in its headless profile, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, modelAPI: anthropic}
     intutic: [dsh]
   - class: trueforge
     type: TrueForge

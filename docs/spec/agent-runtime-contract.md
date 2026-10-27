@@ -1,6 +1,6 @@
 # Agent Runtime Contract
 
-**Version:** 0.3.2 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
+**Version:** 0.4.0 (draft) · **Status:** proposed for community review · **Checked by:** `cmd/agent-conformance`, `pkg/harness/conformance`
 
 This document specifies the contract between an agent platform and the process that runs an agent (the *harness*). It is the Kubernetes Container Runtime Interface idea applied to agents: a platform that speaks this contract can run any conforming harness — a framework wrapper, a coding agent, a bespoke image — without adapter code per harness, and a harness author targets one contract instead of each platform.
 
@@ -174,6 +174,7 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 - **ARC-18** — A harness MUST complete a turn whose model call the platform holds for approval. A held call that asked for a stream is answered, within twenty seconds, with its 200 and event-stream headers, then an SSE comment (`: ...`) every 15 seconds until a person decides, then the model's events, or an SSE error event if the call was denied: the harness's client reads past the comments and keeps the connection while they come. A call that did not ask for a stream is answered when the hold ends, so its client must wait as long as the turn may (ARC-16).
 - **ARC-19** — A harness MUST work with every Linux capability dropped and privilege escalation off, as a non-root user, with no Kubernetes service-account token, and under a sandboxing runtime (Agent-IDP: gVisor). It MUST NOT need to install anything, update itself or reach a telemetry endpoint at run time: the image carries what it runs, and its non-model traffic stays off.
 - **ARC-20** — A harness MUST work when its sandbox reaches only the platform: the cluster's DNS and the addresses in §4. Agent-IDP's sandboxes do not reach the Kubernetes API, the internet or another tenant's pods.
+- **ARC-22** — A harness SHOULD complete a turn whose model's tool call the platform's policy refuses: the call is withheld before the harness sees it, and the model's answer is replaced with the refusal as text (Agent-IDP: an `intutic-proxy` guardrail policy, `docs/guides/intutic.md`). The refused tool does not run, and the harness's other tools still do.
 
 ## 7. Conformance
 
@@ -207,12 +208,14 @@ Agent-IDP's e2e suite runs the checker through the live gateway against a kagent
 - **ARC-19** (MUST, §6): the local run starts the harness with every capability dropped and `no-new-privileges`, as a non-root user; in a cluster, `--posture` checks the rest (above).
 - **ARC-21** (SHOULD, §3a): the local run mounts a workspace volume, restarts the harness after ARC-14, and asks for that task again: it is still there, completed.
 - **ARC-21b** (SHOULD, §3a): after that restart, a new turn in the same conversation completes with the agent's text. An agent that resumes a session it saved must find what it saved, its model URL included, still good (`arc-shim`'s session model URL is the same in every process for that reason).
+- **ARC-22** (SHOULD, §6): with `ARC_INTUTIC=1`, a third run puts the harness's model behind Intutic's proxy (`images/intutic-proxy`) with mock-mcp's echo and reverse tools bound. A turn whose prompt carries `mockllm-call-reverse` runs the reverse tool; with an SOP denying that tool, under the name the harness offered it to the model (read from mockllm's log), the same turn completes without running it, and the echo tool still answers. A harness on the Gemini API, which the proxy does not serve, or on a vendor's hosted model skips it.
 - **ARC-16** (MUST, §3a): with `ARC_LONG=11m`, mockllm holds a turn past the ten-minute cap CLI harnesses used to have (and model SDKs still default to), and it completes. The hold is per turn: every model call of the turn, a retried one included, is answered at the same deadline. It takes that long, so it runs on request (`ARC_LONG=11m make harness-conformance IMAGE=<ref>`); Agent-IDP's nightly lane runs a twenty-minute turn through the gateway (`M38b`).
 
 The local run also publishes a gRPC port (`ARC_GRPC_PORT`, the Go SDK's switch), so ARC-13 is checked for a harness that serves one. Every built-in image passes every check; there are no exemptions. A harness whose class declares one A2A version is checked in that version (`-a2a-versions`, `ARC_A2A_VERSIONS=0.3`): its v0.3 checks (ARC-5, 6, 9) or its v1.0 checks (ARC-12, 12b), with the tool and session checks sent in the version it answers.
 
 ## Changes
 
+- **0.4.0** (2026-10-27): a model's tool call the platform's policy refuses (ARC-22, §6, SHOULD), checked behind Intutic's proxy; `-refuse-cmd` on the checker.
 - **0.3.2** (2026-10-25): two SHOULDs the catalog's new harnesses showed were missing: a second turn in a conversation completes (ARC-14b), and so does a turn after a restart (ARC-21b).
 - **0.3.1** (2026-10-25): a task whose model call is held is `input-required`, and its caller decides the approval on the task (§3a); a harness can ask its caller mid-turn (§3a); a model call held for approval is kept alive, and a harness completes the turn (ARC-18, §6); what a sandbox reaches (ARC-20, §6), and both posture rules checked on a running sandbox (`agent-conformance --posture`). Agent-IDP's sandboxes now require a non-root user (`runAsNonRoot`): an image's `USER` must be numeric.
 

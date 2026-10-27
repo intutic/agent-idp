@@ -227,7 +227,7 @@ func (s *maSession) turn(text string) {
 			return
 		}
 	}
-	if name := echoTool(s.tools); name != "" {
+	if name := toolFor(s.tools, text); name != "" {
 		var input map[string]any
 		_ = json.Unmarshal([]byte(echoArguments(text)), &input)
 		id := maID("sevt")

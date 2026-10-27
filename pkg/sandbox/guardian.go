@@ -79,6 +79,34 @@ type GuardianOptions struct {
 	// harness calls the vendor through the egress gateway, trusting the agent's CA, whose
 	// certificate it gets from this ConfigMap.
 	Vendor *VendorOptions
+	// Intutic, set for provider intutic-proxy, puts Intutic's proxy beside the guardian: the
+	// guardian forwards to it on localhost, and it forwards to UpstreamBaseURL.
+	Intutic *IntuticOptions
+}
+
+// IntuticOptions is the Intutic proxy the guardian forwards to (provider intutic-proxy).
+type IntuticOptions struct {
+	// Container is intuticshim.IntuticProxy.RenderProxyContainer's, upstream already set.
+	Container corev1.Container
+	// SOPsConfigMap names the policy's SOPs ConfigMap; empty runs the proxy with none.
+	SOPsConfigMap string
+}
+
+// guardianUpstream is where the guardian forwards: the Intutic proxy beside it, or the upstream.
+func (opts *GuardianOptions) guardianUpstream() string {
+	if opts.Intutic != nil {
+		return intuticshim.IntuticProxyURL
+	}
+	return opts.UpstreamBaseURL
+}
+
+// IntuticPodParts are the containers and volumes the Intutic proxy adds to the guardian's pod:
+// none without it.
+func IntuticPodParts(opts *GuardianOptions) ([]corev1.Container, []corev1.Volume) {
+	if opts.Intutic == nil {
+		return nil, nil
+	}
+	return []corev1.Container{opts.Intutic.Container}, intuticshim.IntuticVolumes(opts.Intutic.SOPsConfigMap)
 }
 
 // VendorOptions is what a vendor-hosted model's sandbox gets in place of the sidecar.
@@ -101,7 +129,7 @@ const (
 // per-agent guardian Deployment (internal/controller/guardian.go) so the two never drift.
 func GuardianEnv(opts *GuardianOptions) []corev1.EnvVar {
 	env := []corev1.EnvVar{
-		{Name: "GUARDIAN_UPSTREAM_BASE_URL", Value: opts.UpstreamBaseURL},
+		{Name: "GUARDIAN_UPSTREAM_BASE_URL", Value: opts.guardianUpstream()},
 		{Name: "GUARDIAN_UPSTREAM_API_KEY", ValueFrom: &corev1.EnvVarSource{
 			SecretKeyRef: &corev1.SecretKeySelector{
 				LocalObjectReference: corev1.LocalObjectReference{Name: opts.UpstreamAPIKeySecretName},
@@ -153,5 +181,20 @@ func applyGuardian(podSpec map[string]any, opts *GuardianOptions) error {
 			jsonKeyName: opts.ConfigMapName,
 		},
 	})
+	intuticContainers, intuticVolumes := IntuticPodParts(opts)
+	for _, c := range intuticContainers {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&c)
+		if err != nil {
+			return fmt.Errorf("converting the Intutic proxy container: %w", err)
+		}
+		podSpec["containers"] = append(podSpec["containers"].([]any), m)
+	}
+	for _, v := range intuticVolumes {
+		m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&v)
+		if err != nil {
+			return fmt.Errorf("converting the Intutic proxy volume: %w", err)
+		}
+		podSpec["volumes"] = append(podSpec["volumes"].([]any), m)
+	}
 	return nil
 }

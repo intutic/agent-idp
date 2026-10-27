@@ -157,6 +157,19 @@ spec:
                       false by a typed client. nil means true.
                     type: boolean
                 type: object
+              intutic:
+                description: 'intutic configures provider intutic-proxy: the SOPs
+                  Intutic''s proxy enforces.'
+                properties:
+                  sopsConfigMapRef:
+                    description: |-
+                      sopsConfigMapRef names a ConfigMap in the policy's namespace whose keys are SOP files
+                      (<name>.md, Intutic's format: the front matter's keys, deny_tools and the rest, are
+                      enforced; the Markdown below it is added to the agent's system prompt). The proxy reads
+                      them when it starts and is restarted in place when they change. Unset, it runs with no
+                      SOP: its DLP and detectors still apply.
+                    type: string
+                type: object
               loopBurn:
                 description: loopBurn configures the cost/loop circuit breaker.
                 properties:
@@ -208,11 +221,14 @@ spec:
                 default: intutic
                 description: |-
                   provider selects the GuardrailProvider implementation. "intutic" is the default
-                  first-party guardian shim; "presidio" and "nemo" are registered as fallback/
-                  complementary providers (PII-only and prompt-injection-only, respectively — neither
-                  implements secret DLP or loop-burn circuit breaking).
+                  first-party guardian shim; "intutic-proxy" is the guardian with Intutic's own proxy
+                  (github.com/intutic/intutic) beside it, every model call passing through both (intutic
+                  below); "presidio" and "nemo" are registered as fallback/complementary providers
+                  (PII-only and prompt-injection-only, respectively — neither implements secret DLP or
+                  loop-burn circuit breaking).
                 enum:
                 - intutic
+                - intutic-proxy
                 - presidio
                 - nemo
                 type: string
@@ -223,6 +239,9 @@ spec:
                   not modeled above.
                 type: object
             type: object
+            x-kubernetes-validations:
+            - message: intutic configures provider intutic-proxy only
+              rule: '!has(self.intutic) || self.provider == ''intutic-proxy'''
           status:
             description: status defines the observed state of GuardrailPolicy
             properties:
