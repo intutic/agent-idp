@@ -9,8 +9,11 @@ WebUI cannot add itself), so turns run one at a time; the key is the platform's 
 guardian holding the real one. The bound tools are the shim's localhost MCP server, registered as
 an MCP tool server and offered to the model by native function calling.
 
-A turn is one POST /api/chat/completions, streamed, with the conversation's history: the answer's
-text arrives as the turn's text. A cancel closes the stream, which stops Open WebUI's run of it.
+A turn is one POST /api/chat/completions with the conversation's history, as a new chat of its own:
+only a run that names its chat and message runs tools (otherwise Open WebUI hands the model's tool
+calls back to the caller), and such a run is a background task. The adapter polls the chat for the
+message's output, whose text arrives as the turn's text, and its error fails the turn. A cancel
+stops the task.
 Open WebUI's branding is left as it is (its licence), so the image may be published.
 """
 
@@ -23,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 import arc_shim
 
@@ -32,6 +36,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 READY_SECONDS = 300.0
 MODEL_KEY = "openwebui"  # the session model proxy's name for Open WebUI's one OpenAI connection
 TOOL_SERVER = "agentidp"
+POLL_SECONDS = 0.25
 
 
 def tool_servers(mcp_url: str) -> list:
@@ -43,54 +48,40 @@ def tool_servers(mcp_url: str) -> list:
              "info": {"id": TOOL_SERVER, "name": "Agent-IDP tools", "description": "The tools the platform binds to this agent."}}]
 
 
-def completion_body(model: str, history: list, prompt: str, system: str, tools: bool) -> dict:
-    """A streamed chat completion of prompt after history, the tools offered natively."""
+def completion_body(model: str, history: list, prompt: str, system: str, tools: bool, message_id: str) -> dict:
+    """A completion of prompt after history, the tools offered natively, run as a new chat whose
+    answer is the message message_id."""
     messages = ([{"role": "system", "content": system}] if system else []) + [
         {"role": "user" if h.get("role") == "user" else "assistant", "content": h.get("content", "")} for h in history]
     messages.append({"role": "user", "content": prompt})
-    body = {"model": model, "messages": messages, "stream": True, "params": {"function_calling": "native"}}
+    body = {"model": model, "messages": messages, "stream": True, "params": {"function_calling": "native"},
+            # A new chat (no parent), its answer message and a session: Open WebUI runs it as a task.
+            "parent_id": None, "id": message_id, "session_id": "agentidp",
+            "user_message": {"id": str(uuid.uuid4()), "role": "user", "content": prompt}}
     if tools:
         body["tool_ids"] = [f"server:mcp:{TOOL_SERVER}"]
     return body
 
 
-def deltas(lines):
-    """The content deltas of an OpenAI-format event stream, as they arrive. An error in the
-    stream fails the turn."""
-    for raw in lines:
-        line = raw.decode("utf-8", "replace").strip() if isinstance(raw, bytes) else raw.strip()
-        if not line.startswith("data:"):
+def output_text(output) -> str:
+    """The text of a message's output items: its message items' text parts, as Open WebUI joins them."""
+    texts = []
+    for item in output if isinstance(output, list) else []:
+        if not isinstance(item, dict) or item.get("type") != "message" or not isinstance(item.get("content"), list):
             continue
-        data = line[5:].strip()
-        if data == "[DONE]":
-            break
-        try:
-            chunk = json.loads(data)
-        except ValueError:
-            continue
-        if not isinstance(chunk, dict):
-            continue
-        if chunk.get("error"):
-            err = chunk["error"]
-            raise RuntimeError(f"Open WebUI: {err.get('message') if isinstance(err, dict) else err}")
-        for choice in chunk.get("choices") or []:
-            delta = (choice.get("delta") or {}).get("content")
-            if delta:
-                yield delta
+        text = "".join(str(p["text"]) for p in item["content"] if isinstance(p, dict) and p.get("text") is not None)
+        if text and not text.isspace():
+            texts.append(text)
+    return "\n".join(texts)
 
 
-def message_text(body) -> str:
-    """The answer of a completion Open WebUI did not stream: one OpenAI-format JSON body. An error
-    body fails the turn."""
-    if isinstance(body, dict):
-        if body.get("error") or body.get("detail"):
-            err = body.get("error") or body.get("detail")
-            raise RuntimeError(f"Open WebUI: {err.get('message') if isinstance(err, dict) else err}")
-        for choice in body.get("choices") or []:
-            content = (choice.get("message") or {}).get("content")
-            if isinstance(content, str):
-                return content
-    raise RuntimeError(f"Open WebUI answered no completion: {json.dumps(body)[:300]}")
+def answer(chat: dict, message_id: str) -> tuple:
+    """The answer message's text so far in a chat, and whether its run is done. Its error fails the turn."""
+    message = (((chat.get("chat") or {}).get("history") or {}).get("messages") or {}).get(message_id) or {}
+    err = message.get("error")
+    if err:
+        raise RuntimeError(f"Open WebUI: {err.get('content') if isinstance(err, dict) else err}")
+    return output_text(message.get("output")), bool(message.get("done"))
 
 
 class OpenWebUIAdapter(arc_shim.Adapter):
@@ -177,47 +168,42 @@ class OpenWebUIAdapter(arc_shim.Adapter):
             if self.proc is None or self.proc.poll() is not None:
                 self._start()
             arc_shim.session_model_url(self.rt, session_id, key=MODEL_KEY)  # this turn's calls carry its session
-            body = completion_body(self.rt.model_name, history, prompt, self.rt.system_message, bool(arc_shim.local_mcp_url(self.rt)))
-            req = urllib.request.Request(f"{BASE}/api/chat/completions", json.dumps(body).encode(),
-                                         {"Content-Type": "application/json", "Accept": "text/event-stream",
-                                          "Authorization": f"Bearer {self.token}"}, method="POST")
-            task = arc_shim.current_task()
+            message_id = str(uuid.uuid4())
+            body = completion_body(self.rt.model_name, history, prompt, self.rt.system_message,
+                                   bool(arc_shim.local_mcp_url(self.rt)), message_id)
             try:
-                resp = urllib.request.urlopen(req)  # no deadline: the turn's timeout and its cancel end it
+                run = self._call("POST", "/api/chat/completions", body)
             except urllib.error.HTTPError as e:
                 raise RuntimeError(f"Open WebUI answered {e.code}: {e.read().decode(errors='replace')[:400]}") from None
-            # A cancel closes the stream: Open WebUI stops its run of the completion.
-            remove = task.on_cancel(resp.close) if task is not None else (lambda: None)
-            ctype = resp.headers.get("Content-Type", "")
-            first: list = []  # the stream's first lines, to say what came back when no text did
-
-            def lines():
-                for raw in resp:
-                    if len(first) < 5:
-                        first.append(raw[:200])
-                    yield raw
-            texted = False
+            chat_id, task_ids = run.get("chat_id"), run.get("task_ids") or []
+            if not chat_id or not task_ids:
+                raise RuntimeError(f"Open WebUI started no run: {json.dumps(run)[:300]}")
+            task = arc_shim.current_task()
+            sent, done = "", False
             try:
-                with resp:
-                    if "json" in ctype and "event-stream" not in ctype:
-                        # Open WebUI ran the completion without streaming it: one body.
-                        text = message_text(json.loads(resp.read() or b"{}"))
-                        texted = bool(text)
-                        yield arc_shim.TaskEvent("text", text)
-                    else:
-                        for delta in deltas(lines()):
-                            texted = True
-                            yield arc_shim.TaskEvent("text", delta)
-            except (OSError, ValueError, AttributeError):
-                if task is not None and task.cancel_requested:
-                    raise arc_shim.Canceled("the turn was cancelled") from None
-                raise
+                while not done:
+                    if task is not None and task.cancel_requested:
+                        raise arc_shim.Canceled("the turn was cancelled")
+                    text, done = answer(self._call("GET", f"/api/v1/chats/{chat_id}"), message_id)
+                    if not done and not self._call("GET", f"/api/tasks/chat/{chat_id}").get("task_ids"):
+                        # The run ended: its last save is the answer, or it ended without one.
+                        text, done = answer(self._call("GET", f"/api/v1/chats/{chat_id}"), message_id)
+                        if not done:
+                            raise RuntimeError("Open WebUI's run ended without an answer")
+                    if text.startswith(sent) and len(text) > len(sent):
+                        yield arc_shim.TaskEvent("text", text[len(sent):])
+                        sent = text
+                    if not done:
+                        time.sleep(POLL_SECONDS)
             finally:
-                remove()
-            if task is not None and task.cancel_requested:
-                raise arc_shim.Canceled("the turn was cancelled")
-            if not texted:
-                self._log(f"the completion carried no text ({ctype}): {first}")
+                if not done:  # cancelled, timed out or failed: stop Open WebUI's run of it
+                    for task_id in task_ids:
+                        try:
+                            self._call("POST", f"/api/tasks/stop/{task_id}")
+                        except (urllib.error.URLError, OSError, ValueError):
+                            pass
+            if not sent:
+                self._log(f"the run of chat {chat_id} carried no text")
 
 
 if __name__ == "__main__":
