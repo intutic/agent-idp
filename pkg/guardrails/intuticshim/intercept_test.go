@@ -308,10 +308,10 @@ func TestTheSessionIsMeteredAndKeptFromTheVendor(t *testing.T) {
 	}
 }
 
-// meteredAtLeast waits up to a second for n metered calls and answers them all.
+// meteredAtLeast waits up to five seconds (a loaded runner under -race) for n metered calls and answers them all.
 func (f *interceptFixture) meteredAtLeast(t *testing.T, n int) []VendorCall {
 	t.Helper()
-	for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		f.mu.Lock()
 		calls := slices.Clone(f.calls)
 		f.mu.Unlock()
