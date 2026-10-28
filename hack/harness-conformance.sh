@@ -189,7 +189,9 @@ check() {
     sleep 1
   done
   if [[ "$protocol" == intutic ]]; then
-    flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo mock-mcp-echo)
+    # Each probe is a conversation of its own, three a check, which a harness may start a server
+    # for (OpenClaw its gateway, close to a minute on a CI runner): the run gets 15 minutes.
+    flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo mock-mcp-echo -timeout 15m)
     [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
     # ARC-22: the SOP denies the tool under the name the checker found the harness offering it,
     # or, for a harness that calls it through a tool catalog, refuses the catalog's call tool
