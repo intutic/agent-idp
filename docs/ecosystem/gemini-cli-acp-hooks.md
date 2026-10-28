@@ -1,9 +1,10 @@
 # Gemini CLI upstream: hooks do not run in ACP mode
 
-A draft for google-gemini/gemini-cli, not yet filed. Found while gating Gemini CLI's own tools
-with Intutic's hooks (docs/guides/intutic.md, contract ARC-24). Read from the v0.65.0 source
-(also unchanged on `main` as of 2026-10-28) and reproduced against our mockllm, never against a
-Google endpoint.
+Filed as [google-gemini/gemini-cli#30005](https://github.com/google-gemini/gemini-cli/issues/30005)
+(2026-10-28); Intutic's side: [intutic/intutic#396](https://github.com/intutic/intutic/issues/396).
+Found while gating Gemini CLI's own tools with Intutic's hooks (docs/guides/intutic.md, contract
+ARC-24). Read from the v0.65.0 source (also unchanged on `main` as of 2026-10-28) and reproduced
+against our mockllm, never against a Google endpoint.
 
 ## The issue
 

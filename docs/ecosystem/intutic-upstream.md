@@ -3,7 +3,14 @@
 Bugs found while running Intutic's proxy (`packages/proxy`, v3.0.5) as the platform's
 `intutic-proxy` guardrail provider, and its gates in the sandboxes (docs/guides/intutic.md). Each
 was read from the v3.0.5 source and reproduced against our mockllm, never against a vendor. The
-first two have fixes open upstream:
+first two have fixes open upstream; the rest are filed as issues: 3
+[intutic/intutic#392](https://github.com/intutic/intutic/issues/392), 4
+[#393](https://github.com/intutic/intutic/issues/393), 5
+[#394](https://github.com/intutic/intutic/issues/394), 6
+[#395](https://github.com/intutic/intutic/issues/395), and two limits of the harnesses' own hooks,
+Gemini CLI over ACP [#396](https://github.com/intutic/intutic/issues/396) (upstream:
+[google-gemini/gemini-cli#30005](https://github.com/google-gemini/gemini-cli/issues/30005)) and
+Cline's run-stopping gate [#397](https://github.com/intutic/intutic/issues/397):
 
 - issue 1: [intutic/intutic#387](https://github.com/intutic/intutic/pull/387), an opt-in
   `INTUTIC_UPSTREAM_WIRE=passthrough` that forwards every request in its own wire to the shared

@@ -337,11 +337,12 @@ one (`ARC_STRICT=1`). They skip harnesses on a vendor's model. The e2e spec `M52
   platform tools gated. ARC-24 checks each catalog class's shell tool.
 - **Cline stops the run.** Cline's hooks cannot refuse a single call: a hook that refuses one
   stops Cline's run, and Cline does not report the hook's reason. The turn answers that the
-  policy stopped it; the reason is in the decision log, and a held call's ApprovalRequest.
+  policy stopped it; the reason is in the decision log, and a held call's ApprovalRequest
+  (intutic/intutic#397).
 - **Gemini CLI.** Driven over ACP, as the `gemini` class drives it, Gemini CLI runs a tool
   without its hooks, so the class has no `intuticHooks`: its own shell and file edits are not
-  gated. Its platform tools are (the shim's gate), and its model's calls are (the proxy). An
-  upstream fix is drafted in `docs/ecosystem/gemini-cli-acp-hooks.md`.
+  gated. Its platform tools are (the shim's gate), and its model's calls are (the proxy). Filed upstream as
+  google-gemini/gemini-cli#30005 (`docs/ecosystem/gemini-cli-acp-hooks.md`).
 - **Tool catalogs.** Grok Build, eve and Antigravity offer platform tools through a catalog
   (a search tool and a call tool: `use_tool`, `eve__tool`, `call_mcp_tool`), so the model's
   call names the catalog's call tool and the platform tool only in its arguments. The proxy
