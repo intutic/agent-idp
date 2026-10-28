@@ -6,7 +6,8 @@ directory with a DSH_HOME of the conversation's own, whose headless profile is p
 (cordis.patch.yml): the platform's model as a custom OpenAI-compatible provider and the agent's
 default (the session model URL, which adds the session header; the key the platform's
 placeholder: the guardian holds the real one), the bound tools as one MCP server (dsh's MCP
-client, the shim's localhost server), session telemetry off (the sandbox has no route out).
+client, the shim's localhost server), session telemetry off (the sandbox has no route out), and,
+under a policy whose gates cover dsh's own tools, agentidp-gate.mjs, which asks the gate first.
 The first run's session id is kept in the workspace, and later turns adopt it (--session-id), so
 the conversation is dsh's own session, across a restart too. Its JSON run events are the turn's
 steps, `final` its answer; a cancel stops the run. The system message is the working
@@ -28,7 +29,13 @@ def _clip(text) -> str:
     return text if len(text) <= _OUTPUT_LIMIT else text[:_OUTPUT_LIMIT] + "…"
 
 
-def patch(base_url: str, model: str, mcp_url: str) -> str:
+# The Cordis plugin that asks Intutic's tool-call gate before each of dsh's own tool calls, loaded
+# when the policy's gates cover them (AGENTIDP_INTUTIC_HOOKS_HOME, as for the other coding CLIs:
+# Intutic's own dsh plugin would call control-plane routes the platform does not serve).
+GATE_PLUGIN = "/app/agentidp-gate.mjs"
+
+
+def patch(base_url: str, model: str, mcp_url: str, gated: bool = False) -> str:
     """The headless profile's cordis.patch.yml (JSON is YAML): a top-level list of patches."""
     entries = [
         {"id": "llm-pi-ai", "config": {"providers": {"agentidp": {
@@ -40,7 +47,13 @@ def patch(base_url: str, model: str, mcp_url: str) -> str:
         entries.append({"insert": [{"id": "mcp-agentidp", "name": "@deepseek-ai/dsh-mcp-client", "config": {
             "transport": "streamable-http", "serverName": "agentidp", "url": mcp_url, "headers": {},
             "toolCallTimeoutMs": int(arc_shim.model_timeout() * 1000) or 3600000, "failOnStartupError": False}}]})
+    if gated:
+        entries.append({"insert": [{"id": "agentidp-intutic-gate", "name": GATE_PLUGIN}]})
     return json.dumps(entries)
+
+
+def _own_tools_gated() -> bool:
+    return bool(os.environ.get(arc_shim.INTUTIC_HOOKS_HOME_ENV) and os.environ.get(arc_shim.INTUTIC_GATE_URL_ENV))
 
 
 def step(ev: dict):
@@ -87,13 +100,13 @@ class DshAdapter(arc_shim.Adapter):
         key = arc_shim.state_key(session_id)
         home = cwd / ".arc" / f"dsh-{key}"
         saved = cwd / ".arc" / f"dsh-session-{key}"
-        env = dict(os.environ, DSH_HOME=str(home), AGENTIDP_DSH_API_KEY=self.rt.api_key)
+        env = dict(os.environ, DSH_HOME=str(home), AGENTIDP_DSH_API_KEY=self.rt.api_key, AGENTIDP_INTUTIC_SESSION=session_id or "")
         profile = home / "profiles" / "headless"
         if not (profile / "cordis.yml").exists():
             # dsh lays a profile out on its first boot; the patch layer goes over it.
             self._run(["dsh", "--profile", "headless", "--help"], cwd, env)
         (profile / "cordis.patch.yml").write_text(patch(arc_shim.session_model_url(self.rt, session_id), self.rt.model_name,
-                                                        arc_shim.local_mcp_url(self.rt)))
+                                                        arc_shim.local_mcp_url(self.rt), gated=_own_tools_gated()))
         if self.rt.system_message:
             (cwd / "AGENTS.md").write_text(self.rt.system_message + "\n")
         args = ["dsh", "--profile", "headless", "--json"]

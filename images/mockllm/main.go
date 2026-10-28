@@ -27,6 +27,17 @@ import (
 	"time"
 )
 
+// systemText is a Chat Completions request's system messages' text.
+func systemText(messages []chatMessage) string {
+	var b strings.Builder
+	for _, m := range messages {
+		if m.Role == "system" {
+			b.WriteString(string(m.Content))
+		}
+	}
+	return b.String()
+}
+
 type chatMessage struct {
 	Role       string      `json:"role"`
 	Content    messageText `json:"content"`
@@ -79,7 +90,8 @@ type chatCompletionRequest struct {
 	Stream bool `json:"stream"`
 	Tools  []struct {
 		Function struct {
-			Name string `json:"name"`
+			Name       string          `json:"name"`
+			Parameters json.RawMessage `json:"parameters"`
 		} `json:"function"`
 	} `json:"tools"`
 }
@@ -190,13 +202,27 @@ func holdIfSlow(w http.ResponseWriter, r *http.Request, text string, stream bool
 // (Claude Code's and Qwen Code's <system-reminder>, Roo Code's <environment_details> after a tool
 // result, DeepSeek dsh's runtime context after the prompt), which is not the user speaking.
 func isSystemReminder(text string) bool {
-	text = strings.TrimSpace(text)
+	text = withoutLeadingReminders(text)
 	for _, note := range []string{"<system-reminder>", "<environment_details>", "Current runtime context."} {
-		if strings.HasPrefix(text, note) {
+		if text == "" || strings.HasPrefix(text, note) {
 			return true
 		}
 	}
 	return false
+}
+
+// withoutLeadingReminders is a user message without the <system-reminder> blocks it opens with:
+// Qwen Code puts its reminder before the user's own text in the same message.
+func withoutLeadingReminders(text string) string {
+	text = strings.TrimSpace(text)
+	for strings.HasPrefix(text, "<system-reminder>") {
+		_, rest, ok := strings.Cut(text, "</system-reminder>")
+		if !ok {
+			break
+		}
+		text = strings.TrimSpace(rest)
+	}
+	return text
 }
 
 // sweAgentNudge opens the message SWE-agent sends when a reply has no tool call
@@ -221,7 +247,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	lastUser := ""
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role == "user" && !isSystemReminder(string(req.Messages[i].Content)) {
-			lastUser = string(req.Messages[i].Content)
+			lastUser = withoutLeadingReminders(string(req.Messages[i].Content))
 			break
 		}
 	}
@@ -230,8 +256,10 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tools []string
+	schemas := map[string]json.RawMessage{}
 	for _, t := range req.Tools {
 		tools = append(tools, t.Function.Name)
+		schemas[t.Function.Name] = t.Function.Parameters
 	}
 	// The conversation so far ends in a tool result when its last message that is not a system
 	// note (some clients append one after the result) is a tool message. SWE-agent answers a reply
@@ -273,12 +301,22 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if model == "" {
 		model = "mockllm"
 	}
-	if name := toolFor(tools, lastUser); name != "" && !hadToolResult {
-		writeChatToolCall(w, model, name, echoArguments(lastUser), req.Stream)
+	if name := toolFor(tools, lastUser, schemas); name != "" && !hadToolResult {
+		noteCall(r, name)
+		writeChatToolCall(w, model, name, toolArguments(name, schemas, lastUser), req.Stream)
 		return
 	}
 	if name, args := catalogCall(tools, hadToolResult, answered, toolResult, lastUser); name != "" {
 		writeChatToolCall(w, model, name, args, req.Stream)
+		return
+	}
+	// Antigravity's lazy MCP tools, in its system message once the platform's guardian has
+	// translated its Gemini call to Chat Completions.
+	if server, lazy := lazyMCPToolFor(systemText(req.Messages), toolWord(lastUser)); lazy != "" && !hadToolResult &&
+		slices.Contains(tools, lazyMCPTool) {
+		noteCall(r, lazyMCPTool)
+		b, _ := json.Marshal(lazyMCPArgs(server, lazy, lastUser))
+		writeChatToolCall(w, model, lazyMCPTool, string(b), req.Stream)
 		return
 	}
 	if hadToolResult && !isCatalogSearch(answered) { // a catalog search that found no echo tool is no answer
@@ -520,7 +558,8 @@ type anthropicMessagesRequest struct {
 	} `json:"messages"`
 	Stream bool `json:"stream"`
 	Tools  []struct {
-		Name string `json:"name"`
+		Name        string          `json:"name"`
+		InputSchema json.RawMessage `json:"input_schema"`
 	} `json:"tools"`
 }
 
@@ -565,8 +604,10 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 		model = "mockllm"
 	}
 	var tools []string
+	schemas := map[string]json.RawMessage{}
 	for _, t := range req.Tools {
 		tools = append(tools, t.Name)
+		schemas[t.Name] = t.InputSchema
 	}
 	// Claude Code appends a system note after a tool result, so read the last message that is
 	// not one (found running harness-claudecode: it looped, calling the tool again every turn).
@@ -584,8 +625,9 @@ func handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
-	if name := toolFor(tools, lastUser); name != "" && !hadToolResult {
-		writeAnthropicToolUse(w, model, name, lastUser, req.Stream)
+	if name := toolFor(tools, lastUser, schemas); name != "" && !hadToolResult {
+		noteCall(r, name)
+		writeAnthropicToolUse(w, model, name, toolArguments(name, schemas, lastUser), req.Stream)
 		return
 	}
 	if hadToolResult {
@@ -637,9 +679,25 @@ type responsesRequest struct {
 // each MCP server's tools as one namespace, "mcp__<server>"), whose functions a call names with
 // the namespace beside the function's name.
 type responsesTool struct {
-	Type  string          `json:"type"`
-	Name  string          `json:"name"`
-	Tools []responsesTool `json:"tools"`
+	Type       string          `json:"type"`
+	Name       string          `json:"name"`
+	Parameters json.RawMessage `json:"parameters"`
+	Tools      []responsesTool `json:"tools"`
+}
+
+// responsesToolSchemas are the offered functions' parameter schemas, by responsesToolNames' names.
+func responsesToolSchemas(tools []responsesTool) map[string]json.RawMessage {
+	out := map[string]json.RawMessage{}
+	for _, t := range tools {
+		if t.Type == "namespace" {
+			for _, f := range t.Tools {
+				out[t.Name+"/"+f.Name] = f.Parameters
+			}
+			continue
+		}
+		out[t.Name] = t.Parameters
+	}
+	return out
 }
 
 // responsesToolNames lists the offered functions, a namespace's as "<namespace>/<name>".
@@ -708,8 +766,9 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 	if !holdIfSlow(w, r, lastUser, req.Stream) {
 		return
 	}
-	if name := toolFor(tools, lastUser); name != "" && !hadToolResult {
-		writeResponsesFunctionCall(w, model, name, echoArguments(lastUser), req.Stream)
+	if name := toolFor(tools, lastUser, responsesToolSchemas(req.Tools)); name != "" && !hadToolResult {
+		noteCall(r, name)
+		writeResponsesFunctionCall(w, model, name, toolArguments(name, responsesToolSchemas(req.Tools), lastUser), req.Stream)
 		return
 	}
 	if hadToolResult {

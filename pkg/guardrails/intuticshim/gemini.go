@@ -191,19 +191,19 @@ func geminiMessages(in geminiInRequest) []chatMessage {
 			if msg, ok := geminiModelMessage(c.Parts, pending, &n); ok {
 				messages = append(messages, msg)
 			}
+			// Antigravity sends a call's response in a model-role content, after the call.
+			for _, p := range c.Parts {
+				if p.FunctionResponse != nil {
+					messages = append(messages, geminiToolMessage(p.FunctionResponse, pending))
+				}
+			}
 			continue
 		}
 		var parts []any
 		for _, p := range c.Parts {
 			switch {
 			case p.FunctionResponse != nil:
-				id := p.FunctionResponse.ID
-				if q := pending[p.FunctionResponse.Name]; id == "" && len(q) > 0 {
-					id, pending[p.FunctionResponse.Name] = q[0], q[1:]
-				} else if id != "" {
-					pending[p.FunctionResponse.Name] = without(q, id)
-				}
-				messages = append(messages, chatMessage{Role: "tool", ToolCallID: id, Content: geminiResultText(p.FunctionResponse.Response)})
+				messages = append(messages, geminiToolMessage(p.FunctionResponse, pending))
 			case p.InlineData != nil && strings.HasPrefix(p.InlineData.MimeType, "image/"):
 				parts = append(parts, map[string]any{"type": "image_url",
 					"image_url": map[string]any{"url": "data:" + p.InlineData.MimeType + ";base64," + p.InlineData.Data}})
@@ -216,6 +216,18 @@ func geminiMessages(in geminiInRequest) []chatMessage {
 		}
 	}
 	return messages
+}
+
+// geminiToolMessage is a functionResponse as a tool message, answering the call it names by id,
+// or else the earliest pending call to its function.
+func geminiToolMessage(r *geminiFnResult, pending map[string][]string) chatMessage {
+	id := r.ID
+	if q := pending[r.Name]; id == "" && len(q) > 0 {
+		id, pending[r.Name] = q[0], q[1:]
+	} else if id != "" {
+		pending[r.Name] = without(q, id)
+	}
+	return chatMessage{Role: "tool", ToolCallID: id, Content: geminiResultText(r.Response)}
 }
 
 // geminiModelMessage is a model-role content as an assistant message: its text (thoughts left

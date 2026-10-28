@@ -22,6 +22,8 @@ import arc_shim
 
 WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 _OUTPUT_LIMIT = 4000
+# Each conversation's HOME is its own: the hooks are linked there (arc_shim.wait_intutic_hooks).
+arc_shim.HOOKS_LINKED_BY_FAMILY = True
 
 
 def _clip(text: str) -> str:
@@ -57,9 +59,18 @@ def step(line: str):
     return None
 
 
-def result(stdout: str) -> str:
-    """The turn's answer: run_result's text, when the run completed; otherwise the turn fails."""
-    answer, errors = None, []
+# Cline's hooks cannot refuse one call: a PreToolUse hook that does stops the run (cline 3.0.73's
+# command hooks have cancel, not skip), and its reason is not in the output. A run stopped so,
+# not cancelled by the platform, is answered with this: the policy's record (the decision log, an
+# ApprovalRequest for a held call) has the reason.
+HOOK_STOPPED = ("Cline's run was stopped by its PreToolUse hook: the platform's policy refused or held a tool "
+                "call, which did not run.")
+
+
+def result(stdout: str, cancelled: bool = False) -> str:
+    """The turn's answer: run_result's text, when the run completed; HOOK_STOPPED when a tool call's
+    hook stopped it; otherwise the turn fails."""
+    answer, errors, hooked = None, [], False
     for line in stdout.splitlines():
         try:
             doc = json.loads(line)
@@ -67,7 +78,12 @@ def result(stdout: str) -> str:
             continue
         if not isinstance(doc, dict):
             continue
+        if doc.get("type") == "hook_event" and doc.get("hookEventName") != "agent_error":
+            hooked = doc.get("hookEventName") == "tool_call"  # a tool call's hook, and no result after it
         if doc.get("type") == "run_result":
+            if doc.get("finishReason") == "aborted" and hooked and not cancelled:
+                answer = HOOK_STOPPED
+                continue
             if doc.get("finishReason") != "completed":
                 raise RuntimeError(f"cline finished {doc.get('finishReason')}: " + (str(doc.get("text") or "") or "; ".join(errors))[-600:])
             answer = doc.get("text") or ""
@@ -91,6 +107,7 @@ class ClineAdapter(arc_shim.Adapter):
         cwd.mkdir(parents=True, exist_ok=True)
         home = cwd / ".arc" / f"home-{arc_shim.state_key(session_id)}"
         home.mkdir(parents=True, exist_ok=True)
+        arc_shim.link_intutic_hooks(home)  # the policy's hook gates, in this HOME's ~/.cline/hooks
         env = dict(os.environ, HOME=str(home), CLINE_NO_AUTO_UPDATE="1")
         env.pop("CLINE_PROVIDER", None)  # the saved provider, whole
         # Cline's own commands write its provider and MCP server (their files' shape is Cline's).
@@ -118,7 +135,7 @@ class ClineAdapter(arc_shim.Adapter):
         proc = arc_shim.run_cli(args, cwd=cwd, env=env, on_line=on_line)
         if proc.returncode != 0 and '"run_result"' not in proc.stdout:
             raise RuntimeError(f"cline exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[-600:]}")
-        answer = result(proc.stdout)
+        answer = result(proc.stdout, cancelled=task is not None and task.cancel_requested)
         transcript.append(prompt, answer)
         return answer
 

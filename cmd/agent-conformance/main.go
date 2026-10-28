@@ -64,9 +64,12 @@ func main() {
 		"checks ARC-18 with mockllm holding the model call this long as the guardian holds one for approval (a streamed call kept alive with SSE comments)")
 	refuseCmd := flag.String("refuse-cmd", "",
 		"a shell command that puts in force a policy refusing the tool $ARC_REFUSED_TOOL names "+
-			"(an intutic-proxy SOP denying it, the proxy restarted): checks ARC-22, with the reverse tool bound")
+			"(an intutic-proxy SOP denying it, the proxy restarted), or, $ARC_REFUSED_ARG set, its calls whose "+
+			"arguments contain that (a catalog's call tool): checks ARC-22, with the reverse tool bound")
 	refusedAtGate := flag.Bool("refused-at-gate", false,
 		"with -refuse-cmd, the policy is held at Intutic's tool-call gate (an SOP's review_before): checks ARC-23 instead")
+	refusedShell := flag.Bool("refused-shell", false,
+		"with -refuse-cmd, the harness's own shell tool is held at its hook gate ($ARC_REFUSED_TOOL its name): checks ARC-24 instead")
 	flag.Parse()
 	if runPosture != nil {
 		if code, ran := runPosture(*timeout); ran {
@@ -100,10 +103,10 @@ func main() {
 		}
 	}
 	if *refuseCmd != "" {
-		opts.RefusedAtGate = *refusedAtGate
-		opts.Refuse = func(ctx context.Context, tool string) error {
+		opts.RefusedAtGate, opts.RefusedShell = *refusedAtGate, *refusedShell
+		opts.Refuse = func(ctx context.Context, tool, arg string) error {
 			cmd := exec.CommandContext(ctx, "sh", "-c", *refuseCmd)
-			cmd.Env = append(os.Environ(), "ARC_REFUSED_TOOL="+tool)
+			cmd.Env = append(os.Environ(), "ARC_REFUSED_TOOL="+tool, "ARC_REFUSED_ARG="+arg)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 			}

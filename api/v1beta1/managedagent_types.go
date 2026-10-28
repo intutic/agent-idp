@@ -42,7 +42,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="(self.type == 'External') == has(self.external)",message="harness.external is set exactly when harness.type is External"
 // +kubebuilder:validation:XValidation:rule="self.type != 'External' || (!has(self.image) && !has(self.systemMessage) && !has(self.command) && !has(self.args) && !has(self.env) && !has(self.turnTimeoutSeconds))",message="an External harness runs off the platform: image, systemMessage, command, args, env and turnTimeoutSeconds do not apply"
 // +kubebuilder:validation:XValidation:rule="self.type != 'Declarative' || !has(self.turnTimeoutSeconds)",message="turnTimeoutSeconds is for a harness that speaks the Agent Runtime Contract; a Declarative agent runs kagent's own runtime"
-// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="harness.env may not set a name the platform sets itself: any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
+// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !e.name.startsWith('INTUTIC_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="harness.env may not set a name the platform sets itself: any AGENTIDP_*, TOOL_* or INTUTIC_* name (Intutic's gates read those), or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
 type HarnessSpec struct {
 	// type selects the harness: Declarative, Custom, or the name of a HarnessClass, matched
 	// case-insensitively. The chart installs the built-in classes (hack/harness-catalog.yaml,

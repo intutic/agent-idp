@@ -33,6 +33,10 @@
 #            tool-call gates beside the harness (images/intutic-gates): with an SOP holding the
 #            reverse tool for approval (review_before), the harness asks the gate and does not run
 #            it, while the echo tool still runs.
+#   ARC-24   in the same run, for a class naming a coding CLI's Intutic hook gate
+#            (capabilities.intuticHooks): the gates install it and the harness links it in; with an
+#            SOP holding the CLI's own shell tool (review_before, a prompt carrying
+#            mockllm-call-shell makes mockllm call it), the turn completes without running it.
 #
 # The harness runs under the platform's sandbox posture (pkg/sandbox.BuildSandboxTemplate): every
 # capability dropped, no privilege escalation, a workspace at /workspace. The posture only a
@@ -45,6 +49,8 @@
 # ARC_TOOL_PROTOCOLS lists the tool protocols the image reads (default "mcp utcp"), and
 # ARC_A2A_VERSIONS the A2A versions it answers, as its HarnessClass declares them (default both;
 # "0.3" checks a legacy image in v0.3 only, which the platform translates v1.0 clients for).
+# ARC_KEEP=1 leaves the last run's containers up, to look into a failure. ARC_STRICT=1 fails the
+# run on a failed SHOULD of the Intutic run too (ARC-22, ARC-23, ARC-24), as CI does.
 # Exits non-zero when the image is not conformant. Needs docker and go.
 set -euo pipefail
 
@@ -101,11 +107,16 @@ A2A_PORT="${A2A_PORT:-8080}"
 MODEL_API="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-model-api "${name%%[:@]*}")"
 MODEL_API="${MODEL_API:-openai}"
 TOOL_GATES="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-tool-gates "${name%%[:@]*}")"
+INTUTIC_HOOKS="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-intutic-hooks "${name%%[:@]*}")"
 SOPS_DIR=""
 
 cleanup() {
+  if [[ "${ARC_KEEP:-}" == 1 ]]; then
+    echo "ARC_KEEP=1: left running: $HARNESS $MOCK $MCP $INTUTIC $GATES $GUARDIAN (network $NET)" >&2
+    return
+  fi
   docker rm -f "$BRIDGE" "$HARNESS" "$MOCK" "$MCP" "$UTCP" "$INTUTIC" "$GATES" "$GUARDIAN" >/dev/null 2>&1 || true
-  docker volume rm "$GATES" >/dev/null 2>&1 || true
+  docker volume rm "$GATES" "$GATES-events" >/dev/null 2>&1 || true
   [[ -n "$SOPS_DIR" ]] && rm -f "$SOPS_DIR"/*.md && rmdir "$SOPS_DIR"
   docker volume rm "$HARNESS-ws" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
@@ -146,6 +157,12 @@ check() {
     intutic)
       tool_env=(-e TOOL_ECHO_URL=http://mock-mcp:8080/mcp -e TOOL_ECHO_TOKEN="$MCP_TOKEN" -e TOOL_ECHO_PROTOCOL=mcp -e TOOL_ECHO_TOOLS=echo,reverse)
       [[ "$TOOL_GATES" == true ]] && tool_env+=(-e AGENTIDP_INTUTIC_GATE_URL=http://127.0.0.1:4102/check)
+      # A coding CLI's own hook gate, as a sandbox gives it (pkg/sandbox.applyGates): the gates'
+      # volume read-only, their events directory writable, the hooks' environment.
+      [[ -n "$INTUTIC_HOOKS" ]] && tool_env+=(-v "$GATES:/var/run/intutic:ro" -v "$GATES-events:/var/run/intutic-events"
+        -e AGENTIDP_INTUTIC_HOOKS_HOME=/var/run/intutic/home
+        -e INTUTIC_SNAPSHOT_RULES=/var/run/intutic/home/.intutic/hooks/policy-snapshot.rules
+        -e INTUTIC_APPROVED_BYPASSES=/var/run/intutic/home/.intutic/hooks/approved-bypasses.jsonl)
       # The sandbox pod: the harness in the guardian's network namespace, which publishes its ports.
       model_url="http://127.0.0.1:4000/v1" net=(--network "container:$GUARDIAN")
       ;;
@@ -175,19 +192,42 @@ check() {
     flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo mock-mcp-echo)
     [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
     # ARC-22: the SOP denies the tool under the name the checker found the harness offering it,
-    # and the proxy, which reads SOPs when it starts, is restarted to read it.
+    # or, for a harness that calls it through a tool catalog, refuses the catalog's call tool
+    # when its arguments name it (a hook_rule); the proxy, which reads SOPs when it starts, is
+    # restarted to read it.
+    cat > "$GUARDIAN_DIR/refuse-22.sh" <<SH
+if [ -n "\$ARC_REFUSED_ARG" ]; then
+  printf -- '---\nhook_rule: {"id": "arc-22", "tools": ["%s"], "argContains": ["%s"], "reason": "ARC-22"}\n---\n# ARC-22\n' "\$ARC_REFUSED_TOOL" "\$ARC_REFUSED_ARG"
+else
+  printf -- '---\ndeny_tools: %s\n---\n# ARC-22\n' "\$ARC_REFUSED_TOOL"
+fi > '$SOPS_DIR/arc-22.md'
+printf %s "\$ARC_REFUSED_TOOL" > '$GUARDIAN_DIR/arc-22-tool'
+docker restart $INTUTIC >/dev/null && $(intutic_ready_cmd)
+SH
     echo "== ${IMAGE} behind the Intutic proxy, with both mock-mcp tools bound"
-    intutic_check "${flags[@]}" -refuse-cmd "printf -- '---\\ndeny_tools: %s\\n---\\n# ARC-22\\n' \"\$ARC_REFUSED_TOOL\" > '$SOPS_DIR/arc-22.md' && docker restart $INTUTIC >/dev/null && $(intutic_ready_cmd)" || return 1
+    intutic_check "${flags[@]}" -refuse-cmd "sh '$GUARDIAN_DIR/refuse-22.sh'" || return 1
     rm -f "$SOPS_DIR/arc-22.md"
     docker restart "$INTUTIC" >/dev/null && sh -c "$(intutic_ready_cmd)"
-    # The gates compile deny_tools too: wait until they have dropped it.
-    [[ "$TOOL_GATES" == true ]] && n=reverse sh -c "$(gate_allows_cmd)"
+    # The gates compile deny_tools too: wait until they have dropped it, under the shim's name and
+    # under the one the harness offered (a CLI's hook gate sees its platform tools by that name).
+    if [[ "$TOOL_GATES" == true ]]; then
+      n=reverse sh -c "$(gate_allows_cmd)"
+      [[ -f "$GUARDIAN_DIR/arc-22-tool" ]] && n="$(cat "$GUARDIAN_DIR/arc-22-tool")" sh -c "$(gate_allows_cmd)"
+    fi
     if [[ "$TOOL_GATES" == true ]]; then
       # ARC-23: the SOP holds the tool at the gate, under the harness shim's name for it, which is
       # mock-mcp's own whatever a CLI calls it (reverse), and the gates compile it within seconds:
       # the check waits until the gate holds the call.
       echo "== ${IMAGE} with Intutic's tool-call gates, both mock-mcp tools bound"
       intutic_check "${flags[@]}" -refused-at-gate -refuse-cmd "n=reverse; printf -- '---\\nreview_before: %s\\n---\\n# ARC-23\\n' \"\$n\" > '$SOPS_DIR/arc-23.md' && $(gate_holds_cmd)" || return 1
+    fi
+    if [[ -n "$INTUTIC_HOOKS" ]]; then
+      # ARC-24: the SOP holds the CLI's own shell tool at the CLI's own hook gate (the snapshot it
+      # reads is the gates', compiled within seconds), under the name its model is offered it and
+      # under Bash, the name Claude Code and Codex give their shell in a hook's payload (Codex
+      # offers exec_command).
+      echo "== ${IMAGE} with its own hook gate (Intutic's ${INTUTIC_HOOKS})"
+      intutic_check "${flags[@]}" -refused-shell -refuse-cmd "n=\"\$ARC_REFUSED_TOOL\"; printf -- '---\\nreview_before: [%s, Bash]\\n---\\n# ARC-24\\n' \"\$n\" > '$SOPS_DIR/arc-24.md' && $(gate_holds_cmd)" || return 1
     fi
     return 0
   fi
@@ -220,13 +260,19 @@ check() {
 
 # intutic_check runs the checker for ARC-22 or ARC-23, the containers' logs on a failure.
 intutic_check() {
-  if (cd "$ROOT_DIR" && go run ./cmd/agent-conformance "$@"); then return 0; fi
+  local out rc=0
+  out="$(cd "$ROOT_DIR" && go run ./cmd/agent-conformance "$@")" || rc=$?
+  printf '%s\n' "$out"
+  # A SHOULD that fails leaves the run conformant: its logs are shown all the same, and with
+  # ARC_STRICT=1 (CI: every built-in image passes every check) it fails the run.
+  [[ $rc == 0 && "$out" != *"  FAIL "* ]] && return 0
+  [[ $rc == 0 && "${ARC_STRICT:-}" == 1 ]] && rc=1
   docker logs "$HARNESS" 2>&1 | tail -40 >&2
   for c in "$INTUTIC" "$GATES" "$GUARDIAN"; do
     echo "--- $c logs ---" >&2
     docker logs "$c" 2>&1 | grep -v '"level"' | tail -20 >&2
   done
-  return 1
+  return "$rc"
 }
 
 # intutic_ready_cmd waits until the Intutic proxy answers its health check.
@@ -283,9 +329,10 @@ if [[ "${ARC_INTUTIC:-}" == 1 ]]; then
       "$INTUTIC_IMAGE" >/dev/null
     sh -c "$(intutic_ready_cmd)"
     if [[ "$TOOL_GATES" == true ]]; then
-      docker volume create "$GATES" >/dev/null
-      docker run -d --rm --name "$GATES" --network "container:$GUARDIAN" -v "$SOPS_DIR:/etc/intutic-sops:ro" \
-        -v "$GATES:/var/run/intutic" -e INTUTIC_CONTROL_PLANE_URL=http://127.0.0.1:4000 -e INTUTIC_API_KEY=agentidp-gates \
+      docker volume create "$GATES" >/dev/null && docker volume create "$GATES-events" >/dev/null
+      docker run -d --name "$GATES" --network "container:$GUARDIAN" -v "$SOPS_DIR:/etc/intutic-sops:ro" \
+        -v "$GATES:/var/run/intutic" -v "$GATES-events:/var/run/intutic-events" -e INTUTIC_GATES_EVENTS_DIR=/var/run/intutic-events -e INTUTIC_GATES_HOOKS="$INTUTIC_HOOKS" \
+        -e INTUTIC_CONTROL_PLANE_URL=http://127.0.0.1:4000 -e INTUTIC_API_KEY=agentidp-gates \
         -e INTUTIC_GATE_BIND=0.0.0.0 \
         "$GATES_IMAGE" >/dev/null
       # Published on the guardian's interface, so the script reaches it from here.

@@ -745,6 +745,121 @@ def _gated(tool: BoundTool) -> BoundTool:
     return tool
 
 
+# AGENTIDP_INTUTIC_HOOKS_HOME, set when the policy's tool-call gates cover a coding CLI's own tools,
+# is the gates' home in the volume the sidecar shares: `intutic gates install` wrote the CLI's hook
+# config there (~/.claude/settings.json, ~/.cursor/hooks.json, ...), naming hook scripts by their
+# shared paths. link_intutic_hooks merges each file into the CLI's own home, after the shim has
+# written what it writes there, and the shim does not start until it has: a CLI running without its
+# hooks would run its tools ungated.
+INTUTIC_HOOKS_HOME_ENV = "AGENTIDP_INTUTIC_HOOKS_HOME"
+
+
+def _merge_config(dest: dict, src: dict) -> dict:
+    """src's settings merged into dest's: objects key by key, lists extended by the entries they
+    lack, and dest's own value kept where both set a scalar."""
+    for key, value in src.items():
+        mine = dest.get(key)
+        if isinstance(mine, dict) and isinstance(value, dict):
+            _merge_config(mine, value)
+        elif isinstance(mine, list) and isinstance(value, list):
+            mine.extend(v for v in value if v not in mine)
+        elif key not in dest:
+            dest[key] = value
+    return dest
+
+
+_YAML_KEY = re.compile(r"^([A-Za-z_][\w.-]*):")
+
+
+def _yaml_blocks(text: str) -> dict[str, str]:
+    """A YAML mapping's top-level entries, key by key, as their source lines."""
+    blocks: dict[str, str] = {}
+    key = ""
+    for line in text.splitlines(keepends=True):
+        m = _YAML_KEY.match(line)
+        if m:
+            key = m.group(1)
+            blocks[key] = ""
+        if key:
+            blocks[key] += line
+    return blocks
+
+
+def _merge_yaml_blocks(dest: str, src: str, path: pathlib.Path) -> str:
+    """src's top-level YAML entries added to dest's (the standard library has no YAML): each one
+    dest lacks is appended, one it has as src has it is kept, and one it sets otherwise raises,
+    since the CLI would read one or the other and the hooks may be the one lost."""
+    have = _yaml_blocks(dest)
+    out = dest if dest.endswith("\n") or not dest else dest + "\n"
+    for key, block in _yaml_blocks(src).items():
+        if key not in have:
+            out += block if block.endswith("\n") else block + "\n"
+        elif have[key].rstrip() != block.rstrip():
+            raise RuntimeError(f"{path} sets {key}: already; Intutic's hooks would replace it: not merged")
+    return out
+
+
+def link_intutic_hooks(home: Optional[pathlib.Path] = None, remap: Optional[dict[str, pathlib.Path]] = None,
+                       only: Optional[str] = None) -> list[str]:
+    """Merges the gates' hook config into home (the CLI's HOME): each file under
+    AGENTIDP_INTUTIC_HOOKS_HOME (the gates' own .intutic/ left where the hooks find it) at the same
+    path, or under remap's directory for a leading directory remap names (Codex's ~/.codex is its
+    CODEX_HOME, Pi's ~/.pi/agent its PI_CODING_AGENT_DIR), only the file only names when given. JSON and YAML files are merged into what the
+    CLI's config already holds (a YAML file entry by top-level entry); any other file is copied.
+    Answers the paths written; a no-op unless the gates cover the CLI's tools."""
+    src_home = os.environ.get(INTUTIC_HOOKS_HOME_ENV, "")
+    if not src_home:
+        return []
+    src_root, home = pathlib.Path(src_home), home or pathlib.Path.home()
+    written = []
+    for src in sorted(p for p in src_root.rglob("*") if p.is_file()):
+        rel = src.relative_to(src_root)
+        if rel.parts[0] == ".intutic" or (only and str(rel) != only):
+            continue
+        dest = home / rel
+        for prefix, to in (remap or {}).items():
+            n = len(pathlib.PurePath(prefix).parts)
+            if rel.parts[:n] == pathlib.PurePath(prefix).parts:
+                dest = to.joinpath(*rel.parts[n:])
+                break
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if src.suffix == ".json" and dest.exists():
+            merged = _merge_config(json.loads(dest.read_text() or "{}"), json.loads(src.read_text()))
+            dest.write_text(json.dumps(merged, indent=2))
+        elif src.suffix in (".yaml", ".yml") and dest.exists():
+            dest.write_text(_merge_yaml_blocks(dest.read_text(), src.read_text(), dest))
+        else:
+            shutil.copyfile(src, dest)
+            shutil.copymode(src, dest)
+        written.append(str(dest))
+    return written
+
+
+# Set by a family whose CLI has a HOME other than the shim's (each conversation's own, as arc_acp
+# gives with a config template, or one in the workspace): it links the hooks there itself.
+HOOKS_LINKED_BY_FAMILY = False
+
+
+def wait_intutic_hooks(timeout: float = 180.0) -> None:
+    """Waits until the gates sidecar has written the hooks (its ready file, beside its home), and
+    links them into HOME unless the family links them per conversation; raises when they are not
+    written within timeout: fail-closed."""
+    src_home = os.environ.get(INTUTIC_HOOKS_HOME_ENV, "")
+    if not src_home:
+        return
+    ready = pathlib.Path(src_home).parent / "ready"
+    deadline = time.monotonic() + timeout
+    while not ready.exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Intutic's gates wrote no hooks within {timeout:g}s ({ready}): the CLI is not started ungated")
+        time.sleep(0.5)
+    if HOOKS_LINKED_BY_FAMILY:
+        print("arc-shim: Intutic's hook gates are written; the CLI's own HOME links them", flush=True)
+        return
+    written = link_intutic_hooks()
+    print(f"arc-shim: Intutic's hook gates linked: {', '.join(written) or 'none'}", flush=True)
+
+
 _tools_lock = threading.Lock()
 _tools_cache: Optional[list[BoundTool]] = None
 
@@ -1940,6 +2055,7 @@ def _system_roots() -> str:
 def serve(adapter_cls: type[Adapter], default_system_message: str = "") -> None:
     """Run the contract server for adapter_cls until the process is stopped."""
     trust_egress_ca()
+    wait_intutic_hooks()
     rt = Runtime.from_env(default_system_message)
     adapter = adapter_cls(rt)
 

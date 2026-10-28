@@ -135,6 +135,29 @@ spec:
                       inputRequired says a turn can wait for its caller (input-required), for example on an
                       approval the caller may give, and continues on the caller's next message.
                     type: boolean
+                  intuticHooks:
+                    description: |-
+                      intuticHooks is Intutic's name for the coding CLI the harness runs, whose own hook gate
+                      covers the CLI's own tools (its shell, its file edits) under a GuardrailPolicy's
+                      intutic.toolGates: the gates sidecar installs it (`intutic gates install --harness`), and
+                      the harness shim links it into the CLI's config. Unset, the gates cover the platform's tools
+                      alone.
+                    enum:
+                    - claude-code
+                    - codex
+                    - goose
+                    - openhands
+                    - opencode
+                    - hermes
+                    - grok
+                    - cline
+                    - antigravity
+                    - openclaw
+                    - github-copilot
+                    - pi
+                    - dsh
+                    - cursor
+                    type: string
                   kagentBYO:
                     description: |-
                       kagentBYO says the image carries arc-kagent-bridge (/usr/local/bin/arc-kagent-bridge,
@@ -300,11 +323,12 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - message: 'defaults.env may not set a name the platform sets itself:
-                    any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY
-                    in either case'
+                    any AGENTIDP_*, TOOL_* or INTUTIC_* name (Intutic''s gates read
+                    those), or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case'
                   rule: '!has(self.env) || self.env.all(e, !e.name.startsWith(''AGENTIDP_'')
-                    && !e.name.startsWith(''TOOL_'') && !(e.name.upperAscii() in [''HTTP_PROXY'',
-                    ''HTTPS_PROXY'', ''NO_PROXY'']))'
+                    && !e.name.startsWith(''TOOL_'') && !e.name.startsWith(''INTUTIC_'')
+                    && !(e.name.upperAscii() in [''HTTP_PROXY'', ''HTTPS_PROXY'',
+                    ''NO_PROXY'']))'
               description:
                 description: description says what the harness is, for people choosing
                   one.

@@ -813,3 +813,48 @@ func TestBuildSandboxTemplate_WithIntuticGates(t *testing.T) {
 		}
 	}
 }
+
+// A coding CLI's own hook gate: the harness gets the hooks' environment, and writes the hook
+// scripts' events directory, the one place in the gates' volume it may.
+func TestBuildSandboxTemplate_WithIntuticHookGates(t *testing.T) {
+	ip := &intuticshim.IntuticProxy{GatesImage: "ghcr.io/intutic/intutic-gates:dev"}
+	ma := testAgent()
+	opts := &GuardianOptions{Container: corev1.Container{Name: "guardian"}, UpstreamBaseURL: "http://litellm:4000", ConfigMapName: "g",
+		Gates: &IntuticGatesOptions{Container: ip.RenderHookGatesContainer("http://127.0.0.1:4000", "claude-code"), Hooks: true}}
+	u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://localhost:4000/v1", ma.Spec.Model.Model,
+		"default", "kagent", "agentidp-system", opts, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+	h := containers[0].(map[string]any)
+	env := map[string]string{}
+	for _, e := range h["env"].([]any) {
+		if v, ok := e.(map[string]any)["value"].(string); ok {
+			env[e.(map[string]any)["name"].(string)] = v
+		}
+	}
+	if env["AGENTIDP_INTUTIC_HOOKS_HOME"] != intuticshim.IntuticGatesHomePath ||
+		env["INTUTIC_SNAPSHOT_RULES"] != intuticshim.IntuticGatesHomePath+"/.intutic/hooks/policy-snapshot.rules" {
+		t.Errorf("harness env = %v, want the hooks' home and snapshot", env)
+	}
+	writable := map[string]bool{}
+	for _, m := range h["volumeMounts"].([]any) {
+		mm := m.(map[string]any)
+		ro, _ := mm["readOnly"].(bool)
+		writable[mm["mountPath"].(string)] = !ro
+	}
+	if writable[intuticshim.IntuticGatesMountPath] || !writable[intuticshim.IntuticGatesEventsPath] {
+		t.Errorf("mounts = %v, want the gates' volume read-only and only its events directory writable", writable)
+	}
+	gates := containers[len(containers)-1].(map[string]any)
+	found := false
+	for _, e := range gates["env"].([]any) {
+		if e.(map[string]any)["name"] == "INTUTIC_GATES_HOOKS" && e.(map[string]any)["value"] == "claude-code" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the gates' env %v does not name the CLI to install the hook gate for", gates["env"])
+	}
+}

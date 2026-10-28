@@ -94,6 +94,10 @@ type IntuticGatesOptions struct {
 	Container corev1.Container
 	// SOPsConfigMap names the policy's SOPs ConfigMap; empty, the gates compile none.
 	SOPsConfigMap string
+	// Hooks says the gates install the harness CLI's own hook gate (HarnessClass
+	// capabilities.intuticHooks): the harness container gets the hooks' environment and writes
+	// their events.
+	Hooks bool
 }
 
 // IntuticOptions is the Intutic proxy the guardian forwards to (provider intutic-proxy).
@@ -214,9 +218,9 @@ func applyGuardian(podSpec map[string]any, opts *GuardianOptions) error {
 	return nil
 }
 
-// applyGates adds the tool-call gates' sidecar to podSpec, with their shared volume and the
+// applyGates adds the tool-call gates' sidecar to podSpec, with their shared volumes and the
 // SOPs (unless the Intutic proxy's already brought them), and mounts the shared volume into the
-// harness container read-only: the gates' snapshot and approvals are theirs to write.
+// harness container read-only: the gates' snapshot, approvals and hook scripts are theirs to write.
 func applyGates(podSpec map[string]any, harnessContainer map[string]any, gates *IntuticGatesOptions) error {
 	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&gates.Container)
 	if err != nil {
@@ -225,7 +229,7 @@ func applyGates(podSpec map[string]any, harnessContainer map[string]any, gates *
 	containers, _ := podSpec["containers"].([]any)
 	podSpec["containers"] = append(containers, m)
 	volumes, _ := podSpec["volumes"].([]any)
-	wanted := []corev1.Volume{intuticshim.IntuticGatesVolume()}
+	wanted := intuticshim.IntuticGatesVolumes()
 	hasSOPs := false
 	for _, v := range volumes {
 		if vm, _ := v.(map[string]any); vm[jsonKeyName] == intuticshim.IntuticSOPsVolumeName {
@@ -244,7 +248,18 @@ func applyGates(podSpec map[string]any, harnessContainer map[string]any, gates *
 	}
 	podSpec["volumes"] = volumes
 	mounts, _ := harnessContainer["volumeMounts"].([]any)
-	harnessContainer["volumeMounts"] = append(mounts, map[string]any{
+	mounts = append(mounts, map[string]any{
 		jsonKeyName: intuticshim.IntuticGatesVolumeName, "mountPath": intuticshim.IntuticGatesMountPath, "readOnly": true})
+	if gates.Hooks {
+		// The CLI's hook scripts record review requests in their events directory, which the
+		// sidecar drains: the one place in the volume the harness writes.
+		mounts = append(mounts, map[string]any{jsonKeyName: intuticshim.IntuticEventsVolumeName, "mountPath": intuticshim.IntuticGatesEventsPath})
+		env, _ := harnessContainer["env"].([]any)
+		for _, e := range intuticshim.IntuticHookEnv() {
+			env = append(env, map[string]any{jsonKeyName: e.Name, "value": e.Value})
+		}
+		harnessContainer["env"] = env
+	}
+	harnessContainer["volumeMounts"] = mounts
 	return nil
 }

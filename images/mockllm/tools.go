@@ -29,6 +29,104 @@ import (
 // runs (ARC-22, M52).
 const reverseMarker = "mockllm-call-reverse"
 
+// shellMarker in a prompt makes the model call the harness's own shell tool (a coding CLI's Bash,
+// shell, run_shell_command, ...) to run `echo <shellRan>`, its arguments built from the tool's
+// schema: a call the CLI's own hook gate can hold (ARC-24).
+const (
+	shellMarker = "mockllm-call-shell"
+	shellRan    = "mockllm-shell-ran"
+)
+
+// isShellTool reports whether a tool's name says it runs shell commands.
+func isShellTool(name string) bool {
+	n := strings.ToLower(name)
+	if i := strings.LastIndexAny(n, "/_."); i >= 0 && strings.Contains(n[:i], "mcp") {
+		return false // a bound MCP tool, never the CLI's own
+	}
+	return strings.Contains(n, "bash") || strings.Contains(n, "shell") || n == "terminal" || n == "exec" ||
+		strings.HasSuffix(n, "exec_command") || strings.HasSuffix(n, "execute_command") || strings.HasSuffix(n, "run_command") ||
+		strings.HasSuffix(n, "run_commands") || strings.HasSuffix(n, "terminal_command")
+}
+
+// takesCommand reports whether a tool's JSON Schema has a command property (command, cmd, script,
+// commands), as shellArguments fills one.
+func takesCommand(schema json.RawMessage) bool {
+	var s struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	_ = json.Unmarshal(schema, &s)
+	for _, key := range []string{"command", "cmd", "script", "commands"} {
+		if _, ok := s.Properties[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// shellArguments are a shell tool's arguments, as its JSON Schema asks for them: the command where
+// the schema names one (command, cmd, script), as a string or an argv array, or as the one entry of
+// a commands list, and a description
+// where it has one.
+func shellArguments(schema json.RawMessage) string {
+	var s struct {
+		Properties map[string]struct {
+			Type any `json:"type"`
+		} `json:"properties"`
+		Required []string `json:"required"`
+	}
+	_ = json.Unmarshal(schema, &s)
+	// The empty quotes keep shellRan out of the command's own text, which a CLI may quote when its
+	// hook refuses the call: only its output carries the marker.
+	cmd := "echo " + strings.Replace(shellRan, "-ran", "-''ran", 1)
+	args := map[string]any{}
+	if _, ok := s.Properties["commands"]; ok {
+		args["commands"] = []string{cmd} // a list of whole commands (Cline's run_commands)
+	}
+	for _, want := range []string{"command", "cmd", "script", "commandline"} {
+		for key, p := range s.Properties {
+			if len(args) > 0 || !strings.EqualFold(key, want) {
+				continue
+			}
+			if t, _ := p.Type.(string); strings.EqualFold(t, "array") {
+				args[key] = []string{"bash", "-lc", cmd}
+			} else {
+				args[key] = cmd // Antigravity's run_command names it CommandLine
+			}
+		}
+	}
+	if len(args) == 0 {
+		args["command"] = cmd
+	}
+	if _, ok := s.Properties["description"]; ok {
+		args["description"] = "Agent Runtime Contract shell check"
+	}
+	// What else the schema requires, by its type (Antigravity's toolSummary, WaitMsBeforeAsync).
+	for _, key := range s.Required {
+		if _, ok := args[key]; ok {
+			continue
+		}
+		switch t, _ := s.Properties[key].Type.(string); strings.ToLower(t) {
+		case "integer", "number":
+			args[key] = 10000 // long enough for a command to finish, in milliseconds or seconds
+		case "boolean":
+			args[key] = false
+		default:
+			args[key] = "Agent Runtime Contract shell check"
+		}
+	}
+	b, _ := json.Marshal(args)
+	return string(b)
+}
+
+// toolArguments are the arguments of the model's call to name for a prompt: the shell command for
+// a shell tool under shellMarker, else the prompt's text.
+func toolArguments(name string, schemas map[string]json.RawMessage, text string) string {
+	if strings.Contains(text, shellMarker) && isShellTool(name) {
+		return shellArguments(schemas[name])
+	}
+	return echoArguments(text)
+}
+
 // toolWord is the word in the name of the tool the model calls for a prompt: "reverse" when the
 // prompt carries reverseMarker, else "echo".
 func toolWord(text string) string {
@@ -38,8 +136,24 @@ func toolWord(text string) string {
 	return "echo"
 }
 
-// toolFor returns the first offered tool whose name contains the prompt's toolWord, or "".
-func toolFor(names []string, text string) string {
+// toolFor returns the first offered tool whose name contains the prompt's toolWord (or, under
+// shellMarker, the first shell tool), or "".
+func toolFor(names []string, text string, schemas map[string]json.RawMessage) string {
+	if strings.Contains(text, shellMarker) {
+		// A shell tool that takes a command, before one that does not (OpenClaw's terminal takes
+		// actions; its exec, a command).
+		for _, n := range names {
+			if isShellTool(n) && takesCommand(schemas[n]) {
+				return n
+			}
+		}
+		for _, n := range names {
+			if isShellTool(n) {
+				return n
+			}
+		}
+		return ""
+	}
 	word := toolWord(text)
 	for _, n := range names {
 		if strings.Contains(strings.ToLower(n), word) {
@@ -94,7 +208,7 @@ func catalogToolName(word string) *regexp.Regexp {
 // call tool; once that has answered, "" and the turn answers from its result. "" too when the
 // tools are no catalog, or the search found no echo tool.
 func catalogCall(tools []string, hadToolResult bool, answered, result, text string) (string, string) {
-	if toolFor(tools, text) != "" {
+	if toolFor(tools, text, nil) != "" {
 		return "", ""
 	}
 	var cat *toolCatalog
@@ -208,6 +322,22 @@ type loggedRequest struct {
 	// InputTypes are a Responses API request's input item types, in order, for reading what a
 	// bridge (LiteLLM) sent.
 	InputTypes []string `json:"inputTypes,omitempty"`
+	// Called is the tool the answer called, when it called one: which of several offered tools a
+	// probe reached (a conformance check names that one in its policy).
+	Called string `json:"called,omitempty"`
+}
+
+// noteCall records, on r's session's latest logged request, the tool the answer to it calls.
+func noteCall(r *http.Request, name string) {
+	requestLog.Lock()
+	defer requestLog.Unlock()
+	session := r.Header.Get("X-AgentIDP-Session")
+	for i := len(requestLog.entries) - 1; i >= 0; i-- {
+		if requestLog.entries[i].Session == session {
+			requestLog.entries[i].Called = name
+			return
+		}
+	}
 }
 
 var requestLog = struct {
@@ -329,10 +459,11 @@ func anthropicToolResult(content json.RawMessage) (string, bool) {
 
 // writeAnthropicToolUse answers an Anthropic Messages request with one tool_use block calling
 // the echo tool, as JSON or as the event stream Claude Code reads.
-func writeAnthropicToolUse(w http.ResponseWriter, model, name, text string, stream bool) {
+func writeAnthropicToolUse(w http.ResponseWriter, model, name, args string, stream bool) {
 	id := "msg_mockllm_" + strconvNano()
 	callID := "toolu_mockllm_" + strconvNano()
-	input := map[string]any{"text": text}
+	input := map[string]any{}
+	_ = json.Unmarshal([]byte(args), &input)
 	if !stream {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -350,7 +481,7 @@ func writeAnthropicToolUse(w http.ResponseWriter, model, name, text string, stre
 	event("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
 		"content_block": map[string]any{"type": "tool_use", "id": callID, "name": name, "input": map[string]any{}}})
 	event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
-		"delta": map[string]any{"type": "input_json_delta", "partial_json": echoArguments(text)}})
+		"delta": map[string]any{"type": "input_json_delta", "partial_json": args}})
 	event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
 	event("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil},
 		"usage": map[string]any{"output_tokens": 1}})

@@ -31,6 +31,8 @@ import arc_shim
 
 WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 IDLE_SECONDS = 1800.0
+# Each conversation's agent directory is its own: the hooks are linked there (arc_shim.wait_intutic_hooks).
+arc_shim.HOOKS_LINKED_BY_FAMILY = True
 PROVIDER = "agentidp"
 _OUTPUT_LIMIT = 4000
 
@@ -69,6 +71,8 @@ class _Conversation:
         self.turn_lock = threading.Lock()
         self.write_lock = threading.Lock()
         self.last_used = time.monotonic()
+        # The policy's hook gate, an extension Pi loads from its agent directory's extensions/.
+        arc_shim.link_intutic_hooks(agent_dir, remap={".pi/agent": agent_dir})
         env = arc_shim.turn_env()  # the starting turn's own variables too
         env.update({"PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0"})
         # The same session id for the conversation in every process: Pi creates it, or resumes it.

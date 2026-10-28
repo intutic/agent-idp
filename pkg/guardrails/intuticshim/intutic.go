@@ -68,6 +68,14 @@ const (
 	// policy snapshot, the approvals cache), which the harness container mounts too.
 	IntuticGatesVolumeName = "intutic-gates"
 	IntuticGatesMountPath  = "/var/run/intutic"
+	// IntuticGatesHomePath is the gates' home in it, where `intutic gates install` writes a coding
+	// CLI's hook config, and IntuticGatesEventsPath the hook scripts' events directory (their
+	// review requests), a volume of its own the harness writes too: the rest the harness reads only.
+	// It is mounted beside the gates' volume, not in it, where the runtime would make its parents
+	// as root; the sidecar links it into the workspace.
+	IntuticGatesHomePath    = IntuticGatesMountPath + "/home"
+	IntuticGatesEventsPath  = "/var/run/intutic-events"
+	IntuticEventsVolumeName = "intutic-events"
 	// IntuticGatesAPIKey is the token the gates present to their control plane, the guardian. The
 	// guardian takes any: what the gates can do there (record a hold, report a decision) is no
 	// more than the harness beside them could, and an approval comes only from an ApprovalRequest.
@@ -139,19 +147,32 @@ func (p *IntuticProxy) RenderProxyContainer(upstreamURL string) corev1.Container
 // guardian that records their holds and decisions: the sidecar's, or a vendor-hosted agent's
 // egress gateway.
 func (p *IntuticProxy) RenderGatesContainer(controlPlaneURL string) corev1.Container {
+	return p.RenderHookGatesContainer(controlPlaneURL, "")
+}
+
+// RenderHookGatesContainer is RenderGatesContainer for a harness whose coding CLI's own tools
+// Intutic's hook gate covers too: hooks is Intutic's name for the CLI (claude-code, codex, ...),
+// whose hook gate the sidecar installs.
+func (p *IntuticProxy) RenderHookGatesContainer(controlPlaneURL, hooks string) corev1.Container {
+	env := []corev1.EnvVar{
+		{Name: "INTUTIC_CONTROL_PLANE_URL", Value: controlPlaneURL},
+		{Name: "INTUTIC_API_KEY", Value: IntuticGatesAPIKey},
+		{Name: "INTUTIC_GATE_PORT", Value: fmt.Sprint(IntuticGatePort)},
+		{Name: "INTUTIC_GATES_DIR", Value: IntuticGatesMountPath},
+		{Name: "INTUTIC_SOPS_DIR", Value: IntuticSOPsMountPath},
+		{Name: "INTUTIC_GATES_EVENTS_DIR", Value: IntuticGatesEventsPath},
+	}
+	if hooks != "" {
+		env = append(env, corev1.EnvVar{Name: "INTUTIC_GATES_HOOKS", Value: hooks})
+	}
 	return corev1.Container{
 		Name:  IntuticGatesContainerName,
 		Image: p.GatesImage,
-		Env: []corev1.EnvVar{
-			{Name: "INTUTIC_CONTROL_PLANE_URL", Value: controlPlaneURL},
-			{Name: "INTUTIC_API_KEY", Value: IntuticGatesAPIKey},
-			{Name: "INTUTIC_GATE_PORT", Value: fmt.Sprint(IntuticGatePort)},
-			{Name: "INTUTIC_GATES_DIR", Value: IntuticGatesMountPath},
-			{Name: "INTUTIC_SOPS_DIR", Value: IntuticSOPsMountPath},
-		},
+		Env:   env,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: IntuticSOPsVolumeName, MountPath: IntuticSOPsMountPath, ReadOnly: true},
 			{Name: IntuticGatesVolumeName, MountPath: IntuticGatesMountPath},
+			{Name: IntuticEventsVolumeName, MountPath: IntuticGatesEventsPath},
 		},
 		// Not ready until the SOPs are compiled: a pod whose gates are not is not sent turns.
 		ReadinessProbe: &corev1.Probe{
@@ -170,10 +191,26 @@ func (p *IntuticProxy) RenderGatesContainer(controlPlaneURL string) corev1.Conta
 	}
 }
 
-// IntuticGatesVolume is the gates' workspace and home, shared with the harness container.
-func IntuticGatesVolume() corev1.Volume {
-	size := resource.MustParse("64Mi")
-	return corev1.Volume{Name: IntuticGatesVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &size}}}
+// IntuticGatesVolumes are the gates' workspace and home and their hook scripts' events directory,
+// shared with the harness container.
+func IntuticGatesVolumes() []corev1.Volume {
+	size, events := resource.MustParse("64Mi"), resource.MustParse("16Mi")
+	return []corev1.Volume{
+		{Name: IntuticGatesVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &size}}},
+		{Name: IntuticEventsVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &events}}},
+	}
+}
+
+// IntuticHookEnv is a coding CLI's environment for the hook gate the sidecar installed: where its
+// hook config is (for the harness shim to link it, arc_shim.link_intutic_hooks), and the policy
+// snapshot and approvals the hook scripts read, which are the gates', not in the CLI's home.
+func IntuticHookEnv() []corev1.EnvVar {
+	hooks := IntuticGatesHomePath + "/.intutic/hooks"
+	return []corev1.EnvVar{
+		{Name: "AGENTIDP_INTUTIC_HOOKS_HOME", Value: IntuticGatesHomePath},
+		{Name: "INTUTIC_SNAPSHOT_RULES", Value: hooks + "/policy-snapshot.rules"},
+		{Name: "INTUTIC_APPROVED_BYPASSES", Value: hooks + "/approved-bypasses.jsonl"},
+	}
 }
 
 // IntuticSOPsVolume is the policy's SOPs, for the proxy and the gates: the ConfigMap, or (none

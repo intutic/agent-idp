@@ -40,6 +40,8 @@ import arc_shim
 
 WORKSPACE = pathlib.Path(os.environ.get("AGENTIDP_WORKSPACE", "/workspace"))
 HOME = WORKSPACE / ".arc" / "antigravity" / "home"
+# The CLI's HOME is in the workspace: settings() links the hooks there (arc_shim.wait_intutic_hooks).
+arc_shim.HOOKS_LINKED_BY_FAMILY = True
 IDLE_SECONDS = 1800.0
 SERVER = "agentidp"
 _OUTPUT_LIMIT = 4000
@@ -84,6 +86,7 @@ def settings(home: pathlib.Path, mcp_url: str) -> None:
     (home / ".gemini" / "antigravity-cli" / "settings.json").write_text(json.dumps({"modelProvider": "gemini"}))
     servers = {SERVER: {"serverUrl": mcp_url}} if mcp_url else {}
     (home / ".gemini" / "config" / "mcp_config.json").write_text(json.dumps({"mcpServers": servers}))
+    arc_shim.link_intutic_hooks(home)  # the policy's hook gates (~/.gemini/config/hooks.json)
 
 
 class ModelProxy:

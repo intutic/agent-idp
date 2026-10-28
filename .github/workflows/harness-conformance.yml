@@ -78,7 +78,8 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-      # ARC_INTUTIC=1 adds the ARC-22 and ARC-23 run, behind the guardian and Intutic's proxy, with
-      # Intutic's tool-call gates (images/intutic-proxy, images/intutic-gates).
+      # ARC_INTUTIC=1 adds the ARC-22, ARC-23 and ARC-24 run, behind the guardian and Intutic's
+      # proxy, with Intutic's tool-call gates (images/intutic-proxy, images/intutic-gates);
+      # ARC_STRICT=1 fails the job when a built-in image fails one of them.
       - name: Build the image and run the Agent Runtime Contract checker against mockllm
-        run: CHECK=1 ARC_INTUTIC=1 hack/build-harness-images.sh ${{ matrix.harness }}
+        run: CHECK=1 ARC_INTUTIC=1 ARC_STRICT=1 hack/build-harness-images.sh ${{ matrix.harness }}

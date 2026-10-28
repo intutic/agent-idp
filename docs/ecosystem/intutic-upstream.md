@@ -1,8 +1,9 @@
-# Intutic upstream: two proxy fixes
+# Intutic upstream: proxy and gate fixes
 
-Two bugs found while running Intutic's proxy (`packages/proxy`, v3.0.5) as the platform's
-`intutic-proxy` guardrail provider (docs/guides/intutic.md). Each was read from the v3.0.5 source
-and reproduced against our mockllm, never against a vendor. Both have fixes open upstream:
+Bugs found while running Intutic's proxy (`packages/proxy`, v3.0.5) as the platform's
+`intutic-proxy` guardrail provider, and its gates in the sandboxes (docs/guides/intutic.md). Each
+was read from the v3.0.5 source and reproduced against our mockllm, never against a vendor. The
+first two have fixes open upstream:
 
 - issue 1: [intutic/intutic#387](https://github.com/intutic/intutic/pull/387), an opt-in
   `INTUTIC_UPSTREAM_WIRE=passthrough` that forwards every request in its own wire to the shared
@@ -69,3 +70,102 @@ no system prompt, an empty message, and no tools.
 `function_call_output` items, with `input_text`/`output_text` parts), `instructions` and flat
 tools. Alternatively, refuse Responses requests to an Anthropic-format target with
 `unsupported_route`, as Messages requests to an OpenAI-format target already are.
+
+---
+
+## 3. A streamed Chat Completions chunk the proxy writes is malformed, and late
+
+**Where.** `packages/proxy/src/proxy.rs` at v3.0.5: `holdback_flush_bytes` (output DLP's held
+text), `arg_flush_bytes` (a tool call's held arguments, `ArgHoldback`), and the judge and decide
+notes (`intutic-judge-gov`, `intutic-decide`).
+
+**Effect.** Two faults, on any streamed Chat Completions turn with output DLP on (the default):
+
+- Each chunk the proxy writes has no `created` or `model`, and an `id` of its own or none, where
+  the stream's chunks carry the upstream's. The OpenAI chunk schema requires all three: Grok
+  Build fails the turn (`missing field created`, then `missing field id`). A refusal answered
+  whole (`chatcmpl-intutic-cmd`) lacks `created` and `model` the same way, and the OpenAI
+  clients pydantic-ai and Microsoft Agent Framework use reject it ("Invalid response from openai
+  chat completions endpoint").
+- A tool call's arguments, held per block and blanked in the chunks they came in, are flushed
+  only at `[DONE]` for Chat Completions: after the chunk whose `finish_reason` is `tool_calls`.
+  (Anthropic streams flush before `content_block_stop`, as they should.) A client that assembles
+  its calls when the choice finishes gets them without arguments: Goose runs its shell tool on
+  `{}` ("missing field `command`") and its MCP tools on empty input.
+
+**Repro.** A streamed `/v1/chat/completions` turn whose model calls a tool: the proxy's output is
+the call's name chunk, the `finish_reason: tool_calls` chunk, then
+`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"…"},"index":0}]},…}],"object":"chat.completion.chunk"}`,
+then `[DONE]`.
+
+**Expected.** A chunk the proxy writes carries the stream's `id`, `created` and `model` (read
+from its upstream chunks, or the request's model before the first one), and a block's held
+arguments are flushed before the chunk that finishes its choice, as they are before
+`content_block_stop`.
+
+The platform's guardian, in front of the proxy, does both until a release does
+(`pkg/guardrails/intuticshim/chunks.go`).
+
+---
+
+## 4. Goose's hook script is not executable
+
+**Where.** `services/sync-daemon/src/harness/gooseHooks.ts` and `gooseHardener.ts`: the plugin's
+`hooks/hooks.json` runs `intutic-check.sh` by its path, and the hardener then sets every plugin
+file to mode 444.
+
+**Effect.** Goose runs the command through `sh -c '<path>'`, which fails with exit 126
+(permission denied). With `on_failure: block`, Goose then refuses every tool call ("policy hook
+`intutic-governance` could not complete").
+
+**Expected.** The script keeps its execute bits (555), or `hooks.json` runs it as
+`bash '<path>'`.
+
+The platform's gates sidecar makes every script `gates install` writes executable
+(`images/intutic-gates/agentidp-gates.mjs`, `executableScripts`).
+
+---
+
+## 5. Antigravity's CLI refuses every call the gate allows
+
+**Where.** `services/sync-daemon/src/harness/antigravityCliHooks.ts`: on an allowed call the gate
+prints `{}`, which its notes read, from Antigravity 2.21.1's `language_server`, as no decision.
+
+**Effect.** Antigravity CLI 1.4.7 (`antigravity -p`, `--output-format stream-json`) reads `{}`
+as a denial: every tool call fails with "tool call denied by pre-tool hook", the platform's MCP
+tools included, under any policy.
+
+**Repro.** `~/.gemini/config/hooks.json` with one `PreToolUse` command hook that prints `{}`;
+`antigravity -p "<a prompt that runs a command>" --dangerously-skip-permissions`: the call is
+denied. The same hook printing `{"decision":"allow"}` lets it run.
+
+**Expected.** The gate prints `{"decision":"allow"}` for an allowed call under the CLI, or reads
+the CLI's version to choose.
+
+The platform's gates sidecar puts a wrapper in the gate script's place, which runs the gate and
+answers an empty decision as `allow` (`images/intutic-gates/agentidp-gates.mjs`,
+`antigravityAllowDecision`).
+
+---
+
+## 6. OpenClaw never runs the plugin gate
+
+**Where.** `services/sync-daemon/src/harness/openclawHooks.ts`: it lists
+`~/.intutic/hooks/openclaw/intutic-governance.cjs` in `plugins.load.paths` and, by its notes,
+relies on a configured-path plugin being enabled unless a non-empty `plugins.allow` leaves it out.
+
+**Effect.** OpenClaw 2026.10.7 lists the plugin as enabled (`openclaw plugins list`) but never
+registers it: no `before_tool_call` handler runs, and every tool call runs ungated. It also
+fails the file's safety check ("installed plugin index could not hash … validation"), the file
+being outside OpenClaw's home.
+
+**Repro.** The writer's `openclaw.json`, an SOP holding `exec`, and
+`openclaw agent --local -m "<a prompt that runs a command>"`: the command runs. With
+`plugins.entries["intutic-governance"].enabled: true` added, the plugin registers and holds the
+call.
+
+**Expected.** The writer enables its plugin by name (`plugins.entries.<id>.enabled`), and puts
+the file within `~/.openclaw` (for example `~/.openclaw/plugins/`).
+
+The platform's gates sidecar does both (`images/intutic-gates/agentidp-gates.mjs`,
+`homeOpenclawPlugin`).

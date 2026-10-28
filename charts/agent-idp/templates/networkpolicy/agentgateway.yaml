@@ -83,6 +83,14 @@ spec:
     ports:
     - {protocol: TCP, port: 8000}
     - {protocol: TCP, port: 30000}
+  # An External agent's model endpoint (status.modelAccess): its guardian Deployment, the Intutic
+  # proxy beside it, in the agent's namespace, on the guardian's port (intuticshim.SidecarPort).
+  - to:
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: {platform.agentidp.io/guardian: "true"}
+    ports:
+    - {protocol: TCP, port: 4000}
   {{- range .Values.agentgateway.externalEgress }}
   {{- if not (or .cidr .namespaceSelector) }}
   {{- fail "agentgateway.externalEgress entries need a cidr or a namespaceSelector" }}

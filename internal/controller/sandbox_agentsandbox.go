@@ -451,7 +451,11 @@ func (r *SandboxReconciler) reconcileGuardian(ctx context.Context, ma *platformv
 	if err != nil {
 		return nil, err
 	}
-	return g.options(ma, gp, intuticProxyFor(ma, gp), configMap, keySecret), nil
+	hooks, err := classIntuticHooks(ctx, r.Client, ma)
+	if err != nil {
+		return nil, err
+	}
+	return g.options(ma, gp, intuticProxyFor(ma, gp), hooks, configMap, keySecret), nil
 }
 
 // approvalsAPIURL is ApprovalsAPIServer's own in-cluster address (see that type's doc,

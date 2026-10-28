@@ -6,7 +6,11 @@
 # caller (bootstrap, CI, make images).
 ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
 FROM ${BRIDGE_IMAGE} AS bridge
+FROM node:24-bookworm-slim AS node
 FROM python:3.12-slim
+# Node, for Intutic's hook gate for Antigravity (antigravity-cli-check.js), which Antigravity runs
+# with `node` under a policy whose tool-call gates cover its own tools.
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
 ARG AGY_CLI_VERSION
 ARG AGY_CLI_BUILD
 ARG AGY_CLI_SHA512_ARM64

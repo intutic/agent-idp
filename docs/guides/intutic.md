@@ -132,9 +132,42 @@ vendor-hosted model, whose calls go to the vendor in the vendor's own protocol (
 Anthropic's hosted agent loop). Such an agent under an `intutic-proxy` policy needs `toolGates`,
 and its SOPs may use only the keys the gates enforce (`SOPKeysNeedTheProxy` otherwise).
 
-The gates also cover a coding CLI's tool calls to platform tools, through the shim's local MCP
-server. A CLI's built-in tools (its shell, file edits) are its own; Intutic's hook gates for them
-are not wired yet.
+**A coding CLI's own tools.** The gates cover a CLI's calls to platform tools through the
+shim's local MCP server. Its built-in tools (its shell, file edits) run in the CLI itself, so
+Intutic gates them with the CLI's own hooks, which `intutic gates install --harness <name>`
+writes. A harness class names its hook with `capabilities.intuticHooks` (`claude-code`, `codex`,
+`goose`, `openhands`, `opencode`, `hermes`, `grok`, `cline`, `antigravity`, `openclaw`,
+`github-copilot`, `pi`, `dsh`, `cursor`; the catalog sets it for each CLI whose hooks run as the
+platform drives it). Then:
+
+- the sidecar installs that hook into a home of its own (`/var/run/intutic/home`) and
+  writes a `ready` file beside it; a hook Intutic installs only per workspace (OpenCode's
+  plugin, OpenHands' `hooks.json`, Cline's hooks) is moved where the CLI reads it for its user,
+  and every script it wrote is made executable (Intutic's Goose writer leaves its own read-only,
+  444, which Goose cannot run). OpenClaw's plugin is moved into `~/.openclaw/plugins`, named
+  by `~` and enabled by name: OpenClaw runs no plugin file from outside its home, and none it
+  is not told to enable. Antigravity's gate script is replaced
+  by a wrapper that runs it and answers an allowed call `{"decision":"allow"}`: its CLI reads
+  the gate's `{}` as a refusal;
+- the harness waits for it (three minutes, then the agent fails to start rather than run
+  ungated), and merges those files into the CLI's home: JSON settings key by key, a YAML file's
+  top-level entries added to the image's own (a key both set differently refuses to start),
+  everything else copied. Codex's go into its `CODEX_HOME`; an ACP CLI with a config of its own
+  per conversation gets them in each conversation's HOME;
+- the hook runs in the harness's container, on the same compiled rules
+  (`INTUTIC_SNAPSHOT_RULES`), and records its events in a volume the sidecar reads them from
+  (`/var/run/intutic-events`). A call it refuses or holds is not run, and the CLI tells the
+  model why. A held call becomes an ApprovalRequest the same way.
+
+Three CLIs need more than the files. Codex runs a hook only once a person has trusted it, so the
+harness starts each thread with `bypass_hook_trust`, its switch for hooks whose source is
+vetted: these are the policy's own. Hermes asks consent for each shell hook, so its config sets
+`hooks_auto_accept`: the only hooks in it are the policy's. dsh has no hook files (Intutic's dsh gate is a Cordis
+plugin, which calls control-plane routes the platform does not serve), so its harness loads a
+plugin of its own (`images/harness-dsh/agentidp-gate.mjs`), which asks the same gate as the
+harness shim on dsh's `tools/pre-execute`.
+
+`INTUTIC_*` names are reserved in a class's `defaults.env` and an agent's `harness.env`.
 
 The gates' decisions go to the agent's decision log as the guardian's, direction `tool`:
 
@@ -159,6 +192,12 @@ harnesses name a bound tool differently. mock-mcp's `reverse` tool, for example:
 List every name your harnesses use. The ARC-22 check (below) learns each harness's name from
 the model's request log. The tool-call gates, asked by the harness shim, see the shim's own name
 for a platform tool: `reverse`, or `<binding>_reverse`, whatever the harness calls it.
+A coding CLI's hook gate (see Tool-call gates) sees the CLI's own name for the tools it covers,
+and Claude Code's covers its MCP tools: there a platform tool meets the shim's gate as `reverse`
+and the hook as `mcp__agentidp__reverse`. Each gate enforces the names it sees, so name both.
+The name a CLI gives its own shell in a hook's payload is not always the one its model is
+offered: Codex offers `exec_command` and reports `Bash`. Names match without regard to case,
+and `review_before` and `deny_tools` take a list (`review_before: [exec_command, Bash]`).
 
 ## What a refusal looks like
 
@@ -253,7 +292,7 @@ Its tool calls run off the platform, so `toolGates` is not for it.
 | `INTUTIC_LOCAL_BUDGET_ENFORCE` | `0` | its local daily spend cap is off; budgets are the router's and the guardian's (`loopBurn.maxUSDPerRun`) |
 | home (`~/.intutic`) | an `emptyDir` of 256 Mi | its CA, tool pins and local trace logs, which the entrypoint keeps for two days |
 
-## Checking a harness: ARC-22 and ARC-23
+## Checking a harness: ARC-22, ARC-23 and ARC-24
 
 `ARC_INTUTIC=1 make harness-conformance IMAGE=<ref>` adds a third run of the Agent Runtime
 Contract checker. The harness's model is behind the guardian and the Intutic proxy, wired as a
@@ -269,13 +308,19 @@ beside the harness: with an SOP holding the reverse tool (`review_before`, under
 shim's name for it), the turn completes without running it, and the echo tool still runs. There
 is no approvals API in this run, so the hold stays held.
 
-CI's harness-conformance matrix runs both for every image. Both skip harnesses on a vendor's
-model. The e2e spec `M52` runs them live:
+For a class with `capabilities.intuticHooks`, it then checks ARC-24: the gates install the CLI's
+hook, and a prompt carrying `mockllm-call-shell` makes mockllm call the CLI's own shell tool with
+a command that writes a marker. With an SOP holding that tool, the turn completes and the marker
+is not written.
+
+CI's harness-conformance matrix runs all three for every image, and fails an image that fails
+one (`ARC_STRICT=1`). They skip harnesses on a vendor's model. The e2e spec `M52` runs them live:
 
 - ARC-22 on LangGraph in the fast lane and on Claude Code in the nightly lane, the refusal checked
   in the decision log;
 - the gates on LangGraph: the held call becomes an ApprovalRequest, a person approves it, the
-  identical call runs, and the hold and the approved call are in the decision log.
+  identical call runs, and the hold and the approved call are in the decision log;
+- Claude Code's own Bash, held by its hook gate, the same way (nightly).
 
 ## Limits
 
@@ -286,8 +331,23 @@ model. The e2e spec `M52` runs them live:
   images, function calls and their results, thought signatures, and the generation settings
   that have a counterpart. Gemini's built-in tools (Google Search, code execution) do not
   translate, and are not sent.
-- **CLI built-in tools.** The gates see the platform's tools. A coding CLI's own shell and file
-  tools are not gated yet.
+- **CLI hooks are the CLI's.** A CLI's own tools are gated as far as its hook API reaches:
+  a tool the CLI does not send through its hooks is not gated, and a CLI without
+  `capabilities.intuticHooks` (Aider, SWE-agent, Qwen Code, Continue, Roo Code) has only its
+  platform tools gated. ARC-24 checks each catalog class's shell tool.
+- **Cline stops the run.** Cline's hooks cannot refuse a single call: a hook that refuses one
+  stops Cline's run, and Cline does not report the hook's reason. The turn answers that the
+  policy stopped it; the reason is in the decision log, and a held call's ApprovalRequest.
+- **Gemini CLI.** Driven over ACP, as the `gemini` class drives it, Gemini CLI runs a tool
+  without its hooks, so the class has no `intuticHooks`: its own shell and file edits are not
+  gated. Its platform tools are (the shim's gate), and its model's calls are (the proxy). An
+  upstream fix is drafted in `docs/ecosystem/gemini-cli-acp-hooks.md`.
+- **Tool catalogs.** Grok Build, eve and Antigravity offer platform tools through a catalog
+  (a search tool and a call tool: `use_tool`, `eve__tool`, `call_mcp_tool`), so the model's
+  call names the catalog's call tool and the platform tool only in its arguments. The proxy
+  refuses such a call by a `hook_rule` on the call tool
+  (`{"tools": ["use_tool"], "argContains": ["reverse"]}`), not by `deny_tools`; the shim's gate
+  sees the platform tool's own name either way.
 - **Streaming.** On a stream, the proxy matches tool calls by name only, except for `sql_guard`
   and `hook_rule` argument checks, which hold the call's lines until it ends (Intutic's
   `response_gate.rs`).

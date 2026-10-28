@@ -178,6 +178,9 @@ spec:
     #                         # responses, anthropic or gemini (docs/guides/intutic.md)
     # toolGates: true         # it asks AGENTIDP_INTUTIC_GATE_URL before each bound tool call
     #                         # (contract ARC-23); the shim and both SDKs do (docs/guides/intutic.md)
+    # intuticHooks: claude-code  # a coding CLI whose own tools Intutic's hook for it gates: the
+    #                         # gates sidecar installs it, the harness merges it into its home
+    #                         # (AGENTIDP_INTUTIC_HOOKS_HOME; contract ARC-24)
   defaults:
     command: [python3, /app/main.py]   # what the sandbox starts, in place of the image's entrypoint
     env:

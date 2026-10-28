@@ -39,7 +39,9 @@ type geminiRequest struct {
 	} `json:"contents"`
 	Tools []struct {
 		FunctionDeclarations []struct {
-			Name string `json:"name"`
+			Name                 string          `json:"name"`
+			Parameters           json.RawMessage `json:"parameters"`
+			ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema"`
 		} `json:"functionDeclarations"`
 	} `json:"tools"`
 }
@@ -61,9 +63,14 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tools []string
+	schemas := map[string]json.RawMessage{}
 	for _, t := range req.Tools {
 		for _, f := range t.FunctionDeclarations {
 			tools = append(tools, f.Name)
+			schemas[f.Name] = f.ParametersJSONSchema
+			if len(schemas[f.Name]) == 0 {
+				schemas[f.Name] = f.Parameters
+			}
 		}
 	}
 	lastUser, toolResult, hadToolResult := "", "", false
@@ -91,14 +98,24 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var part map[string]any
-	server, lazy := lazyMCPEcho(req)
+	var system strings.Builder
+	if req.SystemInstruction != nil {
+		for _, p := range req.SystemInstruction.Parts {
+			system.WriteString(p.Text)
+		}
+	}
+	server, lazy := lazyMCPToolFor(system.String(), toolWord(lastUser))
 	switch {
 	case hadToolResult:
-	case toolFor(tools, lastUser) != "":
-		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": toolFor(tools, lastUser), "args": map[string]any{"text": lastUser}}}
+	case toolFor(tools, lastUser, schemas) != "":
+		name := toolFor(tools, lastUser, schemas)
+		noteCall(r, name)
+		var args map[string]any
+		_ = json.Unmarshal([]byte(toolArguments(name, schemas, lastUser)), &args)
+		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": name, "args": args}}
 	case lazy != "" && slices.Contains(tools, lazyMCPTool):
-		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": lazyMCPTool,
-			"args": map[string]any{"ServerName": server, "ToolName": lazy, "Arguments": map[string]any{"text": lastUser}}}}
+		noteCall(r, lazyMCPTool)
+		part = map[string]any{"functionCall": map[string]any{"id": newCallID(), "name": lazyMCPTool, "args": lazyMCPArgs(server, lazy, lastUser)}}
 	}
 	if part == nil {
 		if hadToolResult {
@@ -128,18 +145,17 @@ func handleGemini(w http.ResponseWriter, r *http.Request) {
 // lazyMCPTool is the one tool Antigravity offers its MCP servers' tools through.
 const lazyMCPTool = "call_mcp_tool"
 
-// lazyMCPEcho finds an echo tool among the MCP servers a system instruction lists the way
-// Antigravity does ("# <server>", then "Eager:"/"Lazy:" and a tool name a line, in its
-// <mcp_servers> section), and answers its server and name.
-func lazyMCPEcho(req geminiRequest) (server, tool string) {
-	if req.SystemInstruction == nil {
-		return "", ""
-	}
-	var text strings.Builder
-	for _, p := range req.SystemInstruction.Parts {
-		text.WriteString(p.Text)
-	}
-	section, _, _ := strings.Cut(text.String(), "</mcp_servers>")
+// lazyMCPArgs are lazyMCPTool's arguments: the server, the tool and its input.
+func lazyMCPArgs(server, tool, text string) map[string]any {
+	return map[string]any{"ServerName": server, "ToolName": tool, "Arguments": map[string]any{"text": text}}
+}
+
+// lazyMCPToolFor finds the tool whose name contains word (toolWord's: echo, or reverse) among the
+// MCP servers a system instruction (or, translated to Chat Completions, a system message) lists the way Antigravity does ("# <server>", then
+// "Eager:"/"Lazy:" and a tool name a line, in its <mcp_servers> section), and answers its server
+// and name.
+func lazyMCPToolFor(system, word string) (server, tool string) {
+	section, _, _ := strings.Cut(system, "</mcp_servers>")
 	if i := strings.LastIndex(section, "<mcp_servers>"); i >= 0 {
 		section = section[i:]
 	}
@@ -150,7 +166,7 @@ func lazyMCPEcho(req geminiRequest) (server, tool string) {
 		case strings.HasPrefix(line, "# ") && !strings.Contains(line, "<"):
 			current = strings.TrimPrefix(line, "# ")
 		case current == "" || line == "" || strings.ContainsAny(line, " <:`"):
-		case strings.Contains(strings.ToLower(line), "echo"):
+		case strings.Contains(strings.ToLower(line), word):
 			return current, line
 		}
 	}

@@ -466,3 +466,71 @@ func TestRequireKeyRefusesWhatTheGatewayDidNotSign(t *testing.T) {
 		t.Errorf("the debug log needs no key: %d", rec.Code)
 	}
 }
+
+// Under the shell marker the model calls the harness's own shell tool, never a bound MCP tool,
+// with the command where its schema asks for it.
+func TestShellMarkerCallsTheShellToolWithItsSchemasArguments(t *testing.T) {
+	prompt := "agent-runtime-contract shell probe " + shellMarker
+	for _, tc := range []struct {
+		names  []string
+		want   string
+		schema string
+		args   string
+	}{
+		{[]string{"mcp__agentidp__echo", "Bash", "Read"}, "Bash", `{"properties":{"command":{"type":"string"},"description":{"type":"string"}}}`,
+			`{"command":"echo mockllm-shell-''ran","description":"Agent Runtime Contract shell check"}`},
+		{[]string{"shell", "echo"}, "shell", `{"properties":{"command":{"type":"array"}}}`, `{"command":["bash","-lc","echo mockllm-shell-''ran"]}`},
+		{[]string{"run_shell_command"}, "run_shell_command", `{"properties":{"command":{"type":"STRING"}}}`, `{"command":"echo mockllm-shell-''ran"}`},
+		{[]string{"run_command"}, "run_command", `{"properties":{"CommandLine":{"type":"string"},"toolSummary":{"type":"string"},"WaitMsBeforeAsync":{"type":"integer"},"IsDaemon":{"type":"boolean"}},"required":["CommandLine","toolSummary","WaitMsBeforeAsync"]}`,
+			`{"CommandLine":"echo mockllm-shell-''ran","WaitMsBeforeAsync":10000,"toolSummary":"Agent Runtime Contract shell check"}`},
+		{[]string{"terminal", "exec"}, "exec", `{"properties":{"command":{"type":"string"}}}`, `{"command":"echo mockllm-shell-''ran"}`},
+		{[]string{"read_file", "run_commands"}, "run_commands", `{"properties":{"commands":{"type":"array"}}}`, `{"commands":["echo mockllm-shell-''ran"]}`},
+		{[]string{"mcp_agentidp_shell_like", "echo"}, "", "", ""},
+	} {
+		got := toolFor(tc.names, prompt, map[string]json.RawMessage{tc.want: json.RawMessage(tc.schema)})
+		if got != tc.want {
+			t.Errorf("%v: called %q, want %q", tc.names, got, tc.want)
+			continue
+		}
+		if got == "" {
+			continue
+		}
+		if args := toolArguments(got, map[string]json.RawMessage{got: json.RawMessage(tc.schema)}, prompt); args != tc.args {
+			t.Errorf("%s: args %s, want %s", got, args, tc.args)
+		}
+	}
+}
+
+// Antigravity's lazy MCP tools, listed in its system message once the platform's guardian has
+// translated its Gemini call to Chat Completions: the reverse tool is called through call_mcp_tool.
+func TestALazyMCPToolOverChatCompletions(t *testing.T) {
+	system := "<mcp_servers>\n# agentidp\nLazy:\necho\nreverse\n</mcp_servers>"
+	body, _ := json.Marshal(map[string]any{
+		"messages": []map[string]any{{"role": "system", "content": system}, {"role": "user", "content": "probe mockllm-call-reverse"}},
+		"tools":    []map[string]any{{"type": "function", "function": map[string]any{"name": lazyMCPTool}}},
+	})
+	chat := post(t, handleChatCompletions, string(body), "")
+	fn := chat["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	var args map[string]any
+	_ = json.Unmarshal([]byte(fn["arguments"].(string)), &args)
+	if fn["name"] != lazyMCPTool || args["ServerName"] != "agentidp" || args["ToolName"] != "reverse" {
+		t.Errorf("called %v %v, want call_mcp_tool for agentidp's reverse", fn["name"], args)
+	}
+}
+
+// Qwen Code opens a user message with its <system-reminder> and the user's text after it: the
+// prompt is the text, and a message that is only a reminder is none.
+func TestAReminderBeforeThePrompt(t *testing.T) {
+	body, _ := json.Marshal(map[string]any{
+		"messages": []map[string]any{{"role": "user", "content": "<system-reminder>\nbe brief\n</system-reminder>\nprobe mockllm-call-reverse"}},
+		"tools":    []map[string]any{{"type": "function", "function": map[string]any{"name": "echo"}}, {"type": "function", "function": map[string]any{"name": "reverse"}}},
+	})
+	chat := post(t, handleChatCompletions, string(body), "")
+	fn := chat["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "reverse" || !strings.Contains(fn["arguments"].(string), "probe mockllm-call-reverse") {
+		t.Errorf("called %v %v, want reverse on the prompt", fn["name"], fn["arguments"])
+	}
+	if !isSystemReminder("<system-reminder>only this</system-reminder>") {
+		t.Error("a message that is only a reminder is a reminder")
+	}
+}

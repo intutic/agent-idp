@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -566,6 +567,86 @@ class IntuticGateTest(unittest.TestCase):
         tool, ran = self.gated("http://127.0.0.1:9/check")
         self.assertRegex(tool.call({}), "^error: .*could not be reached")
         self.assertEqual(ran, [])
+
+
+class IntuticHooksTest(unittest.TestCase):
+    """The gates' hook config, written by `intutic gates install` in the shared volume, is merged
+    into the CLI's own: what the CLI's config already holds is kept, and the hooks are added."""
+
+    def setUp(self):
+        self.src = pathlib.Path(tempfile.mkdtemp()) / "home"
+        self.home = pathlib.Path(tempfile.mkdtemp())
+        (self.src / ".claude").mkdir(parents=True)
+        (self.src / ".claude" / "settings.json").write_text(json.dumps(
+            {"permissions": {"deny": []}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"command": "node /g/claude.js"}]}]}}))
+        (self.src / ".codex").mkdir()
+        (self.src / ".codex" / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"command": "node /g/codex.js"}]}}))
+        (self.src / ".intutic" / "hooks").mkdir(parents=True)
+        (self.src / ".intutic" / "hooks" / "policy-snapshot.rules").write_text("rules")
+        os.environ[arc_shim.INTUTIC_HOOKS_HOME_ENV] = str(self.src)
+        self.addCleanup(os.environ.pop, arc_shim.INTUTIC_HOOKS_HOME_ENV, None)
+        # wait_intutic_hooks links into HOME: never the developer's own.
+        patcher = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_hooks_are_merged_into_the_clis_own_config(self):
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(
+            {"model": "mine", "hooks": {"PreToolUse": [{"matcher": "Write", "hooks": [{"command": "own"}]}]}}))
+        arc_shim.link_intutic_hooks(self.home)
+        got = json.loads((self.home / ".claude" / "settings.json").read_text())
+        self.assertEqual(got["model"], "mine", "the CLI's own setting is kept")
+        self.assertEqual([h["matcher"] for h in got["hooks"]["PreToolUse"]], ["Write", "Bash"], "the gate's hook is added to the CLI's")
+        self.assertFalse((self.home / ".intutic").exists(), "the gates' own files stay where the hooks find them")
+        arc_shim.link_intutic_hooks(self.home)
+        again = json.loads((self.home / ".claude" / "settings.json").read_text())
+        self.assertEqual(len(again["hooks"]["PreToolUse"]), 2, "linking twice adds nothing")
+
+    def test_a_remapped_directory_and_one_file(self):
+        codex_home = self.home / "codex-home"
+        written = arc_shim.link_intutic_hooks(self.home, remap={".codex": codex_home}, only=".codex/hooks.json")
+        self.assertEqual(written, [str(codex_home / "hooks.json")])
+        self.assertFalse((self.home / ".claude").exists(), "only the named file")
+
+    def test_a_remapped_prefix_of_two_directories(self):
+        (self.src / ".pi" / "agent" / "extensions").mkdir(parents=True)
+        (self.src / ".pi" / "agent" / "extensions" / "gate.js").write_text("// gate")
+        agent_dir = self.home / "pi-agent"
+        written = arc_shim.link_intutic_hooks(self.home, remap={".pi/agent": agent_dir}, only=".pi/agent/extensions/gate.js")
+        self.assertEqual(written, [str(agent_dir / "extensions" / "gate.js")])
+
+    def test_the_shim_does_not_start_without_the_hooks(self):
+        with self.assertRaisesRegex(RuntimeError, "not started ungated"):
+            arc_shim.wait_intutic_hooks(timeout=0.2)
+        (self.src.parent / "ready").write_text("now")
+        arc_shim.wait_intutic_hooks(timeout=1)
+        self.assertTrue((self.home / ".claude" / "settings.json").exists(), "linked into HOME")
+
+    def test_a_family_with_a_home_per_conversation_links_there(self):
+        (self.src.parent / "ready").write_text("now")
+        with mock.patch.object(arc_shim, "HOOKS_LINKED_BY_FAMILY", True):
+            arc_shim.wait_intutic_hooks(timeout=1)
+        self.assertFalse((self.home / ".claude").exists(), "the shim's HOME is not the CLI's")
+
+    def test_yaml_entries_are_added(self):
+        (self.src / ".hermes").mkdir()
+        (self.src / ".hermes" / "config.yaml").write_text("hooks:\n  pre_tool_call:\n    - command: /g/hermes.sh\n")
+        (self.home / ".hermes").mkdir()
+        own = "# the CLI's own\nmodel:\n  default: m1\ntools:\n  tool_search: false\n"
+        (self.home / ".hermes" / "config.yaml").write_text(own)
+        arc_shim.link_intutic_hooks(self.home)
+        arc_shim.link_intutic_hooks(self.home)
+        got = (self.home / ".hermes" / "config.yaml").read_text()
+        self.assertEqual(got, own + "hooks:\n  pre_tool_call:\n    - command: /g/hermes.sh\n", "added once, the CLI's own kept as written")
+        (self.home / ".hermes" / "config.yaml").write_text("hooks:\n  other: x\n")
+        with self.assertRaisesRegex(RuntimeError, "sets hooks: already"):
+            arc_shim.link_intutic_hooks(self.home)
+
+    def test_nothing_without_the_gates(self):
+        os.environ.pop(arc_shim.INTUTIC_HOOKS_HOME_ENV)
+        self.assertEqual(arc_shim.link_intutic_hooks(self.home), [])
+        arc_shim.wait_intutic_hooks(timeout=0)
 
 
 class TaskBriefTest(unittest.TestCase):

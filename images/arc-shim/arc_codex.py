@@ -63,6 +63,7 @@ class _Conversation:
         self.last_used = time.monotonic()
         home = WORKSPACE / ".arc" / "codex"  # threads (rollouts) live with the workspace
         home.mkdir(parents=True, exist_ok=True)
+        arc_shim.link_intutic_hooks(remap={".codex": home})  # its hooks.json is CODEX_HOME's
         env = arc_shim.turn_env()  # the starting turn's own variables too
         env.update({"CODEX_HOME": str(home), _KEY_ENV: rt.api_key})
         provider = {"name": "Agent-IDP", "base_url": rt.model_base_url, "env_key": _KEY_ENV, "wire_api": "responses"}
@@ -92,6 +93,11 @@ class _Conversation:
 
     def _thread_params(self) -> dict:
         params = {"cwd": str(self.cwd), "approvalPolicy": "never", "sandbox": "danger-full-access"}
+        if os.environ.get(arc_shim.INTUTIC_HOOKS_HOME_ENV):
+            # Codex runs a hook only once a person has trusted it, unless the invocation says its
+            # hook sources are vetted: these are the platform's, Intutic's gates written by the
+            # policy's own sidecar (codex-rs config_manager, --dangerously-bypass-hook-trust).
+            params["config"] = {"bypass_hook_trust": True}
         if self.rt.model_name:
             params["model"] = self.rt.model_name
         if self.rt.system_message:

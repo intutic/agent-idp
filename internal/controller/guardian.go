@@ -33,6 +33,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
+	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
@@ -256,8 +257,10 @@ func (g guardianRenderer) renderConfig(ctx context.Context, ma *platformv1beta1.
 }
 
 // options is the sidecar/Deployment-neutral part of the guardian's wiring; ip, when set, is the
-// Intutic proxy in front of the router (intuticProxyFor).
-func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, ip *intuticshim.IntuticProxy, configMap, keySecret string) *sandbox.GuardianOptions {
+// Intutic proxy in front of the router (intuticProxyFor), and hooks Intutic's name for the coding
+// CLI whose own hook gate the policy's tool gates install (the harness class's intuticHooks).
+func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy, ip *intuticshim.IntuticProxy,
+	hooks, configMap, keySecret string) *sandbox.GuardianOptions {
 	provider := &intuticshim.Intutic{Image: g.GuardianImage}
 	opts := &sandbox.GuardianOptions{
 		Container: provider.RenderSidecar(*gp),
@@ -299,9 +302,24 @@ func (g guardianRenderer) options(ma *platformv1beta1.ManagedAgent, gp *platform
 		if isVendorModel(ma) {
 			controlPlane = GuardianEgressURL(ma)
 		}
-		opts.Gates = &sandbox.IntuticGatesOptions{Container: gates.RenderGatesContainer(controlPlane), SOPsConfigMap: sops}
+		opts.Gates = &sandbox.IntuticGatesOptions{Container: gates.RenderHookGatesContainer(controlPlane, hooks), SOPsConfigMap: sops,
+			Hooks: hooks != ""}
 	}
 	return opts
+}
+
+// classIntuticHooks is Intutic's name for the coding CLI ma's harness class runs, whose own hook
+// gate the tool gates install (capabilities.intuticHooks): "" for a class with none, a harness
+// with no class, or a class not found (the harness facet reports that).
+func classIntuticHooks(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (string, error) {
+	if !harness.UsesClass(ma.Spec.Harness.Type) {
+		return "", nil
+	}
+	class := &platformv1beta1.HarnessClass{}
+	if err := c.Get(ctx, client.ObjectKey{Name: harness.ClassName(ma.Spec.Harness.Type)}, class); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	return class.Spec.Capabilities.IntuticHooks, nil
 }
 
 // intuticGatesFor is the registered intutic-proxy provider when gp asks for its tool-call gates
@@ -357,7 +375,7 @@ func (g guardianRenderer) ensureDeployment(ctx context.Context, ma *platformv1be
 	if err != nil {
 		return false, "", err
 	}
-	opts := g.options(ma, gp, intuticProxyFor(ma, gp), configMap, keySecret)
+	opts := g.options(ma, gp, intuticProxyFor(ma, gp), "", configMap, keySecret) // a Deployment runs no harness
 	objects := []client.Object{
 		buildGuardianDeployment(ma, opts, g.GuardianImage, withProxy, withEgress),
 		buildGuardianService(ma),
@@ -426,14 +444,10 @@ func buildGuardianDeployment(ma *platformv1beta1.ManagedAgent, opts *sandbox.Gua
 		}
 		c.Resources = resources
 		containers = append(containers, c)
+		// The Intutic proxy listens on the pod's localhost, which the kubelet's probes do not
+		// reach: the guardian's /healthz answers for it.
 		intuticContainers, intuticVolumes := sandbox.IntuticPodParts(opts)
-		for _, ic := range intuticContainers {
-			ic.ReadinessProbe = &corev1.Probe{
-				ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromInt32(intuticshim.IntuticProxyPort)}},
-				PeriodSeconds: 5,
-			}
-			containers = append(containers, ic)
-		}
+		containers = append(containers, intuticContainers...)
 		volumes = append(volumes, intuticVolumes...)
 	}
 	if withEgress {

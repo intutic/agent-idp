@@ -7,5 +7,5 @@ FROM ${ACP_BASE_IMAGE}
 ARG DSH_VERSION
 USER root
 RUN npm install -g "@deepseek-ai/dsh@${DSH_VERSION}" && npm cache clean --force
-COPY harness-dsh/main.py /app/main.py
+COPY harness-dsh/main.py harness-dsh/agentidp-gate.mjs /app/
 USER 65532:65532

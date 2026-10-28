@@ -136,8 +136,8 @@ func TestIntuticProxyProblem(t *testing.T) {
 	}
 }
 
-// The kagent-routed shape: the Intutic proxy joins the guardian's Deployment pod, ready on its
-// own health endpoint, with its volumes.
+// The kagent-routed shape: the Intutic proxy joins the guardian's Deployment pod, the guardian's
+// readiness answering for it, with its volumes.
 func TestTheGuardianDeploymentCarriesTheIntuticProxy(t *testing.T) {
 	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "a"}}
 	ip := &intuticshim.IntuticProxy{ProxyImage: "ghcr.io/intutic/intutic-proxy:dev"}
@@ -146,9 +146,11 @@ func TestTheGuardianDeploymentCarriesTheIntuticProxy(t *testing.T) {
 		Intutic: &sandbox.IntuticOptions{Container: ip.RenderProxyContainer(intuticshim.IntuticRelayURL)}}
 	d := buildGuardianDeployment(ma, opts, "ghcr.io/intutic/guardian:dev", true, false)
 	pod := d.Spec.Template.Spec
+	// The proxy listens on the pod's localhost, where the kubelet's probes do not reach: the
+	// guardian's /healthz answers for it (Proxy.IntuticReady).
 	if len(pod.Containers) != 2 || pod.Containers[1].Name != intuticshim.IntuticProxyContainerName ||
-		pod.Containers[1].ReadinessProbe == nil || pod.Containers[1].ReadinessProbe.HTTPGet.Path != "/health" {
-		t.Fatalf("containers = %+v, want the guardian and the Intutic proxy with its readiness probe", pod.Containers)
+		pod.Containers[1].ReadinessProbe != nil || pod.Containers[0].ReadinessProbe.HTTPGet.Path != "/healthz" {
+		t.Fatalf("containers = %+v, want the guardian, probed, and the Intutic proxy, not", pod.Containers)
 	}
 	env := map[string]string{}
 	for _, e := range pod.Containers[0].Env {
@@ -223,7 +225,7 @@ func TestToolGatesAreRenderedWithTheirControlPlane(t *testing.T) {
 		return out
 	}
 	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "a"}}
-	opts := guardianRenderer{}.options(ma, gp, intuticProxyProvider(gp), "cm", "key")
+	opts := guardianRenderer{}.options(ma, gp, intuticProxyProvider(gp), "", "cm", "key")
 	if opts.Gates == nil || envOf(opts.Gates.Container)["INTUTIC_CONTROL_PLANE_URL"] != "http://127.0.0.1:4000" || opts.Gates.SOPsConfigMap != "sops" {
 		t.Fatalf("gates = %+v, want them asking the guardian beside them", opts.Gates)
 	}
@@ -231,8 +233,13 @@ func TestToolGatesAreRenderedWithTheirControlPlane(t *testing.T) {
 		t.Errorf("the proxy must leave the holds to the gates: %v", opts.Intutic.Container.Env)
 	}
 	ma.Spec.Model = platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendVendor, Vendor: &platformv1beta1.ModelVendorSpec{Name: "anthropic"}}
-	opts = guardianRenderer{}.options(ma, gp, nil, "cm", "")
+	opts = guardianRenderer{}.options(ma, gp, nil, "", "cm", "")
 	if opts.Gates == nil || envOf(opts.Gates.Container)["INTUTIC_CONTROL_PLANE_URL"] != GuardianEgressURL(ma) || opts.Intutic != nil {
 		t.Errorf("vendor: gates = %+v, proxy = %+v; want the gates asking the egress gateway, and no proxy", opts.Gates, opts.Intutic)
+	}
+	// A coding CLI's own hook gate, when its class names one.
+	opts = guardianRenderer{}.options(ma, gp, nil, "cursor", "cm", "")
+	if !opts.Gates.Hooks || envOf(opts.Gates.Container)["INTUTIC_GATES_HOOKS"] != "cursor" {
+		t.Errorf("hooks: gates = %+v, want Cursor's hook gate installed", opts.Gates)
 	}
 }

@@ -260,3 +260,34 @@ func TestTheGuardianServesGeminiThroughTheIntuticProxy(t *testing.T) {
 		t.Errorf("countTokens went to %q (the proxy saw %q): %s; want the router, past the proxy", relayed, gotPath, rec.Body)
 	}
 }
+
+// Antigravity sends a call's functionResponse in the model-role content that made the call: it
+// becomes the call's tool message all the same.
+func TestAModelRoleFunctionResponseIsTheCallsResult(t *testing.T) {
+	turn := `{"contents": [
+	  {"role": "user", "parts": [{"text": "run it"}]},
+	  {"role": "model", "parts": [{"functionCall": {"name": "run_command", "args": {"CommandLine": "ls"}}},
+	    {"functionResponse": {"name": "run_command", "response": {"output": "blocked by hook"}}}]}
+	]}`
+	raw, err := geminiToChat(geminiCall{model: "m"}, []byte(turn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Messages []struct {
+			Role       string          `json:"role"`
+			Content    json.RawMessage `json:"content"`
+			ToolCallID string          `json:"tool_call_id"`
+			ToolCalls  []chatToolCall  `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 3 || got.Messages[1].Role != "assistant" || got.Messages[2].Role != "tool" {
+		t.Fatalf("messages = %s", raw)
+	}
+	if got.Messages[2].ToolCallID != got.Messages[1].ToolCalls[0].ID || string(got.Messages[2].Content) != `"blocked by hook"` {
+		t.Errorf("the response %s answers %q, want the call %q", got.Messages[2].Content, got.Messages[2].ToolCallID, got.Messages[1].ToolCalls[0].ID)
+	}
+}

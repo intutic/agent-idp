@@ -363,6 +363,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var gemini *geminiCall
+	var requested string // the model the call asked for, before the proxy's name for it
 	if cfg.Intutic {
 		var done bool
 		if body, gemini, done = p.intuticGemini(hw, r, body); done {
@@ -378,7 +379,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// detectors read) by this header: without it every conversation is one session.
 			r.Header.Set(intuticSessionHeader, session)
 		}
-		body = renameModel(body, func(model string) string { return intuticAlias(r.URL.Path, model) })
+		body = renameModel(body, func(model string) string {
+			requested = model
+			return intuticAlias(r.URL.Path, model)
+		})
 		r.Header.Set(intuticRelayHeader, p.relayToken)
 	}
 
@@ -393,18 +397,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if isStreaming(upstreamResp.Header.Get("Content-Type")) {
 		if cfg.Intutic {
-			p.readIntuticStream(upstreamResp, session, gemini)
+			p.readIntuticStream(upstreamResp, session, gemini, strings.HasSuffix(r.URL.Path, "/chat/completions"), requested)
 		}
 		hw.relayStream(upstreamResp)
 		return
 	}
-	p.relayBuffered(hw, cfg, upstreamResp, session, gemini)
+	p.relayBuffered(hw, cfg, upstreamResp, session, gemini, requested)
 }
 
 // readIntuticStream wraps a streamed answer from the Intutic proxy: its refusals recorded as
-// they pass, and, for a Gemini call, translated back to Gemini's stream.
-func (p *Proxy) readIntuticStream(upstreamResp *http.Response, session string, gemini *geminiCall) {
+// they pass, a Chat Completions stream's chunks repaired (chunks.go), and, for a Gemini call,
+// translated back to Gemini's stream.
+func (p *Proxy) readIntuticStream(upstreamResp *http.Response, session string, gemini *geminiCall, chat bool, model string) {
 	upstreamResp.Body = p.watchIntuticStream(upstreamResp.Body, session)
+	if chat {
+		upstreamResp.Body = newChunkRepair(upstreamResp.Body, model)
+		upstreamResp.Header.Del("Content-Length")
+	}
 	if gemini == nil {
 		return
 	}
@@ -918,7 +927,8 @@ func (p *Proxy) swapVendorCredential(h http.Header) (string, error) {
 
 // relayBuffered handles a non-streaming upstream response: DLP-scans it, estimates cost
 // for the circuit breaker, and writes it to w.
-func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.Response, session string, gemini *geminiCall) {
+func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.Response, session string, gemini *geminiCall,
+	model string) {
 	respBody, err := io.ReadAll(io.LimitReader(upstreamResp.Body, maxBufferedBody+1))
 	if err != nil {
 		hw.fail(http.StatusBadGateway, "reading upstream response: "+err.Error())
@@ -927,6 +937,9 @@ func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.R
 
 	if cfg.Intutic {
 		p.auditIntuticResponse(upstreamResp, respBody, session)
+		if strings.HasSuffix(upstreamResp.Request.URL.Path, "/chat/completions") {
+			respBody = repairChatCompletion(respBody, model)
+		}
 	}
 	respBody, outcome, rule := p.applyDLP(upstreamResp.Request.Context(), cfg, respBody)
 	switch outcome {
@@ -1017,3 +1030,27 @@ func writeError(w http.ResponseWriter, status int, message string) {
 // (unlike the upstream it forwards to, whose availability is the caller's problem, not
 // guardian's own health).
 func HealthCheck(_ context.Context) error { return nil }
+
+// IntuticReady reports whether the Intutic proxy beside the guardian answers, when the config
+// routes calls through it (nil otherwise): it is the pod's, listening on the pod's localhost,
+// where the kubelet's probes do not reach, so the guardian's own readiness stands for it.
+func (p *Proxy) IntuticReady(ctx context.Context) error {
+	if !p.currentConfig().Intutic {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, IntuticProxyURL+"/health", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("the Intutic proxy is not answering: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the Intutic proxy answers its health check %d", resp.StatusCode)
+	}
+	return nil
+}

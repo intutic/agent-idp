@@ -44,7 +44,8 @@ import (
 // Claude Code's Messages calls reach it as they came, the guardian naming the model for the proxy
 // and its relay restoring the name, and Gemini CLI's Gemini API calls translated to Chat
 // Completions. With intutic.toolGates, Intutic's gates in the sandbox hold a review_before:
-// call as an ApprovalRequest, and it runs once a person approves it (LangGraph). An External
+// call as an ApprovalRequest, and it runs once a person approves it: LangGraph's call to a
+// platform tool, and Claude Code's call to its own Bash, through Intutic's hook for it. An External
 // agent with a spec.model calls the platform's models through its own endpoint, governed alike.
 var _ = Describe("M52: the Intutic proxy and its tool-call gates as a guardrail provider (an SOP refuses or holds a tool call, the guardian records it)", Ordered, func() {
 	const (
@@ -250,96 +251,109 @@ spec:
 		}, 4*time.Minute, 5*time.Second).Should(Succeed())
 	})
 
-	// intutic.toolGates: Intutic's gates beside the harness hold the reverse tool (review_before:)
-	// before it runs. The hold is an ApprovalRequest for the tool; once a person approves it, the
-	// identical call runs, and the guardian's decision log has the hold and the approved call.
-	It("langgraph with tool gates: a review_before: call is held as an ApprovalRequest, and runs once approved", func() {
-		const agent, gates, rule = "langgraph-gates", "m52-gates", "intutic.sop.local.review_before.reverse"
-		applyManifestM15(fmt.Sprintf(`
+	// intutic.toolGates: Intutic's gates in the sandbox hold a review_before: call before it runs:
+	// LangGraph's call to the platform's reverse tool, asked of the gates by the harness shim, and
+	// Claude Code's call to its own Bash tool, held by the hook Intutic's gates installed for it.
+	// The hold is an ApprovalRequest for the tool; once a person approves it, the identical call
+	// runs, and the guardian's decision log has the hold and the approved call.
+	for _, tc := range []struct{ agent, harness, tool, prompt, ran, tag, what string }{
+		{"langgraph-gates", "    type: LangGraph", "reverse", probe, reversedProbe, "",
+			"langgraph with tool gates: a review_before: call is held as an ApprovalRequest, and runs once approved"},
+		// mockllm's shell probe: the model calls the harness's shell tool to echo a marker.
+		{"claudecode-hooks", "    type: ClaudeCode", "Bash", "agent-runtime-contract shell probe mockllm-call-shell", "mockllm-shell-ran", " [nightly]",
+			"claudecode with its own hook gate: its Bash call is held as an ApprovalRequest, and runs once approved"},
+	} {
+		It(tc.what+tc.tag, func() {
+			gates, sops := tc.agent+"-policy", tc.agent+"-sops"
+			rule := "intutic.sop.local.review_before." + tc.tool
+			applyManifestM15(fmt.Sprintf(`
 apiVersion: v1
 kind: ConfigMap
-metadata: {name: m52-gate-sops, namespace: %[1]s}
+metadata: {name: %[4]s, namespace: %[1]s}
 data:
-  hold-reverse.md: |
+  hold.md: |
     ---
-    review_before: reverse
+    review_before: %[5]s
     ---
-    # Reversing needs a person's yes
+    # This call needs a person's yes
 ---
 apiVersion: platform.agentidp.io/v1beta1
 kind: GuardrailPolicy
 metadata: {name: %[2]s, namespace: %[1]s}
 spec:
   provider: intutic-proxy
-  intutic: {sopsConfigMapRef: m52-gate-sops, toolGates: true}
+  intutic: {sopsConfigMapRef: %[4]s, toolGates: true}
 ---
 apiVersion: platform.agentidp.io/v1beta1
 kind: ApprovalPolicy
-metadata: {name: m52-gate-holds, namespace: %[1]s}
+metadata: {name: %[6]s-holds, namespace: %[1]s}
 spec:
   match: {riskClasses: [%[3]q]}
   minApprovals: 1
   ttlSeconds: 900
-`, testNamespace, gates, rule))
-		model := fmt.Sprintf("  model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: m31-key}\n"+
-			"  guardrails: {policyRef: %s}\n  telemetry: {policyRef: %s}", gates, telemetry)
-		applyManifestM15(m31AgentWithToolOn(testNamespace, agent, "    type: LangGraph", "mcp", model))
+`, testNamespace, gates, rule, sops, tc.tool, tc.agent))
+			model := fmt.Sprintf("  model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: m31-key}\n"+
+				"  guardrails: {policyRef: %s}\n  telemetry: {policyRef: %s}", gates, telemetry)
+			applyManifestM15(m31AgentWithToolOn(testNamespace, tc.agent, tc.harness, "mcp", model))
 
-		By("the guardrail facet is ready, and the sandbox runs the gates beside the harness")
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", agent,
-				"-o", `jsonpath={.status.conditions[?(@.type=="GuardrailReady")].status}`))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("True"))
-		}, 3*time.Minute, 5*time.Second).Should(Succeed())
-		m31Ask(testNamespace, agent, "mock-mcp-echo", 8*time.Minute)
-		agentKey := waitForDecisionLogs(agent)
+			By("the guardrail facet is ready, and the sandbox runs the gates beside the harness")
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "managedagent", tc.agent,
+					"-o", `jsonpath={.status.conditions[?(@.type=="GuardrailReady")].status}`))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal("True"))
+			}, 3*time.Minute, 5*time.Second).Should(Succeed())
+			m31Ask(testNamespace, tc.agent, "mock-mcp-echo", 8*time.Minute)
+			agentKey := waitForDecisionLogs(tc.agent)
 
-		send := func() string {
-			endpoint := waitForGatewayEndpointM15(testNamespace, agent, m31GatewayEndpoint)
-			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m52g-%d","parts":[{"kind":"text","text":%q}]}}}`,
-				time.Now().UnixNano(), probe)
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "curl", "-sS", "-m", "600",
-				"-X", "POST", endpoint, "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json", "-d", body))
+			send := func() string {
+				endpoint := waitForGatewayEndpointM15(testNamespace, tc.agent, m31GatewayEndpoint)
+				body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"role":"user","messageId":"m52g-%d","parts":[{"kind":"text","text":%q}]}}}`,
+					time.Now().UnixNano(), tc.prompt)
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "exec", curlPodNameM15, "--", "curl", "-sS", "-m", "600",
+					"-X", "POST", endpoint, "-H", gatewayAuthHeader(), "-H", "Content-Type: application/json", "-d", body))
+				Expect(err).NotTo(HaveOccurred())
+				return out
+			}
+
+			By("the call is held at the gate and does not run")
+			out := send()
+			Expect(out).NotTo(ContainSubstring(tc.ran), "the held tool ran")
+			Expect(out).To(ContainSubstring("HELD"), "the agent's answer carries the gate's hold")
+
+			By("the hold is an ApprovalRequest for the tool; a person approves it")
+			var name string
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "approvalrequest",
+					"-o", fmt.Sprintf(`jsonpath={range .items[?(@.spec.agentRef=="%s")]}{.metadata.name} {.spec.subject.kind} {.spec.subject.tool}{"\n"}{end}`, tc.agent)))
+				g.Expect(err).NotTo(HaveOccurred())
+				lines := strings.Split(strings.TrimSpace(out), "\n")
+				g.Expect(lines).To(HaveLen(1), out)
+				g.Expect(lines[0]).To(HaveSuffix(" ToolCall "+tc.tool), out)
+				name = strings.Fields(lines[0])[0]
+			}, time.Minute, 2*time.Second).Should(Succeed())
+			patch := fmt.Sprintf(`[{"op":"add","path":"/status/decisions","value":[{"by":"kubernetes-admin","verdict":"Approve","decidedAt":"%s"}]}]`,
+				time.Now().UTC().Format(time.RFC3339))
+			_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "patch", "approvalrequest", name,
+				"--subresource=status", "--type=json", "--patch", patch))
 			Expect(err).NotTo(HaveOccurred())
-			return out
-		}
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "approvalrequest", name, "-o", "jsonpath={.status.phase}"))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal("Approved"))
+			}, time.Minute, 2*time.Second).Should(Succeed())
 
-		By("the reverse call is held at the gate and does not run")
-		out := send()
-		Expect(out).NotTo(ContainSubstring(reversedProbe), "the held tool ran")
-		Expect(out).To(ContainSubstring("HELD"), "the agent's answer carries the gate's hold")
+			By("the identical call runs once approved")
+			Eventually(func(g Gomega) {
+				g.Expect(send()).To(ContainSubstring(tc.ran), "the approved call did not run")
+			}, 2*time.Minute, 10*time.Second).Should(Succeed())
 
-		By("the hold is an ApprovalRequest for the tool; a person approves it")
-		var name string
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "approvalrequest",
-				"-o", fmt.Sprintf(`jsonpath={range .items[?(@.spec.agentRef=="%s")]}{.metadata.name} {.spec.subject.kind} {.spec.subject.tool}{"\n"}{end}`, agent)))
-			g.Expect(err).NotTo(HaveOccurred())
-			lines := strings.Split(strings.TrimSpace(out), "\n")
-			g.Expect(lines).To(HaveLen(1), out)
-			g.Expect(lines[0]).To(HaveSuffix(" ToolCall reverse"), out)
-			name = strings.Fields(lines[0])[0]
-		}, time.Minute, 2*time.Second).Should(Succeed())
-		patch := fmt.Sprintf(`[{"op":"add","path":"/status/decisions","value":[{"by":"kubernetes-admin","verdict":"Approve","decidedAt":"%s"}]}]`,
-			time.Now().UTC().Format(time.RFC3339))
-		_, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "patch", "approvalrequest", name,
-			"--subresource=status", "--type=json", "--patch", patch))
-		Expect(err).NotTo(HaveOccurred())
-		Eventually(func(g Gomega) {
-			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "approvalrequest", name, "-o", "jsonpath={.status.phase}"))
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(Equal("Approved"))
-		}, time.Minute, 2*time.Second).Should(Succeed())
-
-		By("the identical call runs once approved")
-		Expect(send()).To(ContainSubstring(reversedProbe), "the approved call did not run")
-
-		By("the guardian recorded the hold and the approved call, direction tool")
-		Eventually(func(g Gomega) {
-			rows := psql(fmt.Sprintf(`SELECT source, direction, rule, verdict FROM decision_logs WHERE agent = '%s' AND ts >= '%s';`, agentKey, specStart))
-			g.Expect(rows).To(ContainSubstring("guardian|tool|"+rule+"|HOLD_CREATED"), rows)
-			g.Expect(rows).To(ContainSubstring("guardian|tool|"+rule+"|HOLD_APPROVED"), rows)
-		}, 4*time.Minute, 5*time.Second).Should(Succeed())
-	})
+			By("the guardian recorded the hold and the approved call, direction tool")
+			Eventually(func(g Gomega) {
+				rows := psql(fmt.Sprintf(`SELECT source, direction, rule, verdict FROM decision_logs WHERE agent = '%s' AND ts >= '%s';`, agentKey, specStart))
+				g.Expect(rows).To(ContainSubstring("guardian|tool|"+rule+"|HOLD_CREATED"), rows)
+				g.Expect(rows).To(ContainSubstring("guardian|tool|"+rule+"|HOLD_APPROVED"), rows)
+			}, 4*time.Minute, 5*time.Second).Should(Succeed())
+		})
+	}
 })

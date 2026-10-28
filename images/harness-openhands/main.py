@@ -51,7 +51,15 @@ class OpenHandsAdapter(arc_shim.Adapter):
         agent = Agent(llm=llm, tools=[Tool(name=TerminalTool.name), Tool(name=FileEditorTool.name)],
                       system_prompt_kwargs={"cli_mode": True},
                       mcp_config={"agentidp": {"url": tools_url, "transport": "http"}} if tools_url else {})
-        conv = Conversation(agent=agent, workspace=str(cwd), visualizer=None, max_iteration_per_run=50)
+        # Intutic's hook gate, when the policy's tool-call gates cover the CLI's own tools: OpenHands
+        # reads hooks.json from the project, which is the user's, so the shim links it into HOME and
+        # the conversation is given it.
+        hooks = pathlib.Path.home() / ".openhands" / "hooks.json"
+        hook_config = None
+        if os.environ.get(arc_shim.INTUTIC_HOOKS_HOME_ENV) and hooks.exists():
+            from openhands.sdk.hooks import HookConfig
+            hook_config = HookConfig.load(path=hooks)
+        conv = Conversation(agent=agent, workspace=str(cwd), visualizer=None, max_iteration_per_run=50, hook_config=hook_config)
         if context_id:
             self._conversations[key] = conv
         return conv

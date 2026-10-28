@@ -740,7 +740,7 @@ harnessClasses:
     image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, modelAPI: anthropic,
-      toolGates: true}
+      toolGates: true, intuticHooks: claude-code}
     defaults: {command: [python3, /app/main.py]}
   langgraph:
     description: A LangGraph graph around the agent's model.
@@ -871,7 +871,7 @@ harnessClasses:
     image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: false,
       asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
-      vendorModels: [cursor]}
+      intuticHooks: cursor, vendorModels: [cursor]}
     defaults: {command: [python3, /app/main.py]}
   # antigravity is off and has no image: the image contains Google's Antigravity CLI, which is
   # proprietary, so this project never publishes it. Build it yourself
@@ -883,7 +883,7 @@ harnessClasses:
     image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: false, eventStream: true, modelAPI: gemini,
-      toolGates: true}
+      toolGates: true, intuticHooks: antigravity}
     defaults: {command: [python3, /app/main.py]}
   # n8n's Sustainable Use License forbids publishing its image: build it yourself (docs/guides/byo-harness.md).
   n8n:
@@ -903,7 +903,7 @@ harnessClasses:
     description: OpenHands, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-openhands, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, toolGates: true, intuticHooks: openhands}
     defaults: {command: [python3, /app/main.py]}
   sweagent:
     description: SWE-agent, a coding agent, working in the agent's workspace.
@@ -915,7 +915,7 @@ harnessClasses:
     description: Goose, a coding agent, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-goose, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, toolGates: true, intuticHooks: goose}
     defaults: {command: [python3, /app/main.py]}
   aider:
     description: Aider, a coding assistant, working in the agent's workspace.
@@ -928,7 +928,7 @@ harnessClasses:
     image: {repository: ghcr.io/intutic/harness-codex, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, modelAPI: responses,
-      toolGates: true}
+      toolGates: true, intuticHooks: codex}
     defaults: {command: [python3, /app/main.py]}
   # qwencode: Qwen Code, an Agent Client Protocol agent, on the ACP family (images/harness-acp-base).
   # Another ACP agent runs on the same adapter: an image FROM harness-acp-base carrying it, with
@@ -943,7 +943,8 @@ harnessClasses:
     description: OpenCode, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-opencode, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
+      intuticHooks: opencode}
     defaults: {command: [python3, /app/main.py]}
   gemini:
     description: Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
@@ -958,25 +959,29 @@ harnessClasses:
     description: Cline, a coding agent, as its CLI in print mode, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-cline, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
+      intuticHooks: cline}
     defaults: {command: [python3, /app/main.py]}
   openclaw:
     description: OpenClaw, a personal agent, over its Gateway, speaking the Agent Client Protocol, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-openclaw, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
+      intuticHooks: openclaw}
     defaults: {command: [python3, /app/main.py]}
   hermes:
     description: Hermes Agent, Nous Research's agent, speaking the Agent Client Protocol, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-hermes, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
+      intuticHooks: hermes}
     defaults: {command: [python3, /app/main.py]}
   grok:
     description: Grok Build, xAI's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-grok, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
+      intuticHooks: grok}
     defaults: {command: [python3, /app/main.py]}
   # copilot is off and has no image: the image contains GitHub's Copilot CLI, which is proprietary,
   # so this project never publishes it. Build it yourself (docs/guides/byo-harness.md, "Claude
@@ -987,13 +992,15 @@ harnessClasses:
     description: GitHub Copilot's coding agent, as its CLI speaking the Agent Client Protocol, on the agent's model.
     image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
+      intuticHooks: github-copilot}
     defaults: {command: [python3, /app/main.py]}
   pi:
     description: Pi, a coding agent, in its RPC mode, working in the agent's workspace.
     image: {repository: ghcr.io/intutic/harness-pi, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
-      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true}
+      asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
+      intuticHooks: pi}
     defaults: {command: [python3, /app/main.py]}
   continue:
     description: Continue, a coding agent, as its CLI in print mode, working in the agent's workspace.
@@ -1014,7 +1021,7 @@ harnessClasses:
     image: {repository: ghcr.io/intutic/harness-dsh, tag: dev}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, modelAPI: anthropic,
-      toolGates: true}
+      toolGates: true, intuticHooks: dsh}
     defaults: {command: [python3, /app/main.py]}
   trueforge:
     description: TrueForge, TrueFoundry's agent server, with the agent's model and tools.

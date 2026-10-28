@@ -95,7 +95,13 @@ func runSidecar(addr, configPath string) {
 	watchConfig(configPath, proxy.SetConfig)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", healthzHandler)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := proxy.IntuticReady(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		healthzHandler(w, r)
+	})
 	mux.Handle("/", proxy)
 
 	if router := os.Getenv("GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL"); router != "" {

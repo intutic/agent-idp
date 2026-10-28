@@ -112,6 +112,15 @@ type HarnessClassCapabilities struct {
 	// +optional
 	ToolGates bool `json:"toolGates,omitempty"`
 
+	// intuticHooks is Intutic's name for the coding CLI the harness runs, whose own hook gate
+	// covers the CLI's own tools (its shell, its file edits) under a GuardrailPolicy's
+	// intutic.toolGates: the gates sidecar installs it (`intutic gates install --harness`), and
+	// the harness shim links it into the CLI's config. Unset, the gates cover the platform's tools
+	// alone.
+	// +kubebuilder:validation:Enum=claude-code;codex;goose;openhands;opencode;hermes;grok;cline;antigravity;openclaw;github-copilot;pi;dsh;cursor
+	// +optional
+	IntuticHooks string `json:"intuticHooks,omitempty"`
+
 	// eventStream says the harness reports a turn's steps as it runs (§3a "Steps"):
 	// thinking, tool calls and their results, numbered by agentidp.seq.
 	// +optional
@@ -137,7 +146,7 @@ type HarnessClassCapabilities struct {
 
 // HarnessClassDefaults are container settings every agent of the class starts from. An agent's
 // own spec.harness.command and args replace them; its env is merged over them by name.
-// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="defaults.env may not set a name the platform sets itself: any AGENTIDP_* or TOOL_* name, or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
+// +kubebuilder:validation:XValidation:rule="!has(self.env) || self.env.all(e, !e.name.startsWith('AGENTIDP_') && !e.name.startsWith('TOOL_') && !e.name.startsWith('INTUTIC_') && !(e.name.upperAscii() in ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']))",message="defaults.env may not set a name the platform sets itself: any AGENTIDP_*, TOOL_* or INTUTIC_* name (Intutic's gates read those), or HTTP_PROXY, HTTPS_PROXY or NO_PROXY in either case"
 type HarnessClassDefaults struct {
 	// command replaces the image's entrypoint.
 	// +optional

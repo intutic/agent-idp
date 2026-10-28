@@ -87,6 +87,12 @@ var _ = Describe("HarnessClass schema", func() {
 		hc.Spec.Defaults.Env = []platformv1beta1.HarnessEnvVar{{Name: "TOOL_SEARCH_URL", Value: "x"}}
 		refused(hc, "defaults.env may not set a name the platform sets itself")
 
+		// Intutic's gates read INTUTIC_* (INTUTIC_GUARD_DISABLE, INTUTIC_SNAPSHOT_RULES): a class
+		// may not turn them off.
+		hc = class(uniqueName("intutic"))
+		hc.Spec.Defaults.Env = []platformv1beta1.HarnessEnvVar{{Name: "INTUTIC_GUARD_DISABLE", Value: "1"}}
+		refused(hc, "defaults.env may not set a name the platform sets itself")
+
 		hc = class(uniqueName("fieldref"))
 		hc.Spec.Defaults.Env = []platformv1beta1.HarnessEnvVar{{Name: "NODE", ValueFrom: &platformv1beta1.HarnessEnvVarSource{}}}
 		refused(hc, "valueFrom names exactly one of secretKeyRef and configMapKeyRef")

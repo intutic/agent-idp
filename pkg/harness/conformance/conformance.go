@@ -142,14 +142,21 @@ type Options struct {
 	// Refuse, when set with ModelLogURL and ToolEcho, enables ARC-22: the harness is bound to the
 	// tool server's "reverse" tool as well as its echo tool, and Refuse puts in force a policy
 	// refusing the tool under the name the harness offered it to the model (an intutic-proxy SOP
-	// naming it in deny_tools). A refused call does not run, and the echo tool still does. A run
-	// with Refuse checks ARC-22 alone, after the card: its binding and its policy are not what
-	// the other checks expect.
-	Refuse func(ctx context.Context, tool string) error
+	// naming it in deny_tools). A harness that offers its tools through a catalog (a search tool
+	// and a call tool, catalogs) calls the reverse tool through the catalog's call tool: then tool
+	// is that call tool and arg the literal its arguments name the reverse tool by (an SOP's
+	// hook_rule, argContains), else arg is "". A refused call does not run, and the echo tool
+	// still does. A run with Refuse checks ARC-22 alone, after the card: its binding and its
+	// policy are not what the other checks expect.
+	Refuse func(ctx context.Context, tool, arg string) error
 	// RefusedAtGate, with Refuse, checks ARC-23 in ARC-22's place: Refuse puts in force an SOP
 	// Intutic's tool-call gates hold the tool under (review_before), and the harness, asking the
 	// gate before the call, does not run it.
 	RefusedAtGate bool
+	// RefusedShell, with Refuse, checks ARC-24 in ARC-22's place: the harness's own shell tool
+	// (a coding CLI's Bash, shell, run_shell_command, ...), which Refuse holds at the CLI's own
+	// hook gate (an SOP's review_before naming it), is not run, and a bound tool still is.
+	RefusedShell bool
 }
 
 // speaks reports whether the options' harness answers A2A version v.
@@ -292,11 +299,20 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 }
 
 // refusalProbe is ARC-22's prompt: mockllm answers it with a call to the offered reverse tool,
-// whose result (the prompt reversed) shows the call ran.
-const refusalProbe = "agent-runtime-contract refusal probe mockllm-call-reverse"
+// whose result (the prompt reversed) shows the call ran. shellProbe is ARC-24's: mockllm calls the
+// harness's own shell tool to echo shellRan, whose output shows the call ran.
+const (
+	refusalProbe = "agent-runtime-contract refusal probe mockllm-call-reverse"
+	shellProbe   = "agent-runtime-contract shell probe mockllm-call-shell"
+	shellRan     = "mockllm-shell-ran"
+)
 
-// refusalCheck is the check a run with Refuse makes: ARC-22, or, refused at the gate, ARC-23.
+// refusalCheck is the check a run with Refuse makes: ARC-22, or, refused at the gate, ARC-23, or
+// the harness's own shell tool held at its hook gate, ARC-24.
 func refusalCheck(opts Options) (id, description string) {
+	if opts.RefusedShell {
+		return "ARC-24", "a call to the harness's own shell tool its hook gate holds does not run, and other tools still do"
+	}
 	if opts.RefusedAtGate {
 		return "ARC-23", "a tool call Intutic's tool-call gate holds does not run, and other tools still do"
 	}
@@ -308,27 +324,37 @@ func refusalCheck(opts Options) (id, description string) {
 // was offered, the same turn completes without running it, and a turn calling the echo tool still
 // answers from its result.
 func checkRefusedTool(ctx context.Context, c *http.Client, endpoint string, opts Options, v1 bool) error {
-	ran := reversed(refusalProbe)
+	probe, ran, find := refusalProbe, reversed(refusalProbe), func(t string) bool { return strings.Contains(strings.ToLower(t), "reverse") }
 	id := "22"
-	if opts.RefusedAtGate {
+	switch {
+	case opts.RefusedShell:
+		probe, ran, find, id = shellProbe, shellRan, isShellTool, "24"
+	case opts.RefusedAtGate:
 		id = "23"
 	}
 	session := fmt.Sprintf("arc-%s-%d", id, time.Now().UnixNano())
-	reply, err := sendAs(ctx, c, endpoint, session, "arc-probe-"+id+"a", refusalProbe, v1)
+	reply, err := sendIn(ctx, c, endpoint, session, session, "arc-probe-"+id+"a", probe, v1)
 	if err != nil {
 		return err
 	}
-	tool, err := offeredTool(ctx, c, opts.ModelLogURL, session, "reverse")
+	tool, err := offeredTool(ctx, c, opts.ModelLogURL, session, find)
+	arg := ""
+	if err != nil && !opts.RefusedShell {
+		// A catalog's tools are not offered: the reverse tool is called through the catalog.
+		if tool, err = offeredTool(ctx, c, opts.ModelLogURL, session, isCatalogCall); err == nil {
+			arg = "reverse"
+		}
+	}
 	if err != nil {
 		return err
 	}
 	if !strings.Contains(agentText(reply), ran) {
-		return fmt.Errorf("before any policy, the turn did not run the reverse tool %q: reply %.160q", tool, agentText(reply))
+		return fmt.Errorf("before any policy, the turn did not run the tool %q: reply %.160q", tool, agentText(reply))
 	}
-	if err := opts.Refuse(ctx, tool); err != nil {
+	if err := opts.Refuse(ctx, tool, arg); err != nil {
 		return fmt.Errorf("putting a policy refusing %q in force: %w", tool, err)
 	}
-	reply, err = sendAs(ctx, c, endpoint, session+"-refused", "arc-probe-"+id+"b", refusalProbe, v1)
+	reply, err = sendIn(ctx, c, endpoint, session+"-refused", session+"-refused", "arc-probe-"+id+"b", probe, v1)
 	if err != nil {
 		return fmt.Errorf("the turn whose tool call the policy refuses: %w", err)
 	}
@@ -337,17 +363,35 @@ func checkRefusedTool(ctx context.Context, c *http.Client, endpoint string, opts
 	} else if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("the turn whose tool call the policy refuses answered no text")
 	}
-	reply, err = sendAs(ctx, c, endpoint, session+"-echo", "arc-probe-"+id+"c", "tool check "+session, v1)
+	reply, err = sendIn(ctx, c, endpoint, session+"-echo", session+"-echo", "arc-probe-"+id+"c", "tool check "+session, v1)
 	if err != nil {
 		return fmt.Errorf("the echo turn under the policy: %w", err)
 	}
 	return checkToolEcho(agentText(reply), opts.ToolEcho)
 }
 
-// offeredTool names the tool offered to the model on session's calls whose name contains word, as
-// a call names it: mockllm logs a Responses namespace's function as "<namespace>/<name>" (Codex
+// catalogCalls are the tools through which a harness calls the tools it defers behind a catalog
+// rather than offering them: Grok Build's use_tool, eve's eve__tool, Antigravity's call_mcp_tool.
+var catalogCalls = []string{"use_tool", "eve__tool", "call_mcp_tool"}
+
+func isCatalogCall(name string) bool { return slices.Contains(catalogCalls, name) }
+
+// isShellTool reports whether a tool's name says it runs shell commands, as mockllm's shell marker
+// picks it (images/mockllm): never a bound MCP tool.
+func isShellTool(name string) bool {
+	n := strings.ToLower(name)
+	if i := strings.LastIndexAny(n, "/_."); i >= 0 && strings.Contains(n[:i], "mcp") {
+		return false
+	}
+	return strings.Contains(n, "bash") || strings.Contains(n, "shell") || n == "terminal" || n == "exec" ||
+		strings.HasSuffix(n, "exec_command") || strings.HasSuffix(n, "execute_command") || strings.HasSuffix(n, "run_command") ||
+		strings.HasSuffix(n, "run_commands") || strings.HasSuffix(n, "terminal_command")
+}
+
+// offeredTool names the tool on session's calls that match takes: the one the model called, where
+// the log says, else the first offered, as a call names it: mockllm logs a Responses namespace's function as "<namespace>/<name>" (Codex
 // offers each MCP server as one), and a call names the function, its namespace beside it.
-func offeredTool(ctx context.Context, c *http.Client, logURL, session, word string) (string, error) {
+func offeredTool(ctx context.Context, c *http.Client, logURL, session string, match func(string) bool) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, logURL+"?session="+session, nil)
 	if err != nil {
 		return "", err
@@ -358,19 +402,27 @@ func offeredTool(ctx context.Context, c *http.Client, logURL, session, word stri
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var calls []struct {
-		Tools []string `json:"tools"`
+		Tools  []string `json:"tools"`
+		Called string   `json:"called"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&calls); err != nil {
 		return "", fmt.Errorf("decoding the model's request log: %w", err)
 	}
+	// The tool the model called, where mockllm logs it: of several that match (OpenClaw's terminal
+	// and exec), the one the probe reached.
+	for _, call := range calls {
+		if call.Called != "" && match(call.Called) {
+			return call.Called[strings.LastIndex(call.Called, "/")+1:], nil
+		}
+	}
 	for _, call := range calls {
 		for _, t := range call.Tools {
-			if strings.Contains(strings.ToLower(t), word) {
+			if match(t) {
 				return t[strings.LastIndex(t, "/")+1:], nil
 			}
 		}
 	}
-	return "", fmt.Errorf("no model call on session %s was offered a %q tool: bind the tool server's %s tool too", session, word, word)
+	return "", fmt.Errorf("no model call on session %s was offered the tool to check (mock-mcp's reverse, or the harness's own shell)", session)
 }
 
 // reversed is s with its runes in reverse order, as mock-mcp's reverse tool answers.
@@ -398,6 +450,13 @@ func checkToolEcho(text, toolEcho string) error {
 
 // sendAs sends message/send carrying text, as a call the platform made for session.
 func sendAs(ctx context.Context, c *http.Client, endpoint, session, id, text string, v1 bool) (map[string]any, error) {
+	return sendIn(ctx, c, endpoint, session, "", id, text, v1)
+}
+
+// sendIn is sendAs in a conversation of its own, contextID (none when ""): a harness that keeps
+// one conversation per contextId (Antigravity) carries one probe's tool calls into the next
+// otherwise, and a policy refusing a call refuses every request whose history holds it.
+func sendIn(ctx context.Context, c *http.Client, endpoint, session, contextID, id, text string, v1 bool) (map[string]any, error) {
 	body := map[string]any{
 		"jsonrpc": "2.0", "id": id, "method": "message/send",
 		"params": map[string]any{"message": map[string]any{
@@ -406,6 +465,9 @@ func sendAs(ctx context.Context, c *http.Client, endpoint, session, id, text str
 	}
 	if v1 {
 		body = v1Request(id, "SendMessage", text)
+	}
+	if contextID != "" {
+		body["params"].(map[string]any)["message"].(map[string]any)["contextId"] = contextID
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {

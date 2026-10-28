@@ -494,7 +494,9 @@ func TestCheckCancel(t *testing.T) {
 type refusalHarness struct {
 	fakeAgent
 	ignoresPolicy bool
+	catalog       bool // its tools offered through Grok Build's catalog (search_tool, use_tool)
 	refused       string
+	refusedArg    string
 	log           map[string][]string
 }
 
@@ -521,12 +523,23 @@ func (h *refusalHarness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompt := req.Params.Message.Parts[0].Text
-	h.log[r.Header.Get(SessionHeader)] = []string{"mcp__tools__echo", "mcp__tools__reverse"}
+	h.log[r.Header.Get(SessionHeader)] = []string{"mcp__tools__echo", "mcp__tools__reverse", "Bash"}
+	reverseTool := "mcp__tools__reverse"
+	if h.catalog {
+		h.log[r.Header.Get(SessionHeader)] = []string{"search_tool", "use_tool", "Bash"}
+		reverseTool = "use_tool"
+	}
 	text := "mockllm-echo: mock-mcp-echo: " + prompt
-	if strings.Contains(prompt, "mockllm-call-reverse") {
+	switch {
+	case strings.Contains(prompt, "mockllm-call-reverse"):
 		text = "mockllm-echo: " + reversed(prompt)
-		if h.refused == "mcp__tools__reverse" && !h.ignoresPolicy {
+		if h.refused == reverseTool && (!h.catalog || h.refusedArg == "reverse") && !h.ignoresPolicy {
 			text = "[Intutic] Blocked tool call: mcp__tools__reverse."
+		}
+	case strings.Contains(prompt, "mockllm-call-shell"):
+		text = "mockllm-echo: " + shellRan
+		if h.refused == "Bash" && !h.ignoresPolicy {
+			text = "error: [Intutic Guardrail] HELD: Held for human review: Bash"
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -535,11 +548,14 @@ func (h *refusalHarness) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestRunRefusedToolCheck(t *testing.T) {
-	check := func(h *refusalHarness, atGate bool) (bool, string) {
+	check := func(h *refusalHarness, atGate, shell bool) (bool, string) {
 		t.Helper()
 		id := "ARC-22"
 		if atGate {
 			id = "ARC-23"
+		}
+		if shell {
+			id = "ARC-24"
 		}
 		h.log = map[string][]string{}
 		harness := httptest.NewServer(h)
@@ -554,8 +570,8 @@ func TestRunRefusedToolCheck(t *testing.T) {
 		}))
 		t.Cleanup(model.Close)
 		rep := Run(context.Background(), harness.Client(), harness.URL, Options{
-			ModelLogURL: model.URL, ToolEcho: "mock-mcp-echo", RefusedAtGate: atGate,
-			Refuse: func(_ context.Context, tool string) error { h.refused = tool; return nil }})
+			ModelLogURL: model.URL, ToolEcho: "mock-mcp-echo", RefusedAtGate: atGate, RefusedShell: shell,
+			Refuse: func(_ context.Context, tool, arg string) error { h.refused, h.refusedArg = tool, arg; return nil }})
 		for _, r := range rep.Results {
 			if r.ID == id {
 				return r.Passed, r.Detail
@@ -564,12 +580,17 @@ func TestRunRefusedToolCheck(t *testing.T) {
 		t.Fatalf("%s did not run", id)
 		return false, ""
 	}
-	for _, atGate := range []bool{false, true} {
-		if ok, detail := check(&refusalHarness{}, atGate); !ok {
-			t.Errorf("at the gate %v: a harness whose refused call does not run: %s", atGate, detail)
+	for _, mode := range []struct{ atGate, shell bool }{{false, false}, {true, false}, {true, true}} {
+		if ok, detail := check(&refusalHarness{}, mode.atGate, mode.shell); !ok {
+			t.Errorf("%+v: a harness whose refused call does not run: %s", mode, detail)
 		}
-		if ok, _ := check(&refusalHarness{ignoresPolicy: true}, atGate); ok {
-			t.Errorf("at the gate %v: the check must fail when the refused tool still runs", atGate)
+		if ok, _ := check(&refusalHarness{ignoresPolicy: true}, mode.atGate, mode.shell); ok {
+			t.Errorf("%+v: the check must fail when the refused tool still runs", mode)
 		}
+	}
+	// A harness offering its tools through a catalog: the policy names the catalog's call tool
+	// and the reverse tool in its arguments.
+	if ok, detail := check(&refusalHarness{catalog: true}, false, false); !ok {
+		t.Errorf("a catalog harness whose refused call does not run: %s", detail)
 	}
 }

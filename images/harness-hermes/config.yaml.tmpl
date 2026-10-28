@@ -6,6 +6,11 @@ model:
   # Hermes needs a 64k window and reads it from the provider's /v1/models, which the platform's
   # model does not report: the window is stated.
   context_length: 131072
+# The bound tools as a server of the config's, not session/new's: Hermes names a session's own
+# servers' tools by a tag of the session's (mcp__editor_agentidp_<tag>__x), which no SOP can name.
+mcp_servers:
+  agentidp:
+    url: "{mcp_url}"
 # The bound tools offered to the model up front: tool search would hide them behind a discovery step.
 tools:
   tool_search: false
@@ -15,3 +20,6 @@ updates:
   check: false
 auth:
   adopt_external_logins: false
+# The only hooks in this config are the platform's, Intutic's gates merged in under a policy that
+# has them (docs/guides/intutic.md): no person is at a prompt to consent to them.
+hooks_auto_accept: true

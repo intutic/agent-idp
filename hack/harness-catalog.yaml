@@ -26,7 +26,9 @@
 #   capabilities  merged over capabilityDefaults; modelAPI is the model API the harness calls
 #               (openai, the Chat Completions default; responses; anthropic; gemini); toolGates
 #               says the harness asks Intutic's tool-call gate before each platform tool call (the
-#               shim and both SDKs do), so a GuardrailPolicy's intutic.toolGates can govern it
+#               shim and both SDKs do), so a GuardrailPolicy's intutic.toolGates can govern it;
+#               intuticHooks is Intutic's name for a coding CLI whose own hook gate covers its own
+#               tools under the same policy (`intutic gates install --harness <name>`)
 #   env         the class's defaults.env (the conformance script passes it too)
 #   a2aPort     the port the class's agents serve the contract on (default 8080); with
 #   bridge      the image (an entry of images) that serves it beside the harness container, whose
@@ -110,7 +112,7 @@ classes:
     description: Claude Code, Anthropic's coding agent CLI, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true, modelAPI: anthropic}
+    capabilities: {workspace: true, eventStream: true, modelAPI: anthropic, intuticHooks: claude-code}
     intutic: [claude-code, claude-desktop]
   - class: langgraph
     type: LangGraph
@@ -271,7 +273,7 @@ classes:
     description: Cursor's agent CLI over the Agent Client Protocol, on a model Cursor hosts, working in the agent's workspace.
     tier: vendor-account
     tools: mcp
-    capabilities: {kagentBYO: false, workspace: true, eventStream: true, vendorModels: [cursor]}
+    capabilities: {kagentBYO: false, workspace: true, eventStream: true, vendorModels: [cursor], intuticHooks: cursor}
     intutic: [cursor]
   - class: antigravity
     type: Antigravity
@@ -284,7 +286,7 @@ classes:
     description: Google's Antigravity CLI in headless streaming mode, on the Gemini API, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true, inputRequired: false, modelAPI: gemini}
+    capabilities: {workspace: true, eventStream: true, inputRequired: false, modelAPI: gemini, intuticHooks: antigravity}
     intutic: [antigravity]
   - class: n8n
     type: N8n
@@ -309,7 +311,7 @@ classes:
     description: OpenHands, a coding agent, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true}
+    capabilities: {workspace: true, intuticHooks: openhands}
     intutic: [openhands]
   - class: sweagent
     type: SWEAgent
@@ -324,7 +326,7 @@ classes:
     description: Goose, a coding agent, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true}
+    capabilities: {workspace: true, intuticHooks: goose}
     intutic: [goose]
   - class: aider
     type: Aider
@@ -340,7 +342,7 @@ classes:
     description: Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace.
     tier: nightly
     tools: utcp
-    capabilities: {workspace: true, eventStream: true, modelAPI: responses}
+    capabilities: {workspace: true, eventStream: true, modelAPI: responses, intuticHooks: codex}
     intutic: [codex]
   - class: qwencode
     type: QwenCode
@@ -359,7 +361,7 @@ classes:
     description: OpenCode, a coding agent speaking the Agent Client Protocol, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, intuticHooks: opencode}
     intutic: [opencode]
   - class: gemini
     type: Gemini
@@ -367,6 +369,8 @@ classes:
     description: Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
     tier: nightly
     tools: utcp
+    # No intuticHooks: Gemini CLI's ACP mode (acpSession.runTool) runs a tool without its hooks,
+    # so Intutic's BeforeTool gate never runs (docs/ecosystem/gemini-cli-acp-hooks.md).
     capabilities: {workspace: true, eventStream: true, modelAPI: gemini}
   - class: cline
     type: Cline
@@ -377,7 +381,7 @@ classes:
     description: Cline, a coding agent, as its CLI in print mode, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, intuticHooks: cline}
     intutic: [cline]
   - class: openclaw
     type: OpenClaw
@@ -385,7 +389,7 @@ classes:
     description: OpenClaw, a personal agent, over its Gateway, speaking the Agent Client Protocol, working in the agent's workspace.
     tier: nightly
     tools: utcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, intuticHooks: openclaw}
     intutic: [openclaw]
   - class: hermes
     type: Hermes
@@ -393,7 +397,7 @@ classes:
     description: Hermes Agent, Nous Research's agent, speaking the Agent Client Protocol, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, intuticHooks: hermes}
     intutic: [hermes]
   - class: grok
     type: Grok
@@ -401,7 +405,7 @@ classes:
     description: Grok Build, xAI's coding agent, speaking the Agent Client Protocol, working in the agent's workspace.
     tier: nightly
     tools: utcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, intuticHooks: grok}
     intutic: [grok]
   - class: copilot
     type: Copilot
@@ -414,7 +418,7 @@ classes:
     description: GitHub Copilot's coding agent, as its CLI speaking the Agent Client Protocol, on the agent's model.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, intuticHooks: github-copilot}
     intutic: [github-copilot]
   - class: pi
     type: Pi
@@ -422,7 +426,7 @@ classes:
     description: Pi, a coding agent, in its RPC mode, working in the agent's workspace.
     tier: nightly
     tools: utcp
-    capabilities: {workspace: true, eventStream: true}
+    capabilities: {workspace: true, eventStream: true, intuticHooks: pi}
     intutic: [pi]
   - class: continue
     type: Continue
@@ -449,7 +453,7 @@ classes:
     description: DeepSeek Harness, DeepSeek's coding agent, in its headless profile, working in the agent's workspace.
     tier: nightly
     tools: mcp
-    capabilities: {workspace: true, eventStream: true, modelAPI: anthropic}
+    capabilities: {workspace: true, eventStream: true, modelAPI: anthropic, intuticHooks: dsh}
     intutic: [dsh]
   - class: trueforge
     type: TrueForge

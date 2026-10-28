@@ -85,6 +85,15 @@ _PROTOCOLS = {
     "anthropic": ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL", False),
     "gemini": ("GOOGLE_GEMINI_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL", False),
 }
+def per_conversation_home() -> bool:
+    """Whether each conversation's agent gets a HOME of its own (a config template, or prestart
+    state), in the workspace."""
+    return bool(os.environ.get("ACP_CONFIG_TEMPLATE") or os.environ.get("ACP_PRESTART_STATE"))
+
+
+# The hooks go into each conversation's HOME, not the shim's (arc_shim.wait_intutic_hooks).
+arc_shim.HOOKS_LINKED_BY_FAMILY = per_conversation_home()
+
 _PLACEHOLDER = re.compile(r"\{(base_url|api_key|model|mcp_url|cwd|home|port)\}")
 
 
@@ -188,7 +197,7 @@ class _Conversation:
             env[os.environ.get("ACP_MODEL_ENV", model_env)] = rt.model_name
         template, prestart = os.environ.get("ACP_CONFIG_TEMPLATE", ""), os.environ.get("ACP_PRESTART", "")
         home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
-        if template or os.environ.get("ACP_PRESTART_STATE"):
+        if per_conversation_home():
             home = self.cwd / ".arc" / f"home-{arc_shim.state_key(session_id)}"
             home.mkdir(parents=True, exist_ok=True)
             env["HOME"] = str(home)
@@ -197,6 +206,8 @@ class _Conversation:
                   "port": str(_conversation_port(arc_shim.state_key(f"{context_id}\x00{session_id}")))}
         if template:
             self._write_config(template, home, values)
+        if per_conversation_home():
+            arc_shim.link_intutic_hooks(home)  # the CLI's HOME is this conversation's: its hooks too
         # Counted before the agent (or its prestart server) can connect to the bound tools.
         self.listed_before = arc_shim.local_mcp_listings()
         self.prestart = None
@@ -296,6 +307,9 @@ class _Conversation:
         path = home / dest[2:] if dest.startswith("~/") else self.cwd / dest
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(_render(pathlib.Path(template).read_text(), values))
+        if dest.startswith("~/"):
+            # The rendered config replaced the one the gates' hooks were merged into.
+            arc_shim.link_intutic_hooks(home, only=dest[2:])
 
     def _write_instructions(self) -> None:
         name = os.environ.get("ACP_SYSTEM_FILE", "")

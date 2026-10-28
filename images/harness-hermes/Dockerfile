@@ -17,7 +17,8 @@ WORKDIR /app
 COPY arc-shim/arc_shim.py arc-shim/arc_stdio.py arc-shim/arc_acp.py /app/
 COPY harness-acp-base/main.py /app/main.py
 # Hermes's config, rendered per conversation: the platform's model as a custom OpenAI-compatible
-# provider, every tool offered up front (no tool search), no telemetry, update checks or borrowed
+# provider, the bound tools as its MCP server (ACP_MCP=config: a stable name for an SOP to name),
+# every tool offered up front (no tool search), no telemetry, update checks or borrowed
 # logins (the sandbox has no route out).
 COPY harness-hermes/config.yaml.tmpl /etc/agentidp/hermes-config.yaml.tmpl
 RUN useradd --uid 65532 --create-home harness && mkdir -p /workspace && chown -R 65532:65532 /workspace /home/harness
@@ -26,6 +27,7 @@ EXPOSE 8080
 COPY --from=bridge /arc-kagent-bridge /usr/local/bin/arc-kagent-bridge
 ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app HOME=/home/harness PATH=/opt/hermes/.venv/bin:$PATH \
     ACP_COMMAND="hermes-acp" ACP_SYSTEM_FILE=AGENTS.md ACP_HARNESS_NAME=harness-hermes \
-    ACP_CONFIG_TEMPLATE=/etc/agentidp/hermes-config.yaml.tmpl ACP_CONFIG_PATH=~/.hermes/config.yaml
+    ACP_CONFIG_TEMPLATE=/etc/agentidp/hermes-config.yaml.tmpl ACP_CONFIG_PATH=~/.hermes/config.yaml \
+    ACP_MCP=config
 USER 65532:65532
 ENTRYPOINT ["python3", "/app/main.py"]
