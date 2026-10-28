@@ -528,6 +528,7 @@ spec:
                         enum:
                         - anthropic
                         - cursor
+                        - devin
                         type: string
                     required:
                     - credentialSecretRef

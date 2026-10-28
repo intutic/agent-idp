@@ -460,6 +460,18 @@ func TestRequireKeyRefusesWhatTheGatewayDidNotSign(t *testing.T) {
 			t.Errorf("x-api-key %q, authorization %q: %d, want %d", c.apiKey, c.auth, rec.Code, c.want)
 		}
 	}
+	// Devin's API reads its key as a Bearer token only.
+	for auth, want := range map[string]int{"Bearer real": http.StatusOK, "Bearer placeholder": http.StatusUnauthorized, "": http.StatusUnauthorized} {
+		req := httptest.NewRequest(http.MethodGet, "/v3/self", nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("devin, authorization %q: %d, want %d", auth, rec.Code, want)
+		}
+	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/requests", nil))
 	if rec.Code != http.StatusOK {

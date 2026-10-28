@@ -58,9 +58,9 @@ type Vendor struct {
 	// Credentials are the headers the vendor reads its key from. The gateway sets the first on
 	// every request and replaces any other the request carries.
 	Credentials []Credential
-	// OpenAIBaseURL is the vendor's OpenAI-compatible API, when it has one: a harness that speaks
-	// OpenAI's protocol gets it as AGENTIDP_MODEL_BASE_URL.
-	OpenAIBaseURL string
+	// BaseURL is the vendor's API a harness that calls it gets as AGENTIDP_MODEL_BASE_URL: its
+	// OpenAI-compatible API when it has one (Anthropic's), else its own (Devin's).
+	BaseURL string
 	// Placeholder says the vendor's credential header is not known: the sandbox's key is
 	// PlaceholderKey, which the gateway replaces wherever a request carries it.
 	Placeholder bool
@@ -74,10 +74,17 @@ var table = map[string]Vendor{
 	// Anthropic's API (and its OpenAI SDK compatibility at /v1) reads x-api-key, and Authorization
 	// as a Bearer token on its OpenAI-compatible endpoints.
 	"anthropic": {
-		Name:          "anthropic",
-		Hosts:         []string{"api.anthropic.com"},
-		Credentials:   []Credential{{Header: "X-Api-Key"}, {Header: "Authorization", Prefix: "Bearer "}},
-		OpenAIBaseURL: "https://api.anthropic.com/v1",
+		Name:        "anthropic",
+		Hosts:       []string{"api.anthropic.com"},
+		Credentials: []Credential{{Header: "X-Api-Key"}, {Header: "Authorization", Prefix: "Bearer "}},
+		BaseURL:     "https://api.anthropic.com/v1",
+	},
+	// Devin's API (v3, docs.devin.ai/api-reference): a service user's key as a Bearer token.
+	"devin": {
+		Name:        "devin",
+		Hosts:       []string{"api.devin.ai"},
+		Credentials: []Credential{{Header: "Authorization", Prefix: "Bearer "}},
+		BaseURL:     "https://api.devin.ai",
 	},
 	// Cursor's agent CLI: its API and sign-in hosts are all under cursor.sh (Cursor's published
 	// network configuration, cursor.com/docs/enterprise/network-configuration). How its key goes

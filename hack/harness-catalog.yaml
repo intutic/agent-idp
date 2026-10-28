@@ -22,7 +22,8 @@
 #               (a class on a vendor-hosted model, model.backend Vendor: M51, against a mock vendor),
 #               vendor-account (one only the vendor's own service can answer: hack/vendor-smoke.sh,
 #               run with your account)
-#   tools       the tool protocol M31b binds it over (mcp or utcp)
+#   tools       the tool protocol M31b binds it over (mcp or utcp), or none for a harness that
+#               takes no tools (its vendor's API offers none)
 #   capabilities  merged over capabilityDefaults; modelAPI is the model API the harness calls
 #               (openai, the Chat Completions default; responses; anthropic; gemini); toolGates
 #               says the harness asks Intutic's tool-call gate before each platform tool call (the
@@ -78,6 +79,7 @@ images:
   - {name: n8n, from: acp-base, pins: [N8N_VERSION], publishable: false}
   - {name: openwebui, pins: [OPEN_WEBUI_VERSION, TORCH_VERSION]}
   - {name: anthropicmanaged, pins: [ANTHROPIC_PY_VERSION]}
+  - {name: devin}
   - {name: cursor, from: acp-base, pins: [CURSOR_CLI_VERSION, CURSOR_CLI_SHA256_ARM64, CURSOR_CLI_SHA256_X64], publishable: false, conformance: false}
   - {name: antigravity, pins: [AGY_CLI_VERSION, AGY_CLI_BUILD, AGY_CLI_SHA512_ARM64, AGY_CLI_SHA512_AMD64], publishable: false}
   - {name: claudecode, pins: [CLAUDE_CODE_VERSION], publishable: false}
@@ -262,6 +264,18 @@ classes:
     tools: mcp
     capabilities: {kagentBYO: false, eventStream: true, vendorModels: [anthropic]}
     intutic: [anthropic-managed-agents]
+  - class: devin
+    type: Devin
+    image: devin
+    note: |
+      devin runs on Cognition's own service: its agents set model.backend Vendor, model.vendor devin,
+      and model.model a Devin mode (normal, fast, ...) or any other name for the organization's
+      default (docs/guides/vendor-models.md). Devin's API takes no tools from its caller, so the
+      agent's bound tools are not offered.
+    description: A Devin session, its loop and machine Cognition's, one session per conversation.
+    tier: vendor
+    tools: none
+    capabilities: {toolCalling: false, toolProtocols: [], toolGates: false, kagentBYO: false, inputRequired: false, eventStream: true, vendorModels: [devin]}
   - class: cursor
     type: Cursor
     image: cursor
@@ -482,7 +496,7 @@ intutic:
   - {id: pi, name: Pi, kind: hook}
   - {id: hermes, name: Hermes, kind: hook}
   - {id: github-copilot, name: GitHub Copilot, kind: hook, note: "Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key)."}
-  - {id: muse-code, name: Muse Code, kind: hook, waiting: true, note: "Its session protocol (`muse serve`) is documented; the host and credential header the CLI uses, and its CA setting, are not: no class until they are."}
+  - {id: muse-code, name: Muse Code, kind: hook, waiting: true, note: "Its endpoint settings work (`endpoint_transport.base_url` with `auth: bearer`, and `ca_bundle`), but it starts no turn without its model catalog, which it reads from an undocumented `/muse-code/models` or from a settings `model_catalog` row whose `profile` is undocumented: no class until one is documented."}
   - {id: grok, name: Grok Build, kind: hook}
   - {id: opencode, name: OpenCode, kind: hook}
   - {id: dsh, name: DeepSeek dsh, kind: hook}

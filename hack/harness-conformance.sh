@@ -46,6 +46,8 @@
 #
 #   hack/harness-conformance.sh ghcr.io/intutic/harness-langgraph:dev [extra docker run args...]
 #
+# A class that takes no tools (capabilities.toolCalling false: Devin's API offers none) is checked
+# once, with none bound and without ARC-10.
 # ARC_TOOL_PROTOCOLS lists the tool protocols the image reads (default "mcp utcp"), and
 # ARC_A2A_VERSIONS the A2A versions it answers, as its HarnessClass declares them (default both;
 # "0.3" checks a legacy image in v0.3 only, which the platform translates v1.0 clients for).
@@ -107,6 +109,7 @@ A2A_PORT="${A2A_PORT:-8080}"
 MODEL_API="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-model-api "${name%%[:@]*}")"
 MODEL_API="${MODEL_API:-openai}"
 TOOL_GATES="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-tool-gates "${name%%[:@]*}")"
+TOOL_CALLING="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-tool-calling "${name%%[:@]*}")"
 INTUTIC_HOOKS="$(python3 "$ROOT_DIR/hack/gen-harness-catalog.py" class-intutic-hooks "${name%%[:@]*}")"
 SOPS_DIR=""
 
@@ -172,7 +175,7 @@ check() {
   # The platform's environment, as a sandbox gives it to the harness container (and its bridge).
   platform_env=(-v "$HARNESS-ws:/workspace" -e AGENTIDP_WORKSPACE=/workspace -e ARC_GRPC_PORT=9090
     -e AGENTIDP_MODEL_BASE_URL="$model_url" -e AGENTIDP_MODEL_NAME="$model"
-    -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" "${tool_env[@]}")
+    -e AGENTIDP_A2A_URL="http://127.0.0.1:${PORT}/" ${tool_env[@]+"${tool_env[@]}"})
   docker run -d --name "$HARNESS" "${net[@]}" \
     --cap-drop ALL --security-opt no-new-privileges "${platform_env[@]}" \
     ${CLASS_ENV[@]+"${CLASS_ENV[@]}"} ${ENTRYPOINT[@]+"${ENTRYPOINT[@]}"} "$@" "$IMAGE" \
@@ -233,8 +236,10 @@ SH
     fi
     return 0
   fi
-  flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests" -tool-echo "mock-${protocol}-echo"
+  flags+=(-model-log "http://127.0.0.1:${MOCK_PORT}/debug/requests"
     -slow-prompt "agent-runtime-contract cancel probe mockllm-slow-60" -restart-cmd "$restart")
+  # A class that takes no tools (its vendor's API offers none, Devin's) is checked without ARC-10.
+  [[ "$protocol" != none ]] && flags+=(-tool-echo "mock-${protocol}-echo")
   # ARC-18 in the MCP run: a model call held as the guardian holds one for approval (mockllm
   # keeps the stream alive with SSE comments every 10 s, then answers).
   [[ "$protocol" == mcp ]] && flags+=(-held "${ARC_HELD:-45s}" -timeout 6m)
@@ -243,7 +248,7 @@ SH
   fi
   [[ -n "$ARC_A2A_VERSIONS" ]] && flags+=(-a2a-versions "$ARC_A2A_VERSIONS")
   [[ "$protocol" == mcp ]] && flags+=(-forbidden-tools reverse)
-  echo "== ${IMAGE} with a bound ${protocol} tool"
+  if [[ "$protocol" == none ]]; then echo "== ${IMAGE}, which takes no tools"; else echo "== ${IMAGE} with a bound ${protocol} tool"; fi
   if ! (cd "$ROOT_DIR" && go run ./cmd/agent-conformance "${flags[@]}"); then
     echo "--- harness logs: the failed tasks ---" >&2
     # No failed task (a turn that completed with the wrong answer) is no reason to stop here.
@@ -293,9 +298,13 @@ gate_holds_cmd() {
   echo "for _ in \$(seq 1 30); do curl -sS -m 2 -X POST http://127.0.0.1:${GATE_PORT}/check -d \"{\\\"tool\\\":\\\"\$n\\\",\\\"input\\\":{}}\" 2>/dev/null | grep -q '\"allowed\":false' && exit 0; sleep 1; done; exit 1"
 }
 
-check mcp "$@"
-if reads utcp; then
-  check utcp "$@"
+if [[ "$TOOL_CALLING" == false ]]; then
+  check none "$@"
+else
+  check mcp "$@"
+  if reads utcp; then
+    check utcp "$@"
+  fi
 fi
 if [[ "${ARC_INTUTIC:-}" == 1 ]]; then
   if [[ "$MODEL_API" == vendor ]]; then

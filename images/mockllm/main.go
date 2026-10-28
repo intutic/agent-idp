@@ -3,7 +3,7 @@
 // exercised end-to-end without real provider keys. It implements just enough of the API
 // surface for that: POST /v1/chat/completions (JSON, or SSE when stream=true), the Anthropic
 // Messages, OpenAI Responses and Gemini generateContent equivalents, GET /v1/models, and
-// Anthropic's Managed Agents sessions (managed.go).
+// Anthropic's Managed Agents sessions (managed.go), and Devin's sessions (devin.go).
 //
 // Response content is derived deterministically from the request (last user message,
 // echoed back with a fixed prefix) so e2e assertions can check for known substrings without
@@ -496,6 +496,7 @@ func main() {
 	mux.HandleFunc("POST /v1/sessions", handleManagedSessions)
 	mux.HandleFunc("/v1/sessions/{id}/events", handleManagedEvents)
 	mux.HandleFunc("GET /v1/sessions/{id}/events/stream", handleManagedStream)
+	devinRoutes(mux)
 	mux.HandleFunc("/debug/requests", handleDebugRequests)
 	mux.HandleFunc("POST /push/", handlePush)
 	mux.HandleFunc("GET /debug/push", handleDebugPush)
@@ -521,8 +522,8 @@ func main() {
 }
 
 // requireKey refuses an API call that does not carry key as a vendor's client would: in
-// X-Api-Key, and as a Bearer token in Authorization when it sends one. Health and debug paths are
-// the test's own.
+// X-Api-Key, and as a Bearer token in Authorization when it sends one; on Devin's API, only as a
+// Bearer token. Health and debug paths are the test's own.
 func requireKey(key string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" || strings.HasPrefix(r.URL.Path, "/debug/") {
@@ -530,7 +531,11 @@ func requireKey(key string, next http.Handler) http.Handler {
 			return
 		}
 		auth := r.Header.Get("Authorization")
-		if r.Header.Get("X-Api-Key") != key || (auth != "" && auth != "Bearer "+key) {
+		refused := r.Header.Get("X-Api-Key") != key || (auth != "" && auth != "Bearer "+key)
+		if strings.HasPrefix(strings.TrimPrefix(r.URL.Path, "/v1"), "/v3/") {
+			refused = auth != "Bearer "+key
+		}
+		if refused {
 			log.Printf("mockllm: refused %s %s: not the vendor's key", r.Method, r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)

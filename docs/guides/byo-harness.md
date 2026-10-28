@@ -322,7 +322,7 @@ Sustainable Use License allows internal use but not publishing its image. Build 
 enable `harnessClasses.copilot`, `harnessClasses.antigravity` or `harnessClasses.n8n` with your
 image, as above. `Cursor` (`images/harness-cursor`) is built the same way, and runs only on
 Cursor's own service: run `hack/vendor-smoke.sh cursor` with your key before you enable it
-([vendor-models.md](vendor-models.md#5-cursor-the-cursor-class-after-your-smoke-run)).
+([vendor-models.md](vendor-models.md#6-cursor-the-cursor-class-after-your-smoke-run)).
 
 ## AWS Bedrock AgentCore: your own AgentCore Runtime image
 

@@ -39,6 +39,10 @@ type catalogClass struct {
 	Image string `json:"image"`
 	Tier  string `json:"tier"`
 	Tools string `json:"tools"`
+	// Capabilities holds the capabilities a matrix reads: the vendors a vendor-tier class runs on.
+	Capabilities struct {
+		VendorModels []string `json:"vendorModels"`
+	} `json:"capabilities"`
 }
 
 // harnessCatalog answers the catalog's classes, in its order; tiers narrows them to those tiers.

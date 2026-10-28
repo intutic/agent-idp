@@ -209,6 +209,7 @@ spec:
                       enum:
                       - anthropic
                       - cursor
+                      - devin
                       type: string
                     type: array
                     x-kubernetes-list-type: set

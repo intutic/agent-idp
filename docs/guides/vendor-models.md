@@ -1,7 +1,7 @@
 # Run a harness on a model its vendor hosts
 
 Some agents can only use a model that their own vendor hosts, through the vendor's own protocol.
-Anthropic and Cursor are in the vendor table today (`pkg/modelvendor`). The platform's model router
+Anthropic, Devin and Cursor are in the vendor table today (`pkg/modelvendor`). The platform's model router
 cannot sit in the middle of those calls. So for these agents, the agent's **egress gateway**
 stands between the sandbox and the vendor instead:
 
@@ -20,7 +20,8 @@ stands between the sandbox and the vendor instead:
   a server-sent event stream. The gateway still swaps the key, honors the kill switch and meters
   the traffic, but it does not read the content.
 - **The key goes on in one of two ways.** For a vendor whose key headers are documented
-  (Anthropic: `x-api-key`, `Authorization: Bearer`), the gateway sets them. For one whose are not
+  (Anthropic: `x-api-key`, `Authorization: Bearer`; Devin: `Authorization: Bearer`), the gateway
+  sets them. For one whose are not
   (Cursor), the sandbox's key is a known placeholder, and the gateway replaces it wherever a
   request carries it: in any header, and in a JSON body.
 - **Every request is metered** under the meters `vendor_requests` and `vendor_bytes`, under its
@@ -76,9 +77,10 @@ out of the gateway's config, so the gateway then refuses the vendor's hosts. The
   `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO` at the bundle,
   and `NODE_EXTRA_CA_CERTS` at the CA alone. Every CLI the harness starts inherits these. A
   harness not built on arc-shim must do the same itself.
-- **`AGENTIDP_MODEL_BASE_URL`:** the vendor's OpenAI-compatible API, when the vendor has one
-  (`https://api.anthropic.com/v1` for Anthropic). This is for a harness that speaks OpenAI's
-  protocol. A vendor's own CLI calls the vendor's hosts as it always does.
+- **`AGENTIDP_MODEL_BASE_URL`:** the vendor's API, for a harness that calls it: its
+  OpenAI-compatible API when it has one (`https://api.anthropic.com/v1` for Anthropic), else its
+  own (`https://api.devin.ai` for Devin). A vendor's own CLI calls the vendor's hosts as it always
+  does.
 - **No sidecar and no key.** The gateway is the agent's guardian, in its own pod.
 
 ## 3. Private endpoints
@@ -138,7 +140,44 @@ spec:
 - **A cancel interrupts the session** (`user.interrupt`); the session stays usable.
 - **Anthropic bills the agent**, its sessions and its container time to the key's account.
 
-## 5. Cursor: the `Cursor` class, after your smoke run
+## 5. Devin: the `Devin` class
+
+The `devin` class runs [Devin](https://docs.devin.ai), Cognition's software engineering agent.
+Devin runs its loop on a machine of its own in Cognition's cloud; the harness in the sandbox drives
+its sessions over Devin's API (v3), with a service user's key (`cog_`):
+
+```yaml
+spec:
+  harness: {type: Devin, systemMessage: "You fix the bugs you are given."}
+  sandbox: {enabled: true}
+  guardrails: {policyRef: default-guardrails}
+  model:
+    backend: Vendor
+    model: fast                                   # a Devin mode, or any other name for the default
+    vendor: {name: devin, credentialSecretRef: {name: devin-key, key: api-key}}
+```
+
+- **One session per conversation.** The organization is the key's (`GET /v3/self`). A
+  conversation's first turn opens a session with the system message, the conversation so far and
+  the prompt; each later turn sends its prompt to it as a message, which also wakes a session
+  Devin put to sleep. The session's id is kept in the agent's workspace, so a restarted sandbox
+  reuses it.
+- **A turn's answer** is Devin's messages after the prompt, read every few seconds, until the
+  session waits for the user or has finished (at most two hours, `DEVIN_TURN_SECONDS`). A session
+  that ends or is suspended for anything but inactivity fails the turn, with Devin's reason.
+- **The model names Devin's mode** (`normal`, `fast`, `lite`, ...), passed as `devin_mode`; any
+  other name leaves the organization's default.
+- **No tools.** Devin's API takes no tools from its caller, so the agent's bound tools are not
+  offered, and no ToolBinding is needed. Devin uses the repositories, secrets and integrations its
+  organization gives it.
+- **Approvals stay in Devin.** A session waiting for an action to be approved (Devin's safe mode)
+  ends the turn with a note naming the session, where someone approves it.
+- **A cancel terminates the session**; the conversation's next turn opens a new one.
+- **What the gateway inspects.** Every call is JSON: DLP, holds and decision logs apply to the
+  prompts the harness sends and the messages Devin answers with.
+- **Cognition bills the sessions** (ACUs) to the key's organization.
+
+## 6. Cursor: the `Cursor` class, after your smoke run
 
 The `cursor` class runs Cursor's agent CLI (`agent acp`) on Cursor's own service. Its image is
 built locally and never published (the CLI is proprietary), and the class is off. Cursor
@@ -162,11 +201,11 @@ Cursor's network guide recommends against TLS inspection of its traffic. Its tra
 JSON, so the gateway relays it as it flows: no DLP or holds, the key, the kill switch and
 metering only. Check Cursor's terms before you enable it.
 
-Devin for Terminal and Muse Code have no class yet. Neither CLI's documentation names the hosts
-it calls or how it sends its key, so the gateway has nothing documented to intercept
-(`docs/guides/harness-catalog.md` says what each is waiting on).
+Devin for Terminal and Muse Code have no class yet (`docs/guides/harness-catalog.md` says what
+each is waiting on): Devin for Terminal's documentation does not name the hosts it calls, and Muse
+Code will not start a turn without a model catalog it reads from an undocumented endpoint.
 
-## 6. What it does not do
+## 7. What it does not do
 
 - **Content that is not JSON is not inspected.** A gRPC or Connect stream, or a server-sent event
   stream answering a GET, gets no DLP and no holds. The gateway still swaps the key, honors the
@@ -183,7 +222,8 @@ M51 checks all of this on the kind cluster against a mock vendor:
 - the gateway redacts a secret the harness sent;
 - the traffic is metered;
 - a host that is not the vendor's is refused;
-- every vendor-tier catalog class (`AnthropicManaged`) answers from its bound tool, through the
-  gateway, against the mock vendor's Managed Agents API.
+- every vendor-tier catalog class answers through the gateway against the mock vendor: one with
+  tools (`AnthropicManaged`, the mock's Managed Agents API) from its bound tool, one without
+  (`Devin`, the mock's Devin API) with its answer.
 
 A vendor-account class (`Cursor`) has no test double: `hack/vendor-smoke.sh` is its gate.

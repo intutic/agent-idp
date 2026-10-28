@@ -30,6 +30,7 @@ image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) s
 | `AgentCore` | `agentcore` | `harness-agentcore` | An image written to the AWS Bedrock AgentCore Runtime contract (POST /invocations), served through its bridge. |  |  |
 | `OpenWebUI` | `openwebui` | `harness-openwebui` | Open WebUI's chat pipeline, the agent's tools as an MCP tool server. |  |  |
 | `AnthropicManaged` | `anthropicmanaged` | `harness-anthropicmanaged` | An Anthropic Managed Agents agent, its loop and tool container Anthropic's, the agent's tools called from the sandbox. |  | yes |
+| `Devin` | `devin` | `harness-devin` | A Devin session, its loop and machine Cognition's, one session per conversation. |  | yes |
 | `Cursor` | `cursor` | `harness-cursor` (built locally) | Cursor's agent CLI over the Agent Client Protocol, on a model Cursor hosts, working in the agent's workspace. | yes | yes |
 | `Antigravity` | `antigravity` | `harness-antigravity` (built locally) | Google's Antigravity CLI in headless streaming mode, on the Gemini API, working in the agent's workspace. | yes | yes |
 | `N8n` | `n8n` | `harness-n8n` (built locally) | An n8n AI Agent workflow (chat trigger, OpenAI chat model, memory, MCP tools). |  |  |
@@ -75,7 +76,7 @@ built; *waiting on the vendor*, one whose vendor does not yet document what a cl
 | Pi | hook | `Pi` |  |
 | Hermes | hook | `Hermes` |  |
 | GitHub Copilot | hook | `Copilot` | Copilot's agent runs as the Copilot CLI, with the platform's model (bring your own key). |
-| Muse Code | hook | *waiting on the vendor* | Its session protocol (`muse serve`) is documented; the host and credential header the CLI uses, and its CA setting, are not: no class until they are. |
+| Muse Code | hook | *waiting on the vendor* | Its endpoint settings work (`endpoint_transport.base_url` with `auth: bearer`, and `ca_bundle`), but it starts no turn without its model catalog, which it reads from an undocumented `/muse-code/models` or from a settings `model_catalog` row whose `profile` is undocumented: no class until one is documented. |
 | Grok Build | hook | `Grok` |  |
 | OpenCode | hook | `OpenCode` |  |
 | DeepSeek dsh | hook | `DSH` |  |

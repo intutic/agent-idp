@@ -314,10 +314,10 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 	modelName := target.name(routed)
 	switch {
 	case guardian != nil && guardian.Vendor != nil:
-		// The vendor's own API, through the egress gateway, for a harness that speaks OpenAI's
-		// protocol; a vendor CLI goes to the vendor's hosts as it always does.
+		// The vendor's own API, through the egress gateway, for a harness that calls it; a vendor
+		// CLI goes to the vendor's hosts as it always does.
 		v, _ := modelvendor.Lookup(ma.Spec.Model.Vendor.Name)
-		modelBaseURL, modelName = v.OpenAIBaseURL, ma.Spec.Model.Model
+		modelBaseURL, modelName = v.BaseURL, ma.Spec.Model.Model
 	case routed:
 		modelBaseURL = fmt.Sprintf("http://localhost:%d/v1", intuticshim.SidecarPort)
 	}

@@ -861,6 +861,17 @@ harnessClasses:
       cancel: true, inputRequired: true, eventStream: true, toolGates: true,
       vendorModels: [anthropic]}
     defaults: {command: [python3, /app/main.py]}
+  # devin runs on Cognition's own service: its agents set model.backend Vendor, model.vendor devin,
+  # and model.model a Devin mode (normal, fast, ...) or any other name for the organization's
+  # default (docs/guides/vendor-models.md). Devin's API takes no tools from its caller, so the
+  # agent's bound tools are not offered.
+  devin:
+    description: A Devin session, its loop and machine Cognition's, one session per conversation.
+    image: {repository: ghcr.io/intutic/harness-devin, tag: dev}
+    capabilities: {toolCalling: false, toolProtocols: [], kagentBYO: false, asyncTasks: true,
+      cancel: true, inputRequired: false, eventStream: true, toolGates: false,
+      vendorModels: [devin]}
+    defaults: {command: [python3, /app/main.py]}
   # cursor is off and has no image: the image contains Cursor's agent CLI, which is proprietary,
   # so this project never publishes it, and it runs only on Cursor's own service (model.backend
   # Vendor, model.vendor cursor), which no test double answers. Build it yourself, run

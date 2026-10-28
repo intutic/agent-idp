@@ -129,6 +129,10 @@ data:
     upstream: %[7]s:443
     caPEM: |
 %[8]s
+  devin: |
+    upstream: %[7]s:443
+    caPEM: |
+%[8]s
 `, mock, system, indent(certPEM), indent(keyPEM), vendorKey, ns, mockHost, "      "+strings.ReplaceAll(strings.TrimSpace(certPEM), "\n", "\n      ")))
 		_, err = utils.Run(exec.Command("kubectl", "-n", system, "rollout", "status", "deploy/"+mock, "--timeout=120s"))
 		Expect(err).NotTo(HaveOccurred())
@@ -249,6 +253,7 @@ spec:
 	It("runs every vendor-tier catalog class on the vendor, its tool called from the sandbox", func() {
 		// The mock vendor serves Anthropic's Managed Agents API too: the anthropicmanaged class's
 		// agent calls its echo tool, a custom tool the harness runs against the bound MCP server.
+		// It serves Devin's API: the devin class, which takes no tools, answers with Devin's echo.
 		const classes = "e2e-m51-classes"
 		m31Setup(classes)
 		DeferCleanup(func() {
@@ -257,12 +262,21 @@ spec:
 		DeferCleanup(func() { m31DumpOnFailure(classes) }) // runs first: cleanups run last-in first-out
 		applyManifestM15(fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata: {name: vendor-key, namespace: %s}\nstringData: {api-key: %s}\n",
 			classes, vendorKey))
-		model := "  model:\n    backend: Vendor\n    model: claude-mock\n    vendor: {name: anthropic, credentialSecretRef: {name: vendor-key, key: api-key}}"
+		models := map[string]string{"anthropic": "claude-mock", "devin": "fast"}
 		vendorClasses := harnessCatalog("vendor")
 		Expect(vendorClasses).NotTo(BeEmpty())
 		for _, c := range vendorClasses {
 			By(c.Type)
 			name := "vendor-" + c.Class
+			Expect(c.Capabilities.VendorModels).NotTo(BeEmpty(), c.Class)
+			vendor := c.Capabilities.VendorModels[0]
+			model := fmt.Sprintf("  model:\n    backend: Vendor\n    model: %s\n    vendor: {name: %s, credentialSecretRef: {name: vendor-key, key: api-key}}",
+				models[vendor], vendor)
+			if c.Tools == "none" {
+				applyManifestM15(m51AgentWithoutTools(classes, name, c.Type, model))
+				m51AskVendor(classes, name, 10*time.Minute)
+				continue
+			}
 			applyManifestM15(m31AgentWithToolOn(classes, name, "    type: "+c.Type, c.Tools, model))
 			m31Ask(classes, name, "mock-"+c.Tools+"-echo", 10*time.Minute)
 		}
@@ -282,6 +296,31 @@ except Exception as e:
 		Expect(out).To(ContainSubstring("403"), "the gateway refused the tunnel")
 	})
 })
+
+// m51AgentWithoutTools is a vendor-hosted agent of a class that takes no tools.
+func m51AgentWithoutTools(namespace, name, harnessType, modelBlock string) string {
+	return fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: %[1]s, namespace: %[2]s}
+spec:
+  harness: {type: %[3]s}
+%[4]s
+  sandbox: {enabled: true}
+`, name, namespace, harnessType, modelBlock)
+}
+
+// m51AskVendor sends one message through the gateway until the reply is the mock vendor's echo
+// of it, within within.
+func m51AskVendor(namespace, agent string, within time.Duration) {
+	waitForGatewayEndpointM15(namespace, agent, m31GatewayEndpoint)
+	Eventually(func(g Gomega) {
+		status, out := gatewayRPC(m31GatewayEndpoint, namespace, agent, fmt.Sprintf(`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":`+
+			`{"kind":"message","role":"user","messageId":"m-%d","parts":[{"kind":"text","text":"hello vendor class"}]}}}`, time.Now().UnixNano()), false)
+		g.Expect(status).To(Equal(200), out)
+		g.Expect(out).To(MatchRegexp(`mockllm-echo: (?s:.*)hello vendor class`), "the vendor (which refuses any other key) answered")
+	}, within, 10*time.Second).Should(Succeed())
+}
 
 // selfSignedServerCert is a certificate for host that is its own root, for a test double.
 func selfSignedServerCert(host string) (certPEM, keyPEM string) {

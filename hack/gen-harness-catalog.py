@@ -15,6 +15,7 @@
     hack/gen-harness-catalog.py class-bridge NAME   # the bridge image and a2aPort of the class running image NAME, if it has one
     hack/gen-harness-catalog.py class-model-api NAME  # the model API the class running image NAME calls (openai by default; vendor for a vendor-hosted model)
     hack/gen-harness-catalog.py class-tool-gates NAME  # whether that class asks Intutic's tool-call gate before its tool calls (true/false)
+    hack/gen-harness-catalog.py class-tool-calling NAME  # whether that class takes bound tools (true/false)
     hack/gen-harness-catalog.py class-intutic-hooks NAME  # Intutic's name for that class's coding CLI, whose hook gate covers its own tools ("" for none)
     hack/gen-harness-catalog.py matrix           # CI's conformance matrix (JSON)
 
@@ -280,6 +281,12 @@ def main(argv: list[str]) -> int:
         for c in cat["classes"]:
             if c["image"] == argv[1]:
                 print(capabilities(cat, c).get("intuticHooks", ""))
+                break
+        return 0
+    if argv and argv[0] == "class-tool-calling":
+        for c in cat["classes"]:
+            if c["image"] == argv[1]:
+                print("true" if capabilities(cat, c).get("toolCalling") else "false")
                 break
         return 0
     if argv and argv[0] == "class-tool-gates":

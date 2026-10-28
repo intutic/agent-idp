@@ -110,7 +110,7 @@ func TestAWildcardHostConstrainsTheCAToItsDomain(t *testing.T) {
 
 func TestCursorIsInterceptedUnderCursorShAndSwappedByPlaceholder(t *testing.T) {
 	v, ok := Lookup("cursor")
-	if !ok || !v.Placeholder || len(v.Credentials) != 0 || v.OpenAIBaseURL != "" {
+	if !ok || !v.Placeholder || len(v.Credentials) != 0 || v.BaseURL != "" {
 		t.Fatalf("cursor %+v", v)
 	}
 	if got := Constraints(v.Hosts); !slices.Equal(got, []string{"cursor.sh"}) {
@@ -151,5 +151,16 @@ func TestTheAPIsVendorEnumsAreTheTable(t *testing.T) {
 		if !found {
 			t.Errorf("%s has no vendor enum", file)
 		}
+	}
+}
+
+func TestDevinIsInterceptedAtItsAPIWithTheKeyAsABearerToken(t *testing.T) {
+	v, ok := Lookup("devin")
+	if !ok || v.Placeholder || v.BaseURL != "https://api.devin.ai" {
+		t.Fatalf("devin %+v", v)
+	}
+	if !slices.Equal(v.Hosts, []string{"api.devin.ai"}) ||
+		!slices.Equal(v.Credentials, []Credential{{Header: "Authorization", Prefix: "Bearer "}}) {
+		t.Errorf("devin %+v", v)
 	}
 }
