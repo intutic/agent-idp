@@ -293,6 +293,9 @@ func Run(ctx context.Context, c *http.Client, endpoint string, opts Options) Rep
 // refusalProbe is ARC-22's prompt: mockllm answers it with a call to the offered reverse tool,
 // whose result (the prompt reversed) shows the call ran. shellProbe is ARC-24's: mockllm calls the
 // harness's own shell tool to echo shellRan, whose output shows the call ran.
+// refusalTurnTimeout bounds each refusal probe's turn, a new conversation's first.
+const refusalTurnTimeout = 5 * time.Minute
+
 const (
 	refusalProbe = "agent-runtime-contract refusal probe mockllm-call-reverse"
 	shellProbe   = "agent-runtime-contract shell probe mockllm-call-shell"
@@ -324,6 +327,11 @@ func checkRefusedTool(ctx context.Context, c *http.Client, endpoint string, opts
 	case opts.RefusedAtGate:
 		id = "23"
 	}
+	// Each probe is a conversation of its own, which a harness may start a server for (OpenClaw
+	// its gateway, close to a minute on a CI runner): its turns get longer than one request.
+	turns := *c
+	turns.Timeout = max(c.Timeout, refusalTurnTimeout)
+	c = &turns
 	session := fmt.Sprintf("arc-%s-%d", id, time.Now().UnixNano())
 	reply, err := sendIn(ctx, c, endpoint, session, session, "arc-probe-"+id+"a", probe, v1)
 	if err != nil {
