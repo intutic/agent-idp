@@ -5,9 +5,11 @@ Bugs found while running Intutic's proxy (`packages/proxy`, v3.0.5) as the platf
 was read from the v3.0.5 source and reproduced against our mockllm, never against a vendor. The
 first two have fixes open upstream; the rest are filed as issues: 3
 [intutic/intutic#392](https://github.com/intutic/intutic/issues/392), 4
-[#393](https://github.com/intutic/intutic/issues/393), 5
+[#393](https://github.com/intutic/intutic/issues/393) (fix:
+[#399](https://github.com/intutic/intutic/pull/399)), 5
 [#394](https://github.com/intutic/intutic/issues/394), 6
-[#395](https://github.com/intutic/intutic/issues/395), and two limits of the harnesses' own hooks,
+[#395](https://github.com/intutic/intutic/issues/395) (fix:
+[#400](https://github.com/intutic/intutic/pull/400)), and two limits of the harnesses' own hooks,
 Gemini CLI over ACP [#396](https://github.com/intutic/intutic/issues/396) (upstream:
 [google-gemini/gemini-cli#30005](https://github.com/google-gemini/gemini-cli/issues/30005)) and
 Cline's run-stopping gate [#397](https://github.com/intutic/intutic/issues/397):
@@ -19,7 +21,7 @@ Cline's run-stopping gate [#397](https://github.com/intutic/intutic/issues/397):
   translation both ways (a streamed Responses call to an Anthropic-format target is still
   translated as Chat Completions there, a follow-up).
 
-The platform works around both with 3.0.5: the guardian names each call's model for the wire it
+The platform runs 3.0.7, which leaves both as 3.0.5 had them, and works around them: the guardian names each call's model for the wire it
 came in on, and its relay restores the name (`pkg/guardrails/intuticshim/intutic.go`,
 `intuticAlias`). Once a release carries #387, the guardian sets `INTUTIC_UPSTREAM_WIRE=passthrough`
 on the proxy and the naming goes. The relay stays: it keeps the router's key out of the proxy.
@@ -176,3 +178,10 @@ the file within `~/.openclaw` (for example `~/.openclaw/plugins/`).
 
 The platform's gates sidecar does both (`images/intutic-gates/agentidp-gates.mjs`,
 `homeOpenclawPlugin`).
+
+**Fix.** [#400](https://github.com/intutic/intutic/pull/400) enables the plugin by name. The
+file's location turned out not to matter in a plain home: OpenClaw registers it from
+`~/.intutic/hooks/openclaw/` once it is enabled. The safety check fails only in our sandbox, where
+the harness copies `~/.openclaw` into the CLI's own home and the plugin's absolute path points
+outside it. So once a release carries #400, the sidecar keeps moving the file and naming it by
+`~`, and stops writing the entry.
