@@ -64,6 +64,9 @@ jobs:
     name: ${{ matrix.harness }}
     needs: images
     runs-on: ubuntu-latest
+    # The slowest image (OpenClaw) takes about 20 minutes; a hung run fails here, its log kept,
+    # rather than at GitHub's six hours.
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:
