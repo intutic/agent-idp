@@ -178,7 +178,8 @@ func TestTheIntuticProxyContainerListensOnLocalhostBesideTheGuardian(t *testing.
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
 	}
-	if env["UPSTREAM_URL"] != IntuticRelayURL || env["INTUTIC_UPSTREAM_WIRE"] != "passthrough" || env["INTUTIC_PROXY_BIND"] != "127.0.0.1" || env["PORT"] != "4100" {
+	if env["UPSTREAM_URL"] != IntuticRelayURL || env["INTUTIC_UPSTREAM_WIRE"] != "passthrough" ||
+		env["INTUTIC_PROXY_BIND"] != "127.0.0.1" || env["PORT"] != "4100" {
 		t.Errorf("env = %v", env)
 	}
 	if IntuticProxyURL != "http://127.0.0.1:4100" || IntuticRelayURL != "http://127.0.0.1:4101" ||
