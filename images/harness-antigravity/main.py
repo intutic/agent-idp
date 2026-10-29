@@ -8,7 +8,8 @@ names a localhost proxy of the adapter's: the CLI asks for its own model ids (ge
 a flash-lite one for its helper calls), and the proxy puts the agent's model in their place on
 the way to the platform's Gemini route, behind the shim's session model proxy (the session header
 on every call). It also drops the comments of an event stream, which the CLI's parser refuses: the
-keep-alive the guardian sends on a call it holds for approval.
+keep-alive the guardian sends on a call it holds for approval. And it moves the tool responses the
+CLI sends in a model content to a user content, where the router's Gemini translation reads them.
 
 One process per conversation, in headless streaming mode (--input-format and --output-format
 stream-json): a turn is one {"event": "user"} line on its stdin, its step_update events the turn's
@@ -74,6 +75,32 @@ def without_comments(lines):
         yield b"".join(event)
 
 
+def user_tool_responses(body: bytes) -> bytes:
+    """A Gemini request with each tool response the CLI put in a model content moved to a user
+    content of its own after it, where Gemini's API puts them: the router's Gemini translation
+    reads them only there, and a model content of them alone reached a non-Gemini model as an
+    empty assistant message, the tool's result lost. A body with none is returned as it came."""
+    try:
+        request = json.loads(body)
+        contents = request["contents"]
+    except (ValueError, TypeError, KeyError):
+        return body
+    out, moved = [], False
+    for c in contents:
+        responses = [p for p in c.get("parts", []) if "functionResponse" in p] if c.get("role") == "model" else []
+        if not responses:
+            out.append(c)
+            continue
+        moved, rest = True, [p for p in c["parts"] if "functionResponse" not in p]
+        if rest:
+            out.append({**c, "parts": rest})
+        out.append({"role": "user", "parts": responses})
+    if not moved:
+        return body
+    request["contents"] = out
+    return json.dumps(request).encode()
+
+
 def first_prompt(prompt: str, system: str) -> str:
     return f"{system}\n\n{prompt}" if system else prompt
 
@@ -122,7 +149,7 @@ class ModelProxy:
         if upstream is None:
             h.send_error(404, "no such conversation")
             return
-        body = h.rfile.read(int(h.headers.get("Content-Length") or 0)) if h.command == "POST" else None
+        body = user_tool_responses(h.rfile.read(int(h.headers.get("Content-Length") or 0))) if h.command == "POST" else None
         headers = {k: v for k, v in h.headers.items() if k.lower() not in _HOP}
         req = urllib.request.Request(upstream + model_path("/" + parts[3], self.model), body, headers, method=h.command)
         try:

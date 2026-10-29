@@ -82,6 +82,24 @@ class HelpersTest(unittest.TestCase):
         stream = [b": held for approval\n", b"\n", b": held\n", b"\n", b"data: {\"a\": 1}\n", b": note\n", b"\n", b"data: {}\n"]
         self.assertEqual(list(main.without_comments(stream)), [b'data: {"a": 1}\n\n', b"data: {}\n"])
 
+    def test_a_tool_response_in_a_model_content_moves_to_a_user_content(self):
+        # The router's Gemini translation reads a functionResponse only in a user content: one in
+        # a model content reached a non-Gemini model as an empty assistant message, its result lost.
+        call = {"functionCall": {"name": "call_mcp_tool", "args": {}}}
+        response = {"functionResponse": {"name": "call_mcp_tool", "response": {"output": "echoed"}}}
+        body = json.dumps({"contents": [{"role": "user", "parts": [{"text": "hi"}]},
+                                        {"role": "model", "parts": [call]},
+                                        {"role": "model", "parts": [response]},
+                                        {"role": "model", "parts": [{"text": "so"}, call, response]}]}).encode()
+        self.assertEqual(json.loads(main.user_tool_responses(body))["contents"],
+                         [{"role": "user", "parts": [{"text": "hi"}]},
+                          {"role": "model", "parts": [call]},
+                          {"role": "user", "parts": [response]},
+                          {"role": "model", "parts": [{"text": "so"}, call]},
+                          {"role": "user", "parts": [response]}])
+        for unchanged in (b'{"contents":[]}', b"not json", json.dumps({"contents": [{"role": "user", "parts": [response]}]}).encode()):
+            self.assertIs(main.user_tool_responses(unchanged), unchanged)
+
     def test_the_settings_name_the_gemini_provider_and_the_tools(self):
         home = pathlib.Path(_TMP.name, "settings-home")
         main.settings(home, "http://127.0.0.1:4011/mcp")
