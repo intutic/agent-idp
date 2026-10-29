@@ -64,7 +64,7 @@ built; *waiting on the vendor*, one whose vendor does not yet document what a cl
 |---|---|---|---|
 | Claude Code | hook | `ClaudeCode` |  |
 | Cursor | hook | `Cursor` | The IDE runs as Cursor's headless CLI (`agent`), on Cursor's own service: off until your smoke run. |
-| Windsurf | hook | *waiting on the vendor* | Windsurf is now Devin Desktop; its headless CLI, Devin for Terminal (`devin`), runs on Cognition's own service, whose hosts the CLI's documentation does not name: no class until it does. |
+| Windsurf | hook | `Devin` | Windsurf is now Devin Desktop. Devin's agent runs here through Devin's documented API, one Devin session per conversation, with no platform tools and no hook gate. Its headless CLI, Devin for Terminal, has no class: its documentation names none of its hosts. |
 | Antigravity and Gemini CLI | hook | `Antigravity` | The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`. |
 | Codex | hook | `Codex` |  |
 | OpenHands | hook | `OpenHands` |  |

@@ -276,6 +276,7 @@ classes:
     tier: vendor
     tools: none
     capabilities: {toolCalling: false, toolProtocols: [], toolGates: false, kagentBYO: false, inputRequired: false, eventStream: true, vendorModels: [devin]}
+    intutic: [windsurf]
   - class: cursor
     type: Cursor
     image: cursor
@@ -484,7 +485,7 @@ classes:
 intutic:
   - {id: claude-code, name: Claude Code, kind: hook}
   - {id: cursor, name: Cursor, kind: hook, note: "The IDE runs as Cursor's headless CLI (`agent`), on Cursor's own service: off until your smoke run."}
-  - {id: windsurf, name: Windsurf, kind: hook, waiting: true, note: "Windsurf is now Devin Desktop; its headless CLI, Devin for Terminal (`devin`), runs on Cognition's own service, whose hosts the CLI's documentation does not name: no class until it does."}
+  - {id: windsurf, name: Windsurf, kind: hook, note: "Windsurf is now Devin Desktop. Devin's agent runs here through Devin's documented API, one Devin session per conversation, with no platform tools and no hook gate. Its headless CLI, Devin for Terminal, has no class: its documentation names none of its hosts."}
   - {id: antigravity, name: Antigravity and Gemini CLI, kind: hook, note: "The IDE runs as the Antigravity CLI (`agy`); Gemini CLI is its own class, `gemini`."}
   - {id: codex, name: Codex, kind: hook}
   - {id: openhands, name: OpenHands, kind: hook}

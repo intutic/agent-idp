@@ -177,9 +177,9 @@ A `ManagedAgent` names its harness with `spec.harness.type`:
 - **A harness class** (`LangGraph`, `ClaudeCode`, `Codex`, `QwenCode`, ... — every built-in one is in
   [docs/guides/harness-catalog.md](docs/guides/harness-catalog.md) — or one you add): a cluster-scoped `HarnessClass`
   supplies the image and defaults. The chart installs the built-in ones (`harnessClasses` values, generated from
-  `hack/harness-catalog.yaml`); `kubectl get harnessclasses` lists what a cluster offers. The coding-agent CLIs run on three protocol-family adapters in
-  `images/arc-shim` (Claude Code's stream-json, Codex's app-server, and the Agent Client Protocol, which carries
-  Qwen Code and other ACP agents), so another CLI of a family needs an image, not an adapter.
+  `hack/harness-catalog.yaml`); `kubectl get harnessclasses` lists what a cluster offers. The coding-agent CLIs run on four protocol-family adapters in
+  `images/arc-shim` (Claude Code's stream-json, Codex's app-server, Pi's RPC, and the Agent Client Protocol, which
+  carries Qwen Code and other ACP agents), so another CLI of a family needs an image, not an adapter.
 - **`Custom`** with `spec.harness.image`: your own harness, for one agent.
 - **`External`** with `spec.harness.external.url`: an A2A agent that runs off the platform. Nothing runs for it;
   the gateway fronts its URL with its own TLS and credential, and it gets caller authentication, guardrails at the
@@ -190,7 +190,7 @@ A class or Custom harness runs in agent-sandbox. On kagent 1.0 it can run in kag
 
 [docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
 
-A turn is an A2A task (contract 0.3): a client can send without waiting, follow the task's steps by stream or poll,
+A turn is an A2A task (contract 0.3 and later; the contract is at 0.6.0): a client can send without waiting, follow the task's steps by stream or poll,
 cancel it, have its updates pushed to a webhook, approve what it waits on from the task itself, and come back to it
 after a restart ([docs/guides/async-tasks-and-approvals.md](docs/guides/async-tasks-and-approvals.md)). A product that
 runs agents for its users uses the platform through that, the platform API's conversations and the Kubernetes API
