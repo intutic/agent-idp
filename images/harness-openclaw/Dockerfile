@@ -21,9 +21,12 @@ USER 65532:65532
 # The Gateway binds its port before its agent is prepared (a prompt then is refused UNAVAILABLE,
 # most often after a restart, while it inspects its agent database): /startupz says when startup,
 # that inspection included, has settled, and /readyz when it serves.
+# Each conversation's Gateway holds a gigabyte and more: two are kept running, a third stopping the
+# least recently used idle one, which resumes its session when its conversation comes back
+# (ACP_MAX_LIVE).
 ENV ACP_PRESTART="openclaw gateway run --port {port} --bind loopback --auth none" \
     ACP_PRESTART_READY="http://127.0.0.1:{port}/startupz http://127.0.0.1:{port}/readyz" \
     ACP_COMMAND="openclaw acp --url ws://127.0.0.1:{port} --no-prefix-cwd" ACP_MCP=config \
     ACP_SYSTEM_FILE=AGENTS.md ACP_HARNESS_NAME=harness-openclaw \
-    ACP_PRESTART_STATE=~/.openclaw \
+    ACP_PRESTART_STATE=~/.openclaw ACP_MAX_LIVE=2 \
     ACP_CONFIG_TEMPLATE=/etc/agentidp/openclaw.json.tmpl ACP_CONFIG_PATH=~/.openclaw/openclaw.json

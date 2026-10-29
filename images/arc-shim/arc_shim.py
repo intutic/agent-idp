@@ -1487,11 +1487,13 @@ class Conversations:
     a conversation's first turn, made again when its process has exited or a task has added tools
     since it started (tools_generation: the agent listed its tools when it started), and closed once
     idle for idle seconds with no turn running. Each resumes its session from the workspace when
-    made again. make(context_id, session_id) answers an object with alive, close(), last_used (a
-    time.monotonic()) and turn_lock."""
+    made again. With max_live, at most that many are kept: a new one closes the least recently used
+    with no turn running first (an agent whose conversations each run a server, OpenClaw's gateway
+    of a gigabyte and more, would otherwise fill the sandbox's memory). make(context_id, session_id)
+    answers an object with alive, close(), last_used (a time.monotonic()) and turn_lock."""
 
-    def __init__(self, make: Callable[[str, str], Any], idle: float, name: str):
-        self._make, self._idle = make, idle
+    def __init__(self, make: Callable[[str, str], Any], idle: float, name: str, max_live: int = 0):
+        self._make, self._idle, self._max_live = make, idle, max_live
         self._items: dict[str, tuple[Any, int]] = {}
         self._lock = threading.Lock()
         threading.Thread(target=self._reap, daemon=True, name=f"{name}-reaper").start()
@@ -1499,11 +1501,18 @@ class Conversations:
     def get(self, context_id: str, session_id: str):
         key = f"{context_id or 'stateless'}\x00{session_id}"
         with self._lock:
-            conv, generation = self._items.get(key, (None, -1))
-            if conv is not None and conv.alive:
-                if generation == tools_generation() or conv.turn_lock.locked():
+            conv, generation = self._items.pop(key, (None, -1))
+            if conv is not None:
+                if conv.alive and (generation == tools_generation() or conv.turn_lock.locked()):
+                    self._items[key] = (conv, generation)
                     return conv
-                conv.close()  # before its successor resumes the same session
+                # Before its successor resumes the same session; one half exited (the agent, or a
+                # server it runs beside it) leaves the other running until closed.
+                conv.close()
+            if self._max_live:
+                idle = sorted((c.last_used, k) for k, (c, _) in self._items.items() if not c.turn_lock.locked())
+                for _, k in idle[:max(0, len(self._items) - self._max_live + 1)]:
+                    self._items.pop(k)[0].close()
             generation = tools_generation()
             conv = self._make(context_id, session_id)
             self._items[key] = (conv, generation)

@@ -120,6 +120,7 @@ is one), and set in the class's `defaults.env`:
 | `ACP_PRESTART` | a command started before the agent, for one that needs its own server beside it; it listens on `{port}`, and the agent starts once it does |
 | `ACP_PRESTART_STATE` | `~/path`, the prestart server's state; when the server will not start on it (it exits before it is ready, three times), the state is moved aside to `<path>.unstartable-<UTC time>` (never deleted), the config rendered again, and the server started on fresh state: the conversation goes on, the conversation so far in the agent's next prompt. Gives the agent a HOME of the conversation's own |
 | `ACP_PRESTART_READY` | URLs (space-separated) the prestart server answers 200 on once it is ready, for one that listens before it is (`http://127.0.0.1:{port}/readyz`) |
+| `ACP_MAX_LIVE` | at most this many conversations' agents (and prestart servers) kept running; a new one stops the least recently used idle one, which resumes its session when its conversation comes back. Default: no limit (OpenClaw's image sets 2: each conversation's Gateway holds a gigabyte and more) |
 
 The template, `ACP_COMMAND`, `ACP_PRESTART` and `ACP_PRESTART_READY` may name `{base_url}`, `{api_key}`, `{model}`, `{mcp_url}`,
 `{cwd}`, `{home}` and `{port}`. The API key is the platform's placeholder: the guardian holds the real one.

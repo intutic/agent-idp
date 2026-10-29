@@ -39,6 +39,9 @@ in its defaults.env; images/harness-acp-base is the image to build FROM):
     ACP_PRESTART_READY   URLs (space-separated) the prestart server answers 200 on once it is ready,
                          when listening is not yet ready (OpenClaw's Gateway binds before its agent
                          is prepared): the agent starts once every one does
+    ACP_MAX_LIVE         at most this many conversations' agents (and prestart servers) are kept
+                         running; a new one stops the least recently used idle one first, which
+                         resumes its session when its conversation comes back. Default: no limit
 
 The template, ACP_COMMAND, ACP_PRESTART and ACP_PRESTART_READY may name {base_url}, {api_key}, {model}, {mcp_url}, {cwd}, {home}
 and {port}: the agent's model URL, key and model name (as ACP_PROTOCOL forms them), the bound
@@ -468,7 +471,8 @@ class AcpAdapter(arc_shim.Adapter):
     def __init__(self, rt):
         super().__init__(rt)
         self._conversations = arc_shim.Conversations(
-            lambda context_id, session_id: _Conversation(self.rt, context_id, session_id, self._log), IDLE_SECONDS, "acp")
+            lambda context_id, session_id: _Conversation(self.rt, context_id, session_id, self._log), IDLE_SECONDS, "acp",
+            max_live=int(os.environ.get("ACP_MAX_LIVE") or 0))
 
     def _log(self, msg: str) -> None:
         print(f"{self.name}: {msg}", flush=True)

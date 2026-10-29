@@ -718,6 +718,28 @@ class ConversationsTest(unittest.TestCase):
         self.assertIsNot(third, second, "...and made again, so the agent lists the new tools")
         self.assertIs(convs.get("ctx", "s1"), third)
 
+    def test_an_exited_conversation_is_closed_before_it_is_made_again(self):
+        made = []
+        convs = arc_shim.Conversations(lambda c, s: made.append(self.Proc()) or made[-1], 1800, "test")
+        first = convs.get("ctx", "s1")
+        first.alive = False  # the agent exited; a server it ran beside it may not have
+        self.assertIsNot(convs.get("ctx", "s1"), first)
+        self.assertTrue(first.closed, "what is left of it is stopped")
+
+    def test_past_max_live_the_least_recently_used_idle_conversation_is_closed(self):
+        made = []
+        convs = arc_shim.Conversations(lambda c, s: made.append(self.Proc()) or made[-1], 1800, "test", max_live=2)
+        a, b = convs.get("a", "s"), convs.get("b", "s")
+        a.last_used, b.last_used = 2.0, 1.0
+        with a.turn_lock:
+            c = convs.get("c", "s")
+        self.assertTrue(b.closed, "the least recently used idle one goes")
+        self.assertFalse(a.closed or c.closed)
+        with a.turn_lock, c.turn_lock:
+            convs.get("d", "s")
+        self.assertFalse(a.closed or c.closed, "one with a turn running is never closed under it")
+        self.assertIsNot(convs.get("b", "s"), b, "a closed one is made again when its conversation comes back")
+
 
 class SessionModelProxyTest(unittest.TestCase):
     def test_one_proxy_with_the_session_in_the_path(self):
