@@ -243,8 +243,8 @@ func TestTheGuardianServesGeminiThroughTheIntuticProxy(t *testing.T) {
 		return rec
 	}
 	rec := send("/v1beta/models/gemini-3-pro:generateContent?key=placeholder")
-	if gotPath != geminiChatPath || intuticModelName(gotModel) != "gemini-3-pro" || !strings.HasPrefix(gotModel, intuticAliasPrefix) {
-		t.Errorf("the proxy got %s for model %q, want Chat Completions for gemini-3-pro, named for it", gotPath, gotModel)
+	if gotPath != geminiChatPath || gotModel != "gemini-3-pro" {
+		t.Errorf("the proxy got %s for model %q, want Chat Completions for gemini-3-pro", gotPath, gotModel)
 	}
 	if !strings.Contains(rec.Body.String(), `"candidates"`) || !strings.Contains(rec.Body.String(), `"text":"hi"`) {
 		t.Errorf("answer = %d %s, want Gemini's", rec.Code, rec.Body)

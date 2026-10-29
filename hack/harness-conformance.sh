@@ -336,7 +336,8 @@ if [[ "${ARC_INTUTIC:-}" == 1 ]]; then
       -e GUARDIAN_UPSTREAM_API_KEY=sk-arc-conformance -e GUARDIAN_INTUTIC_RELAY_UPSTREAM_URL="http://${MOCK}:8000" \
       "$GUARDIAN_IMAGE" -config /etc/guardian/guardian.yaml >/dev/null
     docker run -d --rm --name "$INTUTIC" --network "container:$GUARDIAN" -v "$SOPS_DIR:/etc/intutic-sops:ro" \
-      -e UPSTREAM_URL=http://127.0.0.1:4101 -e INTUTIC_LOCAL_BUDGET_ENFORCE=0 -e INTUTIC_HOLDS_AT_GATES=1 \
+      -e UPSTREAM_URL=http://127.0.0.1:4101 -e INTUTIC_UPSTREAM_WIRE=passthrough \
+      -e INTUTIC_LOCAL_BUDGET_ENFORCE=0 -e INTUTIC_HOLDS_AT_GATES=1 \
       "$INTUTIC_IMAGE" >/dev/null
     sh -c "$(intutic_ready_cmd)"
     if [[ "$TOOL_GATES" == true ]]; then

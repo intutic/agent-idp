@@ -5,9 +5,9 @@
   "type": "module",
   "license": "Apache-2.0",
   "dependencies": {
-    "@intutic/cli": "3.0.7",
-    "@intutic/gate": "3.0.7",
-    "@intutic/shared-types": "3.0.7",
-    "@intutic/sync-daemon": "3.0.7"
+    "@intutic/cli": "3.0.8",
+    "@intutic/gate": "3.0.8",
+    "@intutic/shared-types": "3.0.8",
+    "@intutic/sync-daemon": "3.0.8"
   }
 }

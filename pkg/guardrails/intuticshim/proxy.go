@@ -363,7 +363,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var gemini *geminiCall
-	var requested string // the model the call asked for, before the proxy's name for it
 	if cfg.Intutic {
 		var done bool
 		if body, gemini, done = p.intuticGemini(hw, r, body); done {
@@ -379,10 +378,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// detectors read) by this header: without it every conversation is one session.
 			r.Header.Set(intuticSessionHeader, session)
 		}
-		body = renameModel(body, func(model string) string {
-			requested = model
-			return intuticAlias(r.URL.Path, model)
-		})
 		r.Header.Set(intuticRelayHeader, p.relayToken)
 	}
 
@@ -397,23 +392,18 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if isStreaming(upstreamResp.Header.Get("Content-Type")) {
 		if cfg.Intutic {
-			p.readIntuticStream(upstreamResp, session, gemini, strings.HasSuffix(r.URL.Path, "/chat/completions"), requested)
+			p.readIntuticStream(upstreamResp, session, gemini)
 		}
 		hw.relayStream(upstreamResp)
 		return
 	}
-	p.relayBuffered(hw, cfg, upstreamResp, session, gemini, requested)
+	p.relayBuffered(hw, cfg, upstreamResp, session, gemini)
 }
 
 // readIntuticStream wraps a streamed answer from the Intutic proxy: its refusals recorded as
-// they pass, a Chat Completions stream's chunks repaired (chunks.go), and, for a Gemini call,
-// translated back to Gemini's stream.
-func (p *Proxy) readIntuticStream(upstreamResp *http.Response, session string, gemini *geminiCall, chat bool, model string) {
+// they pass and, for a Gemini call, translated back to Gemini's stream.
+func (p *Proxy) readIntuticStream(upstreamResp *http.Response, session string, gemini *geminiCall) {
 	upstreamResp.Body = p.watchIntuticStream(upstreamResp.Body, session)
-	if chat {
-		upstreamResp.Body = newChunkRepair(upstreamResp.Body, model)
-		upstreamResp.Header.Del("Content-Length")
-	}
 	if gemini == nil {
 		return
 	}
@@ -927,8 +917,7 @@ func (p *Proxy) swapVendorCredential(h http.Header) (string, error) {
 
 // relayBuffered handles a non-streaming upstream response: DLP-scans it, estimates cost
 // for the circuit breaker, and writes it to w.
-func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.Response, session string, gemini *geminiCall,
-	model string) {
+func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.Response, session string, gemini *geminiCall) {
 	respBody, err := io.ReadAll(io.LimitReader(upstreamResp.Body, maxBufferedBody+1))
 	if err != nil {
 		hw.fail(http.StatusBadGateway, "reading upstream response: "+err.Error())
@@ -937,9 +926,6 @@ func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.R
 
 	if cfg.Intutic {
 		p.auditIntuticResponse(upstreamResp, respBody, session)
-		if strings.HasSuffix(upstreamResp.Request.URL.Path, "/chat/completions") {
-			respBody = repairChatCompletion(respBody, model)
-		}
 	}
 	respBody, outcome, rule := p.applyDLP(upstreamResp.Request.Context(), cfg, respBody)
 	switch outcome {

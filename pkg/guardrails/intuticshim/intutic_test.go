@@ -178,7 +178,7 @@ func TestTheIntuticProxyContainerListensOnLocalhostBesideTheGuardian(t *testing.
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
 	}
-	if env["UPSTREAM_URL"] != IntuticRelayURL || env["INTUTIC_PROXY_BIND"] != "127.0.0.1" || env["PORT"] != "4100" {
+	if env["UPSTREAM_URL"] != IntuticRelayURL || env["INTUTIC_UPSTREAM_WIRE"] != "passthrough" || env["INTUTIC_PROXY_BIND"] != "127.0.0.1" || env["PORT"] != "4100" {
 		t.Errorf("env = %v", env)
 	}
 	if IntuticProxyURL != "http://127.0.0.1:4100" || IntuticRelayURL != "http://127.0.0.1:4101" ||
@@ -207,12 +207,11 @@ func TestTheIntuticProxyIsToldTheSession(t *testing.T) {
 	}
 }
 
-// The guardian names each call's model so the Intutic proxy, which picks a provider from the
-// name, forwards it in the wire it came in on, and its relay restores the name for the router.
-// fakeIntutic routes as Intutic 3.0.5 does (get_model_provider, wire_route): it forwards a call
-// whose model's provider speaks the call's wire, with the caller's headers, and refuses the rest.
-func TestTheRelayGivesTheRouterTheModelTheHarnessNamed(t *testing.T) {
-	var gotModel, gotRelay string
+// Under INTUTIC_UPSTREAM_WIRE=passthrough the Intutic proxy forwards each call in the wire it came
+// in, with its own model, whatever the model's name: the guardian and its relay leave the name as
+// the harness gave it, and the router gets that, without the relay's token.
+func TestTheRouterGetsTheModelTheHarnessNamed(t *testing.T) {
+	var gotModel, gotRelay, proxied string
 	router := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		var body struct{ Model string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -226,15 +225,7 @@ func TestTheRelayGivesTheRouterTheModelTheHarnessNamed(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		var req struct{ Model string }
 		_ = json.Unmarshal(body, &req)
-		m := strings.ToLower(req.Model)
-		anthropic := strings.Contains(m, "claude")
-		native := anthropic == strings.HasPrefix(r.URL.Path, "/v1/messages") &&
-			!strings.Contains(m, "gemini") && !strings.Contains(m, "/")
-		if !native {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"error":{"type":"unsupported_route"}}`)
-			return
-		}
+		proxied = req.Model
 		fwd, _ := http.NewRequest(r.Method, relay.URL+r.URL.Path, bytes.NewReader(body))
 		fwd.Header = r.Header.Clone()
 		resp, err := http.DefaultClient.Do(fwd)
@@ -252,16 +243,16 @@ func TestTheRelayGivesTheRouterTheModelTheHarnessNamed(t *testing.T) {
 	for _, tc := range []struct{ path, model string }{
 		{"/v1/messages", "mockllm"},                    // Claude Code on a model named otherwise
 		{"/v1/responses", "claude-sonnet-5-5"},         // Codex on a Claude model
-		{"/v1/chat/completions", "claude-sonnet-5-5"},  // a framework on a Claude model
-		{"/v1/chat/completions", "gemini-2.5-flash"},   // … on a Gemini model
+		{"/v1/chat/completions", "gemini-2.5-flash"},   // a framework on a Gemini model
 		{"/v1/chat/completions", "vertex/claude-opus"}, // … on a router name with a cloud's prefix
 	} {
-		gotModel, gotRelay = "", ""
+		gotModel, gotRelay, proxied = "", "", ""
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{"model":"`+tc.model+`","input":"hi"}`))
 		rec := httptest.NewRecorder()
 		p.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK || gotModel != tc.model || gotRelay != "" {
-			t.Errorf("%s %s: status %d, the router got model %q (relay header %q): %s", tc.path, tc.model, rec.Code, gotModel, gotRelay, rec.Body)
+		if rec.Code != http.StatusOK || proxied != tc.model || gotModel != tc.model || gotRelay != "" {
+			t.Errorf("%s %s: status %d, the proxy got model %q, the router %q (relay header %q): %s",
+				tc.path, tc.model, rec.Code, proxied, gotModel, gotRelay, rec.Body)
 		}
 	}
 }
@@ -275,7 +266,7 @@ func TestTheRelayRefusesACallWithoutTheGuardiansToken(t *testing.T) {
 	t.Cleanup(router.Close)
 	p := NewProxy("http://127.0.0.1:1", testUpstreamKey, Config{Intutic: true})
 	for _, token := range []string{"", "guess"} {
-		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"agentidp-6d"}`))
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"mockllm"}`))
 		if token != "" {
 			req.Header.Set(intuticRelayHeader, token)
 		}
@@ -284,27 +275,6 @@ func TestTheRelayRefusesACallWithoutTheGuardiansToken(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("token %q: status %d, want 403", token, rec.Code)
 		}
-	}
-}
-
-func TestIntuticAliasesRoundTrip(t *testing.T) {
-	for _, model := range []string{"mockllm", "claude-sonnet-5-5", "bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0", "qwen3:32b"} {
-		for _, path := range []string{"/v1/messages", "/v1/chat/completions", "/v1/responses"} {
-			alias := intuticAlias(path, model)
-			if got := intuticModelName(alias); got != model {
-				t.Errorf("%s %s: %q restores to %q", path, model, alias, got)
-			}
-			claude := strings.Contains(alias, "claude")
-			if claude != (path == "/v1/messages") || strings.Contains(alias, "gemini") || strings.Contains(alias, "/") {
-				t.Errorf("%s %s: alias %q names another wire's provider", path, model, alias)
-			}
-		}
-	}
-	if got := intuticModelName("mockllm"); got != "mockllm" {
-		t.Errorf("a name that is no alias came back as %q", got)
-	}
-	if got := string(renameModel([]byte(`not json`), strings.ToUpper)); got != "not json" {
-		t.Errorf("a body that is no JSON changed: %q", got)
 	}
 }
 

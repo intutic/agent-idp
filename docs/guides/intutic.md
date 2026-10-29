@@ -142,13 +142,9 @@ platform drives it). Then:
 
 - the sidecar installs that hook into a home of its own (`/var/run/intutic/home`) and
   writes a `ready` file beside it; a hook Intutic installs only per workspace (OpenCode's
-  plugin, OpenHands' `hooks.json`, Cline's hooks) is moved where the CLI reads it for its user,
-  and every script it wrote is made executable (Intutic's Goose writer leaves its own read-only,
-  444, which Goose cannot run). OpenClaw's plugin is moved into `~/.openclaw/plugins`, named
-  by `~` and enabled by name: OpenClaw runs no plugin file from outside its home, and none it
-  is not told to enable. Antigravity's gate script is replaced
-  by a wrapper that runs it and answers an allowed call `{"decision":"allow"}`: its CLI reads
-  the gate's `{}` as a refusal;
+  plugin, OpenHands' `hooks.json`, Cline's hooks) is moved where the CLI reads it for its user.
+  OpenClaw's plugin is moved into `~/.openclaw/plugins` and named by `~`: OpenClaw runs no
+  plugin file from outside its home;
 - the harness waits for it (three minutes, then the agent fails to start rather than run
   ungated), and merges those files into the CLI's home: JSON settings key by key, a YAML file's
   top-level entries added to the image's own (a key both set differently refuses to start),
@@ -221,17 +217,10 @@ keys its per-session state by, including the tool sequence its loop detectors re
 
 ## What it can govern
 
-The Intutic proxy picks a call's provider from its model's name: `claude` in it is
-Anthropic's, `gemini` Google's, a `bedrock/`, `vertex/` or `azure/` prefix a cloud's, anything
-else OpenAI's. A call in another provider's format it translates or refuses, and a Gemini or
-cloud model it sends to that provider's own API rather than to the router. So the guardian names
-each call's model for the format the call came in: a Messages call's as
-`claude-agentidp-<hex>`, every other call's as `agentidp-<hex>`. The proxy then forwards every
-call as it came, whatever the model, and the guardian's relay restores the name before the
-router sees it. The router, not the proxy, decides where the call goes, as it does without the
-proxy. The two Intutic bugs behind this have fixes open upstream
-([intutic/intutic#387](https://github.com/intutic/intutic/pull/387),
-[intutic/intutic#388](https://github.com/intutic/intutic/pull/388); `docs/ecosystem/intutic-upstream.md`).
+The Intutic proxy runs with `INTUTIC_UPSTREAM_WIRE=passthrough` (Intutic 3.0.8): it forwards
+each call to the guardian's relay in the format it came in, with the model the harness named,
+rather than picking a provider from the model's name. The router, not the proxy, decides where
+the call goes, as it does without the proxy.
 
 **The Gemini API.** The proxy does not serve Gemini's route (`/v1beta`), and its response gate
 reads tool calls only in Chat Completions, Responses and Messages. So the guardian translates a

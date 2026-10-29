@@ -167,46 +167,12 @@ function promoteWorkspaceHooks() {
     if (fs.existsSync(src)) fs.cpSync(src, path.join(home, to), { recursive: true })
   }
   if (hookHarness === 'openclaw') homeOpenclawPlugin()
-  if (hookHarness === 'antigravity') antigravityAllowDecision()
 }
 
-// Antigravity's CLI (1.4.7) reads a hook's empty decision ({}) as a denial, and Intutic's gate prints
-// {} for a call it allows (as Antigravity's desktop app reads it, no decision): every call would be
-// refused. The gate's script is renamed, and a wrapper takes its place, which answers
-// {"decision":"allow"} for it; a refusal, an error or no answer passes through as the gate gave
-// it. The hook config is left as Intutic wrote it, so a CLI home it is merged into never holds an
-// entry of each.
-const WRAPPER_MARK = 'agentidp-gates: Antigravity allow wrapper'
-
-function antigravityAllowDecision() {
-  const hooksDir = path.join(ws, '.intutic', 'hooks')
-  const script = path.join(hooksDir, 'antigravity-cli-check.js')
-  const gate = path.join(hooksDir, 'antigravity-cli-check.intutic.js')
-  if (!fs.existsSync(script) || fs.readFileSync(script, 'utf8').includes(WRAPPER_MARK)) return
-  fs.rmSync(gate, { force: true })
-  fs.renameSync(script, gate)
-  fs.writeFileSync(script, `#!/usr/bin/env node
-// ${WRAPPER_MARK} (images/intutic-gates): Intutic's gate, an empty decision answered as allow.
-'use strict'
-const { spawnSync } = require('child_process')
-const r = spawnSync(process.execPath, [${JSON.stringify(gate)}], { input: require('fs').readFileSync(0), encoding: 'utf8' })
-if (r.stderr) process.stderr.write(r.stderr)
-let out = (r.stdout || '').trim()
-try {
-  const d = JSON.parse(out)
-  if (r.status === 0 && d && typeof d === 'object' && !Array.isArray(d) && !d.decision) out = JSON.stringify({ ...d, decision: 'allow' })
-} catch {}
-process.stdout.write(out + '\\n')
-process.exit(r.status ?? 1)
-`, { mode: 0o755 })
-}
-
-// OpenClaw (2026.10.7) runs a plugin from plugins.load.paths only when the config enables it by
-// name (plugins.entries.<id>.enabled): otherwise it is listed as enabled and never registered.
-// Intutic writes only the path. And the file must be within OpenClaw's home: one under this volume
-// (Intutic writes ~/.intutic/hooks/openclaw/intutic-governance.cjs, named by its absolute path)
-// fails its file-safety check. The plugin goes into ~/.openclaw/plugins, which the harness copies
-// into the CLI's home with the config, the config names it by ~, and enables it.
+// OpenClaw (2026.10.7) loads a plugin from plugins.load.paths only from within its home: one under
+// this volume (Intutic writes ~/.intutic/hooks/openclaw/intutic-governance.cjs, named by its
+// absolute path) fails its file-safety check. The plugin goes into ~/.openclaw/plugins, which the
+// harness copies into the CLI's home with the config, and the config names it by ~.
 function homeOpenclawPlugin() {
   const name = 'intutic-governance.cjs'
   const src = path.join(home, '.intutic', 'hooks', 'openclaw', name)
@@ -217,25 +183,7 @@ function homeOpenclawPlugin() {
   const cfg = JSON.parse(fs.readFileSync(config, 'utf8'))
   const paths = (cfg.plugins?.load?.paths ?? []).map((p) => (p === src ? `~/.openclaw/plugins/${name}` : p))
   cfg.plugins.load.paths = [...new Set(paths)]
-  cfg.plugins.entries = { ...cfg.plugins.entries, 'intutic-governance': { enabled: true } }
   fs.writeFileSync(config, JSON.stringify(cfg, null, 2) + '\n')
-}
-
-// A hook a CLI runs by its path (Goose's, Hermes', Cline's) must be executable, and Intutic's Goose
-// writer makes its script read-only, 444: every script the install wrote (a #! file) is made
-// executable, still read-only.
-function executableScripts() {
-  for (const root of [ws, home]) {
-    for (const f of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
-      const file = path.join(f.parentPath, f.name)
-      if (!f.isFile() || file.includes(`${path.sep}originals${path.sep}`)) continue
-      const fd = fs.openSync(file, 'r')
-      const head = Buffer.alloc(2)
-      fs.readSync(fd, head, 0, 2, 0)
-      fs.closeSync(fd)
-      if (head.toString() === '#!') fs.chmodSync(file, fs.statSync(file).mode | 0o555)
-    }
-  }
 }
 
 // The hook scripts record their events in the workspace's .intutic/events, or (Goose's, Hermes')
@@ -268,7 +216,6 @@ async function compile() {
       { env: { ...process.env, HOME: home }, encoding: 'utf8' })
     if (r.status !== 0) throw new Error(`intutic gates install: ${r.stderr || r.stdout}`)
     promoteWorkspaceHooks()
-    executableScripts()
     linkEvents()
   }
   const sops = await loadLocalSopEntries(ws, harnesses, { ignoreSelection: true })

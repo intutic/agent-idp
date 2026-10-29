@@ -2,29 +2,20 @@
 
 Bugs found while running Intutic's proxy (`packages/proxy`, v3.0.5) as the platform's
 `intutic-proxy` guardrail provider, and its gates in the sandboxes (docs/guides/intutic.md). Each
-was read from the v3.0.5 source and reproduced against our mockllm, never against a vendor. The
-first two have fixes open upstream; the rest are filed as issues: 3
-[intutic/intutic#392](https://github.com/intutic/intutic/issues/392), 4
-[#393](https://github.com/intutic/intutic/issues/393) (fix:
-[#399](https://github.com/intutic/intutic/pull/399)), 5
-[#394](https://github.com/intutic/intutic/issues/394), 6
-[#395](https://github.com/intutic/intutic/issues/395) (fix:
-[#400](https://github.com/intutic/intutic/pull/400)), and two limits of the harnesses' own hooks,
-Gemini CLI over ACP [#396](https://github.com/intutic/intutic/issues/396) (upstream:
+was read from the v3.0.5 source and reproduced against our mockllm, never against a vendor.
+[intutic/intutic#404](https://github.com/intutic/intutic/pull/404), released in **3.0.8**, fixes
+issues 1 to 6 (it combines #387, #388 and #399–#403). The platform runs 3.0.8 and has dropped
+its workarounds for them: the guardian sets `INTUTIC_UPSTREAM_WIRE=passthrough` on the proxy
+instead of renaming each call's model, and no longer repairs Chat Completions chunks; the gates
+sidecar no longer makes Goose's script executable, wraps Antigravity's gate or enables
+OpenClaw's plugin. Two limits of the harnesses' own hooks remain, documented upstream: Gemini
+CLI over ACP [#396](https://github.com/intutic/intutic/issues/396) (upstream:
 [google-gemini/gemini-cli#30005](https://github.com/google-gemini/gemini-cli/issues/30005)) and
-Cline's run-stopping gate [#397](https://github.com/intutic/intutic/issues/397):
+Cline's run-stopping gate [#397](https://github.com/intutic/intutic/issues/397).
 
-- issue 1: [intutic/intutic#387](https://github.com/intutic/intutic/pull/387), an opt-in
-  `INTUTIC_UPSTREAM_WIRE=passthrough` that forwards every request in its own wire to the shared
-  gateway;
-- issue 2: [intutic/intutic#388](https://github.com/intutic/intutic/pull/388), the Responses
-  translation both ways (a streamed Responses call to an Anthropic-format target is still
-  translated as Chat Completions there, a follow-up).
-
-The platform runs 3.0.7, which leaves both as 3.0.5 had them, and works around them: the guardian names each call's model for the wire it
-came in on, and its relay restores the name (`pkg/guardrails/intuticshim/intutic.go`,
-`intuticAlias`). Once a release carries #387, the guardian sets `INTUTIC_UPSTREAM_WIRE=passthrough`
-on the proxy and the naming goes. The relay stays: it keeps the router's key out of the proxy.
+The guardian's relay stays: it keeps the router's key out of the proxy. A streamed Responses
+call to an Anthropic-format target is still translated as Chat Completions upstream, a
+follow-up; under passthrough the platform sends none.
 
 ---
 
@@ -112,8 +103,7 @@ from its upstream chunks, or the request's model before the first one), and a bl
 arguments are flushed before the chunk that finishes its choice, as they are before
 `content_block_stop`.
 
-The platform's guardian, in front of the proxy, does both until a release does
-(`pkg/guardrails/intuticshim/chunks.go`).
+**Fixed in 3.0.8** ([#392](https://github.com/intutic/intutic/issues/392)).
 
 ---
 
@@ -130,8 +120,7 @@ file to mode 444.
 **Expected.** The script keeps its execute bits (555), or `hooks.json` runs it as
 `bash '<path>'`.
 
-The platform's gates sidecar makes every script `gates install` writes executable
-(`images/intutic-gates/agentidp-gates.mjs`, `executableScripts`).
+**Fixed in 3.0.8** ([#393](https://github.com/intutic/intutic/issues/393)).
 
 ---
 
@@ -151,9 +140,8 @@ denied. The same hook printing `{"decision":"allow"}` lets it run.
 **Expected.** The gate prints `{"decision":"allow"}` for an allowed call under the CLI, or reads
 the CLI's version to choose.
 
-The platform's gates sidecar puts a wrapper in the gate script's place, which runs the gate and
-answers an empty decision as `allow` (`images/intutic-gates/agentidp-gates.mjs`,
-`antigravityAllowDecision`).
+**Fixed in 3.0.8** ([#394](https://github.com/intutic/intutic/issues/394)): the gate answers
+`{"decision":"allow"}` when the hook's payload shows Antigravity CLI, `{}` for the desktop app.
 
 ---
 
@@ -176,12 +164,9 @@ call.
 **Expected.** The writer enables its plugin by name (`plugins.entries.<id>.enabled`), and puts
 the file within `~/.openclaw` (for example `~/.openclaw/plugins/`).
 
-The platform's gates sidecar does both (`images/intutic-gates/agentidp-gates.mjs`,
-`homeOpenclawPlugin`).
-
-**Fix.** [#400](https://github.com/intutic/intutic/pull/400) enables the plugin by name. The
+**Fixed in 3.0.8** ([#395](https://github.com/intutic/intutic/issues/395)): the plugin is enabled by name. The
 file's location turned out not to matter in a plain home: OpenClaw registers it from
 `~/.intutic/hooks/openclaw/` once it is enabled. The safety check fails only in our sandbox, where
 the harness copies `~/.openclaw` into the CLI's own home and the plugin's absolute path points
-outside it. So once a release carries #400, the sidecar keeps moving the file and naming it by
-`~`, and stops writing the entry.
+outside it. So the platform's gates sidecar still moves the file into `~/.openclaw/plugins` and names it by
+`~` (`images/intutic-gates/agentidp-gates.mjs`, `homeOpenclawPlugin`).

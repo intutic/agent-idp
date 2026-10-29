@@ -296,9 +296,9 @@ func policyUnenforceable(ctx context.Context, c client.Reader, ma *platformv1bet
 //     gates to govern its tool calls instead;
 //   - SOPKeysNeedTheProxy: it runs gates, but the SOPs use keys only the proxy enforces.
 //
-// Every model API a harness calls the proxy serves, for every model: the guardian names each
-// call's model for its wire, and translates the Gemini API to Chat Completions
-// (pkg/guardrails/intuticshim, intuticAlias and gemini.go).
+// Every model API a harness calls the proxy serves, for every model: the proxy passes each call
+// through in its own wire (INTUTIC_UPSTREAM_WIRE=passthrough), and the guardian translates the
+// Gemini API to Chat Completions (pkg/guardrails/intuticshim, intutic.go and gemini.go).
 func intuticProxyProblem(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent, gp *platformv1beta1.GuardrailPolicy) (reason, message string, err error) {
 	if gp.Spec.Provider != intuticshim.IntuticProxyProviderName {
 		return "", "", nil

@@ -19,7 +19,6 @@ package intuticshim
 import (
 	"bytes"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -53,8 +52,8 @@ const (
 	// pins and local trace logs, which the image's entrypoint keeps to two days).
 	IntuticHomeVolumeName = "intutic-home"
 	IntuticHomeMountPath  = "/home/intutic"
-	// IntuticRelayPort is the guardian's relay, the Intutic proxy's UPSTREAM_URL: it restores
-	// each call's model name (intuticAlias) and forwards it to the model router.
+	// IntuticRelayPort is the guardian's relay, the Intutic proxy's UPSTREAM_URL: it forwards
+	// each call to the model router.
 	IntuticRelayPort = 4101
 	// IntuticGatesContainerName/IntuticGatePort: the tool-call gates' sidecar (images/intutic-gates)
 	// and its check endpoint on the pod's localhost, which the harness asks before each call to a
@@ -122,6 +121,9 @@ func (p *IntuticProxy) RenderProxyContainer(upstreamURL string) corev1.Container
 		Image: p.ProxyImage,
 		Env: []corev1.EnvVar{
 			{Name: "UPSTREAM_URL", Value: upstreamURL},
+			// Each call goes to UPSTREAM_URL in the wire it came in, with its own model: the
+			// router, not the proxy's guess from a model's name, decides where it goes.
+			{Name: "INTUTIC_UPSTREAM_WIRE", Value: "passthrough"},
 			{Name: "INTUTIC_PROXY_BIND", Value: "127.0.0.1"},
 			{Name: "PORT", Value: fmt.Sprint(IntuticProxyPort)},
 			{Name: "INTUTIC_LOCAL_BUDGET_ENFORCE", Value: "0"},
@@ -370,68 +372,17 @@ func (w *refusalWatcher) keep(part []byte) {
 	w.line = append(w.line, part...)
 }
 
-// The Intutic proxy picks a call's provider from its model's name (get_model_provider, 3.0.5):
-// "claude" in it is Anthropic's, "gemini" Google's, a bedrock/, vertex/ or azure/ prefix a
-// cloud's, anything else OpenAI's. A call in another provider's wire it translates (OpenAI's
-// to Messages, losing a Responses call's input) or refuses (Messages for any other model), and
-// a Gemini or cloud model it sends to that provider's own API, not to its upstream. So the
-// guardian names every call's model for the wire it came in on: Messages as
-// claude-agentidp-<hex>, the rest as agentidp-<hex>. Each then reaches the relay as it came,
-// whatever the model, and the relay restores the name. The router, not the proxy, decides
-// where the call goes, as it does without the proxy.
 const (
-	intuticAliasPrefix         = "agentidp-"
-	intuticMessagesAliasPrefix = "claude-agentidp-"
 	// intuticRelayHeader carries the guardian's relay token through the Intutic proxy, which
 	// forwards a caller's headers: the relay serves no call without it, so nothing else in
 	// the pod reaches the router through it.
 	intuticRelayHeader = "X-Agentidp-Relay"
 )
 
-// intuticAlias is model's name for the Intutic proxy, for a call on path.
-func intuticAlias(path, model string) string {
-	prefix := intuticAliasPrefix
-	if strings.HasPrefix(path, "/v1/messages") {
-		prefix = intuticMessagesAliasPrefix
-	}
-	return prefix + hex.EncodeToString([]byte(model))
-}
-
-// intuticModelName is the model an alias names, or alias itself when it is none.
-func intuticModelName(alias string) string {
-	for _, prefix := range []string{intuticMessagesAliasPrefix, intuticAliasPrefix} {
-		if h, ok := strings.CutPrefix(alias, prefix); ok {
-			if b, err := hex.DecodeString(h); err == nil {
-				return string(b)
-			}
-		}
-	}
-	return alias
-}
-
-// renameModel rewrites a JSON request body's top-level "model" with rename; a body that is no
-// JSON object, or names no model, is returned as it is.
-func renameModel(body []byte, rename func(string) string) []byte {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
-		return body
-	}
-	var model string
-	if json.Unmarshal(fields["model"], &model) != nil || model == "" {
-		return body
-	}
-	fields["model"], _ = json.Marshal(rename(model))
-	out, err := json.Marshal(fields)
-	if err != nil {
-		return body
-	}
-	return out
-}
-
 // IntuticRelay is the handler the Intutic proxy forwards to (its UPSTREAM_URL, IntuticRelayURL):
-// each call, carrying p's relay token, goes on to routerURL with its model's name restored and
-// its answer relayed as it comes, streamed or not. The guardian checked the call before the
-// Intutic proxy did, and checks the answer after it.
+// each call, carrying p's relay token, goes on to routerURL and its answer is relayed as it
+// comes, streamed or not. The guardian checked the call before the Intutic proxy did, and checks
+// the answer after it.
 func (p *Proxy) IntuticRelay(routerURL string) http.Handler {
 	router := strings.TrimRight(routerURL, "/")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -444,7 +395,6 @@ func (p *Proxy) IntuticRelay(routerURL string) http.Handler {
 			writeError(w, http.StatusBadGateway, "reading request body: "+err.Error())
 			return
 		}
-		body = renameModel(body, intuticModelName)
 		req, err := http.NewRequestWithContext(r.Context(), r.Method, router+r.URL.RequestURI(), bytes.NewReader(body))
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "building the router request: "+err.Error())
