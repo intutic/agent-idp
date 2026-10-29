@@ -147,13 +147,17 @@ spec:
 			var rep conformance.Report
 			// A coding agent's turn is a whole run (several model calls, tool use, a commit), so
 			// each probe gets minutes, and the whole check retries across the gateway's xDS push.
+			// The slowest is OpenClaw, which starts a gateway for each conversation: ten to forty
+			// seconds under gVisor before the turn's own half minute, about a minute for each of the
+			// checker's dozen conversations, and longer beside the other sandboxes. An 8-minute
+			// check never finished it there (2026-10-29).
 			Eventually(func(g Gomega) {
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+				ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
 				defer cancel()
 				rep = conformance.Run(ctx, &http.Client{Timeout: 4 * time.Minute}, localBase+path,
 					conformance.Options{ExpectedURL: gatewayEndpoint + path, Token: gatewayToken()})
 				g.Expect(rep.Conformant()).To(BeTrue(), rep.String())
-			}, 10*time.Minute, 15*time.Second).Should(Succeed())
+			}, 20*time.Minute, 15*time.Second).Should(Succeed())
 			_, _ = fmt.Fprint(GinkgoWriter, rep.String())
 			for _, r := range rep.Results {
 				if !r.Passed {
