@@ -217,7 +217,7 @@ keys its per-session state by, including the tool sequence its loop detectors re
 
 ## What it can govern
 
-The Intutic proxy runs with `INTUTIC_UPSTREAM_WIRE=passthrough` (Intutic 3.0.8): it forwards
+The Intutic proxy runs with `INTUTIC_UPSTREAM_WIRE=passthrough` (since Intutic 3.0.8): it forwards
 each call to the guardian's relay in the format it came in, with the model the harness named,
 rather than picking a provider from the model's name. The router, not the proxy, decides where
 the call goes, as it does without the proxy.
