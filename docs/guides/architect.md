@@ -1,0 +1,96 @@
+# Architect: running a locked plan on the platform
+
+[Architect](https://github.com/intutic/architect) reviews, checks and locks plans for code changes. With
+`PLAN_EXECUTION=on` it can hand a **locked** plan to an agent here, follow it, relay the agent's approval requests to
+people, and stop the run if the plan changes. This is the platform side of that: what an operator sets up so Architect
+can call it. It uses only what [products-on-the-platform.md](products-on-the-platform.md) and
+[async-tasks-and-approvals.md](async-tasks-and-approvals.md) already describe; nothing here is a new API.
+
+Architect never creates agents. An operator applies a few **profiles** (a `ManagedAgent` and the policies around it) and
+lists, in Architect's `PLAN_RUN_PROFILES`, the `(namespace, agent)` pairs it may call. Which harness runs (Claude Code,
+Codex, TrueForge, ...) is the profile's choice, not Architect's.
+
+## What Architect does with the gateway
+
+Per run, with its own ServiceAccount token (audience `agentidp-gateway`, re-read from a projected file on every call):
+
+1. `message/send` with `configuration.blocking: false`, `contextId: architect-run-<id>` (so a restarted start cannot open
+   a second conversation) and the plan as a text part.
+2. `tasks/get` about every 30 seconds. `completed` ends the run; the answer is the `reply` artifact, or the final status
+   text when a harness sets no artifact.
+3. When the task needs a person: it shows the pending approval's `rule` and `reason`, and sends the person's verdict as
+   the `agentidp.approval` data part on the task. The verdict is recorded by the gateway **as Architect's
+   ServiceAccount**; Architect keeps the human's login in its own trail.
+4. `tasks/cancel` when a person cancels, when the plan is edited or unlocked mid-run, or when the run passes its maximum
+   time.
+
+Two ways a hold shows up, and Architect reads both. A harness on the Python shim reports `input-required` with a
+top-level `agentidp.approval` part. A harness on the Go SDK keeps the task `working` and reports the hold as a step:
+`agentidp.event` -> `data` -> `agentidp.approval` with `phase: Pending`.
+
+## Set it up
+
+```yaml
+# 1. The profile. session-scoped sandbox: one conversation per run.
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: coder, namespace: team-a}
+spec:
+  harness: {type: ClaudeCode}           # or Codex, TrueForge, ... (ClaudeCode: build the image yourself, see byo-harness.md)
+  sandbox: {enabled: true, scope: session, ttlSeconds: 1800}
+  guardrails: {policyRef: coder-guardrails}
+  model: {backend: ExternalAPI, provider: anthropic, model: <model>, apiKeySecret: coder-key}
+---
+# 2. Spend: cap one run, and hold what you want a person to see. loopBurn.maxUSDPerRun is the hard cap that matters;
+# Architect's own PLAN_RUN_DAILY_USD_CAP is only a backstop.
+apiVersion: platform.agentidp.io/v1beta1
+kind: GuardrailPolicy
+metadata: {name: coder-guardrails, namespace: team-a}
+spec:
+  dlp: {secrets: true, action: approve}
+  loopBurn: {maxUSDPerRun: 5}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ApprovalPolicy
+metadata: {name: coder-secrets, namespace: team-a}
+spec:
+  match: {riskClasses: ["dlp.gitlab-token"]}
+  minApprovals: 1
+  ttlSeconds: 1800
+---
+# 3. Let Architect's ServiceAccount decide those approvals in THIS namespace only. agentidp-approver is a namespaced Role
+# (update on approvalrequests/status): the chart creates it in its release namespace and in approvals.additionalNamespaces.
+# Without it the gateway answers "may not decide approvals" and Architect shows the person that their verdict was NOT delivered.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: architect-approver, namespace: team-a}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agentidp-approver}
+subjects: [{kind: ServiceAccount, name: architect-app, namespace: architect}]
+```
+
+Also: let the `architect` namespace reach the gateway through your NetworkPolicies, and make sure the gateway accepts
+Kubernetes ServiceAccount tokens for the audience `agentidp-gateway` (the default `inboundAuth` does). Private
+repositories: the platform clones unauthenticated https only, so a profile working on a private repo carries its own git
+credential (a `ToolBinding` / secret on this side); Architect never holds or forwards one.
+
+## Checking it by hand
+
+```sh
+TOKEN=$(kubectl -n architect create token architect-app --audience agentidp-gateway --duration 1h)
+curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  http://agentidp-gateway.agentidp-system.svc.cluster.local/a2a/team-a/coder/ \
+  -d '{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"configuration":{"blocking":false},
+       "message":{"kind":"message","role":"user","messageId":"m1","contextId":"architect-check-1",
+                  "parts":[{"kind":"text","text":"hello"}]}}}'
+```
+
+A `task` with state `working` or `submitted` and an id starting `agentidp:` means the caller, the route and the agent
+are right. With the mock LLM, a plan node containing `mockllm-slow-<seconds>` holds the turn (to try cancel and
+"plan edited mid-run"), and one containing a `glpat-` token trips the hold-for-approval path above.
+
+## What it does not do yet
+
+No workspace or file retrieval (the agent should open a pull request; Architect's PR check verifies it). Usage
+(`GET /api/v1/sessions/<ns>/<session>/usage`) needs Architect's `IDP_API_URL` and the API's CA in the Architect pod; it
+was not exercised against the mock LLM, which reports no tokens. Approvals are attributed to the ServiceAccount, not to
+the person. Streaming steps (`tasks/resubscribe`) instead of polling is a possible follow-up.
