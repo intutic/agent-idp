@@ -100,3 +100,21 @@ No workspace or file retrieval (the agent should open a pull request; Architect'
 (`NODE_EXTRA_CA_CERTS`; the API is HTTPS with a cert-manager certificate) and the `get` right above. It was verified live
 with the right CA and RBAC; the mock LLM reports no tokens, so the numbers were zero. Approvals are attributed to the ServiceAccount, not to
 the person. Streaming steps (`tasks/resubscribe`) instead of polling is a possible follow-up.
+
+## Architect in another cluster
+
+Verified 2026-11-02 with Architect on one GKE cluster and the platform on a dedicated one. What works: the gateway
+(an internal load balancer; give the Gateway `spec.infrastructure.annotations` `networking.gke.io/load-balancer-type: Internal`)
+accepts the other cluster's projected token once its issuer is in `agentgateway.inboundAuth.providers`
+(`{issuer, audiences: [agentidp-gateway], jwksURL: <issuer>/jwks}`). What does not:
+
+- **Approvals relayed through the gateway** are refused: the decider requires a ServiceAccount of this cluster
+  (`internal/controller/gateway_extproc_verdicts.go`). Approvers use the console or the platform API, or Architect runs in
+  the same cluster.
+- **Usage** needs the platform API to accept the other cluster's token. It takes one OIDC issuer (audience `agentidp-console`,
+  claim `email` by default), so pointing it at the other cluster's issuer (`apiServer.oidc`, `usernameClaim: sub`) replaces Dex
+  sign-in.
+- **A provider model for an ExternalAPI agent** must exist in LiteLLM (`POST /model/new` with the provider key and per-token
+  prices; the chart's `litellm.config.modelList` has no way to pass a key). Without a price the agent's
+  `loopBurn.maxUSDPerRun` computes $0 and never trips.
+
