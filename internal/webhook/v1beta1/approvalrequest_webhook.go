@@ -153,13 +153,25 @@ func (v *ApprovalRequestStatusValidator) ValidateUpdate(ctx context.Context, old
 // approvals in ar's namespace itself.
 func (v *ApprovalRequestStatusValidator) delegated(ctx context.Context, requester string, ar *platformv1beta1.ApprovalRequest, by string) (bool, error) {
 	const saPrefix = "system:serviceaccount:"
-	if v.Delegate == "" || requester != v.Delegate || v.Reviews == nil || !strings.HasPrefix(by, saPrefix) {
+	// externalPrefix repeats internal/controller.ExternalApproverPrefix: a service account of a trusted
+	// issuer other than this cluster's, which the ext-proc recorded as "oidc:<subject>" with no groups.
+	const externalPrefix = "oidc:"
+	if v.Delegate == "" || requester != v.Delegate || v.Reviews == nil {
 		return false, nil
 	}
-	saNamespace, _, _ := strings.Cut(strings.TrimPrefix(by, saPrefix), ":")
+	var groups []string
+	switch {
+	case strings.HasPrefix(by, saPrefix):
+		saNamespace, _, _ := strings.Cut(strings.TrimPrefix(by, saPrefix), ":")
+		groups = []string{"system:serviceaccounts", "system:serviceaccounts:" + saNamespace, "system:authenticated"}
+	case strings.HasPrefix(by, externalPrefix+saPrefix):
+		groups = []string{"system:authenticated"}
+	default:
+		return false, nil
+	}
 	review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 		User:   by,
-		Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + saNamespace, "system:authenticated"},
+		Groups: groups,
 		ResourceAttributes: &authorizationv1.ResourceAttributes{
 			Namespace: ar.Namespace, Verb: "update", Group: platformv1beta1.GroupVersion.Group,
 			Resource: "approvalrequests", Subresource: "status", Name: ar.Name,
