@@ -11,71 +11,45 @@ sidecar behind a single `ManagedAgent` custom resource. It enforces fail-closed 
 admission webhooks, meters token/GPU/sandbox usage through OpenTelemetry, and ships as one Helm chart across
 BYOC, SaaS, and air-gapped appliance deployment modes.
 
-Development status: implementing the BYOC MVP (P1) milestones. The design lives under `docs/`: the Agent
-Runtime Contract in `docs/spec/`, the build order and deferrals in `docs/roadmap/`, live-lane records in
+Development status: pre-release. There is no tagged release and no published image yet; everything is built
+from source and proven on the kind lane and the live GKE lanes. The design lives under `docs/`: the Agent Runtime
+Contract in `docs/spec/`, deferrals and what would un-defer them in `docs/roadmap/`, live-lane records in
 `docs/lanes/`, and upstream proposals in `docs/rfcs/`.
 
 ## Getting Started
 
 ### Prerequisites
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
 
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
+Go (the version in `go.mod`), Docker, `kind`, `kubectl` and `helm`. The platform is developed and tested on
+Kubernetes 1.36; every pinned upstream version is in [hack/versions.env](hack/versions.env).
+
+### A dev cluster
 
 ```sh
-make docker-build docker-push IMG=<some-registry>/agent-idp:tag
+hack/kind/bootstrap.sh
+export KUBECONFIG=/tmp/kind-agentidp-kubeconfig.yaml
+kubectl config current-context   # must print kind-agentidp
 ```
 
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
+That builds the images, loads them into a kind cluster, installs the upstreams the platform composes (Cilium,
+cert-manager, gVisor, kagent, agent-sandbox, agentgateway, Kyverno, ...) and deploys the chart. It is the cluster
+every end-to-end gate expects; [CONTRIBUTING.md](CONTRIBUTING.md) has the development loop.
+`TARGET=gke hack/kind/bootstrap.sh` stands the same platform up on an existing GKE cluster, pushing the images to
+your `IMAGE_REGISTRY`.
 
-**Install the CRDs into the cluster:**
+### An existing cluster
+
+Install the upstreams first (`hack/kind/bootstrap.sh` has the exact commands), push the images to a registry the
+cluster can pull from, then install the chart:
 
 ```sh
-make install
+kubectl apply -f charts/agent-idp/crds/
+helm upgrade --install agentidp charts/agent-idp -n agentidp-system --create-namespace
 ```
 
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
-
-```sh
-make deploy IMG=<some-registry>/agent-idp:tag
-```
-
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
-
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
-
-```sh
-kubectl apply -k config/samples/
-```
-
->**NOTE**: Ensure that the samples has default values to test it out.
-
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
-
-```sh
-kubectl delete -k config/samples/
-```
-
-**Delete the APIs(CRDs) from the cluster:**
-
-```sh
-make uninstall
-```
-
-**UnDeploy the controller from the cluster:**
-
-```sh
-make undeploy
-```
+[charts/agent-idp/README.md](charts/agent-idp/README.md) lists what the chart installs and what it leaves to the
+cluster. `make install`/`make deploy` (Kustomize) deploy only the CRDs, operator and webhooks, not the rest of the
+platform.
 
 ## Operations
 
@@ -264,34 +238,9 @@ caller on the conversation: a `contextId` continues only the caller's own conver
 
 ## Project Distribution
 
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
-
-```sh
-make build-installer IMG=<some-registry>/agent-idp:tag
-```
-
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
-
-2. Using the installer
-
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
-
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/agent-idp/<tag or branch>/dist/install.yaml
-```
-
-### By providing a Helm Chart
-
-Agent-IDP ships a hand-maintained chart at `charts/agent-idp/` (operator, webhooks, guardian, LiteLLM, metering,
-Postgres, network policy, and Kyverno baseline templates — see the implementation plan for the full structure).
+Agent-IDP ships as one hand-maintained Helm chart, `charts/agent-idp/` (operator, webhooks, guardian, LiteLLM,
+metering, Postgres, network policy and Kyverno baseline templates; its README has the full inventory). Nothing is
+published yet: no chart release, no `dist/install.yaml` bundle, and no images in a public registry.
 Run `make helm-sync` to refresh the chart's `crds/` directory from `config/crd/bases` after changing any API type.
 This chart is not generated by the kubebuilder `helm/v2-alpha` plugin — that plugin's `dist/chart` output is not
 used by this project.
