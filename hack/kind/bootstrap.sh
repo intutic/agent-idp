@@ -466,7 +466,7 @@ if [[ "${TARGET}" != "gke" ]]; then
     "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat $(python3 "${ROOT_DIR}/hack/gen-harness-catalog.py" images --tier light)}
 else
   # The reference Python harness only (M8's GPU nightly runs it against a real model).
-  image harness-chat "${ROOT_DIR}/images" -f "${ROOT_DIR}/images/harness-chat/Dockerfile"
+  image harness-chat "${ROOT_DIR}/images" -f "${ROOT_DIR}/images/harness-chat/Dockerfile" --build-arg "BRIDGE_IMAGE=${BRIDGE_IMAGE}"
 fi
 # The byo-capable harness images kagent 1.0 runs as byo Harnesses go to kind-registry too
 # (atelet pulls them by digest; M33 resolves each tag's digest from the registry).
