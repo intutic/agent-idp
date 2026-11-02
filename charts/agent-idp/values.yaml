@@ -343,6 +343,12 @@ agentgateway:
   extProc:
     enabled: false
     image: {repository: ghcr.io/intutic/gateway-extproc, tag: dev}
+    # approvalTrustedIssuers: issuers (besides this cluster's) whose service accounts may decide an
+    # approval by sending a verdict on their task, e.g. another cluster's Architect. They must also be
+    # in inboundAuth.providers. Such a caller is "oidc:<subject>" with no service-account groups, so a
+    # RoleBinding has to name that user (User oidc:system:serviceaccount:<ns>:<name>). Empty: only this
+    # cluster's service accounts may.
+    approvalTrustedIssuers: []
     resources: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 128Mi}}
     # pushNotifications (C9): the ext-proc delivers A2A push notifications for the agents
     # behind the gateway. It calls a callback over https on the public internet only, unless

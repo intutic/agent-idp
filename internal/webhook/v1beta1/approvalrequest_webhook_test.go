@@ -106,6 +106,62 @@ var _ = Describe("ApprovalRequest status-subresource webhook", func() {
 		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
 	})
 
+	It("accepts the delegate's decision for a trusted issuer's service account only when RBAC binds its oidc: name", func() {
+		ar := newRequest(uniqueName("ar-external"))
+		Expect(k8sClient.Create(ctx, ar)).To(Succeed())
+		DeferCleanup(func() { deleteAndWait(ar) })
+		ar.Status.Phase = platformv1beta1.ApprovalPhasePending
+		Expect(k8sClient.Status().Update(ctx, ar)).To(Succeed())
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("ext-approver"), Namespace: testNamespace}, Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{platformv1beta1.GroupVersion.Group}, Resources: []string{"approvalrequests/status"}, Verbs: []string{"update"}}}}
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		// A LOCAL service account "remote" has the right; the external one of the same name does not until it is bound by its oidc: name.
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name, Namespace: testNamespace},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+			Subjects: []rbacv1.Subject{
+				{Kind: rbacv1.ServiceAccountKind, Name: "remote", Namespace: "other"},
+				{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts:other"},
+				{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts"},
+				{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "oidc:alice@example.com"},
+			}})).To(Succeed())
+
+		ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
+			By: "oidc:alice@example.com", Verdict: "Approve", DecidedAt: metav1.Now(),
+		})
+		err := k8sClient.Status().Update(ctx, ar)
+		Expect(err).To(HaveOccurred(), "an oidc: name that is not a service account, even one RBAC binds")
+		Expect(err.Error()).To(ContainSubstring("must match the authenticated user"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ar), ar)).To(Succeed())
+		ar.Status.Decisions = []platformv1beta1.ApprovalDecision{{
+			By: "oidc:system:serviceaccount:other:stranger", Verdict: "Approve", DecidedAt: metav1.Now(),
+		}}
+		err = k8sClient.Status().Update(ctx, ar)
+		Expect(err).To(HaveOccurred(), "a group grant to the local service accounts does not reach an external one")
+		Expect(err.Error()).To(ContainSubstring("must match the authenticated user"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ar), ar)).To(Succeed())
+		ar.Status.Decisions = append(ar.Status.Decisions, platformv1beta1.ApprovalDecision{
+			By: "oidc:system:serviceaccount:other:remote", Verdict: "Approve", DecidedAt: metav1.Now(),
+		})
+		err = k8sClient.Status().Update(ctx, ar)
+		Expect(err).To(HaveOccurred(), "the external name is not the local service account of the same name")
+		Expect(err.Error()).To(ContainSubstring("must match the authenticated user"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ar), ar)).To(Succeed())
+		binding := &rbacv1.RoleBinding{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: role.Name}, binding)).To(Succeed())
+		binding.Subjects = append(binding.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "oidc:system:serviceaccount:other:remote"})
+		Expect(k8sClient.Update(ctx, binding)).To(Succeed())
+		Eventually(func() error {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ar), ar)).To(Succeed())
+			ar.Status.Decisions = []platformv1beta1.ApprovalDecision{{
+				By: "oidc:system:serviceaccount:other:remote", Verdict: "Approve", DecidedAt: metav1.Now(),
+			}}
+			return k8sClient.Status().Update(ctx, ar)
+		}, "10s", "500ms").Should(Succeed())
+	})
+
 	It("denies a decision on an already-terminal request", func() {
 		ar := newRequest(uniqueName("ar-terminal"))
 		Expect(k8sClient.Create(ctx, ar)).To(Succeed())

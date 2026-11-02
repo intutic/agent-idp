@@ -164,6 +164,10 @@ spec:
         # Deployment (see internal/controller/approvalsapi.go), unlike Presidio/Nemo below,
         # which stay conditional on their own values gates.
         - {name: APPROVALS_API_URL, value: "http://agentidp-approvals-api.{{ .Release.Namespace }}.svc.cluster.local:8090"}
+        {{- with .Values.agentgateway.extProc.approvalTrustedIssuers }}
+        # Other issuers whose service accounts may send a verdict on a task, as "oidc:<subject>" (docs/guides/architect.md).
+        - {name: APPROVAL_TRUSTED_ISSUERS, value: {{ join "," . | quote }}}
+        {{- end }}
         {{- if .Values.guardrails.presidio.enabled }}
         - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
         - {name: PRESIDIO_ANONYMIZER_URL, value: "http://presidio-anonymizer.{{ .Release.Namespace }}.svc.cluster.local:3000"}

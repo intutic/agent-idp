@@ -103,18 +103,25 @@ the person. Streaming steps (`tasks/resubscribe`) instead of polling is a possib
 
 ## Architect in another cluster
 
-Verified 2026-11-02 with Architect on one GKE cluster and the platform on a dedicated one. What works: the gateway
-(an internal load balancer; give the Gateway `spec.infrastructure.annotations` `networking.gke.io/load-balancer-type: Internal`)
-accepts the other cluster's projected token once its issuer is in `agentgateway.inboundAuth.providers`
-(`{issuer, audiences: [agentidp-gateway], jwksURL: <issuer>/jwks}`). What does not:
+Verified 2026-11-02 with Architect on one GKE cluster and the platform on a dedicated one. The gateway is an internal load
+balancer (give the Gateway `spec.infrastructure.annotations` `networking.gke.io/load-balancer-type: Internal`; GKE does not
+convert a Service already created as external, so delete it once and the controller recreates it). It accepts the other
+cluster's projected token once its issuer is in `agentgateway.inboundAuth.providers`
+(`{issuer, audiences: [agentidp-gateway], jwksURL: <issuer>/jwks}`). Three things differ from the same-cluster setup:
 
-- **Approvals relayed through the gateway** are refused: the decider requires a ServiceAccount of this cluster
-  (`internal/controller/gateway_extproc_verdicts.go`). Approvers use the console or the platform API, or Architect runs in
-  the same cluster.
-- **Usage** needs the platform API to accept the other cluster's token. It takes one OIDC issuer (audience `agentidp-console`,
-  claim `email` by default), so pointing it at the other cluster's issuer (`apiServer.oidc`, `usernameClaim: sub`) replaces Dex
-  sign-in.
+- **Approvals relayed through the gateway** need the caller's issuer in `agentgateway.extProc.approvalTrustedIssuers`
+  (default empty: only this cluster's service accounts may decide). Such a caller is not a service account of this cluster,
+  so it never takes that identity: it is recorded as `oidc:<subject>` (for Architect,
+  `oidc:system:serviceaccount:architect:architect-app`) with no service-account groups, and a RoleBinding has to name that
+  user. A local service account of the same name, or a group grant to local service accounts, does not reach it. The
+  admission webhook accepts the same form and nothing else with an `oidc:` prefix.
+- **Usage** needs the platform API to accept the other cluster's token. The API takes one OIDC issuer: set
+  `apiServer.oidc` to the other cluster's issuer (`jwksURL: <issuer>/jwks`, `clientID: agentidp-gateway`,
+  `usernameClaim: sub`), which replaces Dex sign-in (turn Dex off; its client uses the same id). Bind
+  `get agentsessions` to `oidc:system:serviceaccount:<ns>:<name>`. The API is HTTPS with a cert-manager certificate for its
+  in-cluster name, so expose it on an internal load balancer of its own and have the caller map that name to the address
+  (`hostAliases`) and trust the certificate's CA (`NODE_EXTRA_CA_CERTS`). A session's cost is a Kubernetes quantity
+  (`"usdCost": "1m"` is $0.001).
 - **A provider model for an ExternalAPI agent** must exist in LiteLLM (`POST /model/new` with the provider key and per-token
   prices; the chart's `litellm.config.modelList` has no way to pass a key). Without a price the agent's
   `loopBurn.maxUSDPerRun` computes $0 and never trips.
-
