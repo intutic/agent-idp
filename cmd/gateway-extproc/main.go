@@ -136,7 +136,9 @@ func main() {
 		// (see gatewayextproc.Server.ApprovalsAPIURL's own doc).
 		ApprovalsAPIURL: os.Getenv("APPROVALS_API_URL"),
 		// C5: a service account's verdict sent on its waiting task decides the approval.
-		Verdicts: &controller.GatewayExtProcApprovalDecider{Client: k8sClient, Issuer: clusterIssuer(cfg), TrustedIssuers: splitList(os.Getenv("APPROVAL_TRUSTED_ISSUERS"))},
+		Verdicts: &controller.GatewayExtProcApprovalDecider{
+			Client: k8sClient, Issuer: clusterIssuer(cfg), TrustedIssuers: splitList(os.Getenv("APPROVAL_TRUSTED_ISSUERS")),
+		},
 	})
 	healthServer := health.NewServer()
 	healthServer.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
@@ -322,7 +324,7 @@ func leadPushDelivery(ctx context.Context, cfg *rest.Config) func() bool {
 // splitList reads a comma-separated environment value, dropping blanks.
 func splitList(v string) []string {
 	var out []string
-	for _, item := range strings.Split(v, ",") {
+	for item := range strings.SplitSeq(v, ",") {
 		if item = strings.TrimSpace(item); item != "" {
 			out = append(out, item)
 		}
