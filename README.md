@@ -175,6 +175,8 @@ runs agents for its users uses the platform through that, the platform API's con
   the licence review in [docs/ecosystem/multica.md](docs/ecosystem/multica.md)).
 - **TrueForge**: besides running as a harness, it can use the platform's gVisor sandboxes for its agents' code, served
   by a `SandboxService` ([docs/guides/trueforge.md](docs/guides/trueforge.md)).
+- **Architect**: a plan that Architect has locked can be run on a platform agent, with its approval requests relayed to
+  people and the run stopped if the plan changes ([docs/guides/architect.md](docs/guides/architect.md)).
 
 A self-hosted model (`ModelPool`) can be routed through the shared Gateway instead of its own Service
 (`routing.mode: InferencePool`): llm-d's endpoint picker then chooses the replica per request by load
