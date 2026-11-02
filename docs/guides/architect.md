@@ -68,6 +68,11 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agentidp-approv
 subjects: [{kind: ServiceAccount, name: architect-app, namespace: architect}]
 ```
 
+Ready-to-apply copies of these manifests are in [docs/examples/architect/](../examples/architect/): `profile.yaml` and
+`caller-rbac.yaml`. The second also grants `get` on `agentsessions`, which the platform API's usage endpoint needs (it
+impersonates the caller; without it usage answers 403 and Architect notes once in the run's trail that spend is not being
+counted).
+
 Also: let the `architect` namespace reach the gateway through your NetworkPolicies, and make sure the gateway accepts
 Kubernetes ServiceAccount tokens for the audience `agentidp-gateway` (the default `inboundAuth` does). Private
 repositories: the platform clones unauthenticated https only, so a profile working on a private repo carries its own git
@@ -91,6 +96,7 @@ are right. With the mock LLM, a plan node containing `mockllm-slow-<seconds>` ho
 ## What it does not do yet
 
 No workspace or file retrieval (the agent should open a pull request; Architect's PR check verifies it). Usage
-(`GET /api/v1/sessions/<ns>/<session>/usage`) needs Architect's `IDP_API_URL` and the API's CA in the Architect pod; it
-was not exercised against the mock LLM, which reports no tokens. Approvals are attributed to the ServiceAccount, not to
+(`GET /api/v1/sessions/<ns>/<session>/usage`) needs Architect's `IDP_API_URL`, the API's CA in the Architect pod
+(`NODE_EXTRA_CA_CERTS`; the API is HTTPS with a cert-manager certificate) and the `get` right above. It was verified live
+with the right CA and RBAC; the mock LLM reports no tokens, so the numbers were zero. Approvals are attributed to the ServiceAccount, not to
 the person. Streaming steps (`tasks/resubscribe`) instead of polling is a possible follow-up.

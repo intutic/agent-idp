@@ -1,0 +1,26 @@
+# A profile Architect's plan runs can use: apply in the namespace you list in Architect's PLAN_RUN_PROFILES.
+# Replace team-a, the harness, the model and the Secret. See docs/guides/architect.md for what each part is for.
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: coder, namespace: team-a}
+spec:
+  harness: {type: ClaudeCode}           # Codex, TrueForge, ... (ClaudeCode: build the image yourself, see docs/guides/byo-harness.md)
+  sandbox: {enabled: true, scope: session, ttlSeconds: 1800}
+  guardrails: {policyRef: coder-guardrails}
+  model: {backend: ExternalAPI, provider: anthropic, model: REPLACE_ME, apiKeySecret: coder-key}
+---
+# loopBurn.maxUSDPerRun is the hard cap on one run; Architect's own PLAN_RUN_DAILY_USD_CAP is only a backstop.
+apiVersion: platform.agentidp.io/v1beta1
+kind: GuardrailPolicy
+metadata: {name: coder-guardrails, namespace: team-a}
+spec:
+  dlp: {secrets: true, action: approve}
+  loopBurn: {maxUSDPerRun: 5}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ApprovalPolicy
+metadata: {name: coder-secrets, namespace: team-a}
+spec:
+  match: {riskClasses: ["dlp.gitlab-token"]}
+  minApprovals: 1
+  ttlSeconds: 1800
