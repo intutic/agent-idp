@@ -7,7 +7,8 @@ ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /workspace/sdk/go/arc
 COPY sdk/go/arc/go.mod sdk/go/arc/go.sum ./
-RUN go mod download
+# Retry: proxy.golang.org drops a request now and then, and the harness matrix builds this around a hundred times a run.
+RUN for i in 1 2 3 4; do go mod download && break; [ "$i" = 4 ] && exit 1; sleep $((i * 5)); done
 COPY sdk/go/arc/ ./
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -o /arc-agentcore ./cmd/arc-agentcore
 RUN mkdir -p /out/workspace

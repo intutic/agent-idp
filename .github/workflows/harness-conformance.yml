@@ -7,7 +7,10 @@ name: Harness Conformance
 # change. The coding-agent images are minutes each and build in their own matrix rows.
 
 on:
+  # A pull request is checked by its pull_request run; push covers main (the matrix is about a hundred jobs, so it is not run twice per push to a PR branch).
   push:
+    branches:
+      - main
     paths:
       - images/**
       - sdk/**
@@ -41,6 +44,11 @@ on:
       - .github/workflows/harness-conformance.yml
 
 permissions: {}
+
+# A newer push to a pull request cancels the run it supersedes; main and other refs always run to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # The matrix is the catalog's images (hack/harness-catalog.yaml), less the base images, which
@@ -91,4 +99,11 @@ jobs:
       # proxy, with Intutic's tool-call gates (images/intutic-proxy, images/intutic-gates);
       # ARC_STRICT=1 fails the job when a built-in image fails one of them.
       - name: Build the image and run the Agent Runtime Contract checker against mockllm
-        run: CHECK=1 ARC_INTUTIC=1 ARC_STRICT=1 hack/build-harness-images.sh ${{ matrix.harness }}
+        # One retry: a row can lose to a loaded runner (an agent CLI that does not answer its first call within its
+        # timeout, a package registry that drops a request). A real failure fails twice; the first attempt stays in the log.
+        run: |
+          for attempt in 1 2; do
+            CHECK=1 ARC_INTUTIC=1 ARC_STRICT=1 hack/build-harness-images.sh ${{ matrix.harness }} && exit 0
+            echo "::warning::${{ matrix.harness }}: attempt $attempt failed"
+          done
+          exit 1

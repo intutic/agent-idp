@@ -1,0 +1,33 @@
+name: Cancel CI on close
+
+# Closing a pull request does not stop its workflow runs; the harness matrix is about a hundred jobs, and a closed PR's
+# queued jobs delay the next PR's. This cancels what is still running or queued on the PR's branch when it is closed or merged.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: Cancel the PR's runs
+    # A fork's token cannot cancel runs, and its branch name is not ours.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel runs still going on the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          SELF: ${{ github.run_id }}
+        run: |
+          gh run list --repo "$REPO" --branch "$BRANCH" --limit 100 --json databaseId,status \
+            --jq '.[] | select(.status != "completed") | .databaseId' |
+          while read -r id; do
+            [ "$id" = "$SELF" ] && continue
+            gh run cancel "$id" --repo "$REPO" || true
+          done
