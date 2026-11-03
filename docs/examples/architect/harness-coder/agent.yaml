@@ -1,0 +1,30 @@
+# A coding agent that can push a branch to ONE private GitHub repo, for Architect plan runs. Replace team-a, the
+# repo's deploy key Secret, the image and the model. See README.md here and docs/guides/architect.md.
+apiVersion: platform.agentidp.io/v1beta1
+kind: GuardrailPolicy
+metadata: {name: coder-guardrails, namespace: team-a}
+spec:
+  mode: inline
+  provider: intutic
+  dlp: {secrets: true, pii: false, action: approve}
+  # loopBurn.maxUSDPerRun is a quantity: a fraction is a quoted string ("0.5"). The cap counts streamed answers
+  # (Claude Code always streams) and a killed session answers 403, so the CLI stops at once instead of retrying.
+  loopBurn: {maxUSDPerRun: 2, action: kill}
+  egress:
+    defaultPolicy: deny
+    allow: [ssh.github.com, github.com]   # ssh goes over port 443 of ssh.github.com, through the guardian's CONNECT proxy
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: coder, namespace: team-a}
+spec:
+  guardrails: {policyRef: coder-guardrails}
+  harness:
+    type: Custom
+    image: REGISTRY/harness-coder:TAG       # the image built from the Dockerfile here, in your own private registry
+    turnTimeoutSeconds: 900
+    env:
+      - name: DEPLOY_KEY                     # the private half of a write deploy key on the one repo; see README.md
+        valueFrom: {secretKeyRef: {name: coder-deploykey, key: id_ed25519}}
+  model: {backend: ExternalAPI, provider: anthropic, model: REPLACE_ME, apiKeySecret: coder-key}
+  sandbox: {enabled: true, scope: session, ttlSeconds: 1800}
