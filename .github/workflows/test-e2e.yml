@@ -54,6 +54,11 @@ on:
 
 permissions: {}
 
+# A newer push to a pull request cancels the run it supersedes; main and other refs always run to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-e2e:
     permissions:

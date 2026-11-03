@@ -19,7 +19,8 @@ COPY go.mod go.mod
 COPY go.sum go.sum
 # cache deps before building and copying source so that we don't need to re-download as much
 # and so that source changes don't invalidate our downloaded layer
-RUN go mod download
+# Retry: proxy.golang.org drops a request now and then, and the harness matrix builds this around a hundred times a run.
+RUN for i in 1 2 3 4; do go mod download && break; [ "$i" = 4 ] && exit 1; sleep $((i * 5)); done
 
 # Copy the Go source (relies on .dockerignore to filter)
 COPY . .
