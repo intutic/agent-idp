@@ -117,12 +117,40 @@ func TestEnsureTeam_UpdatesWhenPresent(t *testing.T) {
 	}
 }
 
+// keyNotFound is LiteLLM's answer to /key/update for an alias it does not know (probed live, 2026-11-03).
+func keyNotFound(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	writeJSON(t, w, http.StatusNotFound, map[string]any{
+		testErrKey: map[string]any{
+			"message": "Key not found. No key with key_alias='ma-default-coding-helper'.",
+			"type":    "not_found_error", "param": "key_alias", testErrCodeKey: "404",
+		},
+	})
+}
+
+func keyAlreadyExists(t *testing.T, w http.ResponseWriter) {
+	t.Helper()
+	writeJSON(t, w, http.StatusBadRequest, map[string]any{
+		testErrKey: map[string]any{
+			"message": "Key with alias 'ma-default-coding-helper' already exists. " +
+				"Unique key aliases across all keys are required.",
+			"type": "bad_request_error", "param": "key_alias", testErrCodeKey: "400",
+		},
+	})
+}
+
 func TestEnsureKey_CreatesWhenAbsent(t *testing.T) {
+	var paths []string
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/key/generate" {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/key/update":
+			keyNotFound(t, w)
+		case "/key/generate":
+			writeJSON(t, w, http.StatusOK, generateKeyResponse{Key: "sk-generated-123"})
+		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
-		writeJSON(t, w, http.StatusOK, generateKeyResponse{Key: "sk-generated-123"})
 	})
 
 	result, err := c.EnsureKey(t.Context(), "ma-default-coding-helper", KeyOptions{Models: []string{"mockllm"}})
@@ -132,23 +160,50 @@ func TestEnsureKey_CreatesWhenAbsent(t *testing.T) {
 	if !result.Created || result.Key != "sk-generated-123" {
 		t.Errorf("result = %+v, want Created=true Key=sk-generated-123", result)
 	}
+	if len(paths) != 2 || paths[0] != "/key/update" || paths[1] != "/key/generate" {
+		t.Errorf("requests = %v, want update then generate", paths)
+	}
 }
 
-func TestEnsureKey_UpdatesWhenAliasAlreadyExists(t *testing.T) {
-	var sawUpdate bool
+// The steady state of every reconcile: one call, and no failed /key/generate for LiteLLM to log as an error.
+func TestEnsureKey_UpdatesAnExistingKeyWithoutTryingToGenerateIt(t *testing.T) {
+	var paths []string
 	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.URL.Path != "/key/update" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	result, err := c.EnsureKey(t.Context(), "ma-default-coding-helper", KeyOptions{Models: []string{"mockllm"}})
+	if err != nil {
+		t.Fatalf("EnsureKey: %v", err)
+	}
+	if result.Created {
+		t.Error("expected Created=false for a key that already existed")
+	}
+	if len(paths) != 1 {
+		t.Errorf("requests = %v, want exactly one /key/update", paths)
+	}
+}
+
+// Two reconciles racing to create the same key: the loser's generate says "already exists" and it updates instead.
+func TestEnsureKey_LosingACreateRaceFallsBackToUpdate(t *testing.T) {
+	var paths []string
+	updates := 0
+	c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
 		switch r.URL.Path {
-		case "/key/generate":
-			writeJSON(t, w, http.StatusBadRequest, map[string]any{
-				testErrKey: map[string]any{
-					"message": "Key with alias 'ma-default-coding-helper' already exists. " +
-						"Unique key aliases across all keys are required.",
-					"type": "bad_request_error", "param": "key_alias", testErrCodeKey: "400",
-				},
-			})
 		case "/key/update":
-			sawUpdate = true
+			updates++
+			if updates == 1 {
+				keyNotFound(t, w)
+				return
+			}
 			w.WriteHeader(http.StatusOK)
+		case "/key/generate":
+			keyAlreadyExists(t, w)
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
@@ -159,10 +214,10 @@ func TestEnsureKey_UpdatesWhenAliasAlreadyExists(t *testing.T) {
 		t.Fatalf("EnsureKey: %v", err)
 	}
 	if result.Created {
-		t.Error("expected Created=false when falling back to update")
+		t.Error("expected Created=false after losing the create race")
 	}
-	if !sawUpdate {
-		t.Error("expected POST /key/update to be called")
+	if len(paths) != 3 {
+		t.Errorf("requests = %v, want update, generate, update", paths)
 	}
 }
 

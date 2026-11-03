@@ -25,10 +25,12 @@ limitations under the License.
 //     TeamBase.team_id being client-settable: pass a deterministic ID (see TeamID) and use
 //     GET /team/info?team_id=<id> to check existence before deciding create vs update.
 //   - POST /key/generate IS idempotent on key_alias, but not silently: a duplicate alias
-//     returns HTTP 400 {"error":{"type":"bad_request_error","param":"key_alias",...}}.
-//     POST /key/update accepts key_alias alone (no key value) to identify the key to
-//     update, so EnsureKey never needs to read back or store the alias->key mapping
-//     anywhere except the single k8s Secret write on first creation.
+//     returns HTTP 400 {"error":{"type":"bad_request_error","param":"key_alias",...}} and
+//     LiteLLM logs it as an ERROR. POST /key/update accepts key_alias alone (no key value) to
+//     identify the key to update, and answers 404 "Key not found" for an unknown alias, so
+//     EnsureKey updates first and generates only on that 404: no failed generate per reconcile,
+//     and no need to read back or store the alias->key mapping anywhere except the single k8s
+//     Secret write on first creation.
 //   - Budget-exceeded responses are {"type":"budget_exceeded"}, HTTP 429 up to v1.97.0 and 422
 //     by v1.104.2 (found by M35b, 2026-10-23); never 402, as an earlier draft of the
 //     implementation plan assumed. Nothing here branches on the status.
