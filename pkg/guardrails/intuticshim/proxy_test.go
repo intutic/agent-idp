@@ -253,8 +253,13 @@ func TestProxy_CircuitBreakerKillLatchesPermanently(t *testing.T) {
 	p.breaker.windowStart = p.breaker.windowStart.Add(-2 * 60_000_000_000) // -2 minutes, in ns
 	third := httptest.NewRecorder()
 	p.ServeHTTP(third, httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`)))
-	if third.Code != http.StatusTooManyRequests {
-		t.Errorf("status after the window rolled over = %d, want 429 (latch must survive)", third.Code)
+	// 403, not 429: a killed session never recovers, and clients (Claude Code, the OpenAI and Anthropic SDKs)
+	// retry a 429 with backoff, which left a capped turn hanging until its timeout instead of failing at once.
+	if third.Code != http.StatusForbidden {
+		t.Errorf("status after the window rolled over = %d, want 403 (the latch must survive, and not be retried)", third.Code)
+	}
+	if !strings.Contains(third.Body.String(), "circuit breaker") {
+		t.Errorf("body = %q, want it to say why", third.Body.String())
 	}
 	if callCount != 1 {
 		t.Errorf("upstream was called %d times, want exactly 1 (before the breaker tripped)", callCount)

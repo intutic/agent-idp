@@ -304,7 +304,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// the NEXT call still re-evaluates it fresh.
 		} else {
 			decide("loopburn", auditKill, reason)
-			hw.fail(http.StatusTooManyRequests, "circuit breaker: "+reason)
+			hw.fail(deniedStatus(p.breaker.Killed()), "circuit breaker: "+reason)
 			return
 		}
 	}
@@ -991,6 +991,17 @@ func relayStreaming(w http.ResponseWriter, upstreamResp *http.Response) {
 			return
 		}
 	}
+}
+
+// deniedStatus is the status for a call the loopBurn breaker refuses. A killed session (the latch) never
+// recovers, so it is 403: clients retry a 429 with backoff (Claude Code, the OpenAI and Anthropic SDKs),
+// which left a capped turn hanging until its own timeout instead of failing at once. A "block" denial is a
+// rate limit that can clear, so it stays 429.
+func deniedStatus(killed bool) int {
+	if killed {
+		return http.StatusForbidden
+	}
+	return http.StatusTooManyRequests
 }
 
 func isStreaming(contentType string) bool {
