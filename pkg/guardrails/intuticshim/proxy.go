@@ -27,13 +27,13 @@ limitations under the License.
 // wiring) — if guardian's own process is down, the agent's request simply gets connection
 // refused, never a silent bypass straight to the model backend.
 //
-// SSE/streaming responses are relayed byte-for-byte without DLP scanning or cost
-// accounting — buffering a full streamed response to scan it would defeat the point of
-// streaming, and a real implementation needs incremental multi-chunk parsing (accumulating
-// partial JSON across SSE frames, reading a possible trailing usage chunk) that is out of
-// scope for this milestone. Streaming requests still pass through the kill-switch and
-// circuit breaker's rate-limit check (both operate on the request, before any response
-// bytes exist), just not the response-side DLP scan or per-call cost estimate.
+// SSE/streaming responses are relayed byte-for-byte without DLP scanning — buffering a
+// full streamed response to scan it would defeat the point of streaming. Their cost IS
+// counted: usageTap (stream_usage.go) reads the usage the events carry as they pass and
+// reports it to the circuit breaker when the stream ends, so loopBurn's USD cap sees a
+// streaming harness (Claude Code) the way it sees a buffered answer. Streaming requests
+// also pass through the kill-switch and the breaker's rate-limit check, which operate on
+// the request, before any response bytes exist.
 package intuticshim
 
 import (
@@ -391,6 +391,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.errBreaker.RecordResult(upstreamResp.StatusCode >= http.StatusInternalServerError, p.nowFunc())
 
 	if isStreaming(upstreamResp.Header.Get("Content-Type")) {
+		// Count what the model produced against the loopBurn USD cap as the stream passes (stream_usage.go).
+		upstreamResp.Body = newUsageTap(upstreamResp.Body, p.breaker.RecordSpend)
 		if cfg.Intutic {
 			p.readIntuticStream(upstreamResp, session, gemini)
 		}
@@ -999,7 +1001,8 @@ func (p *Proxy) relayBuffered(hw *heldResponse, cfg Config, upstreamResp *http.R
 }
 
 // relayStreaming copies an SSE/streaming upstream response through unmodified — see this
-// package's doc for why streaming responses skip DLP/cost accounting.
+// package's doc for why streaming responses skip the DLP scan (their cost is counted by
+// usageTap, which wraps the body before it gets here).
 func relayStreaming(w http.ResponseWriter, upstreamResp *http.Response) {
 	copyHeaders(w.Header(), upstreamResp.Header)
 	w.WriteHeader(upstreamResp.StatusCode)
