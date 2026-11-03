@@ -73,6 +73,10 @@ Ready-to-apply copies of these manifests are in [docs/examples/architect/](../ex
 impersonates the caller; without it usage answers 403 and Architect notes once in the run's trail that spend is not being
 counted).
 
+An agent that has to push a branch to a **private** repository (the `repos` clone is unauthenticated https only) is built in
+[docs/examples/architect/harness-coder/](../examples/architect/harness-coder/): Claude Code plus ssh through the guardian's proxy and a
+one-repo deploy key, with `Signed-off-by` on its commits. Verified live; the README has the build, the key and the caveats.
+
 Also: let the `architect` namespace reach the gateway through your NetworkPolicies, and make sure the gateway accepts
 Kubernetes ServiceAccount tokens for the audience `agentidp-gateway` (the default `inboundAuth` does). Private
 repositories: the platform clones unauthenticated https only, so a profile working on a private repo carries its own git
