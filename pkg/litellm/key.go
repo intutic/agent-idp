@@ -80,16 +80,27 @@ type generateKeyResponse struct {
 	Key string `json:"key"`
 }
 
-// EnsureKey converges LiteLLM's virtual key for alias to the given options: generates it if
-// absent, updates it in place (by alias, never re-deriving or requesting the raw value) if
-// present. Idempotent and safe to call every reconcile.
+// EnsureKey converges LiteLLM's virtual key for alias to the given options: updates it in place
+// (by alias, never re-deriving or requesting the raw value) if present, generates it if absent.
+// Idempotent and safe to call every reconcile. Update goes first because that is the steady state:
+// generating first meant every reconcile made a call LiteLLM answered with a 400 and logged as an
+// ERROR ("Key with alias ... already exists"). Update answers 404 "Key not found" for an alias it
+// does not know (probed live, 2026-11-03), which is the cue to generate.
 func (c *Client) EnsureKey(ctx context.Context, alias string, opts KeyOptions) (KeyResult, error) {
 	req := generateKeyRequest{
 		KeyAlias: alias, Models: opts.Models, MaxBudget: opts.MaxBudget, TeamID: opts.TeamID, Metadata: opts.Metadata,
 	}
 
+	err := c.do(ctx, "POST", "/key/update", req, nil)
+	if err == nil {
+		return KeyResult{Created: false}, nil
+	}
+	if !IsNotFound(err) {
+		return KeyResult{}, fmt.Errorf("updating key %q: %w", alias, err)
+	}
+
 	var resp generateKeyResponse
-	err := c.do(ctx, "POST", "/key/generate", req, &resp)
+	err = c.do(ctx, "POST", "/key/generate", req, &resp)
 	if err == nil {
 		return KeyResult{Key: resp.Key, Created: true}, nil
 	}
@@ -97,6 +108,7 @@ func (c *Client) EnsureKey(ctx context.Context, alias string, opts KeyOptions) (
 		return KeyResult{}, fmt.Errorf("generating key %q: %w", alias, err)
 	}
 
+	// Another reconcile created it between our update and our generate: it exists now, so update.
 	if err := c.do(ctx, "POST", "/key/update", req, nil); err != nil {
 		return KeyResult{}, fmt.Errorf("updating key %q: %w", alias, err)
 	}

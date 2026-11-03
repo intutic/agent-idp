@@ -101,6 +101,17 @@ func fakeLiteLLMKeyServer() (*httptest.Server, *map[string]string) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"key": key})
 	})
 	mux.HandleFunc("/key/update", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			KeyAlias string `json:"key_alias"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if _, exists := keys[req.KeyAlias]; !exists { // LiteLLM: 404 "Key not found" for an unknown alias
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{"message": "Key not found.", "code": "404"},
+			})
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("/key/delete", func(w http.ResponseWriter, r *http.Request) {
