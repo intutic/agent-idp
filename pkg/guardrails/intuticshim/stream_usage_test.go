@@ -174,8 +174,8 @@ func TestProxy_StreamedSpendTripsTheUSDCap(t *testing.T) {
 
 	second := httptest.NewRecorder()
 	p.ServeHTTP(second, httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"stream":true}`)))
-	if second.Code != http.StatusTooManyRequests {
-		t.Errorf("second call status = %d, want 429 once the streamed spend crossed the cap", second.Code)
+	if second.Code != http.StatusForbidden {
+		t.Errorf("second call status = %d, want 403 (killed, not retryable) once the streamed spend crossed the cap", second.Code)
 	}
 	if calls != 1 {
 		t.Errorf("upstream was called %d times, want 1", calls)
