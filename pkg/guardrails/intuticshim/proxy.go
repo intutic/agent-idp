@@ -370,11 +370,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !p.vendor() {
-		if isMessagesAPI(r) {
-			body = injectMessagesSessionMetadata(body, session)
-		} else {
-			body = injectSessionMetadata(body, session)
-		}
+		body = injectSession(r, body, session)
 	}
 	if cfg.Intutic {
 		if session != "" {
@@ -536,6 +532,14 @@ func (p *Proxy) applyDLP(ctx context.Context, cfg Config, payload []byte) ([]byt
 // unchanged rather than blocking or corrupting the request.
 func injectSessionMetadata(payload []byte, sessionID string) []byte {
 	return setSessionField(payload, sessionID, "metadata")
+}
+
+// injectSession puts the session id where LiteLLM reads it for this API.
+func injectSession(r *http.Request, payload []byte, sessionID string) []byte {
+	if isMessagesAPI(r) {
+		return injectMessagesSessionMetadata(payload, sessionID)
+	}
+	return injectSessionMetadata(payload, sessionID)
 }
 
 // isMessagesAPI reports an Anthropic Messages API call (/v1/messages, which Claude Code makes).
