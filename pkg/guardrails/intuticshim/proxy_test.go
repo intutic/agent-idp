@@ -189,6 +189,36 @@ func TestInjectSessionMetadata(t *testing.T) {
 	}
 }
 
+// The Anthropic Messages API (/v1/messages, what Claude Code calls) keeps Anthropic's own "metadata"
+// (user_id only); LiteLLM ignored a spend_logs_metadata put there, so every call of a Claude Code
+// harness was billed to the agent and to no session (live, 2026-11-03: the session read 0 tokens and
+// $0 while LiteLLM's spend log held the real numbers). On that route the session goes in
+// litellm_metadata, which LiteLLM records as the same bare string.
+func TestProxy_MessagesRouteCarriesSessionInLitellmMetadata(t *testing.T) {
+	var upstreamBody string
+	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		upstreamBody = string(body)
+		_, _ = w.Write([]byte(chatResponse(10)))
+	})
+	p := NewProxy(upstream.URL, testUpstreamKey, Config{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages?beta=true", strings.NewReader(`{"model":"m","metadata":{"user_id":"u"}}`))
+	req.Header.Set(sessionHeader, "sess-abc123")
+	rec := httptest.NewRecorder()
+
+	p.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(upstreamBody, `"litellm_metadata":{"spend_logs_metadata":"sess-abc123"}`) {
+		t.Errorf("upstream body = %q, want litellm_metadata.spend_logs_metadata", upstreamBody)
+	}
+	if strings.Contains(upstreamBody, `"metadata":{"spend_logs_metadata"`) || !strings.Contains(upstreamBody, `"metadata":{"user_id":"u"}`) {
+		t.Errorf("upstream body = %q, want Anthropic's own metadata left exactly as the caller sent it", upstreamBody)
+	}
+}
+
 func TestProxy_KillSwitchRefusesEverything(t *testing.T) {
 	upstream := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("upstream should never be called when the kill switch is on")

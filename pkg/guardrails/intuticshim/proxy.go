@@ -370,7 +370,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !p.vendor() {
-		body = injectSessionMetadata(body, session)
+		if isMessagesAPI(r) {
+			body = injectMessagesSessionMetadata(body, session)
+		} else {
+			body = injectSessionMetadata(body, session)
+		}
 	}
 	if cfg.Intutic {
 		if session != "" {
@@ -531,6 +535,24 @@ func (p *Proxy) applyDLP(ctx context.Context, cfg Config, payload []byte) ([]byt
 // missing sessionID or a payload this can't parse as the expected JSON object is returned
 // unchanged rather than blocking or corrupting the request.
 func injectSessionMetadata(payload []byte, sessionID string) []byte {
+	return setSessionField(payload, sessionID, "metadata")
+}
+
+// isMessagesAPI reports an Anthropic Messages API call (/v1/messages, which Claude Code makes).
+func isMessagesAPI(r *http.Request) bool {
+	return strings.HasSuffix(r.URL.Path, "/v1/messages")
+}
+
+// injectMessagesSessionMetadata is injectSessionMetadata for the Anthropic Messages API. That body's
+// "metadata" is Anthropic's own (user_id only) and LiteLLM ignores a spend_logs_metadata put there,
+// so the call would be billed to the agent and to no session. LiteLLM reads litellm_metadata on this
+// route and records the same bare string (live-verified against LiteLLM, 2026-11-03), and the caller's
+// own "metadata" is left exactly as it sent it.
+func injectMessagesSessionMetadata(payload []byte, sessionID string) []byte {
+	return setSessionField(payload, sessionID, "litellm_metadata")
+}
+
+func setSessionField(payload []byte, sessionID, field string) []byte {
 	if sessionID == "" {
 		return payload
 	}
@@ -538,12 +560,12 @@ func injectSessionMetadata(payload []byte, sessionID string) []byte {
 	if err := json.Unmarshal(payload, &envelope); err != nil {
 		return payload
 	}
-	metadata, ok := envelope["metadata"].(map[string]any)
+	metadata, ok := envelope[field].(map[string]any)
 	if !ok {
 		metadata = map[string]any{}
 	}
 	metadata[litellmSessionMetadataKey] = sessionID
-	envelope["metadata"] = metadata
+	envelope[field] = metadata
 	out, err := json.Marshal(envelope)
 	if err != nil {
 		return payload
