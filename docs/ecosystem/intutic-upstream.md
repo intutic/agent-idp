@@ -4,11 +4,11 @@ Bugs found while running Intutic's proxy (`packages/proxy`, v3.0.5) as the platf
 `intutic-proxy` guardrail provider, and its gates in the sandboxes (docs/guides/intutic.md). Each
 was read from the v3.0.5 source and reproduced against our mockllm, never against a vendor.
 [intutic/intutic#404](https://github.com/intutic/intutic/pull/404), released in **3.0.8**, fixes
-issues 1 to 6 (it combines #387, #388 and #399–#403). The platform runs 3.1.1 (3.0.9 to 3.1.1
+issues 1 to 6 (it combines #387, #388 and #399–#403). The platform runs 3.2.1 (3.0.9 to 3.2.1
 change none of what follows) and has dropped its workarounds for them: the guardian sets `INTUTIC_UPSTREAM_WIRE=passthrough` on the proxy
 instead of renaming each call's model, and no longer repairs Chat Completions chunks; the gates
 sidecar no longer makes Goose's script executable, wraps Antigravity's gate or enables
-OpenClaw's plugin. Two limits of the harnesses' own hooks remain as of 3.1.1, documented upstream: Gemini
+OpenClaw's plugin. Two limits of the harnesses' own hooks remain as of 3.2.1, documented upstream: Gemini
 CLI over ACP [#396](https://github.com/intutic/intutic/issues/396) (upstream:
 [google-gemini/gemini-cli#30005](https://github.com/google-gemini/gemini-cli/issues/30005)) and
 Cline's run-stopping gate [#397](https://github.com/intutic/intutic/issues/397).

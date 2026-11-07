@@ -352,7 +352,7 @@ func intuticGatesProblem(ctx context.Context, c client.Reader, ma *platformv1bet
 
 // proxyOnlySOPKeys are the front-matter keys of SOP files (sops, a ConfigMap's data) that only
 // Intutic's proxy enforces, in order. Its gates, standalone, enforce review_before:,
-// closed_lanes:, scope_paths:, plan_approval:, decide: and a requires_before: whose every rule
+// closed_lanes:, scope_paths:, allow_commands: (since 3.1.4), plan_approval:, decide: and a requires_before: whose every rule
 // waits on a test outcome (action:run_tests[ok] -> …) (Intutic 3.0.5, sync-daemon localGates.ts
 // and policySnapshot.ts), and the gates sidecar compiles deny_tools: and hook_rule: into their
 // rules besides (images/intutic-gates). The rest the proxy checks on the model's answer, with the

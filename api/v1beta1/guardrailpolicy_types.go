@@ -167,7 +167,7 @@ type GuardrailIntuticSpec struct {
 	// harness asks them before each call to a platform tool, and a call they refuse answers as a
 	// tool's own error does. A review_before: or closed_lanes: call is held for approval as an
 	// ApprovalRequest (kind ToolCall, the gate's rule its risk class), and once a person approves
-	// it the identical call runs. The gates enforce scope_paths, requires_before on test outcomes,
+	// it the identical call runs. The gates enforce scope_paths, allow_commands, requires_before on test outcomes,
 	// plan_approval and decide: rules besides; the proxy enforces the rest of an SOP's keys. They
 	// govern an agent whose model calls the proxy cannot see too (a vendor-hosted model's). Needs
 	// a sandboxed agent whose harness class declares

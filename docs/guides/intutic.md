@@ -62,7 +62,7 @@ publish the image.
 Each key of the ConfigMap is one SOP file in [Intutic's format](https://docs.intutic.ai/reference/sop-front-matter).
 
 - **Front matter is enforced.** That includes `deny_tools`, `hook_rule`, `requires_before`,
-  `max_calls`, `scope_paths` with `scope_paths_mode: enforce`, and `sql_guard`.
+  `max_calls`, `scope_paths` with `scope_paths_mode: enforce`, `allow_commands`, and `sql_guard`.
 - **The Markdown below the front matter is added to the agent's system prompt.** It is advisory
   only.
 - **Edits take effect within about a minute.** The proxy reads its SOPs when it starts. The
@@ -117,7 +117,7 @@ API the gates call (`/api/v1/decisions`, `/api/v1/decisions/approved-bypasses`,
 sandbox has no guardian sidecar, its egress gateway does.
 
 **Which keys each part enforces.** Run standalone, Intutic's gates enforce `review_before`,
-`closed_lanes`, `scope_paths` with `scope_paths_mode: enforce`, `plan_approval`, `decide:`
+`closed_lanes`, `scope_paths` with `scope_paths_mode: enforce`, `allow_commands`, `plan_approval`, `decide:`
 rules, and a `requires_before` whose every rule waits on a test outcome
 (`action:run_tests[ok] -> …`). The sidecar also compiles `deny_tools` and `hook_rule` into the
 gates' rules, as Intutic's control plane does for connected gates (`renderToolPattern`,
