@@ -208,7 +208,7 @@ embedding configuration or reject the remote shape outright.
 Finding 3 is filed upstream as
 [kaito-project/kaito#2365](https://github.com/kaito-project/kaito/issues/2365), with the
 reproduction above, and a contributor opened
-[#2366](https://github.com/kaito-project/kaito/pull/2366) against it the next day.
+#2366 against it the next day. That PR no longer exists on GitHub (404 as of 2026-11-09).
 
 That PR found a deeper cause than this lane did, and it is worth recording accurately: the
 controller and the RAG service disagree on env-var *names*. `presets/ragengine/config.py`
@@ -224,7 +224,8 @@ its author explicitly flags the local `modelID` mismatch and the inert
 `local.modelAccessSecret` as still open.
 
 That makes the deferral more, not less, justified: the declared embedder is ignored on both
-paths. Revisit when the local path is fixed as well, not merely when #2366 merges.
+paths. Revisit when a release fixes the local path as well, not merely the remote one. v0.13.0 fixes
+neither (checked 2026-11-09).
 
 ## M8b — both Standalone serving engines on one L4 (2026-09-24)
 
