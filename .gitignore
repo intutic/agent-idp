@@ -70,3 +70,4 @@ sdk/go/*/cmd/*/arc-kagent-bridge
 console/node_modules/
 internal/apiserver/console/dist/*
 !internal/apiserver/console/dist/index.html
+.DS_Store
