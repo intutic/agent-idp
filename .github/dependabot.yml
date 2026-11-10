@@ -10,7 +10,7 @@ updates:
       interval: "weekly"
 
   - package-ecosystem: "npm"
-    directories: ["/images/intutic-gates", "/console", "/sdk/ts/arc", "/images/harness-eve/app"]
+    directories: ["/images/intutic-gates", "/console", "/sdk/ts/arc"]
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0
