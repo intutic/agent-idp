@@ -687,10 +687,6 @@ spec:
                       false (a Declarative agent, or a byo harness). Immutable.
                     maxLength: 40
                     type: string
-                    x-kubernetes-validations:
-                    - message: 'sandbox.className is immutable: recreate the agent
-                        to move it to another class'
-                      rule: self == oldSelf
                   enabled:
                     description: |-
                       enabled requests an agent-sandbox Sandbox as the harness's execution environment,
@@ -807,17 +803,14 @@ spec:
                     a session sandbox ends with its session
                   rule: '!has(self.hibernation) || self.hibernation == ''Delete''
                     || !has(self.scope) || self.scope == ''agent'''
-                - message: 'sandbox.className and sandbox.runtime both pick the runtime:
-                    with a className leave runtime unset'
+                - message: 'sandbox.className picks the runtime: leave sandbox.runtime
+                    at its default (gvisor)'
                   rule: '!has(self.className) || !has(self.runtime) || self.runtime
                     == ''gvisor'''
                 - message: sandbox.className applies to the agent's own pool; a shared
                     warmPool runs its owner's runtime
                   rule: '!has(self.className) || !has(self.warmPool) || size(self.warmPool)
                     == 0'
-                - message: 'sandbox.className cannot be added to or removed from an
-                    existing agent: recreate it'
-                  rule: has(self.className) == has(oldSelf.className)
               telemetry:
                 description: telemetry configures the telemetry policy applied to
                   this agent.
@@ -883,6 +876,11 @@ spec:
             - message: placement cannot be added to or removed from an existing agent;
                 recreate it
               rule: has(self.placement) == has(oldSelf.placement)
+            - message: 'sandbox.className is fixed for the agent''s lifetime (it cannot
+                be added, removed or changed): recreate the agent'
+              rule: 'has(self.sandbox) && has(self.sandbox.className) ? (has(oldSelf.sandbox)
+                && has(oldSelf.sandbox.className) && self.sandbox.className == oldSelf.sandbox.className)
+                : !(has(oldSelf.sandbox) && has(oldSelf.sandbox.className))'
             - message: model is required, except for an External harness, which brings
                 its own
               rule: has(self.model) || self.harness.type == 'External'

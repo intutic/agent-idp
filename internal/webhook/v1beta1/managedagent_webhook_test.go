@@ -222,7 +222,13 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
 			other := sandboxClass(platformv1beta1.SandboxProviderSubstrate, "", true)
 			live.Spec.Sandbox.ClassName = other.Name
-			Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("sandbox.className is immutable")))
+			Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("sandbox.className is fixed for the agent's lifetime")))
+
+			By("an agent whose class is deleted can still be edited, and is only warned")
+			Expect(k8sClient.Delete(ctx, class)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
+			live.Labels["edited"] = "true"
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
 		})
 
 		It("defaults sandbox.enabled from the class's provider, and refuses a harness on the wrong one", func() {
@@ -269,7 +275,7 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			ma := minimalAgent(uniqueName("cel"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/example/agent:1"}
 			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), ClassName: "whatever", Runtime: "kata"}
-			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("with a className leave runtime unset")))
+			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("leave sandbox.runtime at its default")))
 			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), ClassName: "whatever", WarmPool: "shared"}
 			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("a shared warmPool runs its owner's runtime")))
 		})

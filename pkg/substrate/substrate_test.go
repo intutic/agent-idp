@@ -120,9 +120,6 @@ func TestCredentialPolicy_RoundTrip(t *testing.T) {
 }
 
 func TestClassPoolName(t *testing.T) {
-	if got := ClassPoolName("kagent-default", ""); got != "kagent-default" {
-		t.Errorf("no class: %q", got)
-	}
 	if got := ClassPoolName("kagent-default", "fast"); got != "kagent-default-fast" {
 		t.Errorf("class fast: %q", got)
 	}
@@ -138,8 +135,9 @@ func TestBuildClassWorkerPool(t *testing.T) {
 		image, _, _ := unstructured.NestedString(u.Object, "spec", "workerImage")
 		classes, _, _ := unstructured.NestedSlice(u.Object, "spec", "sandboxClasses")
 		class, _ := classes[0].(map[string]any)
-		if replicas != 3 || class["name"] != "gvisor" || class["configRef"] != nil || !strings.Contains(image, "ateworker-gvisor") {
-			t.Errorf("spec = %v (no configRef: the class default applies)", u.Object["spec"])
+		ref, _ := class["configRef"].(map[string]any)
+		if replicas != 3 || class["name"] != "gvisor" || ref["name"] != "gvisor-default" || !strings.Contains(image, "ateworker-gvisor") {
+			t.Errorf("spec = %v (kagent's image and SandboxConfig for the same Substrate class)", u.Object["spec"])
 		}
 		l := u.GetLabels()
 		if l[KagentWorkerPoolNameLabel] != "kagent-default-fast" || l[KagentWorkerPoolNamespaceLabel] != "team-a" || l[SandboxClassLabel] != "fast" {

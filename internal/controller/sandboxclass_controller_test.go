@@ -120,9 +120,18 @@ var _ = Describe("SandboxClassReconciler", func() {
 		c := ready(substrateClass("sub-b-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor"}))
 		Expect(c.Status).To(Equal(metav1.ConditionTrue), c.Message)
 
+		By("a class naming no SandboxConfig follows kagent's pool's, not only the annotated default")
+		Expect(unstructured.SetNestedSlice(source.Object, []any{map[string]any{"name": "gvisor", "configRef": map[string]any{"name": "kagents-" + suffix}}},
+			"spec", "sandboxClasses")).To(Succeed())
+		Expect(k8sClient.Update(ctx, source)).To(Succeed())
+		Expect(ready(substrateClass("sub-d-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor"})).Message).
+			To(ContainSubstring("SandboxConfig kagents-" + suffix + " does not exist"))
+		sandboxConfig("kagents-"+suffix, "gvisor", false)
+		Expect(ready(substrateClass("sub-e-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor"})).Status).To(Equal(metav1.ConditionTrue))
+
 		By("a named SandboxConfig of another class is refused")
-		Expect(ready(substrateClass("sub-c-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "microvm", SandboxConfig: "gvisor-default-" + suffix})).Reason).
-			To(Equal("SandboxConfigClassMismatch"))
+		Expect(ready(substrateClass("sub-c-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "microvm", SandboxConfig: "gvisor-default-" + suffix,
+			WorkerImage: "ghcr.io/kagent-dev/substrate/ateworker-microvm:v1.0.0"})).Reason).To(Equal("SandboxConfigClassMismatch"))
 
 		By("a microvm class without its own worker image cannot borrow kagent's gVisor one")
 		sandboxConfig("microvm-default-"+suffix, "microvm", true)

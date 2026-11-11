@@ -411,9 +411,8 @@ type SandboxWorkspace struct {
 // SandboxSpec configures isolated execution for the agent's harness process.
 // +kubebuilder:validation:XValidation:rule="!has(self.scope) || self.scope != 'session' || (has(self.enabled) && self.enabled)",message="sandbox.scope=session requires sandbox.enabled=true"
 // +kubebuilder:validation:XValidation:rule="!has(self.hibernation) || self.hibernation == 'Delete' || !has(self.scope) || self.scope == 'agent'",message="sandbox.hibernation=Suspend or Snapshot applies to scope=agent; a session sandbox ends with its session"
-// +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.runtime) || self.runtime == 'gvisor'",message="sandbox.className and sandbox.runtime both pick the runtime: with a className leave runtime unset"
+// +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.runtime) || self.runtime == 'gvisor'",message="sandbox.className picks the runtime: leave sandbox.runtime at its default (gvisor)"
 // +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.warmPool) || size(self.warmPool) == 0",message="sandbox.className applies to the agent's own pool; a shared warmPool runs its owner's runtime"
-// +kubebuilder:validation:XValidation:rule="has(self.className) == has(oldSelf.className)",message="sandbox.className cannot be added to or removed from an existing agent: recreate it"
 type SandboxSpec struct {
 	// className names the SandboxClass the harness runs in: its provider (agent-sandbox or
 	// Agent Substrate) and that provider's runtime. Unset keeps sandbox.enabled and
@@ -421,7 +420,6 @@ type SandboxSpec struct {
 	// sandbox.enabled; a substrate class runs through kagent 1.0, so it needs sandbox.enabled
 	// false (a Declarative agent, or a byo harness). Immutable.
 	// +kubebuilder:validation:MaxLength=40
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="sandbox.className is immutable: recreate the agent to move it to another class"
 	// +optional
 	ClassName string `json:"className,omitempty"`
 
@@ -682,6 +680,7 @@ type PlacementStatus struct {
 // top-level abstraction fanning out to kagent, agent-sandbox, KubeRay/RayService, the
 // guardian sidecar, and NetworkPolicy.
 // +kubebuilder:validation:XValidation:rule="has(self.placement) == has(oldSelf.placement)",message="placement cannot be added to or removed from an existing agent; recreate it"
+// +kubebuilder:validation:XValidation:rule="has(self.sandbox) && has(self.sandbox.className) ? (has(oldSelf.sandbox) && has(oldSelf.sandbox.className) && self.sandbox.className == oldSelf.sandbox.className) : !(has(oldSelf.sandbox) && has(oldSelf.sandbox.className))",message="sandbox.className is fixed for the agent's lifetime (it cannot be added, removed or changed): recreate the agent"
 // +kubebuilder:validation:XValidation:rule="has(self.model) || self.harness.type == 'External'",message="model is required, except for an External harness, which brings its own"
 // +kubebuilder:validation:XValidation:rule="self.harness.type != 'External' || !has(self.sandbox) || !has(self.sandbox.enabled) || !self.sandbox.enabled",message="an External harness runs off the platform and cannot be sandboxed"
 // +kubebuilder:validation:XValidation:rule="self.harness.type != 'External' || !has(self.tools) || size(self.tools) == 0",message="an External harness calls its own tools; the platform cannot bind tools to it"

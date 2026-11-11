@@ -153,24 +153,33 @@ func (r *SandboxClassReconciler) checkSubstrate(ctx context.Context, class *plat
 	if ok, err := r.served(substrate.WorkerPoolGVK); err != nil || !ok {
 		return "SubstrateNotInstalled", "Agent Substrate is not installed here (no WorkerPool API)", err
 	}
-	config, reason, msg, err := r.sandboxConfig(ctx, spec)
-	if config == "" {
-		return reason, msg, err
-	}
-	if spec.WorkerImage == "" {
-		source := &unstructured.Unstructured{}
-		source.SetGroupVersionKind(substrate.WorkerPoolGVK)
-		key := client.ObjectKey{Namespace: r.Kagent.namespace(), Name: r.Kagent.workerPool()}
-		if err := r.Reader.Get(ctx, key, source); err != nil {
-			if apierrors.IsNotFound(err) {
-				return "KagentPoolMissing", fmt.Sprintf("workerImage is unset and kagent's WorkerPool %s, whose image it would take, does not exist", key), nil
-			}
+	// The class's pools copy kagent's image and SandboxConfig where they name none, so the check
+	// reads kagent's pool first and checks what the pools will really run.
+	source := &unstructured.Unstructured{}
+	source.SetGroupVersionKind(substrate.WorkerPoolGVK)
+	key := client.ObjectKey{Namespace: r.Kagent.namespace(), Name: r.Kagent.workerPool()}
+	if err := r.Reader.Get(ctx, key, source); err != nil {
+		if !apierrors.IsNotFound(err) {
 			return "", "", fmt.Errorf("reading WorkerPool %s: %w", key, err)
 		}
-		pc := substrate.PoolClass{Name: class.Name, SandboxClass: spec.SandboxClass}
+		if spec.WorkerImage == "" {
+			return "KagentPoolMissing", fmt.Sprintf("workerImage is unset and kagent's WorkerPool %s, whose image it would take, does not exist", key), nil
+		}
+		source = nil
+	}
+	effective := *spec
+	if source != nil {
+		pc := substrate.PoolClass{Name: class.Name, SandboxClass: spec.SandboxClass, Config: spec.SandboxConfig, WorkerImage: spec.WorkerImage}
 		if _, err := substrate.BuildClassWorkerPool("check", "check", pc, source, 1); err != nil {
 			return "WorkerImageUnset", err.Error(), nil
 		}
+		if sourceClass, sourceConfig := substrate.SourceClass(source); effective.SandboxConfig == "" && sourceClass == spec.SandboxClass {
+			effective.SandboxConfig = sourceConfig
+		}
+	}
+	config, reason, msg, err := r.sandboxConfig(ctx, &effective)
+	if config == "" {
+		return reason, msg, err
 	}
 	if spec.SandboxClass == platformv1beta1.SubstrateSandboxClassMicroVM {
 		nodes := &corev1.NodeList{}

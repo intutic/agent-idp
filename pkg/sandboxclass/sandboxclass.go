@@ -37,6 +37,7 @@ const (
 	ReasonNotFound         = "SandboxClassNotFound"
 	ReasonNotReady         = "SandboxClassNotReady"
 	ReasonProviderMismatch = "SandboxClassProviderMismatch"
+	ReasonIsolation        = "SandboxClassIsolationDenied"
 )
 
 // ConditionReady is a SandboxClass's readiness condition.
@@ -94,16 +95,19 @@ func Fits(class *platformv1beta1.SandboxClass, ma *platformv1beta1.ManagedAgent)
 	return nil
 }
 
-// Ready reports why class is not Ready on this cluster, or nil.
+// Ready reports why class is not Ready on this cluster, or nil. A Ready condition from before the
+// class's last edit still counts until it is checked again (seconds later), so editing a class does
+// not briefly stop its agents; a not-Ready one from before the edit does not.
 func Ready(class *platformv1beta1.SandboxClass) *Problem {
 	c := meta.FindStatusCondition(class.Status.Conditions, ConditionReady)
 	switch {
+	case c != nil && c.Status == "True":
+		return nil
 	case c == nil || c.ObservedGeneration != class.Generation:
 		return &Problem{ReasonNotReady, fmt.Sprintf("SandboxClass %s has not been checked on this cluster yet", class.Name)}
-	case c.Status != "True":
+	default:
 		return &Problem{ReasonNotReady, fmt.Sprintf("SandboxClass %s is not Ready on this cluster: %s", class.Name, c.Message)}
 	}
-	return nil
 }
 
 // Resolve is what a reconciler runs: the class ma names, if it exists, fits ma and is Ready here.
@@ -122,7 +126,13 @@ func Resolve(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAg
 	return class, nil, nil
 }
 
-// Isolated reports whether class's sandboxes keep off the host kernel, as its admin asserts.
-func Isolated(class *platformv1beta1.SandboxClass) bool {
-	return class.Spec.Isolation != platformv1beta1.SandboxIsolationHostKernel
+// PermitsTenant reports why tenant may not run in class, or nil: a tenant whose isolationMode is
+// not namespace needs a class that keeps off the host kernel, as the class's admin asserts it.
+func PermitsTenant(class *platformv1beta1.SandboxClass, tenant *platformv1beta1.Tenant) *Problem {
+	mode := tenant.Spec.IsolationMode
+	if mode == "" || mode == platformv1beta1.IsolationModeNamespace || class.Spec.Isolation != platformv1beta1.SandboxIsolationHostKernel {
+		return nil
+	}
+	return &Problem{ReasonIsolation, fmt.Sprintf("SandboxClass %s shares the host kernel (isolation %s), which tenant %q (isolationMode=%q) does not permit",
+		class.Name, class.Spec.Isolation, tenant.Name, mode)}
 }

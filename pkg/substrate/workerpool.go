@@ -113,32 +113,41 @@ type PoolClass struct {
 	WorkerImage string
 }
 
-// ClassPoolName is the WorkerPool an agent of the platform SandboxClass class runs in: base (the
-// namespace's default pool) for no class, else base-class.
+// ClassPoolName is the WorkerPool an agent of the platform SandboxClass class runs in, beside base,
+// the namespace's default pool.
 func ClassPoolName(base, class string) string {
-	if class == "" {
-		return base
-	}
 	return base + "-" + class
 }
 
+// SourceClass returns the Substrate class source (kagent's pool) runs and the SandboxConfig it names
+// ("" for the class default).
+func SourceClass(source *unstructured.Unstructured) (class, config string) {
+	if classes, _, _ := unstructured.NestedSlice(source.Object, "spec", "sandboxClasses"); len(classes) > 0 {
+		if c, ok := classes[0].(map[string]any); ok {
+			class, _ = c["name"].(string)
+			config, _, _ = unstructured.NestedString(c, "configRef", "name")
+		}
+	}
+	if class == "" {
+		class = SandboxConfigDefaultClass
+	}
+	return class, config
+}
+
 // BuildClassWorkerPool renders the pool name in namespace for class, with replicas workers. It
-// carries kagent's two worker-pool labels, like the default pool, and SandboxClassLabel.
+// carries kagent's two worker-pool labels, like the default pool, and SandboxClassLabel. A class
+// of the same Substrate class as source (kagent's pool) that names no worker image or
+// SandboxConfig takes source's, so it runs what kagent was installed with.
 func BuildClassWorkerPool(namespace, name string, class PoolClass, source *unstructured.Unstructured, replicas int64) (*unstructured.Unstructured, error) {
 	if len(name) > 63 {
 		return nil, fmt.Errorf("WorkerPool name %q is %d characters; kagent selects a pool's workers by its name, a label value of at most 63", name, len(name))
 	}
+	sourceClass, sourceConfig := SourceClass(source)
+	if class.Config == "" && sourceClass == class.SandboxClass {
+		class.Config = sourceConfig
+	}
 	image := class.WorkerImage
 	if image == "" {
-		sourceClass := ""
-		if classes, _, _ := unstructured.NestedSlice(source.Object, "spec", "sandboxClasses"); len(classes) > 0 {
-			if c, ok := classes[0].(map[string]any); ok {
-				sourceClass, _ = c["name"].(string)
-			}
-		}
-		if sourceClass == "" {
-			sourceClass = "gvisor"
-		}
 		if sourceClass != class.SandboxClass {
 			return nil, fmt.Errorf("SandboxClass %s runs Substrate class %s and sets no workerImage, but kagent's pool runs %s: set spec.substrate.workerImage",
 				class.Name, class.SandboxClass, sourceClass)

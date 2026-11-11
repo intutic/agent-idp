@@ -283,24 +283,25 @@ func (r *WorkspaceReconciler) applyWorkerPool(ctx context.Context, ws *platformv
 // WorkerPool (substrate.ClassPoolName) and NetworkPolicy, and deletes the class pools no agent
 // names any more. Agents with a placement are hub templates and run elsewhere; agents being
 // deleted still count, so kagent can tear their actors down first. A class that is missing,
-// not Ready, or not a Substrate class gets no pool (the agent's own conditions say why). Errors
-// are reported per class, never returned: a class pool must not stop the rest of onboarding.
+// not Ready, or not a Substrate class gets no new pool (the agent's own conditions say why), but
+// a pool it already has stays while an agent names the class: a class being edited, briefly
+// unreadable or not Ready must not take running actors down. Errors are reported per class,
+// sorted, never returned: a class pool must not stop the rest of onboarding.
 func (r *WorkspaceReconciler) applyClassPools(ctx context.Context, ws *platformv1beta1.Workspace) (bool, string, string) {
 	agents := &platformv1beta1.ManagedAgentList{}
 	if err := r.List(ctx, agents, client.InNamespace(ws.Namespace)); err != nil {
 		return false, "ClassPoolsFailed", "listing ManagedAgents: " + err.Error()
 	}
+	named := map[string]bool{}
 	desired := map[string]*platformv1beta1.SandboxClass{}
 	var problems []string
 	for i := range agents.Items {
 		ma := &agents.Items[i]
 		name := ma.Spec.Sandbox.ClassName
-		if name == "" || ma.Spec.Placement != nil {
+		if name == "" || ma.Spec.Placement != nil || named[name] {
 			continue
 		}
-		if _, seen := desired[name]; seen {
-			continue
-		}
+		named[name] = true
 		class := &platformv1beta1.SandboxClass{}
 		if err := r.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
 			if !apierrors.IsNotFound(err) {
@@ -331,9 +332,10 @@ func (r *WorkspaceReconciler) applyClassPools(ctx context.Context, ws *platformv
 			}
 		}
 	}
-	if msg := r.pruneClassPools(ctx, ws, base, desired); msg != "" {
+	if msg := r.pruneClassPools(ctx, ws, base, named); msg != "" {
 		problems = append(problems, msg)
 	}
+	slices.Sort(problems)
 	switch {
 	case len(problems) > 0:
 		return false, "ClassPoolsNotReady", strings.Join(problems, "; ")
@@ -376,10 +378,9 @@ func (r *WorkspaceReconciler) applyClassPool(ctx context.Context, ws *platformv1
 	return ""
 }
 
-// pruneClassPools deletes this Workspace's class pools (and their policies) for classes not in
-// desired, returning what failed, or "".
-func (r *WorkspaceReconciler) pruneClassPools(ctx context.Context, ws *platformv1beta1.Workspace, base string,
-	desired map[string]*platformv1beta1.SandboxClass) string {
+// pruneClassPools deletes this Workspace's class pools (and their policies) for classes no agent
+// here names, returning what failed, or "".
+func (r *WorkspaceReconciler) pruneClassPools(ctx context.Context, ws *platformv1beta1.Workspace, base string, named map[string]bool) string {
 	pools := &unstructured.UnstructuredList{}
 	pools.SetGroupVersionKind(substrate.WorkerPoolGVK.GroupVersion().WithKind("WorkerPoolList"))
 	if err := r.List(ctx, pools, client.InNamespace(ws.Namespace), client.HasLabels{substrate.SandboxClassLabel}); err != nil {
@@ -389,7 +390,7 @@ func (r *WorkspaceReconciler) pruneClassPools(ctx context.Context, ws *platformv
 	for i := range pools.Items {
 		pool := &pools.Items[i]
 		class := pool.GetLabels()[substrate.SandboxClassLabel]
-		if _, keep := desired[class]; keep && pool.GetName() == substrate.ClassPoolName(base, class) {
+		if named[class] && pool.GetName() == substrate.ClassPoolName(base, class) {
 			continue
 		}
 		if !metav1.IsControlledBy(pool, ws) {

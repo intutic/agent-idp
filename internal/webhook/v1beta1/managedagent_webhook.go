@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -113,16 +114,21 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
+	classUnresolved := false
 	if obj.Spec.Sandbox.Enabled == nil && obj.Spec.Sandbox.ClassName != "" {
 		// A SandboxClass decides where the harness runs: agent-sandbox, or Substrate through
-		// kagent. A class that cannot be read leaves the field to the default below and to
-		// validation, which names the problem.
-		if class, problem, err := sandboxclass.Get(ctx, d.Client, obj); err == nil && problem == nil {
+		// kagent. A class that cannot be read here leaves the field unset: validation names the
+		// problem, and a placed agent's class lives on its member clusters, where guessing wrong
+		// would fix the agent on the wrong side for its lifetime (className is immutable).
+		class, problem, err := sandboxclass.Get(ctx, d.Client, obj)
+		if err == nil && problem == nil {
 			obj.Spec.Sandbox.Enabled = ptr.To(class.Spec.Provider == platformv1beta1.SandboxProviderAgentSandbox &&
 				obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative)
+		} else {
+			classUnresolved = true
 		}
 	}
-	if obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative &&
+	if !classUnresolved && obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative &&
 		obj.Spec.Harness.Type != platformv1beta1.HarnessTypeExternal && obj.Spec.Sandbox.Enabled == nil {
 		// Custom and catalog harnesses run in agent-sandbox by default
 		// (docs/spec/agent-runtime-contract.md §4). Only an unset field is defaulted: an explicit
@@ -411,7 +417,9 @@ func (v *ManagedAgentCustomValidator) validateIsolation(ctx context.Context, ma 
 // facets resolve it with: it must exist, fit the agent's harness path, and keep off the host
 // kernel for a tenant that requires isolation. Readiness is per cluster and is written after the
 // class exists, so a class that is not Ready (yet) only warns; the agent's conditions carry it.
-// A placed agent runs on member clusters, so a class missing here only warns too.
+// A class missing here only warns for a placed agent, which runs on member clusters, and on an
+// update: className cannot change, so refusing would lock an agent whose class was deleted out of
+// every edit, its own deletion's finalizer updates aside.
 func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, ma *platformv1beta1.ManagedAgent,
 	tenant *platformv1beta1.Tenant) (admission.Warnings, error) {
 	class, problem, err := sandboxclass.Get(ctx, v.Client, ma)
@@ -420,6 +428,8 @@ func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, 
 		return nil, denyf("resolving sandbox.className: %v", err)
 	case problem != nil && ma.Spec.Placement != nil:
 		return admission.Warnings{problem.Message + "; it must exist on the clusters the agent is placed on"}, nil
+	case problem != nil && isUpdate(ctx):
+		return admission.Warnings{problem.Message + "; the agent waits until it does"}, nil
 	case problem != nil:
 		return nil, denyf("%s", problem.Message)
 	case class == nil:
@@ -428,9 +438,10 @@ func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, 
 	if p := sandboxclass.Fits(class, ma); p != nil {
 		return nil, denyf("%s", p.Message)
 	}
-	if tenant != nil && requiresIsolation(tenant) && !sandboxclass.Isolated(class) {
-		return nil, denyf("SandboxClass %s shares the host kernel (isolation %s), which tenant %q (isolationMode=%q) does not permit",
-			class.Name, class.Spec.Isolation, tenant.Name, tenant.Spec.IsolationMode)
+	if tenant != nil {
+		if p := sandboxclass.PermitsTenant(class, tenant); p != nil {
+			return nil, denyf("%s", p.Message)
+		}
 	}
 	if p := sandboxclass.Ready(class); p != nil && ma.Spec.Placement == nil {
 		return admission.Warnings{p.Message + "; the agent waits until it is"}, nil
@@ -438,6 +449,13 @@ func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, 
 	return nil, nil
 }
 
+// isUpdate reports whether the admission request in ctx is an update; a direct call has none.
+func isUpdate(ctx context.Context) bool {
+	req, err := admission.RequestFromContext(ctx)
+	return err == nil && req.Operation == admissionv1.Update
+}
+
+// requiresIsolation reports whether tenant needs more than namespace isolation.
 func requiresIsolation(tenant *platformv1beta1.Tenant) bool {
 	return tenant.Spec.IsolationMode != "" && tenant.Spec.IsolationMode != platformv1beta1.IsolationModeNamespace
 }

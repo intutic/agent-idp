@@ -85,8 +85,31 @@ func TestReady(t *testing.T) {
 	}
 	stale := class("c", platformv1beta1.SandboxProviderSubstrate, true)
 	stale.Generation = 2
-	if p := Ready(stale); p == nil {
-		t.Error("a Ready condition for an older generation must not count")
+	if p := Ready(stale); p != nil {
+		t.Errorf("a Ready condition from before an edit counts until the class is checked again: %v", p)
+	}
+	staleDown := class("c", platformv1beta1.SandboxProviderSubstrate, false)
+	staleDown.Generation = 2
+	if p := Ready(staleDown); p == nil || p.Reason != ReasonNotReady {
+		t.Errorf("a not-Ready condition from before an edit says unchecked: %v", p)
+	}
+	if p := Ready(&platformv1beta1.SandboxClass{ObjectMeta: metav1.ObjectMeta{Name: "new"}}); p == nil {
+		t.Error("a class never checked is not Ready")
+	}
+}
+
+func TestPermitsTenant(t *testing.T) {
+	host := class("host", platformv1beta1.SandboxProviderAgentSandbox, true)
+	host.Spec.Isolation = platformv1beta1.SandboxIsolationHostKernel
+	boxed := class("boxed", platformv1beta1.SandboxProviderAgentSandbox, true)
+	isolated := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "t"},
+		Spec: platformv1beta1.TenantSpec{IsolationMode: platformv1beta1.IsolationModeCluster}}
+	shared := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "s"}}
+	if p := PermitsTenant(host, isolated); p == nil || p.Reason != ReasonIsolation {
+		t.Errorf("host-kernel class, isolated tenant: %v", p)
+	}
+	if PermitsTenant(boxed, isolated) != nil || PermitsTenant(host, shared) != nil {
+		t.Error("a sandboxed class, or a tenant that does not require isolation, is permitted")
 	}
 }
 

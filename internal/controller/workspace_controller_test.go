@@ -211,6 +211,14 @@ var _ = Describe("WorkspaceReconciler", func() {
 		Expect(condition(conditionWorkspaceReady).Status).To(Equal(metav1.ConditionTrue))
 		Expect(condition(conditionWorkspaceClassPools).Status).To(Equal(metav1.ConditionFalse))
 
+		By("a class that stops being Ready keeps the pool its agents run in")
+		live := &platformv1beta1.SandboxClass{}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fast), live)).To(Succeed())
+		live.Status.Conditions[0].Status = metav1.ConditionFalse
+		Expect(k8sClient.Status().Update(ctx, live)).To(Succeed())
+		reconcile()
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: poolName, Namespace: agentNS}, pool)).To(Succeed())
+
 		By("deleting the class's last agent prunes its pool and policy")
 		Expect(k8sClient.Delete(ctx, fastAgent)).To(Succeed())
 		reconcile()

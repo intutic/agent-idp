@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strconv"
 	"time"
@@ -413,11 +414,7 @@ func (o KagentOptions) GRPCTarget() string {
 }
 
 func (o KagentOptions) harnessInputs() kagent.HarnessInputs {
-	pool := o.WorkerPool
-	if pool == "" {
-		pool = defaultKagentWorkerPool
-	}
-	return kagent.HarnessInputs{WorkloadImage: o.ADKImage, WorkerPool: pool, SnapshotLocation: o.SnapshotLocation}
+	return kagent.HarnessInputs{WorkloadImage: o.ADKImage, WorkerPool: o.workerPool(), SnapshotLocation: o.SnapshotLocation}
 }
 
 // SubReconcilerOptions is the configuration defaultSubReconcilers threads into the facets —
@@ -584,10 +581,21 @@ func agentsOfSandboxClass(c client.Client) handler.MapFunc {
 }
 
 // agentSandboxClass resolves the SandboxClass ma names for a facet: nil when it names none, and an
-// outcome when ma cannot run in it here (missing, the wrong provider for ma, or not Ready). Every
-// facet whose work depends on the class reports the same outcome, so the agent's conditions agree.
+// outcome when ma cannot run in it here (missing, the wrong provider for ma, not Ready, or sharing
+// the host kernel with a tenant that requires isolation). Every facet whose work depends on the
+// class reports the same outcome, so the agent's conditions agree. This is the check fleet spokes
+// rely on: they run without admission webhooks.
 func agentSandboxClass(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.SandboxClass, *subreconcilers.Outcome, error) {
 	class, problem, err := sandboxclass.Resolve(ctx, c, ma)
+	if class != nil && ma.Spec.TenantRef != "" {
+		tenant := &platformv1beta1.Tenant{}
+		switch terr := c.Get(ctx, client.ObjectKey{Name: ma.Spec.TenantRef}, tenant); {
+		case terr == nil:
+			problem = sandboxclass.PermitsTenant(class, tenant)
+		case !apierrors.IsNotFound(terr):
+			return nil, nil, fmt.Errorf("reading Tenant %s: %w", ma.Spec.TenantRef, terr)
+		}
+	}
 	if problem != nil {
 		return nil, &subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: problem.Reason, Message: problem.Message}, nil
 	}
