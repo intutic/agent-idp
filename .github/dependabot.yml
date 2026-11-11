@@ -1,0 +1,30 @@
+# Keeps the SHA-pinned GitHub Actions current (weekly), and groups security
+# updates into one pull request per ecosystem. npm and Go version updates stay
+# off (open-pull-requests-limit: 0): the images pin exact @intutic/* releases,
+# which move with "Move to Intutic X" commits, not Dependabot.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "npm"
+    directories: ["/images/intutic-gates", "/console", "/sdk/ts/arc"]
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "gomod"
+    directories: ["/", "/sdk/go/arc", "/sdk/go/arc/cmd/arc-kagent-bridge", "/images/harness-echo", "/images/mock-billing", "/images/mock-mcp", "/images/mock-multica", "/images/mock-utcp", "/images/mockllm"]
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    groups:
+      gomod-security:
+        applies-to: security-updates
+        patterns: ["*"]
