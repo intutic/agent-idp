@@ -264,3 +264,5 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
     RemoteMCPServer tools.
   - The database moved from one edited initial migration to numbered ones (000002, 000003), but
     000001 itself changed since alpha17, so the dev cluster was built fresh, not upgraded.
+  - Gated on kind: M4b, M15, M23a, M24 (burst) and M33; the full e2e-fast lane; and the OCM
+    fleet lane's 27 fleet specs (M23–M23g, the EU spoke on Substrate 1.0.0).

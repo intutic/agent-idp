@@ -154,7 +154,14 @@ kubectl -n kagent rollout restart deploy/kagent-controller
 ```
 
 kagent's instances and conversation state start over; the operator recreates an instance for
-every live AgentSession. Released versions are expected to add migrations instead.
+every live AgentSession.
+
+**From a pre-release to 1.0.0, rebuild the cluster too.** 1.0.0 still edited `000001_initial.sql`
+after alpha17, so the reset above applies; the dev cluster was built fresh (2026-11-11). From
+1.0.0 kagent adds numbered migrations (`000002_runtime_bootstrap.sql`,
+`000003_session_revert_operation.sql`) and runs a migration-immutability check in its CI, so an
+upgrade between releases should migrate in place. Confirm it on the first patch upgrade: list
+`go/core/pkg/migrations/core/` at both tags and check that only new files were added.
 
 ## Teardown
 
