@@ -158,7 +158,7 @@ type Provisioner interface {
 	// Deprovision reclaims mb's own schema/role (or collection) — called only when
 	// class.Spec.ReclaimPolicy == MemoryReclaimPolicyDelete (Retain, the default, leaves
 	// the data and never calls this). Idempotent: called repeatedly during MemoryBinding
-	// deletion until it returns nil, matching backends.Backend.Teardown's own contract.
+	// deletion until it returns nil.
 	Deprovision(ctx context.Context, class *platformv1beta1.MemoryClass, mb *platformv1beta1.MemoryBinding) error
 }
 
@@ -168,8 +168,7 @@ type Factory func() Provisioner
 var registry = map[string]Factory{}
 
 // Register adds a Provisioner factory under name (one of MemoryClassSpec.Provider's enum
-// values). Call from cmd/main.go during startup — never from a package init() — matching
-// pkg/backends.Register's own convention.
+// values). Call from cmd/main.go during startup, never from a package init().
 func Register(name string, f Factory) {
 	registry[name] = f
 }

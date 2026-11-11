@@ -1,0 +1,115 @@
+# Provider hub: direction
+
+Agent-IDP composes upstreams behind `ManagedAgent`. Until now each backend has been an enum value
+and a switch case, and nothing has said which backends a cluster really has. Two things follow
+from that: the API accepts values it does not enforce (`sandbox.runtime: kata`, a `fractional`
+GPU), and the fleet cannot place an agent by what a cluster can run.
+
+The direction, decided on 2026-11-11, is the one Kubernetes took for storage, networking and
+runtimes: a small core, **Class objects** that name a provider, a `Ready` status that says the
+provider exists on this cluster, and clusters that advertise their classes for placement.
+
+This file records what each surveyed project is for this platform, the Class contract, and the
+order of work. [deferred.md](deferred.md) holds the trigger rows.
+
+## The Class contract
+
+A Class is a cluster-scoped object a platform admin writes, the way `MemoryClass` and
+`HarnessClass` already are, and the way a StorageClass or GatewayClass is in Kubernetes.
+
+- `spec.provider` names an in-tree provider, and is immutable.
+- One block per provider carries its parameters; exactly the block matching `provider` is set.
+- `status.conditions[Ready]` is true only when the provider's backend exists on this cluster.
+  A class that is declared and not Ready is visible as such; it is never silently a no-op.
+- An object that names a class is checked twice: at admission (the class exists and fits) and
+  at reconcile (the class is Ready). Reconcile is the one that counts, because fleet spokes run
+  without admission webhooks.
+- A `FleetCluster` asserts the classes it offers, and a placement only chooses clusters that
+  assert the class an agent names.
+
+The first Class is `SandboxClass`, with two providers: `agent-sandbox` (a RuntimeClass) and
+`substrate` (an Agent Substrate sandbox class in its own worker pool).
+
+Out-of-tree providers are not built yet. When someone else writes a provider, the precedent is
+Cluster API's, which vm-api also uses: a versionless reference to a provider-owned object
+(`apiGroup`, `kind`, `name`), a contract label on the provider's CRD, and a small status
+contract the core reads without importing the provider.
+
+## Survey, 2026-11-11
+
+| Project | State upstream | Agent-IDP today | Decision |
+|---|---|---|---|
+| Agent Substrate 1.0.0 | CRDs `WorkerPool`, `SandboxConfig`, `CSIDriverConfig`; Atespace, ActorTemplate and Actor exist only on its gRPC API. Sandbox classes `gvisor` and `microvm` (which needs `/dev/kvm`). No device passthrough to actors. Plugins: a credential-provider gRPC service, object-store sidecars | The default runtime, through kagent. Each namespace's pool copies kagent's class | First-class sandbox provider: slices 1 to 3 |
+| OpenRL v0.0.9 | A Tinker-compatible post-training API. No authentication, no Helm chart, internal CRDs. Cluster mode needs two GPUs and DRA; a single-process CPU mode exists | Nothing. `ModelBuild` and LoRA serving exist | RL provider: slice 5, after a spike |
+| vm-api (was KubeVM) | No release and no controller image. One kind, `VirtualMachine`. Nothing creates a VM without vSphere; a KubeVirt provider is on its roadmap | Nothing | Deferred, with a trigger |
+| Kueue v0.20 | `v1beta2` only. Cohorts are GA; DRA accounting and MultiKueue are beta | A ClusterQueue and LocalQueues per tenant; the queue label only on pipeline pods | Slice 6 |
+| KubeRay v1.7.2 | RayJob, incremental RayService upgrades, token authentication | RayService only | Slice 6 |
+| NVIDIA GPU Operator 26.7, NIM Operator 3.1, KAI Scheduler | The GPU Operator's `GPUCluster` mode allocates through DRA and cannot be combined with `ClusterPolicy` | A GPU count only. `hardware.accelerator`'s type and `hardware.fractional` are accepted and ignored | Slice 6 |
+| Open Data Hub 3.6, OpenShift AI | One `DataScienceCluster`; each component `Managed` or `Removed` (Kueue may be `Unmanaged`); a handler registry and ordered provisioning | Bootstrap installs every upstream unconditionally | The pattern: slice 7. Coexisting: slice 8. Running on OpenShift: slice 9 |
+| vCluster v0.37 | Apache-2.0. Shared-node tenancy is open source; sleep and automatic private nodes are commercial | Removed from `Tenant.spec.isolationMode` on 2026-09-22 | A fleet spoke only: slice 10 |
+
+What is borrowed and from where:
+
+- **Class, provider, Ready** from Kubernetes' own StorageClass, RuntimeClass and GatewayClass.
+- **Managed, Unmanaged, Removed per upstream, with one status roll-up** from Open Data Hub.
+- **Admission by suspending, and Cohorts for groups of tenants** from Kueue.
+- **Isolation as tiers chosen by configuration** from vCluster: a namespace, a virtual control
+  plane, a reserved cluster.
+
+## Slices
+
+Each slice has a live gate and waits for a go-ahead before the next.
+
+| # | Milestone | Slice | Gate on kind |
+|---|---|---|---|
+| 0 | | This document, the trigger rows, the upstream watch | None: documents |
+| 1 | M53 | `SandboxClass` with the `agent-sandbox` and `substrate` providers; `ManagedAgent.spec.sandbox.className`; one Substrate pool per class in use | Yes, for gVisor. A `microvm` class needs nodes with `/dev/kvm`, which kind on this hardware lacks |
+| 2 | M23h | `FleetCluster.spec.sandboxClasses` and placement by class | Yes, the OCM fleet lane |
+| 3 | M54 | `SandboxService` sandboxes as Substrate actors, after a spike | Yes |
+| 4 | | Substrate's credential-provider and object-store plugins as install options | Install values only; the cloud plugins need a cloud lane |
+| 5 | | OpenRL: an install option, callers limited by NetworkPolicy, the loop as a `ModelBuild`, the adapter as a `ModelArtifact`, rollouts in slice 3 sandboxes | CPU mode only |
+| 6 | | Enforce or refuse the ignored hardware fields; DRA; queue labels on model pools and sandboxes; Cohorts; a RayJob runner | Kueue and RayJob; the GPU parts need a GPU lane |
+| 7 | | Each upstream Managed, Unmanaged or Removed, with one inventory | Yes |
+| 8 | | Coexist with a `DataScienceCluster` | If Open Data Hub runs on kind in its non-OpenShift mode |
+| 9 | | Run on OpenShift | No |
+| 10 | | vCluster as a fleet spoke | Yes |
+
+## Decisions
+
+### Class objects as the provider contract — 2026-11-11
+
+- Decision: providers are named by cluster-scoped Class objects with in-tree providers and a
+  Ready status. No out-of-tree provider contract yet.
+- Rationale: two Classes already exist in this API; a Class makes a declared backend an
+  enforced one; an out-of-tree contract has no second party to serve.
+
+### Agent Substrate first — 2026-11-11
+
+- Decision: the first provider work makes Agent Substrate selectable per agent and per sandbox
+  service.
+- Rationale: it already runs on every lane, reached 1.0 on 2026-11-05, and its sandboxes are
+  what an RL rollout and a code-execution service both need.
+
+### vm-api deferred — 2026-11-11
+
+- Decision: no virtualization provider until vm-api ships a release with a provider that
+  creates a VM on kind.
+- Rationale: there is nothing to run, and its API group has already changed once
+  (`kube-vm.io` to `vm-api.io`).
+
+### vCluster and OpenShift reopened — 2026-11-11
+
+- Decision: vCluster returns as a kind of fleet spoke, never as a tenant isolation mode.
+  Coexisting with Open Data Hub and running on OpenShift become slices.
+- Rationale: a virtual control plane registered as a spoke reuses fleet placement as it is;
+  the 2026-09-22 decision that a reserved cluster is the strong isolation mode stands.
+
+## Not building
+
+- An out-of-tree provider contract, a provider inventory object, a sandbox-provider conformance
+  suite: when a provider exists that this repository does not own.
+- KubeVirt directly, NIM as a serving engine, KAI Scheduler, MultiKueue: no workload asks for
+  them. Slice 6 looks at the last three again.
+- A snapshot location per class: Substrate has one object store per install.
+- Changing an agent's class in place: `className` is immutable until kagent's behaviour on a
+  changed pool is known.
