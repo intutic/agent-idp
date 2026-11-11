@@ -123,14 +123,41 @@ func TestExecutorSendsATurnTheDeadHarnessNeverTookToItsReplacement(t *testing.T)
 	<-firstReady
 	e := newExecutor(url, &bearers{})
 	e.sup = s
+	first, err := s.awaitReady(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	_, _ = http.Get(url + "die") //nolint:noctx // test
+	waitGone(t, s, url, first)
 	ec := &a2asrv.ExecutorContext{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("still there?")), TaskID: "t", ContextID: "c"}
 	events := collect(t, e.Execute(ctx, ec))
 	done := events[len(events)-1].(*a2a.TaskStatusUpdateEvent)
 	if done.Status.State != a2a.TaskStateCompleted || text(done.Status.Message.Parts) != "echo: still there?" {
 		t.Errorf("last event = %#v (%s)", done, text(done.Status.Message.Parts))
 	}
+}
+
+// waitGone returns once the harness that answered as generation gen no longer accepts connections,
+// or a newer one is ready. Until its listener closes, a dying process accepts a turn and drops it
+// (EOF), which the bridge rightly does not resend (found on a loaded CI runner, 2026-11-10).
+func waitGone(t *testing.T, s *supervisor, url string, gen uint64) {
+	t.Helper()
+	host := strings.TrimSuffix(strings.TrimPrefix(url, "http://"), "/")
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		replaced := s.ready && s.gen > gen
+		s.mu.Unlock()
+		if replaced {
+			return
+		}
+		c, err := net.DialTimeout("tcp", host, 100*time.Millisecond)
+		if err != nil {
+			return
+		}
+		_ = c.Close()
+	}
+	t.Fatal("the harness never went away")
 }
 
 func TestUntaken(t *testing.T) {
