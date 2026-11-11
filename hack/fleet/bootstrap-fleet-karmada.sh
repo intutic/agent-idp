@@ -81,7 +81,14 @@ hubctl -n karmada-system wait --for=condition=Available deployment --all --timeo
 
 # The host's way in: a port-forward, restarted if it drops, and a kubeconfig that uses it.
 pid_file="${KARMADA_WORK}/port-forward.pid"
-if [[ -f "${pid_file}" ]]; then kill "$(cat "${pid_file}")" 2>/dev/null || true; fi
+# Stop the previous loop and its kubectl: killing the loop alone orphans the port-forward, which
+# keeps the port. Its children are listed first, while the loop is still their parent.
+if [[ -f "${pid_file}" ]]; then
+  loop="$(cat "${pid_file}")"; kids="$(pgrep -P "${loop}" || true)"
+  kill "${loop}" 2>/dev/null || true
+  # shellcheck disable=SC2086 # one pid per word
+  [[ -z "${kids}" ]] || kill ${kids} 2>/dev/null || true
+fi
 ( while true; do
     kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}" -n karmada-system \
       port-forward svc/karmada-apiserver "${KARMADA_LOCAL_PORT}:5443" >/dev/null 2>&1

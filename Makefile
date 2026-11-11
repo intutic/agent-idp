@@ -373,7 +373,8 @@ fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM c
 	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster $(MIXED_KARMADA_SPOKE) --ignore-not-found --wait=false
 	@# The Karmada lane's port-forward to karmada-apiserver (hack/fleet/bootstrap-fleet-karmada.sh).
 	-@pid_file="$(or $(KARMADA_DATA),$${TMPDIR:-/tmp}/agentidp-karmada)-work/port-forward.pid"; \
-	  if [ -f "$$pid_file" ]; then kill "$$(cat "$$pid_file")" 2>/dev/null; rm -f "$$pid_file"; fi
+	  if [ -f "$$pid_file" ]; then loop="$$(cat "$$pid_file")"; kids="$$(pgrep -P "$$loop")"; \
+	    kill "$$loop" 2>/dev/null; [ -z "$$kids" ] || kill $$kids 2>/dev/null; rm -f "$$pid_file"; fi
 
 .PHONY: kind-up
 kind-up: kustomize ## Stand up the M0-M3 sanity-check kind cluster + cert-manager + our CRDs/operator.
