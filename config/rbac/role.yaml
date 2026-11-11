@@ -51,6 +51,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - nodes
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - serviceaccounts
   verbs:
   - create
@@ -169,6 +175,13 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - ate.dev
+  resources:
+  - sandboxconfigs
+  verbs:
+  - get
+  - list
 - apiGroups:
   - ate.dev
   resources:
@@ -365,6 +378,12 @@ rules:
   - update
   - watch
 - apiGroups:
+  - node.k8s.io
+  resources:
+  - runtimeclasses
+  verbs:
+  - get
+- apiGroups:
   - platform.agentidp.io
   resources:
   - agentcards
@@ -403,6 +422,7 @@ rules:
   - pipelinebindings/status
   - providerpolicies/status
   - runtimeconnectors/status
+  - sandboxclasses/status
   - sandboxservices/status
   - telemetrypolicies/status
   - tenants/status
@@ -438,6 +458,7 @@ rules:
   - memoryclasses
   - modelroutes
   - runtimeconnectors
+  - sandboxclasses
   - sandboxservices
   - telemetrypolicies
   verbs:

@@ -39,6 +39,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/providerrouter"
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxclass"
 )
 
 // nolint:unused
@@ -112,6 +113,15 @@ func (d *ManagedAgentCustomDefaulter) Default(ctx context.Context, obj *platform
 		obj.Spec.Guardrails.PolicyRef = defaultGuardrailPolicyName
 	}
 
+	if obj.Spec.Sandbox.Enabled == nil && obj.Spec.Sandbox.ClassName != "" {
+		// A SandboxClass decides where the harness runs: agent-sandbox, or Substrate through
+		// kagent. A class that cannot be read leaves the field to the default below and to
+		// validation, which names the problem.
+		if class, problem, err := sandboxclass.Get(ctx, d.Client, obj); err == nil && problem == nil {
+			obj.Spec.Sandbox.Enabled = ptr.To(class.Spec.Provider == platformv1beta1.SandboxProviderAgentSandbox &&
+				obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative)
+		}
+	}
 	if obj.Spec.Harness.Type != platformv1beta1.HarnessTypeDeclarative &&
 		obj.Spec.Harness.Type != platformv1beta1.HarnessTypeExternal && obj.Spec.Sandbox.Enabled == nil {
 		// Custom and catalog harnesses run in agent-sandbox by default
@@ -307,9 +317,11 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 			warnings = append(warnings, w)
 		}
 	}
-	if err := v.validateClusterIsolation(ctx, ma, tenant); err != nil {
+	isolationWarnings, err := v.validateIsolation(ctx, ma, tenant)
+	if err != nil {
 		return nil, err
 	}
+	warnings = append(warnings, isolationWarnings...)
 
 	if ma.Spec.Guardrails.PolicyRef != "" {
 		w := v.checkGuardrailAvailability(ctx, ma.GetNamespace(), ma.Spec.Guardrails.PolicyRef)
@@ -385,6 +397,47 @@ func (v *ManagedAgentCustomValidator) checkTenantQuota(ctx context.Context, tena
 
 // requiresIsolation reports whether tenant's isolation mode demands hard sandbox isolation
 // (gVisor/Kata/Firecracker) rather than permitting the bare runc RuntimeClass.
+// validateIsolation is where the agent runs and what it shares: its tenant's cluster isolation,
+// and the SandboxClass it names.
+func (v *ManagedAgentCustomValidator) validateIsolation(ctx context.Context, ma *platformv1beta1.ManagedAgent,
+	tenant *platformv1beta1.Tenant) (admission.Warnings, error) {
+	if err := v.validateClusterIsolation(ctx, ma, tenant); err != nil {
+		return nil, err
+	}
+	return v.validateSandboxClass(ctx, ma, tenant)
+}
+
+// validateSandboxClass checks the SandboxClass ma names, through the same pkg/sandboxclass the
+// facets resolve it with: it must exist, fit the agent's harness path, and keep off the host
+// kernel for a tenant that requires isolation. Readiness is per cluster and is written after the
+// class exists, so a class that is not Ready (yet) only warns; the agent's conditions carry it.
+// A placed agent runs on member clusters, so a class missing here only warns too.
+func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, ma *platformv1beta1.ManagedAgent,
+	tenant *platformv1beta1.Tenant) (admission.Warnings, error) {
+	class, problem, err := sandboxclass.Get(ctx, v.Client, ma)
+	switch {
+	case err != nil:
+		return nil, denyf("resolving sandbox.className: %v", err)
+	case problem != nil && ma.Spec.Placement != nil:
+		return admission.Warnings{problem.Message + "; it must exist on the clusters the agent is placed on"}, nil
+	case problem != nil:
+		return nil, denyf("%s", problem.Message)
+	case class == nil:
+		return nil, nil
+	}
+	if p := sandboxclass.Fits(class, ma); p != nil {
+		return nil, denyf("%s", p.Message)
+	}
+	if tenant != nil && requiresIsolation(tenant) && !sandboxclass.Isolated(class) {
+		return nil, denyf("SandboxClass %s shares the host kernel (isolation %s), which tenant %q (isolationMode=%q) does not permit",
+			class.Name, class.Spec.Isolation, tenant.Name, tenant.Spec.IsolationMode)
+	}
+	if p := sandboxclass.Ready(class); p != nil && ma.Spec.Placement == nil {
+		return admission.Warnings{p.Message + "; the agent waits until it is"}, nil
+	}
+	return nil, nil
+}
+
 func requiresIsolation(tenant *platformv1beta1.Tenant) bool {
 	return tenant.Spec.IsolationMode != "" && tenant.Spec.IsolationMode != platformv1beta1.IsolationModeNamespace
 }

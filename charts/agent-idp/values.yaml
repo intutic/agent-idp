@@ -716,6 +716,27 @@ sandboxSnapshots:
   # tokenSource: podKSA reads and writes with the snapshotted pod's own KSA (Workload Identity).
   tokenSource: podKSA
 
+# sandboxClasses: the SandboxClass objects this release installs, keyed by class name. An agent
+# names one in spec.sandbox.className, and its provider decides where the harness runs:
+# agent-sandbox (a Sandbox pod under agentSandbox.runtimeClassName) or substrate (an Agent
+# Substrate actor in a pool of substrate.sandboxClass, gvisor or microvm, through kagent 1.0; each
+# agent namespace gets one such pool per class its agents name). isolation is what the class's
+# sandboxes share with the node, as you assert it: a tenant whose isolationMode is not namespace
+# may use only Sandboxed classes. A class is Ready only on a cluster where its backend is
+# installed (kubectl get sandboxclasses), and its agents wait until it is. Set enabled: false to
+# drop one; classes can also be added with kubectl. See docs/guides/sandbox-classes.md.
+sandboxClasses:
+  gvisor:
+    provider: agent-sandbox
+    isolation: Sandboxed
+    agentSandbox:
+      runtimeClassName: gvisor
+  substrate-gvisor:
+    provider: substrate
+    isolation: Sandboxed
+    substrate:
+      sandboxClass: gvisor
+
 # harnessClasses: the HarnessClass objects this release installs, one per built-in harness
 # framework, keyed by class name. A ManagedAgent's spec.harness.type names a class
 # case-insensitively (type LangGraph runs the class langgraph); an installation adds its own

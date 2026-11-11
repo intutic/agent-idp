@@ -22,6 +22,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the agent-idp itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- sandboxclass_admin_role.yaml
+- sandboxclass_editor_role.yaml
+- sandboxclass_viewer_role.yaml
 - fleetcluster_admin_role.yaml
 - fleetcluster_editor_role.yaml
 - fleetcluster_viewer_role.yaml

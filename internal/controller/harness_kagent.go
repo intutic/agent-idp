@@ -151,7 +151,12 @@ func (r *KagentHarnessReconciler) Reconcile(ctx context.Context, ma *platformv1b
 func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	ctx context.Context, ma *platformv1beta1.ManagedAgent, resolvedTools []resolvedAgentTool,
 ) (subreconcilers.Outcome, error) {
+	class, classOutcome, err := agentSandboxClass(ctx, r.Client, ma)
+	if err != nil || classOutcome != nil {
+		return ptrOutcome(classOutcome), err
+	}
 	inputs := r.Kagent.harnessInputs()
+	inputs.WorkerPool = r.Kagent.workerPoolFor(class)
 	if err := inputs.Validate(); err != nil {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
 	}
@@ -162,13 +167,15 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	pool.SetGroupVersionKind(substrate.WorkerPoolGVK)
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: inputs.WorkerPool}, pool); err != nil {
 		if apierrors.IsNotFound(err) {
-			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "WorkerPoolMissing",
-				Message: fmt.Sprintf("no Substrate WorkerPool %q in namespace %s: create a Workspace (spec.tenantRef) for this namespace so the operator provisions it", inputs.WorkerPool, ma.Namespace)}, nil
+			msg := fmt.Sprintf("no Substrate WorkerPool %q in namespace %s: create a Workspace (spec.tenantRef) for this namespace so the operator provisions it", inputs.WorkerPool, ma.Namespace)
+			if class != nil {
+				msg = fmt.Sprintf("no Substrate WorkerPool %q in namespace %s yet: the namespace's Workspace creates it for SandboxClass %s (see its SandboxClassPoolsReady condition)", inputs.WorkerPool, ma.Namespace, class.Name)
+			}
+			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "WorkerPoolMissing", Message: msg}, nil
 		}
 		return subreconcilers.Outcome{}, fmt.Errorf("reading WorkerPool %s/%s: %w", ma.Namespace, inputs.WorkerPool, err)
 	}
 	var harnessObj *unstructured.Unstructured
-	var err error
 	if ma.Spec.Harness.Type == platformv1beta1.HarnessTypeDeclarative {
 		if harnessObj, err = kagent.BuildKagentHarness(r.Kagent.API, ma, inputs); err != nil {
 			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil

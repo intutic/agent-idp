@@ -39,6 +39,8 @@ const (
 	IndexAgentSessionByAgentRef     = "spec.agentRef"
 	IndexToolBindingByAgentRef      = "spec.agentRef"
 	IndexWorkspaceByTenantRef       = "spec.tenantRef"
+	// IndexManagedAgentBySandboxClass keys an agent by the SandboxClass it names.
+	IndexManagedAgentBySandboxClass = "spec.sandbox.className"
 )
 
 // SetupIndexers registers every field indexer the operator's controllers rely on. Must be
@@ -73,6 +75,17 @@ func SetupIndexers(ctx context.Context, indexer client.FieldIndexer) error {
 				return nil
 			}
 			return []string{harness.ClassName(ma.Spec.Harness.Type)}
+		}); err != nil {
+		return err
+	}
+
+	if err := indexer.IndexField(ctx, &platformv1beta1.ManagedAgent{}, IndexManagedAgentBySandboxClass,
+		func(obj client.Object) []string {
+			ma := obj.(*platformv1beta1.ManagedAgent)
+			if ma.Spec.Sandbox.ClassName == "" {
+				return nil
+			}
+			return []string{ma.Spec.Sandbox.ClassName}
 		}); err != nil {
 		return err
 	}

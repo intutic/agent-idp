@@ -1,0 +1,14 @@
+{{- range $name, $class := .Values.sandboxClasses }}
+{{- if or (not (hasKey $class "enabled")) $class.enabled }}
+---
+# A sandbox provider agents name in spec.sandbox.className (values sandboxClasses).
+apiVersion: platform.agentidp.io/v1beta1
+kind: SandboxClass
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml (omit $class "enabled") | nindent 2 }}
+{{- end }}
+{{- end }}

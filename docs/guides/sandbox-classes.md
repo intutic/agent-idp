@@ -1,0 +1,95 @@
+# Sandbox classes
+
+A `SandboxClass` names where an agent's harness runs, the way a StorageClass names where a
+volume comes from. A platform admin writes the classes; an agent picks one with
+`spec.sandbox.className`. The direction behind it is in
+[provider-hub.md](../roadmap/provider-hub.md).
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata:
+  name: support
+spec:
+  harness: {type: Declarative, systemMessage: "You answer support questions."}
+  model: {backend: ExternalAPI, provider: anthropic, model: claude-sonnet, apiKeySecret: anthropic-key}
+  sandbox:
+    className: substrate-gvisor
+```
+
+Without a `className`, nothing changes: `sandbox.enabled` and `sandbox.runtime` decide, as before.
+
+## Providers
+
+| Provider | Where the harness runs | Agents that can use it |
+|---|---|---|
+| `agent-sandbox` | A Sandbox pod under `agentSandbox.runtimeClassName` | Custom and HarnessClass harnesses (`sandbox.enabled: true`) |
+| `substrate` | An Agent Substrate actor, through kagent 1.0, in a WorkerPool of `substrate.sandboxClass` (`gvisor` or `microvm`) | Declarative harnesses, and Custom or HarnessClass harnesses that run as kagent byo Harnesses (`sandbox.enabled: false`, a digest-pinned image, see [byo-harness.md](byo-harness.md)) |
+
+Admission sets `sandbox.enabled` from the class when the agent leaves it unset, and refuses an
+agent the class cannot run, saying what to change. A Declarative agent cannot use an
+`agent-sandbox` class, since kagent runs it; an External agent names no class.
+
+The chart installs two classes (values `sandboxClasses`): `gvisor` (agent-sandbox under the
+`gvisor` RuntimeClass) and `substrate-gvisor`.
+
+## A Substrate class's pools
+
+Each agent namespace already has one WorkerPool, the default every kagent agent runs in. For
+each Substrate class an agent in the namespace names, the namespace's Workspace adds a pool
+named `<default pool>-<class>` (so `kagent-default-substrate-gvisor`), with its own
+NetworkPolicy, and deletes it once no agent names the class. A class name is at most 40
+characters for that reason.
+
+The Workspace reports these pools in its `SandboxClassPoolsReady` condition, separately from
+`Ready`: a class pool that cannot start does not take the namespace's default pool down with it.
+
+`substrate.workerImage` must match the class (`ateworker-gvisor` or `ateworker-microvm`). Left
+empty, it takes the image of kagent's own pool, which is valid only when that pool runs the same
+class. `substrate.sandboxConfig` names a Substrate `SandboxConfig`; empty takes the class's
+default.
+
+A `microvm` class needs nodes with `/dev/kvm` (bare metal or nested virtualisation); Substrate's
+workers request the `ate.dev/kvm` device. The kind lane has none, so such a class is not Ready there.
+
+## Ready
+
+A class is `Ready` only on a cluster where its backend is installed:
+
+- `agent-sandbox`: the SandboxClaim API is served and the RuntimeClass exists. A class that
+  asserts `isolation: Sandboxed` over a RuntimeClass whose handler is `runc` or `crun` is not
+  Ready: say `HostKernel`, or name a sandboxing RuntimeClass.
+- `substrate`: the WorkerPool API is served, the SandboxConfig resolves, the worker image fits,
+  and for `microvm` at least one node offers `ate.dev/kvm`.
+
+The check runs on every change to the class and every few minutes after.
+
+```
+$ kubectl get sandboxclasses
+NAME               PROVIDER        ISOLATION   READY   AGE
+gvisor             agent-sandbox   Sandboxed   True    2m
+substrate-gvisor   substrate       Sandboxed   True    2m
+```
+
+An agent naming a class that is missing, not Ready, or the wrong provider for its harness
+reports it in its `HarnessReady`, `SandboxReady` and `NetworkReady` conditions
+(`SandboxClassNotFound`, `SandboxClassNotReady`, `SandboxClassProviderMismatch`) and waits. That
+check runs where the agent runs, so it holds on fleet member clusters, which run without
+admission webhooks. Admission warns about a class that is not Ready rather than refusing the
+agent: readiness belongs to one cluster, and a class applied a moment before its agent has not
+been checked yet.
+
+## Isolation
+
+`isolation` is the admin's statement of what a class's sandboxes share with the node:
+`Sandboxed` (the default) or `HostKernel`. A Tenant whose `isolationMode` is not `namespace`
+may only use `Sandboxed` classes.
+
+## What cannot change
+
+- A class's `provider` and `substrate.sandboxClass` are immutable, as a WorkerPool's class is.
+- An agent's `className` is fixed for its lifetime: it cannot be added, removed or changed.
+  Recreate the agent to move it.
+- `className` and `sandbox.runtime` both pick a runtime, so an agent with a class leaves
+  `runtime` at its default. A shared `sandbox.warmPool` runs its owner's runtime, so it cannot
+  be combined with a class either.

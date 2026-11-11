@@ -1,0 +1,14 @@
+# An Agent Substrate class: agents naming it (spec.sandbox.className: substrate-gvisor) run as
+# Substrate actors in a gVisor WorkerPool of their own in each namespace, through kagent 1.0.
+apiVersion: platform.agentidp.io/v1beta1
+kind: SandboxClass
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: substrate-gvisor
+spec:
+  provider: substrate
+  isolation: Sandboxed
+  substrate:
+    sandboxClass: gvisor

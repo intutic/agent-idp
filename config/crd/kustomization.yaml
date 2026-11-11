@@ -26,6 +26,7 @@ resources:
 - bases/platform.agentidp.io_harnessclasses.yaml
 - bases/platform.agentidp.io_runtimeconnectors.yaml
 - bases/platform.agentidp.io_sandboxservices.yaml
+- bases/platform.agentidp.io_sandboxclasses.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

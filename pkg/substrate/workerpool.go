@@ -34,6 +34,19 @@ import (
 // WorkerPoolGVK is Agent Substrate's WorkerPool (test/crds/external/substrate-workerpools.yaml).
 var WorkerPoolGVK = schema.GroupVersionKind{Group: "ate.dev", Version: "v1", Kind: "WorkerPool"}
 
+// SandboxConfigGVK is Agent Substrate's cluster-scoped SandboxConfig (test/crds/external/substrate-sandboxconfigs.yaml):
+// the sandbox binaries a pool's class runs.
+var SandboxConfigGVK = schema.GroupVersionKind{Group: "ate.dev", Version: "v1", Kind: "SandboxConfig"}
+
+// SandboxConfigDefaultAnnotation marks the SandboxConfig a pool of its class uses when it names none.
+const SandboxConfigDefaultAnnotation = "sandboxconfig.ate.dev/is-class-default"
+
+// KVMResource is the device Substrate requests for microvm workers; a node offering it can run them.
+const KVMResource = "ate.dev/kvm"
+
+// SandboxConfigDefaultClass is the class a SandboxConfig that names none is for (the CRD default).
+const SandboxConfigDefaultClass = "gvisor"
+
 // WorkerPoolLabel is the label Substrate's controller puts on a pool's worker pods (verified live
 // 2026-09-24: `ate.dev/worker-pool=<pool>`, and `status.selector` names the same key), which is
 // what a per-namespace NetworkPolicy selects on. Keys under ate.dev/ are reserved to Substrate, so
@@ -79,6 +92,81 @@ func BuildWorkerPool(namespace, name string, source *unstructured.Unstructured, 
 			"replicas":       replicas,
 			"sandboxClasses": classes,
 			"workerImage":    workerImage,
+		},
+	}}, nil
+}
+
+// SandboxClassLabel marks a pool the operator created for one platform SandboxClass, naming it,
+// so the Workspace reconciler can find and prune the pools no agent uses any more.
+const SandboxClassLabel = "platform.agentidp.io/sandbox-class"
+
+// PoolClass is the Substrate sandbox class a class pool runs (a platform SandboxClass's
+// spec.substrate).
+type PoolClass struct {
+	// Name is the platform SandboxClass the pool is for.
+	Name string
+	// SandboxClass is Substrate's runtime family (gvisor, microvm).
+	SandboxClass string
+	// Config names a SandboxConfig; empty is the class default.
+	Config string
+	// WorkerImage is the worker build; empty takes source's, which must run the same class.
+	WorkerImage string
+}
+
+// ClassPoolName is the WorkerPool an agent of the platform SandboxClass class runs in: base (the
+// namespace's default pool) for no class, else base-class.
+func ClassPoolName(base, class string) string {
+	if class == "" {
+		return base
+	}
+	return base + "-" + class
+}
+
+// BuildClassWorkerPool renders the pool name in namespace for class, with replicas workers. It
+// carries kagent's two worker-pool labels, like the default pool, and SandboxClassLabel.
+func BuildClassWorkerPool(namespace, name string, class PoolClass, source *unstructured.Unstructured, replicas int64) (*unstructured.Unstructured, error) {
+	if len(name) > 63 {
+		return nil, fmt.Errorf("WorkerPool name %q is %d characters; kagent selects a pool's workers by its name, a label value of at most 63", name, len(name))
+	}
+	image := class.WorkerImage
+	if image == "" {
+		sourceClass := ""
+		if classes, _, _ := unstructured.NestedSlice(source.Object, "spec", "sandboxClasses"); len(classes) > 0 {
+			if c, ok := classes[0].(map[string]any); ok {
+				sourceClass, _ = c["name"].(string)
+			}
+		}
+		if sourceClass == "" {
+			sourceClass = "gvisor"
+		}
+		if sourceClass != class.SandboxClass {
+			return nil, fmt.Errorf("SandboxClass %s runs Substrate class %s and sets no workerImage, but kagent's pool runs %s: set spec.substrate.workerImage",
+				class.Name, class.SandboxClass, sourceClass)
+		}
+		image, _, _ = unstructured.NestedString(source.Object, "spec", "workerImage")
+		if image == "" {
+			return nil, fmt.Errorf("source WorkerPool %s/%s has no spec.workerImage", source.GetNamespace(), source.GetName())
+		}
+	}
+	entry := map[string]any{"name": class.SandboxClass}
+	if class.Config != "" {
+		entry["configRef"] = map[string]any{"name": class.Config}
+	}
+	if replicas < 1 {
+		replicas = 1
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": WorkerPoolGVK.GroupVersion().String(),
+		"kind":       WorkerPoolGVK.Kind,
+		"metadata": map[string]any{"name": name, "namespace": namespace, "labels": map[string]any{
+			KagentWorkerPoolNameLabel:      name,
+			KagentWorkerPoolNamespaceLabel: namespace,
+			SandboxClassLabel:              class.Name,
+		}},
+		"spec": map[string]any{
+			"replicas":       replicas,
+			"sandboxClasses": []any{entry},
+			"workerImage":    image,
 		},
 	}}, nil
 }

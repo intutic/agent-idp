@@ -813,6 +813,15 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	if err := (&controller.SandboxClassReconciler{
+		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
+		Mapper: mgr.GetRESTMapper(),
+		Kagent: kagentOptions,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "sandboxclass")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

@@ -411,7 +411,20 @@ type SandboxWorkspace struct {
 // SandboxSpec configures isolated execution for the agent's harness process.
 // +kubebuilder:validation:XValidation:rule="!has(self.scope) || self.scope != 'session' || (has(self.enabled) && self.enabled)",message="sandbox.scope=session requires sandbox.enabled=true"
 // +kubebuilder:validation:XValidation:rule="!has(self.hibernation) || self.hibernation == 'Delete' || !has(self.scope) || self.scope == 'agent'",message="sandbox.hibernation=Suspend or Snapshot applies to scope=agent; a session sandbox ends with its session"
+// +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.runtime) || self.runtime == 'gvisor'",message="sandbox.className and sandbox.runtime both pick the runtime: with a className leave runtime unset"
+// +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.warmPool) || size(self.warmPool) == 0",message="sandbox.className applies to the agent's own pool; a shared warmPool runs its owner's runtime"
+// +kubebuilder:validation:XValidation:rule="has(self.className) == has(oldSelf.className)",message="sandbox.className cannot be added to or removed from an existing agent: recreate it"
 type SandboxSpec struct {
+	// className names the SandboxClass the harness runs in: its provider (agent-sandbox or
+	// Agent Substrate) and that provider's runtime. Unset keeps sandbox.enabled and
+	// sandbox.runtime deciding, as before SandboxClasses existed. An agent-sandbox class needs
+	// sandbox.enabled; a substrate class runs through kagent 1.0, so it needs sandbox.enabled
+	// false (a Declarative agent, or a byo harness). Immutable.
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="sandbox.className is immutable: recreate the agent to move it to another class"
+	// +optional
+	ClassName string `json:"className,omitempty"`
+
 	// enabled requests an agent-sandbox Sandbox as the harness's execution environment,
 	// instead of running the harness directly inside a kagent-managed pod. Unset means
 	// false, except on kagent 1.0, where admission turns it on for every harness but

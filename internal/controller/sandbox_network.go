@@ -66,8 +66,13 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	// A Substrate actor runs in the namespace's shared WorkerPool; the Workspace reconciler owns
 	// one NetworkPolicy over that pool's workers (pkg/netpolicy). Isolation is per pool and
 	// namespace — every actor on the pool shares it — which is what this condition says.
+	class, classOutcome, err := agentSandboxClass(ctx, r.Client, ma)
+	if err != nil || classOutcome != nil {
+		return ptrOutcome(classOutcome), err
+	}
+	pool := r.Kagent.workerPoolFor(class)
 	np := &networkingv1.NetworkPolicy{}
-	key := client.ObjectKey{Namespace: ma.Namespace, Name: netpolicy.WorkerPoolPolicyName(r.Kagent.workerPool())}
+	key := client.ObjectKey{Namespace: ma.Namespace, Name: netpolicy.WorkerPoolPolicyName(pool)}
 	if err := r.Client.Get(ctx, key, np); err != nil {
 		if apierrors.IsNotFound(err) {
 			return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "WorkerPoolNetworkPolicyMissing",
@@ -76,7 +81,7 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		return subreconcilers.Outcome{}, fmt.Errorf("reading %s: %w", key, err)
 	}
 	return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: "WorkerPoolNetworkPolicy",
-		Message: "shared with every agent on WorkerPool " + r.Kagent.workerPool() + " in this namespace"}, nil
+		Message: "shared with every agent on WorkerPool " + pool + " in this namespace"}, nil
 }
 
 // Teardown has nothing to remove: the policies an agent runs under are its sandbox template's or

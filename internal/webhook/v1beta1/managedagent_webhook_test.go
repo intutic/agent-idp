@@ -174,6 +174,107 @@ var _ = Describe("ManagedAgent Webhook", func() {
 		})
 	})
 
+	Context("sandbox classes", func() {
+		sandboxClass := func(provider string, isolation string, ready bool) *platformv1beta1.SandboxClass {
+			GinkgoHelper()
+			class := &platformv1beta1.SandboxClass{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("sc")},
+				Spec: platformv1beta1.SandboxClassSpec{Provider: provider, Isolation: isolation}}
+			if provider == platformv1beta1.SandboxProviderSubstrate {
+				class.Spec.Substrate = &platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor"}
+			} else {
+				class.Spec.AgentSandbox = &platformv1beta1.SandboxClassAgentSandbox{RuntimeClassName: "gvisor"}
+			}
+			Expect(k8sClient.Create(ctx, class)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+			if ready {
+				class.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "BackendInstalled",
+					ObservedGeneration: class.Generation, LastTransitionTime: metav1.Now()}}
+				Expect(k8sClient.Status().Update(ctx, class)).To(Succeed())
+			}
+			return class
+		}
+
+		It("refuses a class that does not exist, unless the agent is placed elsewhere", func() {
+			ma := minimalAgent(uniqueName("no-sc"), testNamespace)
+			ma.Spec.Sandbox.ClassName = "no-such-class"
+			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("SandboxClass no-such-class, which does not exist")))
+
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient}
+			ma.Spec.Placement = &platformv1beta1.PlacementSpec{}
+			w, err := v.validateSandboxClass(ctx, ma, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(w).To(ContainElement(ContainSubstring("must exist on the clusters the agent is placed on")))
+		})
+
+		It("admits a Declarative agent on a Substrate class, warning while the class is not Ready", func() {
+			class := sandboxClass(platformv1beta1.SandboxProviderSubstrate, "", false)
+			ma := minimalAgent(uniqueName("sub"), testNamespace)
+			ma.Spec.Sandbox.ClassName = class.Name
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient}
+			w, err := v.validateSandboxClass(ctx, ma, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(w).To(ContainElement(ContainSubstring("has not been checked on this cluster yet")))
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(ma) })
+
+			By("the class is fixed for the agent's lifetime")
+			live := &platformv1beta1.ManagedAgent{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
+			other := sandboxClass(platformv1beta1.SandboxProviderSubstrate, "", true)
+			live.Spec.Sandbox.ClassName = other.Name
+			Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("sandbox.className is immutable")))
+		})
+
+		It("defaults sandbox.enabled from the class's provider, and refuses a harness on the wrong one", func() {
+			sub := sandboxClass(platformv1beta1.SandboxProviderSubstrate, "", true)
+			as := sandboxClass(platformv1beta1.SandboxProviderAgentSandbox, "", true)
+			d := &ManagedAgentCustomDefaulter{Client: k8sClient}
+
+			custom := minimalAgent(uniqueName("custom"), testNamespace)
+			custom.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/example/agent:1"}
+			custom.Spec.Sandbox.ClassName = sub.Name
+			Expect(d.Default(ctx, custom)).To(Succeed())
+			Expect(custom.Spec.Sandbox.Enabled).To(Equal(ptr.To(false)), "a Substrate class runs the harness through kagent")
+			custom.Spec.Sandbox.ClassName, custom.Spec.Sandbox.Enabled = as.Name, nil
+			Expect(d.Default(ctx, custom)).To(Succeed())
+			Expect(custom.Spec.Sandbox.Enabled).To(Equal(ptr.To(true)))
+
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient}
+			declarative := minimalAgent(uniqueName("decl"), testNamespace)
+			declarative.Spec.Sandbox.ClassName = as.Name
+			Expect(d.Default(ctx, declarative)).To(Succeed())
+			_, err := v.validateSandboxClass(ctx, declarative, nil)
+			Expect(err).To(MatchError(ContainSubstring("a Declarative harness runs in kagent")))
+
+			custom.Spec.Sandbox.ClassName, custom.Spec.Sandbox.Enabled = sub.Name, ptr.To(true)
+			_, err = v.validateSandboxClass(ctx, custom, nil)
+			Expect(err).To(MatchError(ContainSubstring("set sandbox.enabled: false")))
+		})
+
+		It("refuses a host-kernel class to a tenant that requires isolation", func() {
+			class := sandboxClass(platformv1beta1.SandboxProviderAgentSandbox, platformv1beta1.SandboxIsolationHostKernel, true)
+			ma := minimalAgent(uniqueName("iso"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/example/agent:1"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), ClassName: class.Name}
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient}
+			tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "regulated"},
+				Spec: platformv1beta1.TenantSpec{IsolationMode: platformv1beta1.IsolationModeCluster}}
+			_, err := v.validateSandboxClass(ctx, ma, tenant)
+			Expect(err).To(MatchError(ContainSubstring("shares the host kernel")))
+			_, err = v.validateSandboxClass(ctx, ma, nil)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("refuses sandbox.runtime or a shared warmPool beside a className (CEL)", func() {
+			ma := minimalAgent(uniqueName("cel"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: "ghcr.io/example/agent:1"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), ClassName: "whatever", Runtime: "kata"}
+			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("with a className leave runtime unset")))
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), ClassName: "whatever", WarmPool: "shared"}
+			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("a shared warmPool runs its owner's runtime")))
+		})
+	})
+
 	Context("spec.replicas", func() {
 		It("warns where replicas change nothing: no runtime runs an agent as replicas", func() {
 			ma := minimalAgent(uniqueName("replicas"), testNamespace)

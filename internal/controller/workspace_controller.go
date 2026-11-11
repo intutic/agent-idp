@@ -19,9 +19,13 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +42,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
+	"github.com/intutic/agent-idp/pkg/sandboxclass"
 	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
@@ -47,7 +52,11 @@ const (
 	conditionWorkspaceQuotaReady       = "QuotaReady"
 	conditionWorkspaceWorkerPoolReady  = "WorkerPoolReady"
 	conditionWorkspaceCredentialPolicy = "CredentialPolicyReady"
-	conditionWorkspaceReady            = "Ready"
+	// conditionWorkspaceClassPools covers the pools of the Substrate SandboxClasses this namespace's
+	// agents name. It never decides Ready: a class pool that cannot start (a microvm class on a
+	// node without KVM) must not take the namespace's default pool down with it.
+	conditionWorkspaceClassPools = "SandboxClassPoolsReady"
+	conditionWorkspaceReady      = "Ready"
 )
 
 const (
@@ -176,6 +185,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceCredentialPolicy, metav1.ConditionTrue, "CredentialPolicyMerged", "")
 
+	classPoolsReady, reason, msg := r.applyClassPools(ctx, ws)
+	classStatus := metav1.ConditionTrue
+	if !classPoolsReady {
+		classStatus = metav1.ConditionFalse
+	}
+	setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceClassPools, classStatus, reason, msg)
+
 	if ready {
 		setCondition(&ws.Status.Conditions, ws.Generation, conditionWorkspaceReady, metav1.ConditionTrue, "Onboarded", "")
 	} else {
@@ -186,6 +202,9 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	if !ready {
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+	if !classPoolsReady {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{RequeueAfter: workspaceResyncInterval}, nil
 }
@@ -256,6 +275,134 @@ func (r *WorkspaceReconciler) applyWorkerPool(ctx context.Context, ws *platformv
 	}
 	ready, msg := substrate.WorkerPoolReady(live)
 	return ready, msg, nil
+}
+
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=get;list;watch
+
+// applyClassPools gives every Substrate SandboxClass an agent in the namespace names its own
+// WorkerPool (substrate.ClassPoolName) and NetworkPolicy, and deletes the class pools no agent
+// names any more. Agents with a placement are hub templates and run elsewhere; agents being
+// deleted still count, so kagent can tear their actors down first. A class that is missing,
+// not Ready, or not a Substrate class gets no pool (the agent's own conditions say why). Errors
+// are reported per class, never returned: a class pool must not stop the rest of onboarding.
+func (r *WorkspaceReconciler) applyClassPools(ctx context.Context, ws *platformv1beta1.Workspace) (bool, string, string) {
+	agents := &platformv1beta1.ManagedAgentList{}
+	if err := r.List(ctx, agents, client.InNamespace(ws.Namespace)); err != nil {
+		return false, "ClassPoolsFailed", "listing ManagedAgents: " + err.Error()
+	}
+	desired := map[string]*platformv1beta1.SandboxClass{}
+	var problems []string
+	for i := range agents.Items {
+		ma := &agents.Items[i]
+		name := ma.Spec.Sandbox.ClassName
+		if name == "" || ma.Spec.Placement != nil {
+			continue
+		}
+		if _, seen := desired[name]; seen {
+			continue
+		}
+		class := &platformv1beta1.SandboxClass{}
+		if err := r.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
+			if !apierrors.IsNotFound(err) {
+				problems = append(problems, fmt.Sprintf("SandboxClass %s: %v", name, err))
+			}
+			continue
+		}
+		if class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate || sandboxclass.Fits(class, ma) != nil {
+			continue
+		}
+		if p := sandboxclass.Ready(class); p != nil {
+			problems = append(problems, p.Message)
+			continue
+		}
+		desired[name] = class
+	}
+
+	base := r.Kagent.workerPool()
+	if len(desired) > 0 {
+		source := &unstructured.Unstructured{}
+		source.SetGroupVersionKind(substrate.WorkerPoolGVK)
+		if err := r.Get(ctx, types.NamespacedName{Namespace: r.Kagent.namespace(), Name: base}, source); err != nil {
+			return false, "ClassPoolsFailed", fmt.Sprintf("reading kagent's WorkerPool %s/%s: %v", r.Kagent.namespace(), base, err)
+		}
+		for _, name := range slices.Sorted(maps.Keys(desired)) {
+			if msg := r.applyClassPool(ctx, ws, base, desired[name], source); msg != "" {
+				problems = append(problems, msg)
+			}
+		}
+	}
+	if msg := r.pruneClassPools(ctx, ws, base, desired); msg != "" {
+		problems = append(problems, msg)
+	}
+	switch {
+	case len(problems) > 0:
+		return false, "ClassPoolsNotReady", strings.Join(problems, "; ")
+	case len(desired) == 0:
+		return true, "NoClassPools", "no agent here names a Substrate SandboxClass"
+	}
+	return true, "ClassPoolsReady", fmt.Sprintf("pools ready for %s", strings.Join(slices.Sorted(maps.Keys(desired)), ", "))
+}
+
+// applyClassPool applies one class's pool and policy, returning what is wrong with it, or "".
+func (r *WorkspaceReconciler) applyClassPool(ctx context.Context, ws *platformv1beta1.Workspace, base string,
+	class *platformv1beta1.SandboxClass, source *unstructured.Unstructured) string {
+	spec := class.Spec.Substrate
+	replicas := r.Substrate.WorkerReplicas
+	if spec.WorkerReplicas > 0 {
+		replicas = int64(spec.WorkerReplicas)
+	}
+	name := substrate.ClassPoolName(base, class.Name)
+	pool, err := substrate.BuildClassWorkerPool(ws.Namespace, name, substrate.PoolClass{
+		Name: class.Name, SandboxClass: spec.SandboxClass, Config: spec.SandboxConfig, WorkerImage: spec.WorkerImage,
+	}, source, replicas)
+	if err != nil {
+		return err.Error()
+	}
+	if err := r.Applier.Apply(ctx, pool, ws); err != nil {
+		return fmt.Sprintf("applying WorkerPool %s: %v", name, err)
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(substrate.WorkerPoolGVK)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(pool), live); err != nil {
+		return fmt.Sprintf("reading WorkerPool %s: %v", name, err)
+	}
+	policy := netpolicy.BuildWorkerPoolNetworkPolicy(ws.Namespace, name, substrate.WorkerPoolSelector(live), r.Kagent.namespace(), r.Substrate.namespace())
+	if err := r.Applier.Apply(ctx, policy, ws); err != nil {
+		return fmt.Sprintf("applying %s: %v", policy.Name, err)
+	}
+	if ready, msg := substrate.WorkerPoolReady(live); !ready {
+		return fmt.Sprintf("WorkerPool %s: %s", name, msg)
+	}
+	return ""
+}
+
+// pruneClassPools deletes this Workspace's class pools (and their policies) for classes not in
+// desired, returning what failed, or "".
+func (r *WorkspaceReconciler) pruneClassPools(ctx context.Context, ws *platformv1beta1.Workspace, base string,
+	desired map[string]*platformv1beta1.SandboxClass) string {
+	pools := &unstructured.UnstructuredList{}
+	pools.SetGroupVersionKind(substrate.WorkerPoolGVK.GroupVersion().WithKind("WorkerPoolList"))
+	if err := r.List(ctx, pools, client.InNamespace(ws.Namespace), client.HasLabels{substrate.SandboxClassLabel}); err != nil {
+		return "listing class WorkerPools: " + err.Error()
+	}
+	var failed []string
+	for i := range pools.Items {
+		pool := &pools.Items[i]
+		class := pool.GetLabels()[substrate.SandboxClassLabel]
+		if _, keep := desired[class]; keep && pool.GetName() == substrate.ClassPoolName(base, class) {
+			continue
+		}
+		if !metav1.IsControlledBy(pool, ws) {
+			continue
+		}
+		policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: ws.Namespace, Name: netpolicy.WorkerPoolPolicyName(pool.GetName())}}
+		for _, obj := range []client.Object{pool, policy} {
+			if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+				failed = append(failed, fmt.Sprintf("deleting %s: %v", obj.GetName(), err))
+			}
+		}
+	}
+	return strings.Join(failed, "; ")
 }
 
 // ensureCredentialPolicy merges (or, with admit=false, removes) the namespace in Substrate's
@@ -331,6 +478,26 @@ func (r *WorkspaceReconciler) reconcileDelete(ctx context.Context, ws *platformv
 	return ctrl.Result{}, r.Update(ctx, ws)
 }
 
+func (r *WorkspaceReconciler) workspacesInNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+	return r.workspaceRequests(ctx, client.InNamespace(obj.GetNamespace()))
+}
+
+func (r *WorkspaceReconciler) allWorkspaces(ctx context.Context, _ client.Object) []reconcile.Request {
+	return r.workspaceRequests(ctx)
+}
+
+func (r *WorkspaceReconciler) workspaceRequests(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
+	var list platformv1beta1.WorkspaceList
+	if err := r.List(ctx, &list, opts...); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return reqs
+}
+
 // SetupWithManager watches Workspaces and re-enqueues them when their Tenant changes (quota edits).
 func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -347,5 +514,14 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}
 			return reqs
 		}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// An agent naming a SandboxClass arriving or going changes which class pools the
+		// namespace needs; its status updates do not.
+		Watches(&platformv1beta1.ManagedAgent{}, handler.EnqueueRequestsFromMapFunc(r.workspacesInNamespace),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+				ma, ok := obj.(*platformv1beta1.ManagedAgent)
+				return ok && ma.Spec.Sandbox.ClassName != ""
+			}), predicate.GenerationChangedPredicate{})).
+		// A class becoming Ready is what lets its pools be created.
+		Watches(&platformv1beta1.SandboxClass{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Complete(r)
 }

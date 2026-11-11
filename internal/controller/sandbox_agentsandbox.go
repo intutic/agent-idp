@@ -191,6 +191,10 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 	if !ma.Spec.Sandbox.IsEnabled() {
 		return subreconcilers.NotRequested("SandboxDisabled"), nil
 	}
+	class, classOutcome, err := agentSandboxClass(ctx, r.Client, ma)
+	if err != nil || classOutcome != nil {
+		return ptrOutcome(classOutcome), err
+	}
 
 	// A shared warm pool's template is fixed across every agent claiming from it, so it gets
 	// none of this agent's wiring (guardian, TOOL_* env, command, env, system message).
@@ -206,7 +210,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 		if missing != nil {
 			return *missing, nil
 		}
-		warmPoolName, templateHash, err = r.reconcileAutoPool(ctx, ma, hc)
+		warmPoolName, templateHash, err = r.reconcileAutoPool(ctx, ma, hc, class)
 		if o, ok := modelTargetOutcome(err); ok {
 			return o, nil
 		}
@@ -298,7 +302,11 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, ma *platformv1beta1.M
 // reconcileAutoPool applies the per-agent SandboxTemplate/SandboxWarmPool this ManagedAgent
 // owns outright and returns the pool's name for the caller's claim to reference, plus the hash
 // of the template's spec (what a claim's Sandbox is created from).
-func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv1beta1.ManagedAgent, hc harness.Container) (string, string, error) {
+//
+// With an agent-sandbox SandboxClass (class, nil otherwise) the pod runs under the class's
+// RuntimeClass, as written; without one, sandbox.runtime names it through RuntimeClassNames.
+func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv1beta1.ManagedAgent, hc harness.Container,
+	class *platformv1beta1.SandboxClass) (string, string, error) {
 	guardian, err := r.reconcileGuardian(ctx, ma)
 	if err != nil {
 		return "", "", fmt.Errorf("reconciling guardian sidecar: %w", err)
@@ -333,7 +341,11 @@ func (r *SandboxReconciler) reconcileAutoPool(ctx context.Context, ma *platformv
 	if err != nil {
 		return "", "", fmt.Errorf("building SandboxTemplate: %w", err)
 	}
-	if name, _, _ := unstructured.NestedString(template.Object, "spec", "podTemplate", "spec", "runtimeClassName"); r.RuntimeClassNames[name] != "" {
+	if class != nil {
+		if err := unstructured.SetNestedField(template.Object, class.Spec.AgentSandbox.RuntimeClassName, "spec", "podTemplate", "spec", "runtimeClassName"); err != nil {
+			return "", "", fmt.Errorf("setting runtimeClassName: %w", err)
+		}
+	} else if name, _, _ := unstructured.NestedString(template.Object, "spec", "podTemplate", "spec", "runtimeClassName"); r.RuntimeClassNames[name] != "" {
 		if err := unstructured.SetNestedField(template.Object, r.RuntimeClassNames[name], "spec", "podTemplate", "spec", "runtimeClassName"); err != nil {
 			return "", "", fmt.Errorf("mapping runtimeClassName: %w", err)
 		}

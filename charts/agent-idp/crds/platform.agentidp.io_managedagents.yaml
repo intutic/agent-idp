@@ -678,6 +678,19 @@ spec:
               sandbox:
                 description: sandbox configures isolated execution for the harness.
                 properties:
+                  className:
+                    description: |-
+                      className names the SandboxClass the harness runs in: its provider (agent-sandbox or
+                      Agent Substrate) and that provider's runtime. Unset keeps sandbox.enabled and
+                      sandbox.runtime deciding, as before SandboxClasses existed. An agent-sandbox class needs
+                      sandbox.enabled; a substrate class runs through kagent 1.0, so it needs sandbox.enabled
+                      false (a Declarative agent, or a byo harness). Immutable.
+                    maxLength: 40
+                    type: string
+                    x-kubernetes-validations:
+                    - message: 'sandbox.className is immutable: recreate the agent
+                        to move it to another class'
+                      rule: self == oldSelf
                   enabled:
                     description: |-
                       enabled requests an agent-sandbox Sandbox as the harness's execution environment,
@@ -794,6 +807,17 @@ spec:
                     a session sandbox ends with its session
                   rule: '!has(self.hibernation) || self.hibernation == ''Delete''
                     || !has(self.scope) || self.scope == ''agent'''
+                - message: 'sandbox.className and sandbox.runtime both pick the runtime:
+                    with a className leave runtime unset'
+                  rule: '!has(self.className) || !has(self.runtime) || self.runtime
+                    == ''gvisor'''
+                - message: sandbox.className applies to the agent's own pool; a shared
+                    warmPool runs its owner's runtime
+                  rule: '!has(self.className) || !has(self.warmPool) || size(self.warmPool)
+                    == 0'
+                - message: 'sandbox.className cannot be added to or removed from an
+                    existing agent: recreate it'
+                  rule: has(self.className) == has(oldSelf.className)
               telemetry:
                 description: telemetry configures the telemetry policy applied to
                   this agent.

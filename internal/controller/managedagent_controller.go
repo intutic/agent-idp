@@ -43,6 +43,8 @@ import (
 	"github.com/intutic/agent-idp/pkg/harness"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/litellm"
+	"github.com/intutic/agent-idp/pkg/sandboxclass"
+	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
 // Sub-reconciler facet names, keying both SubReconcilers maps and the two order slices
@@ -386,6 +388,15 @@ func (o KagentOptions) workerPool() string {
 	return defaultKagentWorkerPool
 }
 
+// workerPoolFor is the WorkerPool an agent of class runs in: the namespace's default pool, or for
+// a Substrate SandboxClass the class's own pool beside it (the Workspace reconciler creates both).
+func (o KagentOptions) workerPoolFor(class *platformv1beta1.SandboxClass) string {
+	if class == nil || class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate {
+		return o.workerPool()
+	}
+	return substrate.ClassPoolName(o.workerPool(), class.Name)
+}
+
 func (o KagentOptions) namespace() string {
 	if o.Namespace != "" {
 		return o.Namespace
@@ -534,6 +545,8 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A HarnessClass supplies its agents' image and container defaults: a new image rolls
 		// their sandboxes, and a class created after its agents is what gets them running.
 		Watches(&platformv1beta1.HarnessClass{}, handler.EnqueueRequestsFromMapFunc(agentsOfHarnessClass(mgr.GetClient()))).
+		// A SandboxClass becoming Ready (or not) is what lets its agents run, or stops them.
+		Watches(&platformv1beta1.SandboxClass{}, handler.EnqueueRequestsFromMapFunc(agentsOfSandboxClass(mgr.GetClient()))).
 		// A ToolBinding becoming Bound (or changing its tool) is what puts the tool into the
 		// agent's harness env and tool list; the binding names its agent.
 		Watches(&platformv1beta1.ToolBinding{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
@@ -551,6 +564,42 @@ func (r *ManagedAgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Second, 5*time.Minute),
 		}).
 		Complete(r)
+}
+
+// agentsOfSandboxClass maps a SandboxClass event to every ManagedAgent naming it
+// (IndexManagedAgentBySandboxClass).
+func agentsOfSandboxClass(c client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		list := &platformv1beta1.ManagedAgentList{}
+		if err := c.List(ctx, list, client.MatchingFields{IndexManagedAgentBySandboxClass: obj.GetName()}); err != nil {
+			logf.FromContext(ctx).Error(err, "Could not list ManagedAgents of SandboxClass", "class", obj.GetName())
+			return nil
+		}
+		reqs := make([]reconcile.Request, 0, len(list.Items))
+		for i := range list.Items {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+		return reqs
+	}
+}
+
+// agentSandboxClass resolves the SandboxClass ma names for a facet: nil when it names none, and an
+// outcome when ma cannot run in it here (missing, the wrong provider for ma, or not Ready). Every
+// facet whose work depends on the class reports the same outcome, so the agent's conditions agree.
+func agentSandboxClass(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.SandboxClass, *subreconcilers.Outcome, error) {
+	class, problem, err := sandboxclass.Resolve(ctx, c, ma)
+	if problem != nil {
+		return nil, &subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: problem.Reason, Message: problem.Message}, nil
+	}
+	return class, nil, err
+}
+
+// ptrOutcome is o, or the zero outcome when o is nil (an error path, where the caller ignores it).
+func ptrOutcome(o *subreconcilers.Outcome) subreconcilers.Outcome {
+	if o == nil {
+		return subreconcilers.Outcome{}
+	}
+	return *o
 }
 
 // agentsOfHarnessClass maps a HarnessClass event to every ManagedAgent, in any namespace, whose

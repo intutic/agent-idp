@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Re-vendors the Agent Substrate CRD envtest installs (test/crds/external/substrate-workerpools.yaml)
-# from the substrate-crds chart at SUBSTRATE_VERSION (hack/versions.env). Only WorkerPool is
-# vendored: it is the one Substrate kind this operator builds (the Workspace reconciler creates a
-# per-namespace pool for kagent 1.0 agents) — see test/crds/external/README.md's rule.
+# Re-vendors the Agent Substrate CRDs envtest installs (test/crds/external/substrate-*.yaml) from
+# the substrate-crds chart at SUBSTRATE_VERSION (hack/versions.env). Only the kinds this operator
+# touches are vendored (test/crds/external/README.md's rule): WorkerPool, which the Workspace
+# reconciler creates per namespace and per Substrate SandboxClass, and SandboxConfig, which the
+# SandboxClass reconciler reads to decide whether a class is Ready.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
@@ -11,11 +12,13 @@ OUT="${ROOT_DIR}/test/crds/external"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 helm pull oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds --version "${SUBSTRATE_VERSION}" --untar --untardir "${WORK}" >/dev/null
-SRC="$(find "${WORK}" -name 'ate.dev_workerpools.yaml' | head -1)"
-[[ -n "${SRC}" ]] || { echo "ate.dev_workerpools.yaml not found in substrate-crds ${SUBSTRATE_VERSION}" >&2; exit 1; }
-{
-  printf '# Vendored from oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds templates/ate.dev_workerpools.yaml\n'
-  printf '# Pin: %s (SUBSTRATE_VERSION, hack/versions.env)\n' "${SUBSTRATE_VERSION}"
-  cat "${SRC}"
-} >"${OUT}/substrate-workerpools.yaml"
-echo "wrote ${OUT}/substrate-workerpools.yaml"
+for plural in workerpools sandboxconfigs; do
+  SRC="$(find "${WORK}" -name "ate.dev_${plural}.yaml" | head -1)"
+  [[ -n "${SRC}" ]] || { echo "ate.dev_${plural}.yaml not found in substrate-crds ${SUBSTRATE_VERSION}" >&2; exit 1; }
+  {
+    printf '# Vendored from oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds templates/ate.dev_%s.yaml\n' "${plural}"
+    printf '# Pin: %s (SUBSTRATE_VERSION, hack/versions.env)\n' "${SUBSTRATE_VERSION}"
+    cat "${SRC}"
+  } >"${OUT}/substrate-${plural}.yaml"
+  echo "wrote ${OUT}/substrate-${plural}.yaml"
+done

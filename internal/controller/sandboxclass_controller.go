@@ -1,0 +1,238 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxclass"
+	"github.com/intutic/agent-idp/pkg/substrate"
+)
+
+const (
+	// sandboxClassRecheck is how often a class is checked again: its backend (a RuntimeClass, a
+	// SandboxConfig, a KVM node) is not watched, so a class becomes Ready within this of it
+	// appearing, and stops being Ready within this of it going.
+	sandboxClassRecheck         = 5 * time.Minute
+	sandboxClassRecheckNotReady = 30 * time.Second
+)
+
+// SandboxClassReconciler decides whether a SandboxClass's backend is installed on this cluster
+// and says so in its Ready condition. It creates nothing: the pools a Substrate class needs are
+// the Workspace reconciler's, per namespace.
+type SandboxClassReconciler struct {
+	client.Client
+	// Reader is an uncached reader: the backends checked here (RuntimeClasses, SandboxConfigs,
+	// Nodes, kagent's pool) are read only every few minutes, and a cached read of a kind whose CRD
+	// is missing would fail to start an informer instead of answering "not installed".
+	Reader client.Reader
+	// Mapper says whether an API (SandboxClaim, WorkerPool) is served.
+	Mapper meta.RESTMapper
+	Kagent KagentOptions
+}
+
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=sandboxclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=sandboxclasses/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
+// +kubebuilder:rbac:groups=ate.dev,resources=sandboxconfigs,verbs=get;list
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=list
+
+// Reconcile sets Ready from what is installed.
+func (r *SandboxClassReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	class := &platformv1beta1.SandboxClass{}
+	if err := r.Get(ctx, req.NamespacedName, class); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	reason, msg, err := r.check(ctx, class)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	status, requeue := metav1.ConditionTrue, sandboxClassRecheck
+	if reason != "BackendInstalled" {
+		status, requeue = metav1.ConditionFalse, sandboxClassRecheckNotReady
+	}
+	before := class.Status.DeepCopy()
+	setCondition(&class.Status.Conditions, class.Generation, sandboxclass.ConditionReady, status, reason, msg)
+	class.Status.ObservedGeneration = class.Generation
+	if !equalStatus(before, &class.Status) {
+		if err := r.Status().Update(ctx, class); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+func equalStatus(a, b *platformv1beta1.SandboxClassStatus) bool {
+	if a.ObservedGeneration != b.ObservedGeneration || len(a.Conditions) != len(b.Conditions) {
+		return false
+	}
+	for i := range a.Conditions {
+		x, y := a.Conditions[i], b.Conditions[i]
+		if x.Type != y.Type || x.Status != y.Status || x.Reason != y.Reason || x.Message != y.Message || x.ObservedGeneration != y.ObservedGeneration {
+			return false
+		}
+	}
+	return true
+}
+
+// check returns the Ready reason and message: "BackendInstalled" when the class can run here.
+func (r *SandboxClassReconciler) check(ctx context.Context, class *platformv1beta1.SandboxClass) (string, string, error) {
+	switch class.Spec.Provider {
+	case platformv1beta1.SandboxProviderAgentSandbox:
+		return r.checkAgentSandbox(ctx, class.Spec.AgentSandbox, class.Spec.Isolation)
+	case platformv1beta1.SandboxProviderSubstrate:
+		return r.checkSubstrate(ctx, class)
+	}
+	return "UnknownProvider", fmt.Sprintf("provider %q is not one this operator runs", class.Spec.Provider), nil
+}
+
+func (r *SandboxClassReconciler) served(gvk schema.GroupVersionKind) (bool, error) {
+	if _, err := r.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version); err != nil {
+		if meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *SandboxClassReconciler) checkAgentSandbox(ctx context.Context, spec *platformv1beta1.SandboxClassAgentSandbox, isolation string) (string, string, error) {
+	if ok, err := r.served(sandbox.SandboxClaimGVK); err != nil || !ok {
+		return "AgentSandboxNotInstalled", "agent-sandbox is not installed here (no SandboxClaim API)", err
+	}
+	rc := &nodev1.RuntimeClass{}
+	if err := r.Reader.Get(ctx, client.ObjectKey{Name: spec.RuntimeClassName}, rc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "RuntimeClassMissing", fmt.Sprintf("RuntimeClass %s does not exist here", spec.RuntimeClassName), nil
+		}
+		return "", "", fmt.Errorf("reading RuntimeClass %s: %w", spec.RuntimeClassName, err)
+	}
+	if hostKernelHandlers[rc.Handler] && isolation != platformv1beta1.SandboxIsolationHostKernel {
+		return "IsolationMismatch", fmt.Sprintf("RuntimeClass %s runs handler %s, which shares the host kernel: set isolation: HostKernel, or name a sandboxing RuntimeClass", rc.Name, rc.Handler), nil
+	}
+	return "BackendInstalled", fmt.Sprintf("agent-sandbox under RuntimeClass %s (handler %s)", rc.Name, rc.Handler), nil
+}
+
+// hostKernelHandlers are the CRI handlers known to run containers on the host kernel. A class
+// asserting Sandboxed isolation over one of them (the chart's dev stand-in maps "gvisor" to runc)
+// is not Ready, so a tenant that requires isolation is never handed one.
+var hostKernelHandlers = map[string]bool{"runc": true, "crun": true}
+
+func (r *SandboxClassReconciler) checkSubstrate(ctx context.Context, class *platformv1beta1.SandboxClass) (string, string, error) {
+	spec := class.Spec.Substrate
+	if ok, err := r.served(substrate.WorkerPoolGVK); err != nil || !ok {
+		return "SubstrateNotInstalled", "Agent Substrate is not installed here (no WorkerPool API)", err
+	}
+	config, reason, msg, err := r.sandboxConfig(ctx, spec)
+	if config == "" {
+		return reason, msg, err
+	}
+	if spec.WorkerImage == "" {
+		source := &unstructured.Unstructured{}
+		source.SetGroupVersionKind(substrate.WorkerPoolGVK)
+		key := client.ObjectKey{Namespace: r.Kagent.namespace(), Name: r.Kagent.workerPool()}
+		if err := r.Reader.Get(ctx, key, source); err != nil {
+			if apierrors.IsNotFound(err) {
+				return "KagentPoolMissing", fmt.Sprintf("workerImage is unset and kagent's WorkerPool %s, whose image it would take, does not exist", key), nil
+			}
+			return "", "", fmt.Errorf("reading WorkerPool %s: %w", key, err)
+		}
+		pc := substrate.PoolClass{Name: class.Name, SandboxClass: spec.SandboxClass}
+		if _, err := substrate.BuildClassWorkerPool("check", "check", pc, source, 1); err != nil {
+			return "WorkerImageUnset", err.Error(), nil
+		}
+	}
+	if spec.SandboxClass == platformv1beta1.SubstrateSandboxClassMicroVM {
+		nodes := &corev1.NodeList{}
+		if err := r.Reader.List(ctx, nodes); err != nil {
+			return "", "", fmt.Errorf("listing nodes: %w", err)
+		}
+		kvm := 0
+		for i := range nodes.Items {
+			if q, ok := nodes.Items[i].Status.Allocatable[substrate.KVMResource]; ok && !q.IsZero() {
+				kvm++
+			}
+		}
+		if kvm == 0 {
+			return "NoKVMNode", fmt.Sprintf("no node offers %s: microvm workers need /dev/kvm (bare metal or nested virtualisation)", substrate.KVMResource), nil
+		}
+		return "BackendInstalled", fmt.Sprintf("Substrate microvm with SandboxConfig %s on %d KVM nodes", config, kvm), nil
+	}
+	return "BackendInstalled", fmt.Sprintf("Substrate %s with SandboxConfig %s", spec.SandboxClass, config), nil
+}
+
+// sandboxConfig returns the SandboxConfig a pool of spec's class would run: the one it names, or
+// its class's default. An empty name comes with the Ready reason and message saying why.
+func (r *SandboxClassReconciler) sandboxConfig(ctx context.Context, spec *platformv1beta1.SandboxClassSubstrate) (string, string, string, error) {
+	classOf := func(u *unstructured.Unstructured) string {
+		if c, _, _ := unstructured.NestedString(u.Object, "spec", "sandboxClass"); c != "" {
+			return c
+		}
+		return substrate.SandboxConfigDefaultClass
+	}
+	if spec.SandboxConfig != "" {
+		cfg := &unstructured.Unstructured{}
+		cfg.SetGroupVersionKind(substrate.SandboxConfigGVK)
+		if err := r.Reader.Get(ctx, client.ObjectKey{Name: spec.SandboxConfig}, cfg); err != nil {
+			if apierrors.IsNotFound(err) {
+				return "", "SandboxConfigMissing", fmt.Sprintf("SandboxConfig %s does not exist here", spec.SandboxConfig), nil
+			}
+			return "", "", "", fmt.Errorf("reading SandboxConfig %s: %w", spec.SandboxConfig, err)
+		}
+		if c := classOf(cfg); c != spec.SandboxClass {
+			return "", "SandboxConfigClassMismatch", fmt.Sprintf("SandboxConfig %s is for class %s, not %s", spec.SandboxConfig, c, spec.SandboxClass), nil
+		}
+		return spec.SandboxConfig, "", "", nil
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(substrate.SandboxConfigGVK.GroupVersion().WithKind("SandboxConfigList"))
+	if err := r.Reader.List(ctx, list); err != nil {
+		return "", "", "", fmt.Errorf("listing SandboxConfigs: %w", err)
+	}
+	for i := range list.Items {
+		cfg := &list.Items[i]
+		if classOf(cfg) == spec.SandboxClass && cfg.GetAnnotations()[substrate.SandboxConfigDefaultAnnotation] == "true" {
+			return cfg.GetName(), "", "", nil
+		}
+	}
+	return "", "SandboxConfigMissing", fmt.Sprintf("no SandboxConfig of class %s is annotated %s=true here; name one in spec.substrate.sandboxConfig",
+		spec.SandboxClass, substrate.SandboxConfigDefaultAnnotation), nil
+}
+
+// SetupWithManager reconciles SandboxClasses on spec changes; the backends are re-checked on a timer.
+func (r *SandboxClassReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&platformv1beta1.SandboxClass{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Named("sandboxclass").
+		Complete(r)
+}

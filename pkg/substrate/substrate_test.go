@@ -118,3 +118,54 @@ func TestCredentialPolicy_RoundTrip(t *testing.T) {
 		t.Errorf("empty policy: %v %q", err, empty.Marshal())
 	}
 }
+
+func TestClassPoolName(t *testing.T) {
+	if got := ClassPoolName("kagent-default", ""); got != "kagent-default" {
+		t.Errorf("no class: %q", got)
+	}
+	if got := ClassPoolName("kagent-default", "fast"); got != "kagent-default-fast" {
+		t.Errorf("class fast: %q", got)
+	}
+}
+
+func TestBuildClassWorkerPool(t *testing.T) {
+	t.Run("same class takes kagent's image", func(t *testing.T) {
+		u, err := BuildClassWorkerPool("team-a", "kagent-default-fast", PoolClass{Name: "fast", SandboxClass: "gvisor"}, sourcePool(t), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replicas, _, _ := unstructured.NestedInt64(u.Object, "spec", "replicas")
+		image, _, _ := unstructured.NestedString(u.Object, "spec", "workerImage")
+		classes, _, _ := unstructured.NestedSlice(u.Object, "spec", "sandboxClasses")
+		class, _ := classes[0].(map[string]any)
+		if replicas != 3 || class["name"] != "gvisor" || class["configRef"] != nil || !strings.Contains(image, "ateworker-gvisor") {
+			t.Errorf("spec = %v (no configRef: the class default applies)", u.Object["spec"])
+		}
+		l := u.GetLabels()
+		if l[KagentWorkerPoolNameLabel] != "kagent-default-fast" || l[KagentWorkerPoolNamespaceLabel] != "team-a" || l[SandboxClassLabel] != "fast" {
+			t.Errorf("labels = %v", l)
+		}
+	})
+	t.Run("another class needs its own image", func(t *testing.T) {
+		_, err := BuildClassWorkerPool("team-a", "p", PoolClass{Name: "vm", SandboxClass: "microvm"}, sourcePool(t), 1)
+		if err == nil || !strings.Contains(err.Error(), "workerImage") {
+			t.Fatalf("err = %v, want one naming workerImage", err)
+		}
+		u, err := BuildClassWorkerPool("team-a", "p", PoolClass{Name: "vm", SandboxClass: "microvm", Config: "microvm-default",
+			WorkerImage: "ghcr.io/kagent-dev/substrate/ateworker-microvm:v1.0.0"}, sourcePool(t), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		classes, _, _ := unstructured.NestedSlice(u.Object, "spec", "sandboxClasses")
+		class, _ := classes[0].(map[string]any)
+		ref, _ := class["configRef"].(map[string]any)
+		if class["name"] != "microvm" || ref["name"] != "microvm-default" {
+			t.Errorf("sandboxClasses = %v", classes)
+		}
+	})
+	t.Run("names over 63 characters are refused", func(t *testing.T) {
+		if _, err := BuildClassWorkerPool("ns", strings.Repeat("p", 64), PoolClass{Name: "x", SandboxClass: "gvisor"}, sourcePool(t), 1); err == nil {
+			t.Fatal("want an error: kagent selects workers by the pool name as a label value")
+		}
+	})
+}

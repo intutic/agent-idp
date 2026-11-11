@@ -154,6 +154,71 @@ var _ = Describe("WorkspaceReconciler", func() {
 		Expect(ns.Labels).NotTo(HaveKey(platformv1beta1.LabelTenant))
 	})
 
+	It("gives each Substrate SandboxClass in use its own pool, apart from the namespace's Ready, and prunes it when unused", func() {
+		readyClass := func(name string, s platformv1beta1.SandboxClassSubstrate) *platformv1beta1.SandboxClass {
+			GinkgoHelper()
+			class := &platformv1beta1.SandboxClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1beta1.SandboxClassSpec{
+				Provider: platformv1beta1.SandboxProviderSubstrate, Substrate: &s}}
+			Expect(k8sClient.Create(ctx, class)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+			class.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "BackendInstalled",
+				Message: "test", ObservedGeneration: class.Generation, LastTransitionTime: metav1.Now()}}
+			Expect(k8sClient.Status().Update(ctx, class)).To(Succeed())
+			return class
+		}
+		agent := func(name, class string) *platformv1beta1.ManagedAgent {
+			GinkgoHelper()
+			ma := newKagentTestAgent(name)
+			ma.Namespace = agentNS
+			ma.Spec.Sandbox.ClassName = class
+			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+			return ma
+		}
+		suffix := agentNS[len("team-"):]
+		fast := readyClass("fast-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor", WorkerReplicas: 2})
+		vm := readyClass("vm-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "microvm"})
+		fastAgent := agent("fast-agent", fast.Name)
+		agent("vm-agent", vm.Name)
+		reconcile()
+		reconcile()
+
+		poolName := "kagent-default-" + fast.Name
+		pool := &unstructured.Unstructured{}
+		pool.SetGroupVersionKind(substrate.WorkerPoolGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: poolName, Namespace: agentNS}, pool)).To(Succeed())
+		replicas, _, _ := unstructured.NestedInt64(pool.Object, "spec", "replicas")
+		Expect(replicas).To(Equal(int64(2)))
+		Expect(pool.GetLabels()).To(HaveKeyWithValue(substrate.SandboxClassLabel, fast.Name))
+		Expect(pool.GetLabels()).To(HaveKeyWithValue(substrate.KagentWorkerPoolNameLabel, poolName))
+		np := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "agentidp-workerpool-" + poolName, Namespace: agentNS}, np)).To(Succeed())
+		Expect((&NetworkReconciler{Client: k8sClient, Kagent: r.Kagent}).Reconcile(ctx, fastAgent)).To(HaveField("Message", ContainSubstring(poolName)))
+
+		By("the microvm class cannot borrow kagent's gVisor image: reported, and no pool")
+		vmPool := pool.DeepCopy()
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "kagent-default-" + vm.Name, Namespace: agentNS}, vmPool)).NotTo(Succeed())
+		c := condition(conditionWorkspaceClassPools)
+		Expect(c.Status).To(Equal(metav1.ConditionFalse))
+		Expect(c.Message).To(And(ContainSubstring("workerImage"), ContainSubstring(poolName+": 0/2 workers ready")))
+
+		By("the namespace's own pool alone decides Ready")
+		def := &unstructured.Unstructured{}
+		def.SetGroupVersionKind(substrate.WorkerPoolGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "kagent-default", Namespace: agentNS}, def)).To(Succeed())
+		Expect(unstructured.SetNestedField(def.Object, int64(1), "status", "readyReplicas")).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, def)).To(Succeed())
+		reconcile()
+		Expect(condition(conditionWorkspaceReady).Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(conditionWorkspaceClassPools).Status).To(Equal(metav1.ConditionFalse))
+
+		By("deleting the class's last agent prunes its pool and policy")
+		Expect(k8sClient.Delete(ctx, fastAgent)).To(Succeed())
+		reconcile()
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: poolName, Namespace: agentNS}, pool)).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "agentidp-workerpool-" + poolName, Namespace: agentNS}, np)).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "kagent-default", Namespace: agentNS}, def)).To(Succeed(), "the default pool stays")
+	})
+
 	It("reports TenantNotFound for a dangling tenantRef and does nothing else", func() {
 		workspace.Spec.TenantRef = "nobody"
 		Expect(k8sClient.Update(ctx, workspace)).To(Succeed())
