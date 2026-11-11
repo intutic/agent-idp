@@ -8,6 +8,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # One PR a week for every action bump: each PR runs CI, and one that touches
+      # harness-conformance.yml runs its ~45-job matrix.
+      actions:
+        patterns: ["*"]
 
   - package-ecosystem: "npm"
     directories: ["/images/intutic-gates", "/console", "/sdk/ts/arc"]
