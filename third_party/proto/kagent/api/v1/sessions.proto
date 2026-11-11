@@ -1,4 +1,4 @@
-// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1/sessions.proto at v1.0.0-alpha17
+// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1/sessions.proto at v1.0.0
 // (Apache-2.0), with the protovalidate annotations stripped by hack/strip-protovalidate.py so it
 // compiles with plain protoc; messages, field numbers and enums are untouched, so the wire format is
 // identical. Regenerate pkg/kagent/sessionpb from these with hack/gen-kagent-proto.sh.
@@ -24,8 +24,8 @@ service SessionService {
   rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc UpdateSessionName(UpdateSessionNameRequest) returns (UpdateSessionNameResponse);
-  rpc SuspendSession(SuspendSessionRequest) returns (SuspendSessionResponse);
-  rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionResponse);
+  // Restores a crashed runtime to its last snapshot without replaying its turn.
+  rpc RevertSession(RevertSessionRequest) returns (RevertSessionResponse);
   rpc DeleteSession(DeleteSessionRequest) returns (DeleteSessionResponse);
   rpc CreateSessionShare(CreateSessionShareRequest) returns (CreateSessionShareResponse);
   rpc ListSessionShares(ListSessionSharesRequest) returns (ListSessionSharesResponse);
@@ -40,9 +40,8 @@ message Failure {
 message Session {
   string id = 1;
   string creator = 2;
-  reserved 3, 4;
-  reserved "harness", "agent_template";
-  ResourceReference agent = 15;
+  // Output only. Agent identity captured from this Session's pinned revision.
+  AgentProvenance agent = 15;
   string prepared_revision = 5;
   string a2a_authority = 6;
   RuntimeState state = 7;
@@ -50,19 +49,19 @@ message Session {
   Failure failure = 9;
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
-  reserved 12;
-  reserved "labels";
-  // Reader-supplied display name for the conversation. Empty means unnamed,
-  // which is the state every session created before this field existed is in.
+  // Reader-supplied display name for the conversation. Empty means unnamed.
   string name = 13;
   // Output only. A2A conversation ID, equal to this session's ID.
   // Forks receive a new conversation ID and new task IDs.
   string context_id = 14;
 }
 
+message AgentProvenance {
+  ResourceReference ref = 1;
+  string uid = 2;
+}
+
 message CreateSessionRequest {
-  reserved 1, 2;
-  reserved "harness", "agent_template";
   ResourceReference agent = 5;
   string request_id = 3;
   // Optional display name. Empty means unnamed.
@@ -82,13 +81,9 @@ message GetSessionResponse {
 }
 
 message ListSessionsRequest {
-  reserved 1;
-  reserved "match_labels";
   // Includes sessions created by other users when authorized.
   bool all_creators = 2;
   PageRequest page = 3;
-  reserved 4, 5;
-  reserved "agent_template", "harness";
   // Filters by the Agent that produced each session's pinned revision.
   ResourceReference agent = 6;
 }
@@ -109,24 +104,19 @@ message UpdateSessionNameResponse {
   Session session = 1;
 }
 
-message SuspendSessionRequest {
+message RevertSessionRequest {
   string session_id = 1;
 }
 
-message SuspendSessionResponse {
-  Session session = 1;
-}
-
-message ResumeSessionRequest {
-  string session_id = 1;
-}
-
-message ResumeSessionResponse {
+message RevertSessionResponse {
   Session session = 1;
 }
 
 message DeleteSessionRequest {
   string session_id = 1;
+  // Terminate ongoing turns instead of rejecting deletion while they are active.
+  // Authorization and conflicting lifecycle operations are still checked.
+  bool force = 2;
 }
 
 message DeleteSessionResponse {

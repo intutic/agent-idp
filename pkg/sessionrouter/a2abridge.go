@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -188,7 +189,9 @@ func (r *Router) serveGRPC(w http.ResponseWriter, req *http.Request, target Targ
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), r.readyTimeout()*3)
 	defer cancel()
-	ctx = metadata.AppendToOutgoingContext(ctx, PrincipalHeader, principal)
+	// The bridge speaks A2A v1.0's gRPC methods. kagent 1.0.0's A2A server (a2a-go 2.7) reads a
+	// call without A2A-Version as 0.3 and refuses it as VersionNotSupported.
+	ctx = metadata.AppendToOutgoingContext(ctx, PrincipalHeader, principal, a2a.SvcParamVersion, string(a2a.Version))
 	// The session's own model credential travels with the call as the bearer: kagent's ADK
 	// forwards it as the model API key (ModelConfig.tokenPassthrough), so LiteLLM attributes
 	// the call to the session (Part 1 S4). A caller's own credential is the gateway's and never

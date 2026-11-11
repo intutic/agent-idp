@@ -26,11 +26,11 @@ import (
 func sourcePool(t *testing.T) *unstructured.Unstructured {
 	t.Helper()
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
+		"apiVersion": "ate.dev/v1", "kind": "WorkerPool",
 		"metadata": map[string]any{"name": "kagent-default", "namespace": "kagent"},
 		"spec": map[string]any{"replicas": int64(2),
 			"sandboxClasses": []any{map[string]any{"name": "gvisor", "configRef": map[string]any{"name": "gvisor-default"}}},
-			"workerImage":    "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v0.6.0-alpha3"},
+			"workerImage":    "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.0"},
 		"status": map[string]any{"readyReplicas": int64(2), "replicas": int64(2), "selector": "ate.dev/worker-pool=kagent-default"},
 	}}
 }

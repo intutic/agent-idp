@@ -27,9 +27,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 )
 
 func init() { grpcCheck = checkGRPC }
@@ -43,6 +45,8 @@ func checkGRPC(ctx context.Context, addr, prompt string) error {
 	defer func() { _ = conn.Close() }()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	// a2a-go 2.7 servers read a call without A2A-Version as 0.3 and refuse v1.0 methods.
+	ctx = metadata.AppendToOutgoingContext(ctx, a2a.SvcParamVersion, string(a2a.Version))
 	resp, err := a2apb.NewA2AServiceClient(conn).SendMessage(ctx, &a2apb.SendMessageRequest{Message: &a2apb.Message{
 		MessageId: "arc-probe-13", Role: a2apb.Role_ROLE_USER,
 		Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: prompt}}},

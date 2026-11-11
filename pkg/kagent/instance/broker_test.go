@@ -60,7 +60,7 @@ func (f *fakeService) CreateSession(ctx context.Context, req *sessionpb.CreateSe
 		return &sessionpb.CreateSessionResponse{Session: in}, nil
 	}
 	in := &sessionpb.Session{Id: "sess-" + req.GetRequestId(), ContextId: "sess-" + req.GetRequestId(),
-		State: sessionpb.RuntimeState_RUNTIME_STATE_CREATING, Agent: req.GetAgent()}
+		State: sessionpb.RuntimeState_RUNTIME_STATE_CREATING, Agent: &sessionpb.AgentProvenance{Ref: req.GetAgent()}}
 	f.byRequest[req.GetRequestId()] = in
 	return &sessionpb.CreateSessionResponse{Session: in}, nil
 }

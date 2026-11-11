@@ -119,10 +119,17 @@ func (e *executor) send(ctx context.Context, session string, msg *a2a.Message, e
 	return state, parts, stopped, err
 }
 
+// harnessParams are the service params of every call to the harness. The transport speaks A2A
+// 1.0's JSON-RPC methods, so it says so: from a2a-go 2.7 a server reads a missing A2A-Version as
+// 0.3 and refuses it with VersionNotSupported.
+func harnessParams(session string) a2aclient.ServiceParams {
+	return a2aclient.ServiceParams{sessionHeader: {session}, a2a.SvcParamVersion: {string(a2a.Version)}}
+}
+
 // relay is one streamed attempt: took reports whether the harness answered at all.
 func (e *executor) relay(ctx context.Context, session string, msg *a2a.Message, ec *a2asrv.ExecutorContext, t *turn,
 	yield func(a2a.Event, error) bool) (state a2a.TaskState, parts []*a2a.Part, took, stopped bool, err error) {
-	params := a2aclient.ServiceParams{sessionHeader: {session}}
+	params := harnessParams(session)
 	var answer []*a2a.Part
 	for ev, serr := range e.harness.SendStreamingMessage(ctx, params, &a2a.SendMessageRequest{Message: msg}) {
 		if serr != nil {
@@ -191,7 +198,7 @@ func (e *executor) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.
 		}
 		e.mu.Unlock()
 		if harnessTask != "" {
-			params := a2aclient.ServiceParams{sessionHeader: {ec.ContextID}}
+			params := harnessParams(ec.ContextID)
 			if _, err := e.harness.CancelTask(ctx, params, &a2a.CancelTaskRequest{ID: harnessTask}); err != nil {
 				log.Printf("arc-kagent-bridge: cancelling harness task %s: %v", harnessTask, err)
 			}

@@ -408,7 +408,7 @@ var _ = Describe("KagentHarnessReconciler (kagent v1alpha3: AgentTemplate + Harn
 	// the harness facet requires (kagent resolves workerPoolRef in the agent's namespace).
 	workerPool := func() *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
+			"apiVersion": "ate.dev/v1", "kind": "WorkerPool",
 			"metadata": map[string]any{"name": "kagent-default", "namespace": testDefaultNamespace},
 			"spec":     map[string]any{"replicas": int64(1), "sandboxClasses": []any{map[string]any{"name": "gvisor"}}, "workerImage": "ghcr.io/kagent-dev/substrate/ateworker-gvisor:test"},
 		}}

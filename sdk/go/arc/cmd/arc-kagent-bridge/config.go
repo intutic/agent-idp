@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
+	adkconfig "github.com/kagent-dev/kagent/go/adk/pkg/config"
+	"github.com/kagent-dev/kagent/go/api/bootstrap"
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -97,7 +101,7 @@ func harnessEnv(cfg *configv1.ADKConfig, model modelTarget, proxyURL string, har
 	env := make([]string, 0, len(environ)+16)
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
-		if name == "KAGENT_CONFIG_JSON" || name == "KAGENT_AGENT_CARD_JSON" || name == "PORT" {
+		if name == bootstrap.Environment || name == "PORT" {
 			continue
 		}
 		env = append(env, kv)
@@ -145,14 +149,31 @@ func headerValue(h map[string]string, name string) string {
 	return ""
 }
 
-// loadConfig parses kagent's KAGENT_CONFIG_JSON: the protobuf JSON form of
-// kagent.config.v1.ADKConfig (kagent 1.0.0-alpha5 on), which kagent's ADK runtime reads the same way.
-func loadConfig() (*configv1.ADKConfig, error) {
-	raw := os.Getenv("KAGENT_CONFIG_JSON")
-	if raw == "" {
-		return nil, fmt.Errorf("KAGENT_CONFIG_JSON is not set: the bridge runs inside a kagent byo Harness")
+// loadConfig fetches kagent's runtime bootstrap bundle the way kagent's byo example does (kagent
+// 1.0.0 on: KAGENT_BOOTSTRAP_JSON names the bundle, and the runtime fetches it from the control
+// plane) and returns its config.json, the protobuf JSON form of kagent.config.v1.ADKConfig, and
+// its agent-card.json.
+func loadConfig(ctx context.Context) (*configv1.ADKConfig, []byte, error) {
+	if os.Getenv(bootstrap.Environment) == "" {
+		return nil, nil, fmt.Errorf("%s is not set: the bridge runs inside a kagent byo Harness", bootstrap.Environment)
 	}
-	return parseConfig([]byte(raw))
+	dir, err := os.MkdirTemp("", "kagent-config")
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := adkconfig.MaterializeFromBootstrap(ctx, dir); err != nil {
+		return nil, nil, fmt.Errorf("kagent bootstrap: %w", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	card, err := os.ReadFile(filepath.Join(dir, "agent-card.json"))
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := parseConfig(raw)
+	return cfg, card, err
 }
 
 // parseConfig decodes an ADKConfig, ignoring fields this bridge does not know: kagent's alphas add
@@ -160,7 +181,7 @@ func loadConfig() (*configv1.ADKConfig, error) {
 func parseConfig(raw []byte) (*configv1.ADKConfig, error) {
 	cfg := &configv1.ADKConfig{}
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, cfg); err != nil {
-		return nil, fmt.Errorf("parsing KAGENT_CONFIG_JSON: %w", err)
+		return nil, fmt.Errorf("parsing kagent's config: %w", err)
 	}
 	return cfg, nil
 }

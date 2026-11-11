@@ -307,14 +307,15 @@ spec:
 		statusCode, _ := chatRequest(localPort, "first call")
 		Expect(statusCode).To(Equal(http.StatusOK))
 
-		By("the second call trips the breaker (429)")
+		// 403, not 429, since b9f9369: a killed session never recovers, and clients retry a 429.
+		By("the second call trips the breaker (403)")
 		statusCode, respBody := chatRequest(localPort, "second call")
-		Expect(statusCode).To(Equal(http.StatusTooManyRequests))
+		Expect(statusCode).To(Equal(http.StatusForbidden))
 		Expect(respBody).To(ContainSubstring("circuit breaker"))
 
 		By("a later call is still refused: kill latches permanently, it does not reset on the next window/call")
 		statusCode, _ = chatRequest(localPort, "third call")
-		Expect(statusCode).To(Equal(http.StatusTooManyRequests))
+		Expect(statusCode).To(Equal(http.StatusForbidden))
 	})
 
 	It("refuses guardrails on the shared warm pool at admission (its fixed template carries no guardian)", func() {

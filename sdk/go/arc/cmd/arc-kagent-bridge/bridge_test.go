@@ -63,7 +63,7 @@ func TestHarnessEnvFromKagentConfig(t *testing.T) {
 		return map[string]string{"KAGENT_CREDENTIAL_AB12": "kagent-credential-injected"}[k]
 	}
 	env := harnessEnv(cfg, model, "http://127.0.0.1:4555", 8080,
-		[]string{"KAGENT_CONFIG_JSON=x", "KAGENT_AGENT_CARD_JSON=y", "PORT=80", "SSL_CERT_FILE=/run/kagent/egress/trust-bundle.pem", "AGENTIDP_A2A_URL=http://gw/a2a/ns/a/"},
+		[]string{"KAGENT_BOOTSTRAP_JSON=x", "PORT=80", "SSL_CERT_FILE=/run/kagent/egress/trust-bundle.pem", "AGENTIDP_A2A_URL=http://gw/a2a/ns/a/"},
 		getenv)
 	want := []string{
 		"SSL_CERT_FILE=/run/kagent/egress/trust-bundle.pem",

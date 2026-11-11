@@ -212,7 +212,7 @@ values can pin their images by digest or point them at a mirror.
 On kagent 1.0 a Custom or class harness normally runs in agent-sandbox. With `sandbox.enabled: false` it runs
 in kagent instead, as a kagent byo Harness: each conversation is a kagent AgentInstance on the namespace's
 Substrate worker pool, snapshotted and resumed by kagent. kagent's byo contract is not this platform's
-(A2A gRPC, kagent's task store, configuration in `KAGENT_CONFIG_JSON`), so the image must carry
+(A2A gRPC, kagent's task store, configuration from kagent's runtime bootstrap bundle), so the image must carry
 **arc-kagent-bridge** at `/usr/local/bin/arc-kagent-bridge`. kagent runs the bridge, and the bridge runs your
 harness behind it, unchanged, with the contract's environment. The built-in images and harness-echo carry it
 already; for your own image, build the bridge (`docker build -f sdk/go/arc/cmd/arc-kagent-bridge/Dockerfile

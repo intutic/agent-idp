@@ -2,7 +2,7 @@
 //
 // kagent's byo Harness runs its image as a Substrate actor that must serve A2A v1.0 gRPC on
 // :80 with readiness on :8081, record every task in the kagent controller's task store, take
-// its configuration from KAGENT_CONFIG_JSON, and never hold a model credential. An Agent Runtime
+// its configuration from kagent's bootstrap bundle, and never hold a model credential. An Agent Runtime
 // Contract harness serves A2A JSON-RPC on 8080 and reads AGENTIDP_* and TOOL_* variables. The
 // bridge is the actor's entrypoint and sits between them:
 //
@@ -49,7 +49,7 @@ func main() {
 }
 
 func run(port string, readyTimeout time.Duration, command []string) error {
-	cfg, err := loadConfig()
+	cfg, rawCard, err := loadConfig(context.Background())
 	if err != nil {
 		return err
 	}
@@ -58,9 +58,9 @@ func run(port string, readyTimeout time.Duration, command []string) error {
 		return err
 	}
 	var card a2atype.AgentCard
-	if raw := os.Getenv("KAGENT_AGENT_CARD_JSON"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &card); err != nil {
-			return fmt.Errorf("parsing KAGENT_AGENT_CARD_JSON: %w", err)
+	if len(rawCard) > 0 {
+		if err := json.Unmarshal(rawCard, &card); err != nil {
+			return fmt.Errorf("parsing kagent's agent card: %w", err)
 		}
 	}
 
@@ -100,7 +100,7 @@ func run(port string, readyTimeout time.Duration, command []string) error {
 	// the address kagent compiles into the config's runtime block (its byo example reads the same).
 	runtime := cfg.GetRuntime()
 	if runtime == nil {
-		return fmt.Errorf("KAGENT_CONFIG_JSON has no runtime block (kagent 1.0.0-alpha5 or later compiles one)")
+		return fmt.Errorf("kagent's config has no runtime block (kagent 1.0.0-alpha5 or later compiles one)")
 	}
 	application, err := app.New(app.AppConfig{AgentCard: card, Port: port, AppName: card.Name,
 		ControlPlaneURL: runtime.GetControlPlaneUrl(), MaxContentLength: runtime.MaxContentLength}, turns)

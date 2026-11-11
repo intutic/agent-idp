@@ -32,7 +32,7 @@ import (
 )
 
 // WorkerPoolGVK is Agent Substrate's WorkerPool (test/crds/external/substrate-workerpools.yaml).
-var WorkerPoolGVK = schema.GroupVersionKind{Group: "ate.dev", Version: "v1alpha1", Kind: "WorkerPool"}
+var WorkerPoolGVK = schema.GroupVersionKind{Group: "ate.dev", Version: "v1", Kind: "WorkerPool"}
 
 // WorkerPoolLabel is the label Substrate's controller puts on a pool's worker pods (verified live
 // 2026-09-24: `ate.dev/worker-pool=<pool>`, and `status.selector` names the same key), which is

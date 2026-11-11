@@ -214,6 +214,9 @@ func TestBridge_TranslatesMessageSendBothWays(t *testing.T) {
 	if got := svc.lastMD.Get(PrincipalHeader); len(got) != 1 || got[0] != "agentidp-operator" {
 		t.Errorf("x-user-id = %v", got)
 	}
+	if got := svc.lastMD.Get("a2a-version"); len(got) != 1 || got[0] != "1.0" {
+		t.Errorf("a2a-version = %v, want 1.0 (kagent 1.0.0 refuses a call without it)", got)
+	}
 	if svc.lastMsg.GetRole() != a2apb.Role_ROLE_USER || svc.lastMsg.GetMessageId() != "m1" ||
 		svc.lastMsg.GetContextId() != "inst-1" || svc.lastTenant != "team/my-agent" {
 		t.Errorf("forwarded message = %+v (the instance owns the context; the client's id must not be forwarded)", svc.lastMsg)

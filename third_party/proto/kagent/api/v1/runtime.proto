@@ -1,4 +1,4 @@
-// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1/runtime.proto at v1.0.0-alpha17
+// Vendored from github.com/kagent-dev/kagent proto/kagent/api/v1/runtime.proto at v1.0.0
 // (Apache-2.0), with the protovalidate annotations stripped by hack/strip-protovalidate.py so it
 // compiles with plain protoc; messages, field numbers and enums are untouched, so the wire format is
 // identical. Regenerate pkg/kagent/sessionpb from these with hack/gen-kagent-proto.sh.
@@ -30,4 +30,7 @@ enum RuntimeOperation {
   RUNTIME_OPERATION_DELETE = 4;
   // No lifecycle operation is active.
   RUNTIME_OPERATION_NONE = 5;
+  // Restores a crashed runtime to its last durable snapshot. Only a confirmed
+  // crash admits it; the Session stays FAILED until it finishes.
+  RUNTIME_OPERATION_REVERT = 6;
 }

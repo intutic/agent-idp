@@ -70,10 +70,13 @@ alpha5 to alpha16 the 1.0 API changed shape again, and the adapter follows it:
 - **Egress.** kagent infers the EgressPolicy origins for the model and each RemoteMCPServer, so
   the operator renders none. Substrate's egress gateway needs full DNS names: a RemoteMCPServer
   host with no dot or ending in `.svc` is reported on the harness condition (`shortToolHosts`).
-- **byo runtime config.** `KAGENT_CONFIG_JSON` is protojson of `kagent.config.v1.ADKConfig`
-  (snake_case names); arc-kagent-bridge parses it with kagent's generated Go package. Credentials
+- **byo runtime config.** The config is protojson of `kagent.config.v1.ADKConfig` (snake_case
+  names); arc-kagent-bridge parses it with kagent's generated Go package. Until alpha17 it arrived
+  in `KAGENT_CONFIG_JSON`; from 1.0.0 the actor gets only `KAGENT_BOOTSTRAP_JSON`, a descriptor
+  (control-plane URL, revision, sha256) for a bundle the runtime fetches over gRPC and verifies,
+  and the bridge loads it with kagent's own `config.MaterializeFromBootstrap`. Credentials
   arrive as the placeholder `kagent-credential-injected`, which the egress gateway replaces.
-- **Install** is kagent's own CLI (`kagent install`), with Substrate 0.6.0-alpha3: WorkerPool
+- **Install** is kagent's own CLI (`kagent install`), with Substrate 1.0.0 (0.6.0-alpha3 until 2026-11-11): WorkerPool
   `spec.sandboxClasses[{name, configRef}]` replaces `sandboxClass`, and the worker image is
   `ateworker-gvisor`. See the lane doc.
 
@@ -243,3 +246,21 @@ for [kagent#2884](https://github.com/kagent-dev/kagent/issues/2884):
   rebuilt). The ADK runtime turns its built-in bash and file-search tools on by default;
   `install-kagent-v1.sh` turns both off (`config.runtimeDefaults.builtinTools`), so a Declarative
   agent has only the tools its ToolBindings grant.
+- **v1.0.0 with Substrate 1.0.0 (adopted 2026-11-11):** the GA release; the API stays
+  `api.kagent.dev/v1alpha3`. What moved under this platform:
+  - **A2A-Version is required.** kagent's A2A server (a2a-go 2.7) reads a call without the
+    `A2A-Version` header as 0.3 and refuses v1.0's methods as VersionNotSupported. The session
+    router's gRPC bridge, arc-kagent-bridge's calls to its harness and the ARC-13 probe now send
+    `A2A-Version: 1.0`. Before the fix every kagent send failed with "requested 0.3, served 1.0".
+  - **byo config arrives as a bootstrap bundle.** The actor gets `KAGENT_BOOTSTRAP_JSON` instead
+    of `KAGENT_CONFIG_JSON` and `KAGENT_AGENT_CARD_JSON`; arc-kagent-bridge fetches the bundle with
+    kagent's `config.MaterializeFromBootstrap`, as kagent's byo example does.
+  - **Substrate serves WorkerPool as `ate.dev/v1`** only (the schema is unchanged from v1alpha1).
+  - **SessionService:** `SuspendSession` and `ResumeSession` are gone (`RevertSession` restores a
+    crashed runtime), and `Session.agent` is an `AgentProvenance` (ref + uid). The broker uses
+    neither.
+  - The `grafana-mcp` subchart is gone from kagent's chart; `ModelConfigRef` may name another
+    namespace; byo images are still digest-pinned and an AgentTemplate still takes only
+    RemoteMCPServer tools.
+  - The database moved from one edited initial migration to numbered ones (000002, 000003), but
+    000001 itself changed since alpha17, so the dev cluster was built fresh, not upgraded.

@@ -65,7 +65,7 @@ var _ = Describe("WorkspaceReconciler", func() {
 		}
 		// kagent's own pool, the shape every namespace pool copies.
 		source := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "ate.dev/v1alpha1", "kind": "WorkerPool",
+			"apiVersion": "ate.dev/v1", "kind": "WorkerPool",
 			"metadata": map[string]any{"name": "kagent-default", "namespace": kagentNS},
 			"spec":     map[string]any{"replicas": int64(2), "sandboxClasses": []any{map[string]any{"name": "gvisor"}}, "workerImage": "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v0.2.0-beta5"},
 		}}

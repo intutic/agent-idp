@@ -148,7 +148,7 @@ it to the backend's OpenAI **Responses** API, so an OpenAI-compatible backend be
 
 > **kagent 1.0 note.** kagent's own `byo` Harness is a different contract: A2A **gRPC** on port 80,
 > readiness HTTP `/readyz` on 8081, every task recorded in the kagent controller's task store, its
-> configuration in `KAGENT_CONFIG_JSON`, a digest-pinned image, and no credentials in env. An image
+> configuration from kagent's runtime bootstrap bundle, a digest-pinned image, and no credentials in env. An image
 > written to this contract meets it through **arc-kagent-bridge** (`sdk/go/arc/cmd/arc-kagent-bridge`),
 > which every built-in harness image and harness-echo carry at `/usr/local/bin/arc-kagent-bridge`. On
 > kagent 1.0 an agent with an explicit `sandbox.enabled: false` whose image carries it — a Custom image,
