@@ -410,7 +410,7 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   --version "${EXTERNAL_SECRETS_VERSION}" -n external-secrets --create-namespace \
   --wait --timeout 5m
 
-log "14/15: build + load our own images (controller, guardian, intutic-proxy, intutic-gates, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, harness-echo, harness-chat + the light catalog harnesses, a2acaller, memory-mcp)"
+log "14/15: build + load our own images (controller, guardian, intutic-proxy, intutic-gates, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, harness-echo, harness-chat + the light and vendor catalog harnesses, a2acaller, memory-mcp)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 # GOTCHA (found live, kind, Aug 2026): a buildx-backed `docker build` attaches a
 # provenance/SBOM attestation manifest to the image by default, turning even a
@@ -457,13 +457,14 @@ image model-onboard "${ROOT_DIR}/images/model-onboard" \
   --build-arg "REQUESTS_VERSION=${REQUESTS_VERSION}"
 # The catalog harness images (Slice C): images/harness-<type> on images/arc-shim, versions from
 # hack/versions.env, built and loaded by one script so bootstrap, `make harness-images` and CI agree.
-# HARNESS_IMAGES names the set (default: harness-chat and the catalog's light tier, from
-# hack/harness-catalog.yaml; the heavy coding-agent images are minutes each); on GKE it is
-# empty unless set, and the catalog keeps its ghcr.io references.
+# HARNESS_IMAGES names the set (default: harness-chat and the catalog's light and vendor tiers,
+# from hack/harness-catalog.yaml, the classes e2e-fast runs: M25 the light tier, M51 the vendor
+# tier; the heavy coding-agent images are minutes each); on GKE it is empty unless set, and the
+# catalog keeps its ghcr.io references.
 # shellcheck disable=SC2086
 if [[ "${TARGET}" != "gke" ]]; then
   KIND_CLUSTER="${CLUSTER_NAME}" BRIDGE_IMAGE="${BRIDGE_IMAGE}" BUILD_BRIDGE=0 \
-    "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat $(python3 "${ROOT_DIR}/hack/gen-harness-catalog.py" images --tier light)}
+    "${ROOT_DIR}/hack/build-harness-images.sh" --load ${HARNESS_IMAGES:-chat $(python3 "${ROOT_DIR}/hack/gen-harness-catalog.py" images --tier light) $(python3 "${ROOT_DIR}/hack/gen-harness-catalog.py" images --tier vendor)}
 else
   # The reference Python harness only (M8's GPU nightly runs it against a real model).
   image harness-chat "${ROOT_DIR}/images" -f "${ROOT_DIR}/images/harness-chat/Dockerfile" --build-arg "BRIDGE_IMAGE=${BRIDGE_IMAGE}"
