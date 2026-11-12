@@ -292,16 +292,36 @@ func (r *WorkspaceReconciler) applyClassPools(ctx context.Context, ws *platformv
 	if err := r.List(ctx, agents, client.InNamespace(ws.Namespace)); err != nil {
 		return false, "ClassPoolsFailed", "listing ManagedAgents: " + err.Error()
 	}
+	services := &platformv1beta1.SandboxServiceList{}
+	if err := r.List(ctx, services, client.InNamespace(ws.Namespace)); err != nil {
+		return false, "ClassPoolsFailed", "listing SandboxServices: " + err.Error()
+	}
+	// The classes named here: by agents that run here (a placed one is a hub template) and by
+	// sandbox services, whose sandboxes are actors in the class's pool.
+	type user struct {
+		class string
+		agent *platformv1beta1.ManagedAgent
+	}
+	var users []user
+	for i := range agents.Items {
+		if ma := &agents.Items[i]; ma.Spec.Sandbox.ClassName != "" && ma.Spec.Placement == nil {
+			users = append(users, user{ma.Spec.Sandbox.ClassName, ma})
+		}
+	}
+	for i := range services.Items {
+		if c := services.Items[i].Spec.ClassName; c != "" {
+			users = append(users, user{class: c})
+		}
+	}
 	named := map[string]bool{}
 	desired := map[string]*platformv1beta1.SandboxClass{}
 	var problems []string
-	for i := range agents.Items {
-		ma := &agents.Items[i]
-		name := ma.Spec.Sandbox.ClassName
-		if name == "" || ma.Spec.Placement != nil || named[name] {
+	for _, u := range users {
+		name := u.class
+		named[name] = true
+		if desired[name] != nil {
 			continue
 		}
-		named[name] = true
 		class := &platformv1beta1.SandboxClass{}
 		if err := r.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
 			if !apierrors.IsNotFound(err) {
@@ -309,7 +329,7 @@ func (r *WorkspaceReconciler) applyClassPools(ctx context.Context, ws *platformv
 			}
 			continue
 		}
-		if class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate || sandboxclass.Fits(class, ma) != nil {
+		if class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate || (u.agent != nil && sandboxclass.Fits(class, u.agent) != nil) {
 			continue
 		}
 		if p := sandboxclass.Ready(class); p != nil {
@@ -336,6 +356,7 @@ func (r *WorkspaceReconciler) applyClassPools(ctx context.Context, ws *platformv
 		problems = append(problems, msg)
 	}
 	slices.Sort(problems)
+	problems = slices.Compact(problems)
 	switch {
 	case len(problems) > 0:
 		return false, "ClassPoolsNotReady", strings.Join(problems, "; ")
@@ -521,6 +542,12 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 				ma, ok := obj.(*platformv1beta1.ManagedAgent)
 				return ok && ma.Spec.Sandbox.ClassName != ""
+			}), predicate.GenerationChangedPredicate{})).
+		// So does a sandbox service on a class (className is immutable: create and delete only).
+		Watches(&platformv1beta1.SandboxService{}, handler.EnqueueRequestsFromMapFunc(r.workspacesInNamespace),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+				ss, ok := obj.(*platformv1beta1.SandboxService)
+				return ok && ss.Spec.ClassName != ""
 			}), predicate.GenerationChangedPredicate{})).
 		// A class becoming Ready is what lets its pools be created.
 		Watches(&platformv1beta1.SandboxClass{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).

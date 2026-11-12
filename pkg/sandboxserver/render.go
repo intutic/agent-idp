@@ -19,6 +19,7 @@ package sandboxserver
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"github.com/intutic/agent-idp/pkg/sandboxexec"
+	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
 // LabelServer marks a SandboxService's server pod (the sandboxes carry LabelSandboxService).
@@ -98,7 +100,30 @@ type Options struct {
 	GatewayName, GatewayNamespace string
 	// NATSImage is the NATS server a codeMode service runs.
 	NATSImage string
+	// Substrate, when set, keeps the sandboxes as Agent Substrate actors: no SandboxTemplate,
+	// warm pool or sandbox NetworkPolicy is rendered.
+	Substrate *SubstrateOptions
 }
+
+// SubstrateOptions are a service's on a Substrate SandboxClass.
+type SubstrateOptions struct {
+	// Template is the service's current ActorTemplate (BuildActorTemplate).
+	Template string
+	// RelayURL is the operator's relay to the router, served on RelayPort by the operator's pods in
+	// RelayNamespace.
+	RelayURL       string
+	RelayNamespace string
+	RelayPort      int32
+}
+
+// The server's Substrate credentials: projected tokens for ate-api and the relay, and the
+// servicedns trust bundle ate-api serves under.
+const (
+	substrateCredsDir = "/var/run/agentidp/substrate"
+	apiTokenPath      = substrateCredsDir + "/api-token"
+	relayTokenPath    = substrateCredsDir + "/relay-token"
+	substrateCAPath   = substrateCredsDir + "/ca.pem"
+)
 
 // NATSName is the name of a codeMode service's NATS: its Deployment, Service, ConfigMap and policy.
 func NATSName(svc string) string { return svc + "-nats" }
@@ -222,6 +247,9 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &natsPort}},
 		})
 	}
+	if ss.Spec.CodeMode && o.Substrate != nil {
+		return Objects{}, fmt.Errorf("codeMode's NATS is reached over TCP, which a Substrate actor cannot open")
+	}
 	if ss.Spec.Expose && o.GatewayName == "" {
 		return Objects{}, fmt.Errorf("expose serves the service on the shared Gateway, and this operator runs without one")
 	}
@@ -333,6 +361,44 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	mounts := []corev1.VolumeMount{{Name: "exec-token", MountPath: execTokenDir, ReadOnly: true}}
 	volumes := []corev1.Volume{{Name: "exec-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 		SecretName: TokenSecretName(ss.Name)}}}}
+	// The server reaches its sandboxes' daemons, and the API server (netpolicy.APIServerEgress,
+	// rendered beside).
+	serverEgress := []networkingv1.NetworkPolicyEgressRule{{
+		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: sandboxLabels()}}},
+		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &daemonPort}},
+	}}
+	if s := o.Substrate; s != nil {
+		env = slices.DeleteFunc(env, func(e corev1.EnvVar) bool { return e.Name == "SANDBOX_WARM_POOL" })
+		env = append(env, corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_TEMPLATE", Value: s.Template},
+			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_CA_FILE", Value: substrateCAPath},
+			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_API_TOKEN_FILE", Value: apiTokenPath},
+			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_URL", Value: s.RelayURL},
+			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_TOKEN_FILE", Value: relayTokenPath})
+		mounts = append(mounts, corev1.VolumeMount{Name: "substrate", MountPath: substrateCredsDir, ReadOnly: true})
+		token := func(audience, path string) corev1.VolumeProjection {
+			return corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+				Audience: audience, ExpirationSeconds: ptr.To(int64(3600)), Path: path}}
+		}
+		volumes = append(volumes, corev1.Volume{Name: "substrate", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{
+				token(substrate.APIAudience, "api-token"),
+				token(substrate.RelayAudience, "relay-token"),
+				{ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{SignerName: ptr.To(substrate.ServiceDNSSigner), Path: "ca.pem",
+					LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{substrate.TrustBundleSelector: "live"}}}},
+			}}}})
+		https, relayPort := intstr.FromInt32(443), intstr.FromInt32(s.RelayPort)
+		namespaced := func(ns string, pods map[string]string) networkingv1.NetworkPolicyPeer {
+			return networkingv1.NetworkPolicyPeer{
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
+				PodSelector:       &metav1.LabelSelector{MatchLabels: pods}}
+		}
+		serverEgress = []networkingv1.NetworkPolicyEgressRule{dnsEgress(),
+			{To: []networkingv1.NetworkPolicyPeer{namespaced(substrate.Namespace, map[string]string{"app": "ate-api-server"})},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &https}}},
+			{To: []networkingv1.NetworkPolicyPeer{namespaced(s.RelayNamespace, map[string]string{"control-plane": "controller-manager"})},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &relayPort}}},
+		}
+	}
 	if a := ss.Spec.Auth; a != nil {
 		if a.APIKeySecretRef != "" {
 			env = append(env, corev1.EnvVar{Name: "SANDBOX_API_KEYS_DIR", Value: apiKeysDir})
@@ -395,12 +461,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 			PodSelector: metav1.LabelSelector{MatchLabels: serverLabels()},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 			Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: from, Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &httpPort}}}},
-			// The server reaches its sandboxes' daemons, and the API server (netpolicy.APIServerEgress,
-			// rendered beside).
-			Egress: []networkingv1.NetworkPolicyEgressRule{{
-				To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: sandboxLabels()}}},
-				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &daemonPort}},
-			}},
+			Egress:      serverEgress,
 		},
 	}
 	sandboxesNP := &networkingv1.NetworkPolicy{
@@ -415,6 +476,9 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	}
 	objs := Objects{Template: template, WarmPool: warm, ServiceAccount: sa, Role: role, RoleBinding: binding, Deployment: dep,
 		Service: svc, ServerNetworkPolicy: serverNP, SandboxesNetworkPolicy: sandboxesNP}
+	if o.Substrate != nil {
+		objs.Template, objs.WarmPool, objs.SandboxesNetworkPolicy = nil, nil, nil
+	}
 	if ss.Spec.CodeMode {
 		objs.NATS = buildNATS(ss, o, natsLabels, sandboxLabels, natsPort, natsWSPort)
 	}

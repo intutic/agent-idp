@@ -206,6 +206,11 @@ sandboxService:
   execImage:
     repository: ghcr.io/intutic/sandbox-exec
     tag: dev
+  # The same daemon for services on a substrate SandboxClass, pinned by digest
+  # (<repo>@sha256:...): each actor mounts it as an image volume, and Substrate runs only pinned
+  # images. hack/kind/bootstrap.sh pushes it to kind-registry and resolves it. Empty leaves such
+  # services NotConfigured.
+  substrateExecImage: ""
   # The NATS server a codeMode SandboxService runs for TrueForge's Code Mode (pinned in
   # hack/versions.env as NATS_IMAGE).
   natsImage: nats:2.11.6-alpine
@@ -314,6 +319,15 @@ kagent:
   # The namespace of Substrate's egress gateway, which is what actually carries
   # an actor's model and tool traffic — NetworkPolicies that admit "kagent" must admit it too.
   substrateNamespace: ate-system
+  # SandboxServices on a substrate SandboxClass (M54; docs/guides/sandbox-classes.md): the operator
+  # calls Substrate's API with its pod certificate and relays sandbox servers' requests to
+  # Substrate's router on relayPort (Service agentidp-substrate-relay). Substrate's install must
+  # make the operator's identity a bootstrap owner and admit it at the router
+  # (hack/kind/install-kagent-v1.sh does). Off where Substrate is not installed: the pod
+  # certificate's signer would never answer, and the operator would not start.
+  substrateSandboxes:
+    enabled: false
+    relayPort: 8094
   # The identity (kagent's x-user-id, unsecure auth mode) the operator creates
   # AgentInstances under and the session router invokes them as. Instances are creator-scoped.
   principal: agentidp-operator

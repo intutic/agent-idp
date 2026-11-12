@@ -472,10 +472,15 @@ fi
 # The byo-capable harness images kagent 1.0 runs as byo Harnesses go to kind-registry too
 # (atelet pulls them by digest; M33 resolves each tag's digest from the registry).
 if [[ "${TARGET}" != "gke" ]]; then
-  for name in ${LOCAL_REGISTRY_IMAGES:-harness-echo harness-langgraph}; do
+  for name in ${LOCAL_REGISTRY_IMAGES:-harness-echo harness-langgraph sandbox-exec}; do
     docker tag "${IMG_PREFIX}/${name}:${IMG_TAG}" "localhost:${LOCAL_REGISTRY_PORT}/${name}:${IMG_TAG}"
     docker push "localhost:${LOCAL_REGISTRY_PORT}/${name}:${IMG_TAG}"
   done
+  # Sandbox services on a substrate class mount the exec daemon by digest (M54).
+  exec_digest="$(curl -fsSI -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "http://localhost:${LOCAL_REGISTRY_PORT}/v2/sandbox-exec/manifests/${IMG_TAG}" | awk 'tolower($1)=="docker-content-digest:" {print $2}' | tr -d '\r')"
+  [[ "${exec_digest}" == sha256:* ]] || { echo "could not resolve sandbox-exec's digest in kind-registry" >&2; exit 1; }
+  SANDBOX_EXEC_SUBSTRATE_IMAGE="localhost:${LOCAL_REGISTRY_PORT}/sandbox-exec@${exec_digest}"
 fi
 image a2acaller "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.a2acaller"
 image memory-mcp "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.memory-mcp"
@@ -488,6 +493,7 @@ log "15/15: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering
 kubectl apply -f "${CHART_DIR}/crds/"
 # Only the digest-pinned ADK image is resolved at install time (install-kagent-v1.sh prints it).
 chart_extra=(--set-string "kagent.adkImage=${KAGENT_ADK_IMAGE}")
+[[ -n "${SANDBOX_EXEC_SUBSTRATE_IMAGE:-}" ]] && chart_extra+=(--set-string "sandboxService.substrateExecImage=${SANDBOX_EXEC_SUBSTRATE_IMAGE}")
 if [[ "${TARGET}" == "gke" ]]; then
   for key in operator.image guardian.image agentWorkflow.image guardrails.nemo.image agentgateway.extProc.image \
     metering.usageIngest.image memory.mcp.image sandboxPool.harnessEcho.image testDoubles.mockllm.image \

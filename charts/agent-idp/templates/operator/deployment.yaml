@@ -73,6 +73,9 @@ spec:
         - --kube-api-qps={{ .Values.operator.kubeAPIQPS }}
         - --kube-api-burst={{ .Values.operator.kubeAPIBurst }}
         - --managedagent-max-concurrent-reconciles={{ .Values.operator.managedAgentMaxConcurrentReconciles }}
+        {{- if .Values.kagent.substrateSandboxes.enabled }}
+        - --substrate-relay-bind-address=:{{ .Values.kagent.substrateSandboxes.relayPort }}
+        {{- end }}
         ports:
         - {containerPort: 8081, name: health, protocol: TCP}
         - {containerPort: 8443, name: metrics, protocol: TCP}
@@ -82,6 +85,9 @@ spec:
         {{- end }}
         {{- if .Values.webhooks.enabled }}
         - {containerPort: 9443, name: webhook-server, protocol: TCP}
+        {{- end }}
+        {{- if .Values.kagent.substrateSandboxes.enabled }}
+        - {containerPort: {{ .Values.kagent.substrateSandboxes.relayPort }}, name: substrate-relay, protocol: TCP}
         {{- end }}
         securityContext:
           readOnlyRootFilesystem: true
@@ -132,6 +138,7 @@ spec:
         - {name: CONNECTOR_IMAGE, value: "{{ .Values.runtimeConnector.image.repository }}:{{ .Values.runtimeConnector.image.tag }}"}
         - {name: SANDBOX_SERVER_IMAGE, value: "{{ .Values.sandboxService.image.repository }}:{{ .Values.sandboxService.image.tag }}"}
         - {name: SANDBOX_EXEC_IMAGE, value: "{{ .Values.sandboxService.execImage.repository }}:{{ .Values.sandboxService.execImage.tag }}"}
+        - {name: SANDBOX_EXEC_SUBSTRATE_IMAGE, value: {{ .Values.sandboxService.substrateExecImage | quote }}}
         - {name: SANDBOX_NATS_IMAGE, value: {{ .Values.sandboxService.natsImage | quote }}}
         {{- if .Values.guardrails.presidio.enabled }}
         - {name: PRESIDIO_ANALYZER_URL, value: "http://presidio-analyzer.{{ .Release.Namespace }}.svc.cluster.local:3000"}
@@ -283,7 +290,8 @@ spec:
         {{- if not .Values.webhooks.enabled }}
         - {name: ENABLE_WEBHOOKS, value: "false"}
         {{- end }}
-        {{- if or .Values.webhooks.enabled (and .Values.apiServer.enabled .Values.certManager.enabled) }}
+        {{- $substrate := .Values.kagent.substrateSandboxes.enabled }}
+        {{- if or .Values.webhooks.enabled (and .Values.apiServer.enabled .Values.certManager.enabled) $substrate }}
         volumeMounts:
         {{- if .Values.webhooks.enabled }}
         - {mountPath: /tmp/k8s-webhook-server/serving-certs, name: webhook-certs, readOnly: true}
@@ -291,8 +299,12 @@ spec:
         {{- if and .Values.apiServer.enabled .Values.certManager.enabled }}
         - {mountPath: /tmp/k8s-api-server/serving-certs, name: api-certs, readOnly: true}
         {{- end }}
+        {{- if $substrate }}
+        - {mountPath: /run/substrate-podidentity, name: substrate-podidentity, readOnly: true}
+        - {mountPath: /run/substrate-servicedns, name: substrate-servicedns, readOnly: true}
         {{- end }}
-      {{- if or .Values.webhooks.enabled (and .Values.apiServer.enabled .Values.certManager.enabled) }}
+        {{- end }}
+      {{- if or .Values.webhooks.enabled (and .Values.apiServer.enabled .Values.certManager.enabled) $substrate }}
       volumes:
       {{- if .Values.webhooks.enabled }}
       - name: webhook-certs
@@ -301,5 +313,19 @@ spec:
       {{- if and .Values.apiServer.enabled .Values.certManager.enabled }}
       - name: api-certs
         secret: {secretName: agentidp-api-cert}
+      {{- end }}
+      {{- if $substrate }}
+      # The operator's identity at Substrate's API and router, and the CA they serve under.
+      - name: substrate-podidentity
+        projected:
+          sources:
+          - podCertificate: {signerName: podidentity.podcert.ate.dev/identity, keyType: ECDSAP256, credentialBundlePath: credential-bundle.pem}
+      - name: substrate-servicedns
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector: {matchLabels: {podcert.ate.dev/canarying: live}}
+              path: trust-bundle.pem
       {{- end }}
       {{- end }}

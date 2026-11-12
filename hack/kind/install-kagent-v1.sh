@@ -22,6 +22,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck disable=SC1091
 source "${ROOT_DIR}/hack/versions.env"
 KAGENT_NAMESPACE="${KAGENT_NAMESPACE:-kagent}"
+OPERATOR_SPIFFE_ID="${OPERATOR_SPIFFE_ID:-spiffe://cluster.local/ns/agentidp-system/sa/agentidp-controller-manager}"
 # Target cluster: KUBE_CONTEXT in the kubeconfig KUBECONFIG names (the fleet lanes install
 # Substrate on spokes this way); both default to the ambient ones. The CLI reads a kubeconfig's
 # current context, so it gets a one-context copy of this one.
@@ -72,6 +73,14 @@ kubectl config view --minify --flatten --context "${CONTEXT}" >"${WORK}/kubeconf
   fi
   echo 'ateApi:'
   echo '  extraArgs: [--template-resync-interval=250ms]'
+  # The operator (OPERATOR_SPIFFE_ID) owns sandbox services' atespaces, templates and actors, and
+  # relays their servers' requests to the router (M54). kagent's installer writes its own entries
+  # first and these values after; Helm replaces lists, so kagent's are restated.
+  kagent_id="spiffe://cluster.local/ns/${KAGENT_NAMESPACE}/sa/kagent-controller"
+  echo '  authorization:'
+  echo "    bootstrapOwners: [\"${kagent_id}\", \"system:serviceaccount:ate-system:ate-client\", \"${OPERATOR_SPIFFE_ID}\"]"
+  echo 'atenetRouter:'
+  echo "  ingressAllowedSPIFFEIDs: [\"${kagent_id}\", \"${OPERATOR_SPIFFE_ID}\"]"
 } >"${WORK}/substrate-values.yaml"
 cat >"${WORK}/kagent-values.yaml" <<EOF
 ui: {replicas: 0}

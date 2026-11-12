@@ -58,7 +58,9 @@ TrueForge's `truefoundry` sandbox provider speaks a small HTTP contract:
 - `POST /files/upload` writes a file;
 - files are read back through `exec`.
 
-A `SandboxService` serves that contract:
+A `SandboxService` serves that contract. Its sandboxes are agent-sandbox pods, or with
+`className` set Agent Substrate actors that are suspended while idle, their memory and processes
+kept ([sandbox-classes.md](sandbox-classes.md#sandbox-services-on-a-class)):
 
 ```yaml
 apiVersion: platform.agentidp.io/v1beta1

@@ -41,6 +41,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"github.com/intutic/agent-idp/pkg/sandboxserver"
+	"github.com/intutic/agent-idp/pkg/substrate/ateapipb"
 )
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=sandboxservices,verbs=get;list;watch
@@ -74,12 +75,26 @@ type SandboxServiceReconciler struct {
 	NATSImage string
 	// APIServerEgress lets the server through a default-deny to the API server.
 	APIServerEgress netpolicy.APIServerEgress
+	// Substrate is Agent Substrate's API, called with the operator's pod certificate (nil without
+	// Substrate); Relay the operator's relay to its router; Kagent names the class pools. A service
+	// on a sandbox class needs all three.
+	Substrate ateapipb.ControlClient
+	Relay     SubstrateRelayOptions
+	Kagent    KagentOptions
+	// SubstrateExecImage is ExecImage pinned by digest (SANDBOX_EXEC_SUBSTRATE_IMAGE), as actors need.
+	SubstrateExecImage string
 }
 
 func (r *SandboxServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	ss := &platformv1beta1.SandboxService{}
 	if err := r.Client.Get(ctx, req.NamespacedName, ss); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if stop, err := r.finalizeSubstrate(ctx, ss); stop || err != nil {
+		if err == nil && !ss.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(ss, substrateActorsFinalizer) {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
+		return ctrl.Result{}, err
 	}
 	ready, reason, msg, err := r.render(ctx, ss)
 	if err != nil {
@@ -119,12 +134,20 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 	if r.Image == "" || r.ExecImage == "" {
 		return false, reasonSandboxServiceNotConfigured, "this operator runs without the sandbox server and exec images (SANDBOX_SERVER_IMAGE, SANDBOX_EXEC_IMAGE)", nil
 	}
-	objs, err := sandboxserver.Build(ss, r.options())
-	if err != nil {
-		return false, reasonSandboxServiceInvalid, err.Error(), nil
-	}
 	if err := r.ensureToken(ctx, ss); err != nil {
 		return false, "", "", err
+	}
+	o := r.options()
+	if ss.Spec.ClassName != "" {
+		sub, reason, msg, err := r.substrateOptions(ctx, ss)
+		if sub == nil || err != nil {
+			return false, reason, msg, err
+		}
+		o.Substrate = sub
+	}
+	objs, err := sandboxserver.Build(ss, o)
+	if err != nil {
+		return false, reasonSandboxServiceInvalid, err.Error(), nil
 	}
 	apiServer, err := r.APIServerEgress.Build(ss.Namespace, sandboxserver.ServerName(ss.Name)+"-apiserver",
 		map[string]string{sandboxserver.LabelServer: ss.Name})
@@ -133,6 +156,9 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 	}
 	for _, obj := range []client.Object{objs.Template, objs.WarmPool, objs.SandboxesNetworkPolicy, objs.ServiceAccount, objs.Role,
 		objs.RoleBinding, objs.ServerNetworkPolicy, apiServer, objs.Service, objs.Deployment} {
+		if isNil(obj) { // a sandbox class renders no SandboxTemplate, pool or sandbox policy
+			continue
+		}
 		if err := r.Applier.Apply(ctx, obj, ss); err != nil {
 			return false, "", "", fmt.Errorf("applying %s %s: %w", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), err)
 		}
@@ -158,6 +184,12 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 	}
 	if live.Status.ObservedGeneration < live.Generation || live.Status.UpdatedReplicas < 1 || live.Status.AvailableReplicas < 1 {
 		return false, reasonSandboxServiceStarting, "sandbox server " + live.Name + " is not available yet", nil
+	}
+	// Only once no server runs an older template may unused older templates go.
+	if o.Substrate != nil && live.Status.UpdatedReplicas == live.Status.Replicas {
+		if err := r.pruneTemplates(ctx, ss, o.Substrate.Template); err != nil {
+			return false, "", "", err
+		}
 	}
 	return true, reasonSandboxServiceServing, "", nil
 }
@@ -251,6 +283,12 @@ func (r *SandboxServiceReconciler) reconcileRoute(ctx context.Context, ss *platf
 
 // active counts the service's sandboxes.
 func (r *SandboxServiceReconciler) active(ctx context.Context, ss *platformv1beta1.SandboxService) (int32, error) {
+	if ss.Spec.ClassName != "" {
+		if r.Substrate == nil {
+			return 0, nil
+		}
+		return r.substrateActive(ctx, ss)
+	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind("SandboxClaimList"))
 	if err := r.Client.List(ctx, list, client.InNamespace(ss.Namespace),

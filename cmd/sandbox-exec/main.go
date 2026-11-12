@@ -63,13 +63,27 @@ func install(target string) error {
 }
 
 func serve() error {
-	tokenFile := os.Getenv("SANDBOX_EXEC_TOKEN_FILE")
-	if tokenFile == "" {
-		return errors.New("SANDBOX_EXEC_TOKEN_FILE is not set")
+	// A Substrate actor has no Secret volumes, so its token comes as a literal variable, kept out
+	// of the commands' environment.
+	token := []byte(os.Getenv("SANDBOX_EXEC_TOKEN"))
+	_ = os.Unsetenv("SANDBOX_EXEC_TOKEN")
+	if tokenFile := os.Getenv("SANDBOX_EXEC_TOKEN_FILE"); len(token) == 0 {
+		if tokenFile == "" {
+			return errors.New("neither SANDBOX_EXEC_TOKEN nor SANDBOX_EXEC_TOKEN_FILE is set")
+		}
+		var err error
+		if token, err = os.ReadFile(tokenFile); err != nil {
+			return fmt.Errorf("reading the token: %w", err)
+		}
 	}
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		return fmt.Errorf("reading the token: %w", err)
+	// Substrate's router reaches an actor's port 80; a pod is reached on sandboxexec.Port.
+	port := sandboxexec.Port
+	if v := os.Getenv("SANDBOX_EXEC_PORT"); v != "" {
+		p, err := strconv.Atoi(v)
+		if err != nil || p <= 0 || p > 65535 {
+			return fmt.Errorf("SANDBOX_EXEC_PORT %q is not a port", v)
+		}
+		port = p
 	}
 	workdir := os.Getenv("SANDBOX_EXEC_WORKDIR")
 	if workdir == "" {
@@ -77,12 +91,13 @@ func serve() error {
 	}
 	maxUpload := int64(256 << 20)
 	if v := os.Getenv("SANDBOX_EXEC_MAX_UPLOAD"); v != "" {
+		var err error
 		if maxUpload, err = strconv.ParseInt(v, 10, 64); err != nil || maxUpload <= 0 {
 			return fmt.Errorf("SANDBOX_EXEC_MAX_UPLOAD %q is not a positive integer", v)
 		}
 	}
 	d := &sandboxexec.Daemon{Token: strings.TrimSpace(string(token)), Workdir: workdir, MaxUpload: maxUpload}
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", sandboxexec.Port), Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	go func() {

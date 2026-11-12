@@ -109,7 +109,9 @@ type Server struct {
 	IdleTTL      time.Duration
 	// MaxUpload bounds an uploaded file (bytes).
 	MaxUpload int64
-	Clock     func() time.Time
+	// Actors, when set, keeps the sandboxes as Agent Substrate actors instead of SandboxClaims.
+	Actors *ActorSandboxes
+	Clock  func() time.Time
 
 	mu     sync.Mutex
 	pods   map[string]string    // claim → its daemon's address
@@ -211,11 +213,12 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	addr, err := s.ensure(r.Context(), claim, req.SandboxID)
+	addr, err := s.acquire(r.Context(), claim, req.SandboxID)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
+	defer s.release(claim)
 	// The daemon kills the command at timeout; the call itself gets a little longer.
 	ctx, cancel := context.WithTimeout(r.Context(), timeout+15*time.Second)
 	defer cancel()
@@ -252,11 +255,12 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		failErr(w, err)
 		return
 	}
-	addr, err := s.ensure(r.Context(), claim, id)
+	addr, err := s.acquire(r.Context(), claim, id)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
+	defer s.release(claim)
 	body := &limited{r: r.Body, left: s.MaxUpload}
 	err = s.Exec.Upload(r.Context(), addr, path, body)
 	var refused *DaemonError
@@ -295,6 +299,21 @@ func (l *limited) Read(p []byte) (int, error) {
 	n, err := l.r.Read(p)
 	l.left -= int64(n)
 	return n, err
+}
+
+// acquire answers where sandbox id's daemon is reached, making the sandbox if it does not exist;
+// release must follow.
+func (s *Server) acquire(ctx context.Context, claim, id string) (string, error) {
+	if s.Actors != nil {
+		return s.Actors.Acquire(ctx, claim, id)
+	}
+	return s.ensure(ctx, claim, id)
+}
+
+func (s *Server) release(claim string) {
+	if s.Actors != nil {
+		s.Actors.Release(claim)
+	}
 }
 
 func (s *Server) forget(claim string) {

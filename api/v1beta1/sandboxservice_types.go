@@ -34,7 +34,19 @@ const (
 
 // SandboxServiceSpec defines the desired state of SandboxService.
 // +kubebuilder:validation:XValidation:rule="!has(self.expose) || !self.expose || (has(self.auth) && ((has(self.auth.apiKeySecretRef) && size(self.auth.apiKeySecretRef) > 0) || (has(self.auth.serviceAccounts) && size(self.auth.serviceAccounts) > 0)))",message="expose needs auth: a service reachable from outside the cluster must require a credential"
+// +kubebuilder:validation:XValidation:rule="has(self.className) ? (has(oldSelf.className) && self.className == oldSelf.className) : !has(oldSelf.className)",message="className is fixed for the service's lifetime: recreate the service"
+// +kubebuilder:validation:XValidation:rule="!has(self.className) || ((!has(self.codeMode) || !self.codeMode) && (!has(self.egressCIDRs) || size(self.egressCIDRs) == 0))",message="on a sandbox class (Agent Substrate actors) codeMode and egressCIDRs are not available: an actor opens no raw TCP, and its egress is by hostname"
+// +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.runtime) || self.runtime == 'gvisor'",message="className picks the sandboxes' runtime: leave runtime at its default (gvisor)"
+// +kubebuilder:validation:XValidation:rule="!has(self.className) || (has(self.image) && self.image.matches('@sha256:[a-f0-9]{64}$'))",message="on a sandbox class the image must be pinned by digest (image@sha256:...): Agent Substrate runs only pinned images"
 type SandboxServiceSpec struct {
+	// className names a SandboxClass of the substrate provider: each sandbox is then an Agent
+	// Substrate actor, suspended while idle with its memory, processes and files kept, and deleted
+	// after idleTTLSeconds. Unset keeps each sandbox an agent-sandbox SandboxClaim. The namespace
+	// needs a Workspace (the class's WorkerPool is the Workspace's). Fixed for the service's lifetime.
+	// +kubebuilder:validation:MaxLength=40
+	// +optional
+	ClassName string `json:"className,omitempty"`
+
 	// flavor is the sandbox protocol served.
 	// +required
 	Flavor SandboxServiceFlavor `json:"flavor"`
@@ -77,7 +89,8 @@ type SandboxServiceSpec struct {
 	MaxSandboxes int32 `json:"maxSandboxes,omitempty"`
 
 	// idleTTLSeconds is how long a sandbox lives after its last command: TrueForge never deletes
-	// one, so an idle sandbox is deleted after this.
+	// one, so an idle sandbox is deleted after this. On a sandbox class it is suspended, its memory
+	// kept, after a quarter of this (at most five minutes).
 	// +kubebuilder:validation:Minimum=60
 	// +kubebuilder:validation:Maximum=604800
 	// +kubebuilder:default=1800

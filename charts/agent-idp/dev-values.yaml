@@ -153,3 +153,8 @@ dex:
   - {username: alice, email: alice@example.com, password: alice, viewer: true}
   - {username: bob, email: bob@example.com, password: bob, viewer: true}
   - {username: carol, email: carol@example.com, password: carol}
+# M54: kind installs Substrate (hack/kind/install-kagent-v1.sh makes the operator a bootstrap owner
+# and admits it at the router), so sandbox services may run on a substrate SandboxClass.
+kagent:
+  substrateSandboxes:
+    enabled: true

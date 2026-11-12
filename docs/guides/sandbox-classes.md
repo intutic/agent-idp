@@ -97,6 +97,41 @@ class is placed, and kept, only on clusters listing it. A member installs its cl
 own chart; on OCM it also claims the ones Ready there, and new agents naming an asserted class
 the member does not report Ready are not placed there. See [fleet.md](fleet.md#placing-an-agent).
 
+## Sandbox services on a class
+
+A `SandboxService` ([trueforge.md](trueforge.md#the-platform-as-trueforges-sandbox)) may name a
+`substrate` class in `spec.className`. Each sandbox is then an Agent Substrate actor in the
+class's pool in the service's namespace, which needs a Workspace, as agents on the class do:
+
+- An idle sandbox is suspended after a quarter of `idleTTLSeconds` (at most five minutes). Its
+  memory, running processes and files are kept, and the next command resumes it, in well under a
+  second on kind. It is deleted once idle for `idleTTLSeconds`. Substrate suspends nothing by
+  itself; the service's server does both.
+- `maxSandboxes` counts suspended sandboxes too. `sandbox_seconds` is billed only while one runs.
+- `image` must be pinned by digest (`image@sha256:...`): Substrate runs only pinned images. On kind,
+  push it to `localhost:5001` first, as [M54's spec](../../test/e2e/m54_sandbox_service_substrate_test.go) does.
+- Not available on a class: `egressCIDRs` (an actor's egress is by hostname, through Substrate's
+  gateway; none is the default, as without `egressCIDRs`), `codeMode` (an actor opens no raw TCP to
+  the NATS), a `runtime` other than the default. The API refuses them.
+- `className` is fixed for the service's lifetime.
+
+How it is wired:
+
+- The operator calls Substrate's API as its own pod certificate. Substrate's install makes that
+  identity a bootstrap owner and admits it at the router (`hack/kind/install-kagent-v1.sh`, chart
+  value `kagent.substrateSandboxes.enabled`). For each service it creates the namespace's atespace,
+  grants the server `editor` on it, and creates the service's ActorTemplate (a new one when the
+  spec or the daemon token changes: templates are immutable). It labels the namespace
+  `ate.dev/api-access=true`, which ate-system's NetworkPolicy requires of API callers.
+- Each server calls Substrate's API with its own service-account token, and reaches its actors
+  through the operator's relay (Service `agentidp-substrate-relay`). The router admits only the
+  identities its install lists, and every server has its own, so the relay is the one listed: it
+  admits a server only to actors in its own namespace's atespace.
+- Deleting the service deletes its actors, then its templates and the server's role, before the
+  service goes (finalizer `platform.agentidp.io/substrate-actors`).
+- The exec daemon reaches each actor as a digest-pinned image volume (chart value
+  `sandboxService.substrateExecImage`; bootstrap pushes it to kind-registry).
+
 ## Isolation
 
 `isolation` is the admin's statement of what a class's sandboxes share with the node:

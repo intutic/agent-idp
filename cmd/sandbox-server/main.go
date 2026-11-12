@@ -52,6 +52,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/intutic/agent-idp/pkg/sandboxserver"
+	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
 func intEnv(name string) (int, error) {
@@ -115,6 +116,38 @@ func authenticator(cfg *rest.Config) (*sandboxserver.Authenticator, error) {
 	return a, nil
 }
 
+// useActors keeps s's sandboxes as actors of template in Agent Substrate: it calls ate-api with
+// its service-account token and reaches the actors through the operator's relay.
+func useActors(ctx context.Context, s *sandboxserver.Server, template string, log *slog.Logger) error {
+	ca, apiToken := os.Getenv("SANDBOX_SUBSTRATE_CA_FILE"), os.Getenv("SANDBOX_SUBSTRATE_API_TOKEN_FILE")
+	relay, relayToken := os.Getenv("SANDBOX_SUBSTRATE_RELAY_URL"), os.Getenv("SANDBOX_SUBSTRATE_RELAY_TOKEN_FILE")
+	if ca == "" || apiToken == "" || relay == "" || relayToken == "" {
+		return errors.New("SANDBOX_SUBSTRATE_CA_FILE, _API_TOKEN_FILE, _RELAY_URL and _RELAY_TOKEN_FILE must be set with SANDBOX_SUBSTRATE_TEMPLATE")
+	}
+	endpoint := os.Getenv("SANDBOX_SUBSTRATE_API")
+	if endpoint == "" {
+		endpoint = substrate.DefaultAPIEndpoint
+	}
+	tlsCfg, err := substrate.TLSConfig("", ca)
+	if err != nil {
+		return err
+	}
+	api, conn, err := substrate.Dial(endpoint, tlsCfg, apiToken)
+	if err != nil {
+		return err
+	}
+	go func() { <-ctx.Done(); _ = conn.Close() }()
+	s.Actors = &sandboxserver.ActorSandboxes{
+		API: api, Atespace: s.Namespace, Service: s.Service, Template: template, Tenant: s.Tenant,
+		MaxSandboxes: s.MaxSandboxes, IdleTTL: s.IdleTTL, Log: s.Log,
+	}
+	daemon := s.Exec.(*sandboxserver.DaemonClient)
+	daemon.Router, daemon.RelayTokenFile = relay, relayToken
+	go func() { _ = s.Actors.Start(ctx) }()
+	log.Info("sandboxes are Substrate actors", "template", template, "relay", relay)
+	return nil
+}
+
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(log); err != nil {
@@ -125,8 +158,9 @@ func main() {
 
 func run(log *slog.Logger) error {
 	ns, svc, pool, tenant := os.Getenv("SANDBOX_NAMESPACE"), os.Getenv("SANDBOX_SERVICE"), os.Getenv("SANDBOX_WARM_POOL"), os.Getenv("SANDBOX_TENANT")
-	if ns == "" || svc == "" || pool == "" || tenant == "" {
-		return errors.New("SANDBOX_NAMESPACE, SANDBOX_SERVICE, SANDBOX_WARM_POOL and SANDBOX_TENANT must be set")
+	template := os.Getenv("SANDBOX_SUBSTRATE_TEMPLATE")
+	if ns == "" || svc == "" || (pool == "" && template == "") || tenant == "" {
+		return errors.New("SANDBOX_NAMESPACE, SANDBOX_SERVICE, SANDBOX_TENANT and SANDBOX_WARM_POOL (or SANDBOX_SUBSTRATE_TEMPLATE) must be set")
 	}
 	maxSandboxes, err := intEnv("SANDBOX_MAX")
 	if err != nil {
@@ -167,9 +201,14 @@ func run(log *slog.Logger) error {
 		Namespace: ns, Service: svc, WarmPool: pool, Tenant: tenant, MaxSandboxes: maxSandboxes,
 		IdleTTL: time.Duration(ttl) * time.Second, MaxUpload: int64(maxUpload),
 	}
-	srv := &http.Server{Addr: ":8080", Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	if template != "" {
+		if err := useActors(ctx, s, template, log); err != nil {
+			return err
+		}
+	}
+	srv := &http.Server{Addr: ":8080", Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 20*time.Second)

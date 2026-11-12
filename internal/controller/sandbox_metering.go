@@ -20,6 +20,8 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -29,6 +31,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"github.com/intutic/agent-idp/pkg/sandboxserver"
+	"github.com/intutic/agent-idp/pkg/substrate/ateapipb"
 )
 
 // sandboxMeteringInterval is how often SandboxMeter emits: one sandbox_seconds row per running
@@ -52,6 +55,8 @@ type SandboxMeter struct {
 	Store  UsageInserter
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Substrate is Agent Substrate's API, for services on a sandbox class (nil without Substrate).
+	Substrate ateapipb.ControlClient
 }
 
 // NeedLeaderElection keeps the meter on the leading replica only.
@@ -143,6 +148,15 @@ func (m *SandboxMeter) emitServices(ctx context.Context, bucket time.Time, minut
 	count := 0
 	for i := range services.Items {
 		ss := &services.Items[i]
+		if ss.Spec.ClassName != "" {
+			// One service's Substrate trouble must not cost the services after it their minute.
+			n, err := m.emitActors(ctx, ss, bucket, minute)
+			count += n
+			if err != nil {
+				logf.FromContext(ctx).Error(err, "Could not meter SandboxService on a sandbox class", "namespace", ss.Namespace, "name", ss.Name)
+			}
+			continue
+		}
 		claims := &unstructured.UnstructuredList{}
 		claims.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind("SandboxClaimList"))
 		if err := m.Client.List(ctx, claims, client.InNamespace(ss.Namespace),
@@ -163,6 +177,36 @@ func (m *SandboxMeter) emitServices(ctx context.Context, bucket time.Time, minut
 			}
 			count++
 		}
+	}
+	return count, nil
+}
+
+// emitActors meters a service on a sandbox class: each of its actors running now (a suspended
+// sandbox costs nothing to run). Substrate counts no actors by state, so they are listed.
+func (m *SandboxMeter) emitActors(ctx context.Context, ss *platformv1beta1.SandboxService, bucket time.Time, minute string) (int, error) {
+	if m.Substrate == nil {
+		return 0, nil
+	}
+	actors, err := sandboxserver.ServiceActors(ctx, m.Substrate, ss.Namespace, ss.Name)
+	if status.Code(err) == codes.NotFound {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, a := range actors {
+		if a.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+			continue
+		}
+		if err := m.Store.Insert(ctx, metering.UsageEvent{
+			IdempotencyKey: metering.BuildSessionMinuteIdempotencyKey(a.GetMetadata().GetUid(), metering.MeterSandboxSeconds, minute),
+			Timestamp:      bucket, Tenant: ss.Spec.TenantRef, Agent: SandboxServiceMeterAgent(ss.Namespace, ss.Name), Session: a.GetMetadata().GetName(),
+			Meter: metering.MeterSandboxSeconds, Value: sandboxMeteringInterval.Seconds(), Source: metering.SourceOperator,
+		}); err != nil {
+			return count, err
+		}
+		count++
 	}
 	return count, nil
 }

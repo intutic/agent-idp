@@ -104,6 +104,18 @@ Each slice has a live gate and waits for a go-ahead before the next.
 - Rationale: a virtual control plane registered as a spoke reuses fleet placement as it is;
   the 2026-09-22 decision that a reserved cluster is the strong isolation mode stands.
 
+### Sandbox servers reach Substrate's router through an operator relay — 2026-11-12
+
+- Decision: on a `substrate` class, a SandboxService's server calls Substrate's API with its own
+  service-account token, granted `editor` on its namespace's atespace by the operator, and reaches
+  its actors through a relay in the operator's manager. Only the operator's identity is added to
+  Substrate's bootstrap owners and the router's allowlist.
+- Rationale: the router admits only the SPIFFE IDs its install lists, and each server, in its own
+  namespace, has its own; an access policy can be granted at run time, an install value cannot.
+  The relay admits a server only to its own namespace's atespace. It carries sandbox traffic
+  through the manager; it moves to its own Deployment when that shows in the manager's CPU or
+  memory.
+
 ## Not building
 
 - An out-of-tree provider contract, a provider inventory object, a sandbox-provider conformance

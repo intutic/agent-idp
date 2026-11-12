@@ -457,6 +457,7 @@ rules:
   - modelpools/finalizers
   - pipelinebindings/finalizers
   - providerpolicies/finalizers
+  - sandboxservices/finalizers
   - tenants/finalizers
   - toolbindings/finalizers
   - workspaces/finalizers
@@ -472,7 +473,6 @@ rules:
   - modelroutes
   - runtimeconnectors
   - sandboxclasses
-  - sandboxservices
   - telemetrypolicies
   verbs:
   - get
@@ -491,6 +491,7 @@ rules:
   - platform.agentidp.io
   resources:
   - fleetclusters
+  - sandboxservices
   - workspaces
   verbs:
   - get

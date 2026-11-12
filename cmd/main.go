@@ -20,8 +20,11 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -31,8 +34,11 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -63,6 +69,8 @@ import (
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 	argopipeline "github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
+	"github.com/intutic/agent-idp/pkg/substrate"
+	"github.com/intutic/agent-idp/pkg/substrate/ateapipb"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -82,6 +90,7 @@ func init() {
 func main() {
 	var metricsAddr string
 	var apiAddr, apiCertPath, apiDexURL string
+	var substrateRelayAddr string
 	var apiOIDC apiserver.OIDCConfig
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
@@ -102,6 +111,8 @@ func main() {
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.StringVar(&apiAddr, "api-bind-address", ":8091", "The address the platform API + console (row 5) binds to; \"0\" disables it.")
+	flag.StringVar(&substrateRelayAddr, "substrate-relay-bind-address", "0",
+		"The address the relay from sandbox servers to Agent Substrate's router binds to (Service agentidp-substrate-relay); \"0\" disables it.")
 	flag.StringVar(&apiCertPath, "api-cert-path", "", "The directory that contains the platform API's tls.crt/tls.key; empty generates a self-signed pair.")
 	flag.StringVar(&apiOIDC.IssuerURL, "api-oidc-issuer-url", "",
 		"An OpenID Connect issuer whose ID tokens the platform API accepts besides Kubernetes tokens; empty disables OIDC sign-in.")
@@ -367,6 +378,7 @@ func main() {
 		setupLog.Error(err, "invalid KAGENT_API_VERSION")
 		os.Exit(1)
 	}
+	substrateAPI, substrateRelay := setupSubstrate(mgr, substrateRelayAddr)
 	kagentOptions := controller.KagentOptions{
 		API:              kagentAPI,
 		Namespace:        os.Getenv("KAGENT_NAMESPACE"),
@@ -588,7 +600,7 @@ func main() {
 		platformAPI.Store = usageStore
 	}
 	if usageStore != nil {
-		if err := mgr.Add(&controller.SandboxMeter{Client: mgr.GetClient(), Store: usageStore}); err != nil {
+		if err := mgr.Add(&controller.SandboxMeter{Client: mgr.GetClient(), Store: usageStore, Substrate: substrateAPI}); err != nil {
 			setupLog.Error(err, "Failed to add the sandbox meter")
 			os.Exit(1)
 		}
@@ -738,14 +750,18 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.SandboxServiceReconciler{
-		Client:           mgr.GetClient(),
-		Applier:          controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
-		Image:            os.Getenv("SANDBOX_SERVER_IMAGE"),
-		ExecImage:        os.Getenv("SANDBOX_EXEC_IMAGE"),
-		NATSImage:        os.Getenv("SANDBOX_NATS_IMAGE"),
-		GatewayName:      os.Getenv("AGENTGATEWAY_NAME"),
-		GatewayNamespace: os.Getenv("AGENTGATEWAY_NAMESPACE"),
-		APIServerEgress:  apiServerEgress,
+		Client:             mgr.GetClient(),
+		Applier:            controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		Image:              os.Getenv("SANDBOX_SERVER_IMAGE"),
+		ExecImage:          os.Getenv("SANDBOX_EXEC_IMAGE"),
+		NATSImage:          os.Getenv("SANDBOX_NATS_IMAGE"),
+		GatewayName:        os.Getenv("AGENTGATEWAY_NAME"),
+		GatewayNamespace:   os.Getenv("AGENTGATEWAY_NAMESPACE"),
+		APIServerEgress:    apiServerEgress,
+		Substrate:          substrateAPI,
+		Relay:              substrateRelay,
+		Kagent:             kagentOptions,
+		SubstrateExecImage: os.Getenv("SANDBOX_EXEC_SUBSTRATE_IMAGE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "sandboxservice")
 		os.Exit(1)
@@ -862,4 +878,50 @@ func parseRuntimeClassNames(v string) map[string]string {
 		}
 	}
 	return out
+}
+
+// setupSubstrate dials Agent Substrate's API with this pod's certificate when one is mounted (the
+// chart mounts it when Substrate is installed, and the install makes this identity a bootstrap
+// owner), and serves the relay to its router on relayAddr. Without a certificate it answers nil.
+func setupSubstrate(mgr ctrl.Manager, relayAddr string) (ateapipb.ControlClient, controller.SubstrateRelayOptions) {
+	if _, err := os.Stat(substrate.ClientCertFile); err != nil {
+		return nil, controller.SubstrateRelayOptions{}
+	}
+	cfg, err := substrate.TLSConfig(substrate.ClientCertFile, substrate.CAFile)
+	if err != nil {
+		setupLog.Error(err, "Could not read Agent Substrate's credentials")
+		os.Exit(1)
+	}
+	api, _, err := substrate.Dial(cmp.Or(os.Getenv("SUBSTRATE_API_ENDPOINT"), substrate.DefaultAPIEndpoint), cfg, "")
+	if err != nil {
+		setupLog.Error(err, "Could not dial Agent Substrate's API")
+		os.Exit(1)
+	}
+	ns := cmp.Or(os.Getenv("OPERATOR_NAMESPACE"), "agentidp-system")
+	// ate-system's NetworkPolicy admits ate-api callers only from namespaces carrying this label.
+	direct, err := client.New(mgr.GetConfig(), client.Options{})
+	if err == nil {
+		patch := []byte(`{"metadata":{"labels":{"` + substrate.APIAccessLabel + `":"true"}}}`)
+		err = direct.Patch(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, client.RawPatch(types.MergePatchType, patch))
+	}
+	if err != nil {
+		setupLog.Error(err, "Could not label the operator's namespace for Agent Substrate's API", "label", substrate.APIAccessLabel)
+		os.Exit(1)
+	}
+	if relayAddr == "0" {
+		return api, controller.SubstrateRelayOptions{}
+	}
+	_, port, err := net.SplitHostPort(relayAddr)
+	portNum, perr := strconv.Atoi(port)
+	router, uerr := url.Parse(cmp.Or(os.Getenv("SUBSTRATE_ROUTER_URL"), substrate.DefaultRouterURL))
+	if err = errors.Join(err, perr, uerr); err != nil {
+		setupLog.Error(err, "Invalid Substrate relay settings")
+		os.Exit(1)
+	}
+	if err := mgr.Add(&controller.SubstrateRelay{Client: mgr.GetClient(), API: api, Addr: relayAddr, Router: router, TLS: cfg}); err != nil {
+		setupLog.Error(err, "Could not add the Substrate relay")
+		os.Exit(1)
+	}
+	return api, controller.SubstrateRelayOptions{Namespace: ns, Port: int32(portNum),
+		URL: fmt.Sprintf("http://agentidp-substrate-relay.%s.svc.cluster.local:%d", ns, portNum)}
 }

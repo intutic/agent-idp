@@ -24,9 +24,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/intutic/agent-idp/pkg/sandboxexec"
+	"github.com/intutic/agent-idp/pkg/substrate"
 )
 
 // DaemonError is a call the sandbox's daemon refused, with its status.
@@ -43,12 +45,27 @@ func (e *DaemonError) Error() string {
 type DaemonClient struct {
 	HTTP  *http.Client
 	Token string
+	// Router, when set, is the operator's Substrate relay: addr is then an actor
+	// ("<atespace>/<actor>"), and each call carries the token at RelayTokenFile.
+	Router, RelayTokenFile string
 }
 
 func (d *DaemonClient) do(ctx context.Context, addr, path, contentType string, body io.Reader) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+path, body)
+	target := "http://" + addr + path
+	if d.Router != "" {
+		target = strings.TrimRight(d.Router, "/") + path
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
 	if err != nil {
 		return nil, err
+	}
+	if d.Router != "" {
+		token, err := os.ReadFile(d.RelayTokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading the relay token: %w", err)
+		}
+		req.Header.Set(substrate.TargetActorHeader, addr)
+		req.Header.Set(substrate.RelayTokenHeader, strings.TrimSpace(string(token)))
 	}
 	req.Header.Set("Authorization", "Bearer "+d.Token)
 	req.Header.Set("Content-Type", contentType)
