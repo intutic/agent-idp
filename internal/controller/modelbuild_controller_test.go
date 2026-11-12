@@ -116,6 +116,53 @@ var _ = Describe("ModelBuildReconciler", func() {
 		Expect(cond.Reason).To(Equal("BuildSucceeded"))
 	})
 
+	It("runs an openrl build's loop with its command shell-quoted, and refuses a base not on Hugging Face", func() {
+		name := "openrl-" + randSuffix()
+		mb := newBuild(name)
+		mb.Spec.Method, mb.Spec.PipelineRef = "openrl", "aidp-rl-openrl"
+		mb.Spec.RL = &platformv1beta1.ModelBuildRL{Image: "loop:1", Command: []string{"python", "rl.py"}, Args: []string{"steps=2", "it's"}}
+		Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+		runner := newFakePipelineRunner()
+		r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		for range 2 {
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+		Expect(runner.params[ownerKey(owner)]).To(And(
+			HaveKeyWithValue("rl-image", "loop:1"),
+			HaveKeyWithValue("rl-command", `'python' 'rl.py' 'steps=2' 'it'"'"'s'`),
+			HaveKeyWithValue("base-model", "Qwen/Qwen2.5-0.5B-Instruct"),
+		))
+
+		By("the API refuses rl without method openrl, and openrl without rl")
+		bad := newBuild("openrl-bad-" + randSuffix())
+		bad.Spec.RL = mb.Spec.RL
+		Expect(k8sClient.Create(ctx, bad)).To(MatchError(ContainSubstring("rl is set exactly when method is openrl")))
+		bad = newBuild("openrl-bad2-" + randSuffix())
+		bad.Spec.Method = "openrl"
+		Expect(k8sClient.Create(ctx, bad)).To(MatchError(ContainSubstring("rl is set exactly when method is openrl")))
+
+		By("a base the server cannot download")
+		ns := "openrl-s3-" + randSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &platformv1beta1.ModelArtifact{ObjectMeta: metav1.ObjectMeta{Name: "qwen-0.5b", Namespace: ns},
+			Spec: platformv1beta1.ModelArtifactSpec{Source: platformv1beta1.SourceRef{Type: "s3", Ref: "s3://models/x"}, Format: "safetensors"}})).To(Succeed())
+		s3 := mb.DeepCopy()
+		s3.ObjectMeta = metav1.ObjectMeta{Name: name, Namespace: ns}
+		Expect(k8sClient.Create(ctx, s3)).To(Succeed())
+		req = reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s3)}
+		for range 2 {
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(k8sClient.Get(ctx, req.NamespacedName, s3)).To(Succeed())
+		Expect(s3.Status.Phase).To(Equal(platformv1beta1.PhaseFailed))
+		Expect(apimeta.FindStatusCondition(s3.Status.Conditions, platformv1beta1.ConditionTrainingComplete).Reason).To(Equal("UnsupportedBase"))
+	})
+
 	It("publishes one ModelArtifact per spec.exports entry on success, owned by the ModelBuild", func() {
 		name := "publish-" + randSuffix()
 		mb := newBuild(name)

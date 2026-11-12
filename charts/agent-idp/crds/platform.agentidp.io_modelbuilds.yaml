@@ -109,23 +109,54 @@ spec:
                 minItems: 1
                 type: array
               method:
-                description: method selects the build/fine-tune method.
+                description: |-
+                  method selects the build/fine-tune method. openrl runs spec.rl's loop on an OpenRL server
+                  (pipelineRef aidp-rl-openrl) and trains a LoRA adapter of a Hugging Face base.
                 enum:
                 - unsloth-qlora
                 - unsloth-lora
                 - convert
                 - quantize
+                - openrl
                 type: string
               pipelineRef:
                 description: pipelineRef names the Argo WorkflowTemplate implementing
                   this build.
                 type: string
+              rl:
+                description: rl is an openrl build's RL loop.
+                properties:
+                  args:
+                    description: args follow command.
+                    items:
+                      type: string
+                    maxItems: 64
+                    type: array
+                  command:
+                    description: 'command runs the loop (the image''s entrypoint is
+                      not read: give it whole).'
+                    items:
+                      type: string
+                    maxItems: 32
+                    minItems: 1
+                    type: array
+                  image:
+                    description: image is the loop's image; it needs a POSIX shell.
+                    minLength: 1
+                    type: string
+                required:
+                - command
+                - image
+                type: object
             required:
             - base
             - exports
             - method
             - pipelineRef
             type: object
+            x-kubernetes-validations:
+            - message: rl is set exactly when method is openrl
+              rule: 'self.method == ''openrl'' ? has(self.rl) : !has(self.rl)'
           status:
             description: status defines the observed state of ModelBuild
             properties:

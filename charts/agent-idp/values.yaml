@@ -693,6 +693,22 @@ workflowTemplates:
     resources:
       limits:
         nvidia.com/gpu: "1"
+  # openrl (M55): aidp-rl-openrl, a ModelBuild of method openrl. The tenant's RL loop
+  # (spec.rl.image) runs with an OpenRL server (images/openrl, CPU single-process mode, built
+  # from upstream at OPENRL_VERSION) beside it, bound to the pod's loopback: OpenRL has no
+  # auth and saves to any path it is given, so nothing outside the pod reaches it. The newest
+  # adapter the loop saved is then published as export 0.
+  openrl:
+    enabled: true
+    serverImage: ghcr.io/intutic/openrl-server:dev
+    # Qwen2.5-0.5B in fp32 with a LoRA trains in about 4 GiB on CPU.
+    serverResources:
+      requests: {cpu: "2", memory: 4Gi}
+      limits: {memory: 10Gi}
+    loopResources:
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {memory: 4Gi}
+    volumeSize: 20Gi
 
 sandboxPool:
   enabled: true

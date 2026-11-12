@@ -56,13 +56,39 @@ type ModelBuildExport struct {
 	Quant string `json:"quant,omitempty"`
 }
 
-// ModelBuildSpec defines the desired state of ModelBuild — an Unsloth fine-tune or
-// conversion job, executed as an Argo Workflow.
+// ModelBuildRL is an openrl build's RL loop: the tenant's own code, run with an OpenRL server
+// beside it (reached at TINKER_BASE_URL). The newest adapter it saves (save_state) is export 0.
+type ModelBuildRL struct {
+	// image is the loop's image; it needs a POSIX shell.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Image string `json:"image"`
+
+	// command runs the loop (the image's entrypoint is not read: give it whole).
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +required
+	Command []string `json:"command"`
+
+	// args follow command.
+	// +kubebuilder:validation:MaxItems=64
+	// +optional
+	Args []string `json:"args,omitempty"`
+}
+
+// ModelBuildSpec defines the desired state of ModelBuild — an Unsloth fine-tune, a conversion,
+// or an RL loop on OpenRL, executed as an Argo Workflow.
+// +kubebuilder:validation:XValidation:rule="self.method == 'openrl' ? has(self.rl) : !has(self.rl)",message="rl is set exactly when method is openrl"
 type ModelBuildSpec struct {
-	// method selects the build/fine-tune method.
-	// +kubebuilder:validation:Enum=unsloth-qlora;unsloth-lora;convert;quantize
+	// method selects the build/fine-tune method. openrl runs spec.rl's loop on an OpenRL server
+	// (pipelineRef aidp-rl-openrl) and trains a LoRA adapter of a Hugging Face base.
+	// +kubebuilder:validation:Enum=unsloth-qlora;unsloth-lora;convert;quantize;openrl
 	// +required
 	Method string `json:"method"`
+
+	// rl is an openrl build's RL loop.
+	// +optional
+	RL *ModelBuildRL `json:"rl,omitempty"`
 
 	// base references the base model.
 	// +required

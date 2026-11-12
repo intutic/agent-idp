@@ -1,0 +1,131 @@
+{{- if and .Values.workflowTemplates.enabled .Values.workflowTemplates.openrl.enabled }}
+{{- $o := .Values.workflowTemplates.openrl }}
+# M55: a ModelBuild of method openrl (internal/controller/modelbuild_controller.go). Step one runs
+# the tenant's RL loop with an OpenRL server in the same pod, a native sidecar bound to 127.0.0.1
+# (no auth, saves to any path given: nothing outside the pod may reach it; pipelines share a
+# namespace, and a NetworkPolicy cannot say "the same workflow"). The loop reaches it at
+# TINKER_BASE_URL. Step two uploads the newest adapter the loop saved to export 0's location.
+apiVersion: argoproj.io/v1alpha1
+kind: ClusterWorkflowTemplate
+metadata:
+  name: aidp-rl-openrl
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  entrypoint: rl
+  volumeClaimTemplates:
+  - metadata: {name: openrl-data}
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources: {requests: {storage: {{ $o.volumeSize }}}}
+  templates:
+  - name: rl
+    inputs:
+      parameters:
+      - {name: base-model}
+      - {name: rl-image}
+      - {name: rl-command}
+      - {name: s3-prefix}
+      - {name: adapter-name, value: export-0}
+    steps:
+    - - name: loop
+        template: loop
+        arguments:
+          parameters:
+          - {name: base-model, value: "{{`{{inputs.parameters.base-model}}`}}"}
+          - {name: rl-image, value: "{{`{{inputs.parameters.rl-image}}`}}"}
+          - {name: rl-command, value: "{{`{{inputs.parameters.rl-command}}`}}"}
+    - - name: export
+        template: export
+        arguments:
+          parameters:
+          - {name: s3-prefix, value: "{{`{{inputs.parameters.s3-prefix}}`}}"}
+          - {name: adapter-name, value: "{{`{{inputs.parameters.adapter-name}}`}}"}
+  - name: loop
+    inputs:
+      parameters:
+      - {name: base-model}
+      - {name: rl-image}
+      # spec.rl.command and args, shell-quoted by the operator: the executor cannot read a
+      # private image's entrypoint, so the command is always given.
+      - {name: rl-command}
+    # The server starts, and is ready, before the loop (a native sidecar); kubelet probes dial the
+    # pod IP, so its probe runs inside the container.
+    # The loop is the tenant's code, in a namespace every tenant's pipelines share: it gets no
+    # service-account token (that one may write any workflow's task results there). Argo's wait
+    # and init containers, which set up and report this step, get their own copy.
+    podSpecPatch: |
+      automountServiceAccountToken: false
+      containers:
+      - name: wait
+        volumeMounts:
+        - {name: argo-wait-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      initContainers:
+      - name: init
+        volumeMounts:
+        - {name: argo-wait-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      - name: openrl-server
+        image: {{ $o.serverImage }}
+        restartPolicy: Always
+        env:
+        - {name: BASE_MODEL, value: "{{`{{inputs.parameters.base-model}}`}}"}
+        - {name: OPEN_RL_TMP_DIR, value: /data}
+        - {name: HF_HOME, value: /data/hf}
+        - {name: ENABLE_GCP_TRACE, value: "0"}
+        startupProbe:
+          exec: {command: [python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/healthz', timeout=5)"]}
+          periodSeconds: 5
+          failureThreshold: 120
+        resources: {{ toJson $o.serverResources }}
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+        volumeMounts:
+        - {name: openrl-data, mountPath: /data}
+        - {name: openrl-tmp, mountPath: /tmp}
+      volumes:
+      - {name: openrl-tmp, emptyDir: {}}
+      - name: argo-wait-token
+        projected:
+          sources:
+          - serviceAccountToken: {path: token, expirationSeconds: 3600}
+          - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+          - downwardAPI: {items: [{path: namespace, fieldRef: {fieldPath: metadata.namespace}}]}
+    container:
+      image: "{{`{{inputs.parameters.rl-image}}`}}"
+      command: [sh, -c]
+      args: ["{{`{{inputs.parameters.rl-command}}`}}"]
+      env:
+      - {name: TINKER_BASE_URL, value: "http://127.0.0.1:8000"}
+      - {name: OPENRL_BASE_URL, value: "http://127.0.0.1:8000"}
+      # OpenRL checks no key; Tinker clients require one to be set.
+      - {name: TINKER_API_KEY, value: tml-unused}
+      resources: {{ toJson $o.loopResources }}
+      # Argo adds a claim-template volume to a pod only for a mount here; the loop sees the
+      # server's checkpoints read-only.
+      volumeMounts:
+      - {name: openrl-data, mountPath: /openrl-data, readOnly: true}
+  - name: export
+    inputs:
+      parameters:
+      - {name: s3-prefix}
+      - {name: adapter-name}
+    script:
+      image: {{ .Values.workflowTemplates.onboardImage | quote }}
+      command: [python]
+      env:
+      {{- include "agent-idp.objectStore.awsEnv" . | nindent 6 }}
+      - {name: S3_BUCKET, value: {{ .Values.objectStore.bucket | quote }}}
+      volumeMounts:
+      - {name: openrl-data, mountPath: /data, readOnly: true}
+      source: |
+        import os, pathlib, sys, boto3
+        found = sorted(pathlib.Path("/data/checkpoints").glob("*/weights/*/*/adapter_model.safetensors"), key=lambda p: p.stat().st_mtime)
+        if not found:
+            sys.exit("the RL loop saved no adapter (save_state): nothing to export")
+        adapter = found[-1].parent
+        prefix = "{{`{{inputs.parameters.s3-prefix}}`}}/{{`{{inputs.parameters.adapter-name}}`}}"
+        s3 = boto3.client("s3")
+        for f in sorted(adapter.iterdir()):
+            if f.is_file():
+                s3.upload_file(str(f), os.environ["S3_BUCKET"], f"{prefix}/{f.name}")
+                print(f"uploaded s3://{os.environ['S3_BUCKET']}/{prefix}/{f.name}", flush=True)
+{{- end }}

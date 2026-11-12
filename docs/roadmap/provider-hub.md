@@ -67,7 +67,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 2 | M23h | `FleetCluster.spec.sandboxClasses` and placement by class | Yes, the OCM fleet lane |
 | 3 | M54 | `SandboxService` sandboxes as Substrate actors, after a spike | Yes |
 | 4 | | Substrate's credential-provider and object-store plugins as install options. Deferred 2026-11-12 until a Helm-installable release (Decisions) | None until then; the cloud plugins need a cloud lane |
-| 5 | | OpenRL: an install option, callers limited by NetworkPolicy, the loop as a `ModelBuild`, the adapter as a `ModelArtifact`, rollouts in slice 3 sandboxes | CPU mode only |
+| 5 | M55 | OpenRL: the loop as a `ModelBuild` (method `openrl`) with the server beside it in the same pod, the adapter as a `ModelArtifact` ([rl-builds.md](../guides/rl-builds.md)) | CPU mode only |
 | 6 | | Enforce or refuse the ignored hardware fields; DRA; queue labels on model pools and sandboxes; Cohorts; a RayJob runner | Kueue and RayJob; the GPU parts need a GPU lane |
 | 7 | | Each upstream Managed, Unmanaged or Removed, with one inventory | Yes |
 | 8 | | Coexist with a `DataScienceCluster` | If Open Data Hub runs on kind in its non-OpenShift mode |
@@ -103,6 +103,15 @@ Each slice has a live gate and waits for a go-ahead before the next.
   Coexisting with Open Data Hub and running on OpenShift become slices.
 - Rationale: a virtual control plane registered as a spoke reuses fleet placement as it is;
   the 2026-09-22 decision that a reserved cluster is the strong isolation mode stands.
+
+### OpenRL runs beside each RL loop, not as a shared service — 2026-11-12
+
+- Decision: an openrl ModelBuild runs its own OpenRL server as a native sidecar of the loop's pod,
+  bound to loopback, in CPU single-process mode from an image built from upstream at a pinned tag.
+- Rationale: OpenRL has no authentication, and its save and load calls take any path, so a server
+  is one trust domain. Pipelines of every tenant share a namespace, where a NetworkPolicy cannot
+  scope a server to one workflow; the pod's loopback can. Upstream publishes only a CUDA image,
+  and its cluster mode needs two GPUs and DRA.
 
 ### Substrate's cloud plugins wait for a Helm-installable release — 2026-11-12
 

@@ -410,7 +410,7 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   --version "${EXTERNAL_SECRETS_VERSION}" -n external-secrets --create-namespace \
   --wait --timeout 5m
 
-log "14/15: build + load our own images (controller, guardian, intutic-proxy, intutic-gates, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, harness-echo, harness-chat + the light and vendor catalog harnesses, a2acaller, memory-mcp)"
+log "14/15: build + load our own images (controller, guardian, intutic-proxy, intutic-gates, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, openrl-server, openrl-tiny-loop, harness-echo, harness-chat + the light and vendor catalog harnesses, a2acaller, memory-mcp)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 # GOTCHA (found live, kind, Aug 2026): a buildx-backed `docker build` attaches a
 # provenance/SBOM attestation manifest to the image by default, turning even a
@@ -446,6 +446,9 @@ image mock-multica "${ROOT_DIR}/images/mock-multica"
 image connector "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.connector"
 image sandbox-server "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.sandbox-server"
 image sandbox-exec "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.sandbox-exec"
+# M55: OpenRL in CPU single-process mode, and upstream's tiny RL loop as M55's loop.
+image openrl-server "${ROOT_DIR}/images/openrl" --target server --build-arg "OPENRL_VERSION=${OPENRL_VERSION}"
+image openrl-tiny-loop "${ROOT_DIR}/images/openrl" --target tiny-loop --build-arg "OPENRL_VERSION=${OPENRL_VERSION}"
 # arc-kagent-bridge, the kagent 1.0 byo entrypoint every harness image carries: built (and on GKE
 # pushed) first, since the harness images copy it in.
 BRIDGE_IMAGE="${IMG_PREFIX}/arc-kagent-bridge:${IMG_TAG}"
@@ -517,7 +520,8 @@ if [[ "${TARGET}" == "gke" ]]; then
     --set-string "runtimeConnector.image.repository=${IMG_PREFIX}/connector"
     --set-string "sandboxService.image.repository=${IMG_PREFIX}/sandbox-server"
     --set-string "sandboxService.execImage.repository=${IMG_PREFIX}/sandbox-exec"
-    --set-string "workflowTemplates.onboardImage=${IMG_PREFIX}/model-onboard:${IMG_TAG}")
+    --set-string "workflowTemplates.onboardImage=${IMG_PREFIX}/model-onboard:${IMG_TAG}"
+    --set-string "workflowTemplates.openrl.serverImage=${IMG_PREFIX}/openrl-server:${IMG_TAG}")
 fi
 if [[ "${TARGET}" == "gke" ]]; then
   # GKE Dataplane V2 serves no CiliumNetworkPolicy: the API-server allowance is a plain NetworkPolicy

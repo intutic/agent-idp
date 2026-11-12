@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -263,6 +265,18 @@ func (r *ModelBuildReconciler) submit(
 		params["dataset-type"] = mb.Spec.Dataset.Type
 		params["dataset-ref"] = mb.Spec.Dataset.Ref
 	}
+	if rl := mb.Spec.RL; rl != nil {
+		// OpenRL downloads its base itself, from Hugging Face.
+		if base.Spec.Source.Type != "huggingface" {
+			setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
+				metav1.ConditionFalse, "UnsupportedBase", fmt.Sprintf("an openrl build trains a Hugging Face base; ModelArtifact %s is %s",
+					base.Name, base.Spec.Source.Type))
+			mb.Status.Phase = platformv1beta1.PhaseFailed
+			return ctrl.Result{}, r.Status().Update(ctx, mb)
+		}
+		params["rl-image"] = rl.Image
+		params["rl-command"] = shellQuote(append(slices.Clone(rl.Command), rl.Args...))
+	}
 
 	opts := pipelinerunner.SubmitOptions{QueueName: r.submitQueueName(ctx, mb)}
 	ref, err := r.Runner.Submit(ctx, mb.Spec.PipelineRef, params, owner, opts)
@@ -320,4 +334,13 @@ const reasonBaseArtifactNotFound = "BaseArtifactNotFound"
 // published to, agreed between the pipeline parameters and the exported ModelArtifacts.
 func exportPrefix(mb *platformv1beta1.ModelBuild) string {
 	return fmt.Sprintf("builds/%s/%s", mb.Namespace, mb.Name)
+}
+
+// shellQuote joins argv into one sh -c command line, each word single-quoted.
+func shellQuote(argv []string) string {
+	words := make([]string, len(argv))
+	for i, a := range argv {
+		words[i] = "'" + strings.ReplaceAll(a, "'", `'"'"'`) + "'"
+	}
+	return strings.Join(words, " ")
 }
