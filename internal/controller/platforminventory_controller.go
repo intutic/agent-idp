@@ -1,0 +1,140 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+)
+
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=platforminventories,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=platforminventories/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
+
+// inventoryEvery is how often the inventory is retaken: upstreams change outside this operator.
+const inventoryEvery = 5 * time.Minute
+
+// inventoryComponent is an upstream: the API the platform uses from it, and where bootstrap
+// (hack/kind/bootstrap.sh) installs its controller.
+type inventoryComponent struct {
+	name                string
+	gvk                 schema.GroupVersionKind
+	namespace, workload string
+}
+
+// inventoryComponents are the upstreams the platform integrates with, in bootstrap's order.
+var inventoryComponents = []inventoryComponent{
+	{"cert-manager", schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}, "cert-manager", "cert-manager"},
+	{"kagent", schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "AgentTemplate"}, "kagent", "kagent-controller"},
+	{"agent-substrate", schema.GroupVersionKind{Group: "ate.dev", Version: "v1", Kind: "WorkerPool"}, "ate-system", "ate-api-server"},
+	{"agent-sandbox", schema.GroupVersionKind{Group: "agents.x-k8s.io", Version: "v1beta1", Kind: "Sandbox"}, "agent-sandbox-system", "agent-sandbox-controller"},
+	{"agentgateway", schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}, "agentgateway-system", "agentgateway"},
+	{"volcano", schema.GroupVersionKind{Group: "scheduling.volcano.sh", Version: "v1beta1", Kind: "PodGroup"}, "volcano-system", "volcano-scheduler"},
+	{"kuberay", schema.GroupVersionKind{Group: "ray.io", Version: "v1", Kind: "RayService"}, "kuberay-system", "kuberay-operator"},
+	{"argo-workflows", schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Workflow"}, "argo", "workflow-controller"},
+	{"argo-events", schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Sensor"}, "argo-events", "controller-manager"},
+	{"kyverno", schema.GroupVersionKind{Group: "kyverno.io", Version: "v1", Kind: "ClusterPolicy"}, "kyverno", "kyverno-admission-controller"},
+	{"kueue", schema.GroupVersionKind{Group: "kueue.x-k8s.io", Version: "v1beta2", Kind: "ClusterQueue"}, "kueue-system", "kueue-controller-manager"},
+	{"external-secrets", schema.GroupVersionKind{Group: "external-secrets.io", Version: "v1", Kind: "ExternalSecret"}, "external-secrets", "external-secrets"},
+	{"open-cluster-management", schema.GroupVersionKind{Group: "cluster.open-cluster-management.io", Version: "v1", Kind: "ManagedCluster"},
+		"open-cluster-management", "cluster-manager"},
+}
+
+// PlatformInventoryReconciler keeps the inventory ("cluster") of the upstreams this platform
+// integrates with: whether each one's API is served, and whether its controller is Available.
+type PlatformInventoryReconciler struct {
+	Client client.Client
+	// Mapper answers which APIs the cluster serves (it rediscovers on a miss).
+	Mapper meta.RESTMapper
+}
+
+func (r *PlatformInventoryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	inv := &platformv1beta1.PlatformInventory{}
+	if err := r.Client.Get(ctx, req.NamespacedName, inv); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	components := make([]platformv1beta1.InventoryComponent, 0, len(inventoryComponents))
+	for _, c := range inventoryComponents {
+		got, err := r.observe(ctx, c)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		components = append(components, got)
+	}
+	if !equality.Semantic.DeepEqual(inv.Status.Components, components) {
+		inv.Status.Components = components
+		inv.Status.ObservedTime = &metav1.Time{Time: time.Now()}
+		if err := r.Client.Status().Update(ctx, inv); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+	}
+	return ctrl.Result{RequeueAfter: inventoryEvery}, nil
+}
+
+func (r *PlatformInventoryReconciler) observe(ctx context.Context, c inventoryComponent) (platformv1beta1.InventoryComponent, error) {
+	got := platformv1beta1.InventoryComponent{
+		Name: c.name, API: c.gvk.GroupVersion().String() + ", " + c.gvk.Kind, Controller: c.namespace + "/" + c.workload,
+	}
+	_, err := r.Mapper.RESTMapping(c.gvk.GroupKind(), c.gvk.Version)
+	switch {
+	case err == nil:
+		got.APIServed = true
+	case !meta.IsNoMatchError(err):
+		return got, err
+	}
+	dep := &appsv1.Deployment{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: c.workload}, dep); err != nil {
+		return got, client.IgnoreNotFound(err)
+	}
+	for _, cond := range dep.Status.Conditions {
+		if cond.Type == appsv1.DeploymentAvailable && cond.Status == "True" {
+			got.Ready = true
+		}
+	}
+	if cs := dep.Spec.Template.Spec.Containers; len(cs) > 0 {
+		got.Version = imageTag(cs[0].Image)
+	}
+	return got, nil
+}
+
+// imageTag is an image reference's tag ("" when it has none), its digest set aside.
+func imageTag(image string) string {
+	image, _, _ = strings.Cut(image, "@")
+	if i := strings.LastIndexByte(image, ':'); i > strings.LastIndexByte(image, '/') {
+		return image[i+1:]
+	}
+	return ""
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *PlatformInventoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&platformv1beta1.PlatformInventory{}).
+		Named("platforminventory").
+		Complete(r)
+}

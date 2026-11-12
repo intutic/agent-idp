@@ -1,0 +1,8 @@
+# The one PlatformInventory (internal/controller/platforminventory_controller.go): the upstreams
+# this platform integrates with, and whether this cluster serves and runs each. Read-only.
+apiVersion: platform.agentidp.io/v1beta1
+kind: PlatformInventory
+metadata:
+  name: cluster
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}

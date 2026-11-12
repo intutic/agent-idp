@@ -14,4 +14,5 @@ resources:
 - platform_v1alpha1_pipelinebinding.yaml
 - platform_v1beta1_harnessclass.yaml
 - platform_v1beta1_sandboxclass.yaml
+- platform_v1beta1_platforminventory.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

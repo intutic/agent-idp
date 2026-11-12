@@ -1,0 +1,103 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: platforminventories.platform.agentidp.io
+spec:
+  group: platform.agentidp.io
+  names:
+    kind: PlatformInventory
+    listKind: PlatformInventoryList
+    plural: platforminventories
+    singular: platforminventory
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.observedTime
+      name: Observed
+      type: date
+    name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          PlatformInventory lists the upstreams this platform integrates with (kagent, Agent Substrate,
+          agent-sandbox, Argo, Kueue, KubeRay, ...) and, for each, whether this cluster serves its API,
+          whether its controller is Available, and at which version. It is read-only: the platform
+          installs none of them (bootstrap does).
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              PlatformInventorySpec is empty: the inventory is observed, not configured. The one object is
+              named "cluster" (the chart creates it).
+            type: object
+          status:
+            description: PlatformInventoryStatus is what the cluster runs.
+            properties:
+              components:
+                description: components are the upstreams, by name.
+                items:
+                  description: InventoryComponent is one upstream the platform integrates
+                    with, as this cluster runs it.
+                  properties:
+                    api:
+                      description: |-
+                        api is the API the platform uses from it (group/version, Kind), and apiServed whether this
+                        cluster serves it.
+                      type: string
+                    apiServed:
+                      type: boolean
+                    controller:
+                      description: |-
+                        controller is where its controller is looked for (<namespace>/<Deployment>), ready whether
+                        that Deployment is Available, and version its first container's image tag.
+                      type: string
+                    name:
+                      description: name is the upstream's (e.g. kagent, kueue).
+                      type: string
+                    ready:
+                      type: boolean
+                    version:
+                      type: string
+                  required:
+                  - api
+                  - apiServed
+                  - controller
+                  - name
+                  - ready
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              observedTime:
+                description: observedTime is when the inventory last changed.
+                format: date-time
+                type: string
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: the one PlatformInventory is named cluster
+          rule: self.metadata.name == 'cluster'
+    served: true
+    storage: true
+    subresources:
+      status: {}

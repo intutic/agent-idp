@@ -433,6 +433,7 @@ rules:
   - modelbuilds/status
   - modelpools/status
   - pipelinebindings/status
+  - platforminventories/status
   - providerpolicies/status
   - runtimeconnectors/status
   - sandboxclasses/status
@@ -471,6 +472,7 @@ rules:
   - harnessclasses
   - memoryclasses
   - modelroutes
+  - platforminventories
   - runtimeconnectors
   - sandboxclasses
   - telemetrypolicies

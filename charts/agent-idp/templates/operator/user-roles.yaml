@@ -26,6 +26,7 @@
   (dict "singular" "modelpool" "plural" "modelpools" "status" true)
   (dict "singular" "modelroute" "plural" "modelroutes" "status" true)
   (dict "singular" "pipelinebinding" "plural" "pipelinebindings" "status" true)
+  (dict "singular" "platforminventory" "plural" "platforminventories" "status" true "writers" "")
   (dict "singular" "placedagentreport" "plural" "placedagentreports" "status" false "writers" "")
   (dict "singular" "providerpolicy" "plural" "providerpolicies" "status" true)
   (dict "singular" "runtimeconnector" "plural" "runtimeconnectors" "status" true)

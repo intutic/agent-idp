@@ -241,4 +241,12 @@ resources:
   kind: SandboxClass
   path: github.com/intutic/agent-idp/api/v1beta1
   version: v1beta1
+- api:
+    crdVersion: v1
+  controller: true
+  domain: agentidp.io
+  group: platform
+  kind: PlatformInventory
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 version: "3"

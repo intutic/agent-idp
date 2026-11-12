@@ -12,9 +12,10 @@ The chart (charts/agent-idp/templates/operator/user-roles.yaml) must render the 
 with the same rules and labels, and the same three aggregates — it is a hand-kept mirror
 of a hand-kept kinds list, so the drift this catches is real.
 
-Two kinds aggregate their write tiers (editor, admin) elsewhere, per WRITERS: FleetCluster
+Three kinds aggregate their write tiers (editor, admin) elsewhere, per WRITERS: FleetCluster
 into agentidp-fleet-admin (placement trusts what a FleetCluster asserts), PlacedAgentReport into
-nothing (only each member's reporter add-on writes one). Their write roles must not carry the
+nothing (only each member's reporter add-on writes one), PlatformInventory into nothing (only
+the operator writes it). Their write roles must not carry the
 editor or admin label.
 
 Exit 0 when everything agrees; exit 1 naming every mismatch otherwise.
@@ -32,7 +33,7 @@ CHART_DIR = ROOT / "charts" / "agent-idp"
 GROUP = "platform.agentidp.io"
 TIERS = ("viewer", "editor", "admin")
 # kind -> the aggregate its write tiers join instead of their own ("" for none).
-WRITERS = {"fleetcluster": "fleet-admin", "placedagentreport": ""}
+WRITERS = {"fleetcluster": "fleet-admin", "placedagentreport": "", "platforminventory": ""}
 AGGREGATES = TIERS + ("fleet-admin",)
 VERBS = {
     "viewer": ["get", "list", "watch"],

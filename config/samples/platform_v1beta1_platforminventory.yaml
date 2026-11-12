@@ -1,0 +1,5 @@
+# The operator keeps the one PlatformInventory's status; the chart creates it.
+apiVersion: platform.agentidp.io/v1beta1
+kind: PlatformInventory
+metadata:
+  name: cluster
