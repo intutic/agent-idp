@@ -363,6 +363,11 @@ fleet-up-mixed: ## Fleet v2 F6 (M23e): the OCM lane plus one Karmada-registered 
 	hack/fleet/bootstrap-fleet.sh
 	KARMADA_SPOKES="$(MIXED_KARMADA_SPOKE):CH:ch-north" SUBSTRATE_SPOKES= hack/fleet/bootstrap-fleet-karmada.sh
 
+.PHONY: fleet-up-vcluster
+fleet-up-vcluster: ## Provider-hub slice 10 (M23i): the OCM lane plus a vCluster spoke (SG) on the hub's kind cluster. Run hack/kind/bootstrap.sh first.
+	hack/fleet/bootstrap-fleet.sh
+	hack/fleet/bootstrap-fleet-vcluster.sh
+
 .PHONY: fleet-down
 fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager and Karmada control plane are left in place).
 	-$(KIND) delete cluster --name agentidp-spoke-eu
@@ -371,6 +376,13 @@ fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM c
 	-$(KIND) delete cluster --name $(MIXED_KARMADA_SPOKE)
 	@# Only the mixed lane records this spoke; the single-backend lanes would find its record stale.
 	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster $(MIXED_KARMADA_SPOKE) --ignore-not-found --wait=false
+	@# The vCluster lane's spoke (hack/fleet/bootstrap-fleet-vcluster.sh): its port-forward, records and vCluster.
+	-@pid_file="$${TMPDIR:-/tmp}/agentidp-vcluster/agentidp-spoke-vc.pid"; \
+	  if [ -f "$$pid_file" ]; then loop="$$(cat "$$pid_file")"; kids="$$(pgrep -P "$$loop")"; \
+	    kill "$$loop" 2>/dev/null; [ -z "$$kids" ] || kill $$kids 2>/dev/null; rm -f "$$pid_file"; fi
+	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster,managedcluster agentidp-spoke-vc --ignore-not-found --wait=false
+	-helm --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --kube-context kind-$(DEV_KIND_CLUSTER) -n vc-agentidp-spoke-vc uninstall agentidp-spoke-vc --ignore-not-found
+	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete ns vc-agentidp-spoke-vc --ignore-not-found --wait=false
 	@# The Karmada lane's port-forward to karmada-apiserver (hack/fleet/bootstrap-fleet-karmada.sh).
 	-@pid_file="$(or $(KARMADA_DATA),$${TMPDIR:-/tmp}/agentidp-karmada)-work/port-forward.pid"; \
 	  if [ -f "$$pid_file" ]; then loop="$$(cat "$$pid_file")"; kids="$$(pgrep -P "$$loop")"; \
@@ -444,7 +456,7 @@ e2e-full: ## Budget ~2h: the suite has outgrown both of its old limits (see belo
 		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=110m -timeout 120m
 
 # The fleet specs: M23 and M23b-M23f (M23a is single-cluster residency, not a fleet spec).
-E2E_FLEET_SPECS := M23[b-h]?:
+E2E_FLEET_SPECS := M23[b-i]?:
 
 .PHONY: e2e-fleet
 e2e-fleet: ## The fleet specs (M23, M23b-M23f) against whichever fleet lane is up: fleet-up, fleet-up-karmada or fleet-up-mixed. The lanes' own kubeconfig and Karmada paths come from FLEET_KUBECONFIG and KARMADA_KUBECONFIG, as the bootstraps write them.

@@ -162,6 +162,7 @@ All three lanes run on kind, on top of the dev cluster from `hack/kind/bootstrap
 | OCM | `make fleet-up` | `agentidp-spoke-eu`, `-us` (metered), `-acme` (reserved) | M23–M23g |
 | Karmada | `make fleet-up-karmada` | the same three names, registered with Karmada | M23–M23g |
 | Mixed | `make fleet-up-mixed` | the OCM lane, plus `agentidp-spoke-ch` on Karmada (jurisdiction CH, so no other spec places there) | M23–M23g, plus M23e |
+| vCluster | `make fleet-up-vcluster` | the OCM lane, plus `agentidp-spoke-vc`, a vCluster on the hub's own nodes (jurisdiction SG) | M23–M23h, plus M23i |
 
 The US spoke runs the metering pipeline (`METERED_SPOKES`, `hack/fleet/spoke-values-metered.yaml`)
 for M23g.
@@ -175,6 +176,13 @@ make e2e-fleet
 
 `make e2e-fast` and `make e2e-full` leave the fleet specs out, so a fleet lane left up does not
 stretch them past their time budgets.
+
+A vCluster spoke (`hack/fleet/bootstrap-fleet-vcluster.sh`) is a tier below a dedicated cluster:
+an OSS vCluster joins over OCM like any member and runs the operator in its spoke profile, but its
+pods run on the host's nodes. It offers agent-sandbox classes (the host's RuntimeClasses are synced
+into it, so gVisor works), never Substrate ones: Substrate's node agent belongs to the host. Assert
+only agent-sandbox classes on its FleetCluster. The host reaches its API through a port-forward
+that `make fleet-down` stops.
 
 The Karmada lanes run `karmadactl` in a container on the kind network, and reach karmada-apiserver
 from the host through a port-forward that `make fleet-down` stops. `hack/fleet/karmada-register.sh
