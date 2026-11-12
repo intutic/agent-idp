@@ -70,9 +70,9 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 5 | M55 | OpenRL: the loop as a `ModelBuild` (method `openrl`) with the server beside it in the same pod, the adapter as a `ModelArtifact` ([rl-builds.md](../guides/rl-builds.md)) | CPU mode only |
 | 6 | | Refuse the hardware fields nothing honours; KubeRay 1.7.2. Kueue on serving, cohorts and a RayJob runner declined, DRA and GPU-model matching wait for the GPU lane (Decisions) | Done for the local parts |
 | 7 | | A read-only inventory of the upstreams (`kubectl get platforminventory cluster -o yaml`): API served, controller Available, version. Managed/Unmanaged declined (Decisions) | Yes |
-| 8 | | Coexist with a `DataScienceCluster` | If Open Data Hub runs on kind in its non-OpenShift mode |
+| 8 | | Coexist with a `DataScienceCluster` | No: ODH's non-OpenShift mode targets AWS, Azure and CoreWeave, not kind (2026-11-12) |
 | 9 | | Run on OpenShift | No |
-| 10 | | vCluster as a fleet spoke | Yes |
+| 10 | | vCluster as a fleet spoke. Spiked 2026-11-12: joins over OCM, runs gVisor, no Substrate (Decisions) | Yes |
 
 ## Decisions
 
@@ -103,6 +103,18 @@ Each slice has a live gate and waits for a go-ahead before the next.
   Coexisting with Open Data Hub and running on OpenShift become slices.
 - Rationale: a virtual control plane registered as a spoke reuses fleet placement as it is;
   the 2026-09-22 decision that a reserved cluster is the strong isolation mode stands.
+
+### vCluster spokes offer agent-sandbox classes, not Substrate ones — 2026-11-12
+
+- Finding: an OSS vCluster (v0.37.7, shared nodes) joins the hub through OCM like any spoke
+  (`clusteradm join` from its kubeconfig, then accept), and with `sync.fromHost.runtimeClasses`
+  its pods run under the host's gVisor. Substrate cannot run in one: its node agent owns
+  `/var/lib/ate`, `/dev` and the kubelet's device-plugin directory on each node, which the host's
+  Substrate already holds.
+- Decision: a vCluster spoke's FleetCluster asserts only agent-sandbox classes, and placement by
+  class (slice 2) keeps Substrate agents off it. A fleet lane that builds vCluster spokes and a
+  placement spec are the next step; Open Data Hub (slice 8) and OpenShift (slice 9) need a cluster
+  this machine cannot run: ODH's non-OpenShift mode targets AWS, Azure and CoreWeave.
 
 ### An inventory of upstreams, not an installer — 2026-11-12
 
