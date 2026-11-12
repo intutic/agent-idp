@@ -74,6 +74,11 @@ func labelled(k, v string) func(*platformv1beta1.FleetCluster) {
 func runs(classes ...string) func(*platformv1beta1.FleetCluster) {
 	return func(fc *platformv1beta1.FleetCluster) { fc.Spec.SandboxClasses = classes }
 }
+func classesNotReady(classes ...string) func(*platformv1beta1.FleetCluster) {
+	return func(fc *platformv1beta1.FleetCluster) {
+		fc.Status.Reported = &platformv1beta1.FleetClusterReported{SandboxClassesNotReady: classes}
+	}
+}
 
 func TestScheduleFleet(t *testing.T) {
 	gold := labels.SelectorFromSet(labels.Set{"tier": "gold"})
@@ -125,6 +130,15 @@ func TestScheduleFleet(t *testing.T) {
 			[]platformv1beta1.FleetCluster{member("vm", "EU", runs("gvisor", "microvm")), member("plain", "EU", runs("gvisor")),
 				member("dropped", "EU"), member("none", "EU")},
 			[]string{"vm"}, map[string]int{excludedSandboxClass: 3}},
+		{"a class asserted but not Ready stops new placements of agents naming it, not ones already there",
+			fleetSchedule{count: 5, sandboxClass: "microvm", currentlyPlaced: []string{"running"}},
+			[]platformv1beta1.FleetCluster{member("running", "EU", runs("microvm"), classesNotReady("microvm")),
+				member("new", "EU", runs("microvm"), classesNotReady("microvm")), member("ok", "EU", runs("microvm"))},
+			[]string{"ok", "running"}, map[string]int{excludedClassNotReady: 1}},
+		{"another class not Ready there does not stop an agent naming no class or a Ready one",
+			fleetSchedule{count: 5, sandboxClass: "gvisor"},
+			[]platformv1beta1.FleetCluster{member("vm", "EU", runs("gvisor", "microvm"), classesNotReady("microvm"))},
+			[]string{"vm"}, map[string]int{}},
 		{"an agent naming no class ignores what clusters assert",
 			fleetSchedule{count: 5},
 			[]platformv1beta1.FleetCluster{member("vm", "EU", runs("microvm")), member("none", "EU")},

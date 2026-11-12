@@ -430,16 +430,13 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 		differs("jurisdiction", fleet.JurisdictionClaim, fc.Spec.Jurisdiction, true)
 		differs("region", fleet.RegionClaim, fc.Spec.Region, true)
 		differs("tenant", fleet.TenantClaim, fc.Spec.Tenant, false)
-		// Classes asserted here must be Ready there; a cluster may run more than it is asserted to.
+		// A class asserted here and not Ready there stops only the agents naming it, so it is
+		// recorded, not a disagreement; a cluster may run more classes than it is asserted to.
 		if classesComplete {
-			var missing []string
 			for _, class := range fc.Spec.SandboxClasses {
 				if !slices.Contains(reported.SandboxClasses, class) {
-					missing = append(missing, class)
+					reported.SandboxClassesNotReady = append(reported.SandboxClassesNotReady, class)
 				}
-			}
-			if len(missing) > 0 {
-				diffs = append(diffs, fmt.Sprintf("sandbox classes %v: this record asserts them, and the cluster reports them not Ready", missing))
 			}
 		}
 		for _, k := range slices.Sorted(maps.Keys(fc.Spec.Labels)) {

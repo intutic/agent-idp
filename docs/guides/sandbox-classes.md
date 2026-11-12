@@ -94,8 +94,8 @@ its class was deleted, so the agent can still be edited and deleted.
 
 A FleetCluster lists the classes its cluster runs in `spec.sandboxClasses`, and an agent naming a
 class is placed, and kept, only on clusters listing it. A member installs its classes from its
-own chart; on OCM it also claims the ones Ready there, and the hub flags a record that asserts a
-class the member does not report. See [fleet.md](fleet.md#placing-an-agent).
+own chart; on OCM it also claims the ones Ready there, and new agents naming an asserted class
+the member does not report Ready are not placed there. See [fleet.md](fleet.md#placing-an-agent).
 
 ## Isolation
 

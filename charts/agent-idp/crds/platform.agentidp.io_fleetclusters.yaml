@@ -284,6 +284,14 @@ spec:
                     items:
                       type: string
                     type: array
+                  sandboxClassesNotReady:
+                    description: |-
+                      sandboxClassesNotReady are the classes spec.sandboxClasses asserts that the cluster's
+                      complete claim does not list Ready. New agents naming one are not placed here; agents
+                      already here stay.
+                    items:
+                      type: string
+                    type: array
                   tenant:
                     type: string
                   zones:

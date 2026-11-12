@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -94,15 +96,12 @@ func TestFleetClusterConditions(t *testing.T) {
 				return o
 			}(),
 			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
-		{"an asserted sandbox class the spoke reports not Ready disagrees", runsClasses("gvisor", "microvm"),
+		{"an asserted sandbox class the spoke reports not Ready is no disagreement", runsClasses("gvisor", "microvm"),
 			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "gvisor,substrate-gvisor"}),
-			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
+			"True", "True", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeAgrees},
 		{"a spoke may run classes the record does not assert", runsClasses("gvisor"),
 			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "gvisor,substrate-gvisor"}),
 			"True", "True", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeAgrees},
-		{"a spoke with no Ready class contradicts any asserted one", runsClasses("gvisor"),
-			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "-"}),
-			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
 		{"a truncated class list cannot say one is missing", runsClasses("zzz"),
 			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "gvisor,..."}),
 			"True", "True", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeAgrees},
@@ -149,6 +148,42 @@ func TestFleetClusterConditions(t *testing.T) {
 			}
 			if got := byType[platformv1beta1.ConditionConsistent].Reason; got != c.consistentReason {
 				t.Errorf("Consistent reason = %s, want %s", got, c.consistentReason)
+			}
+		})
+	}
+}
+
+func TestSandboxClassesNotReady(t *testing.T) {
+	healthy := fleetClusterObservation{found: true, available: true, availableReason: platformv1beta1.ReasonManagedClusterReady,
+		availableMessage: "ok", tenantFound: true}
+	runs := func(classes ...string) *platformv1beta1.FleetCluster {
+		fc := fleetClusterFor("eu", "EU", "", "")
+		fc.Spec.SandboxClasses = classes
+		return fc
+	}
+	for _, c := range []struct {
+		name  string
+		fc    *platformv1beta1.FleetCluster
+		claim *string
+		want  []string
+	}{
+		{"asserted and claimed Ready", runs("gvisor"), ptr.To("gvisor,substrate-gvisor"), nil},
+		{"asserted and missing from a complete claim", runs("gvisor", "microvm"), ptr.To("gvisor,substrate-gvisor"), []string{"microvm"}},
+		{"asserted on a spoke claiming none", runs("gvisor"), ptr.To("-"), []string{"gvisor"}},
+		{"a truncated claim cannot say one is missing", runs("zzz"), ptr.To("gvisor,..."), nil},
+		{"no claim (Karmada, or an older spoke)", runs("gvisor"), nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			obs := healthy
+			if c.claim != nil {
+				obs.claims = map[string]string{fleet.SandboxClassesClaim: *c.claim}
+			}
+			reported, conds := fleetClusterConditions(c.fc, obs)
+			if got := reported.SandboxClassesNotReady; !slices.Equal(got, c.want) {
+				t.Errorf("sandboxClassesNotReady = %v, want %v", got, c.want)
+			}
+			if !meta.IsStatusConditionTrue(conds, platformv1beta1.ConditionConsistent) {
+				t.Errorf("Consistent is not True: a class mismatch must not make the cluster disagree")
 			}
 		})
 	}

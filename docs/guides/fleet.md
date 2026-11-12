@@ -76,9 +76,11 @@ A cluster is eligible when its record is Ready and all of these hold:
 
 `spec.sandboxClasses` is the fleet admin's assertion, like `jurisdiction`. An OCM member also
 claims the classes Ready there (ClusterClaim `sandbox-classes.agentidp.io`); they appear in the
-record's `status.reported.sandboxClasses`, and a class the record asserts but the member does not
-report Ready makes the record inconsistent. A Karmada member has no channel for its classes, so
-there the assertion stands alone. Classes do not travel with a placement: each member installs
+record's `status.reported.sandboxClasses`. A class the record asserts that the member does not
+report Ready is listed in `status.reported.sandboxClassesNotReady`: new agents naming it are not
+placed there, and agents already there stay. The claim is refreshed every minute, so the hub sees
+a change about two minutes late at most, and it stays on a member whose operator is removed. A
+Karmada member has no channel for its classes, so there the assertion stands alone. Classes do not travel with a placement: each member installs
 its own from the chart. See [sandbox-classes.md](sandbox-classes.md).
 
 Clusters already running the agent keep it while they stay eligible. A cordoned, inconsistent,

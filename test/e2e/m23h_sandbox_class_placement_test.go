@@ -102,7 +102,7 @@ spec: {}
 		}
 	})
 
-	It("on OCM, records the classes a member claims Ready and flags one asserted that is not", func() {
+	It("on OCM, records the classes a member claims Ready and the asserted ones that are not", func() {
 		if fleetBackend() != "ocm" {
 			Skip("a Karmada member has no channel for its classes; the record's assertion stands alone")
 		}
@@ -114,13 +114,14 @@ spec: {}
 			g.Expect(out).To(HaveSuffix("|True"))
 		}, 4*time.Minute, 10*time.Second).Should(Succeed())
 
+		// A class asserted and not Ready there is recorded; it does not make the cluster disagree.
 		assert(spokeUS, `["e2e-m23h-absent"]`)
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "get", "fleetcluster", spokeUS, "-o",
-				`jsonpath={.status.conditions[?(@.type=="Consistent")].status}|{.status.conditions[?(@.type=="Consistent")].message}`))
+				`jsonpath={.status.reported.sandboxClassesNotReady}|{.status.conditions[?(@.type=="Consistent")].status}`))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out).To(HavePrefix("False|"))
 			g.Expect(out).To(ContainSubstring("e2e-m23h-absent"))
+			g.Expect(out).To(HaveSuffix("|True"))
 		}, 2*time.Minute, 5*time.Second).Should(Succeed())
 		assert(spokeUS, `null`)
 	})

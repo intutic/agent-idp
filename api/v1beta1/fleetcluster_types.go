@@ -198,6 +198,11 @@ type FleetClusterReported struct {
 	// sandbox-classes.agentidp.io ClusterClaim. A Karmada member has no channel for them.
 	// +optional
 	SandboxClasses []string `json:"sandboxClasses,omitempty"`
+	// sandboxClassesNotReady are the classes spec.sandboxClasses asserts that the cluster's
+	// complete claim does not list Ready. New agents naming one are not placed here; agents
+	// already here stay.
+	// +optional
+	SandboxClassesNotReady []string `json:"sandboxClassesNotReady,omitempty"`
 }
 
 // FleetClusterObserved is the backend's own record of the cluster, as last read.

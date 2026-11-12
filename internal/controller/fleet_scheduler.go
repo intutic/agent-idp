@@ -38,16 +38,17 @@ import (
 
 // Why a cluster was not chosen, counted in the Placed condition's message.
 const (
-	excludedNotReady     = "not Ready"
-	excludedReservation  = "reserved for another tenant, or not for this one"
-	excludedJurisdiction = "outside the required jurisdiction"
-	excludedDenied       = "in a jurisdiction the provider policy denies"
-	excludedThirdParty   = "run by a third party, which the tenant does not allow"
-	excludedSelector     = "not matching the selector"
-	excludedCordoned     = "cordoned"
-	excludedInconsistent = "contradicted by the cluster's own claims"
-	excludedOutdated     = "running an operator older than the hub's minimum"
-	excludedSandboxClass = "not running the agent's sandbox class"
+	excludedNotReady      = "not Ready"
+	excludedReservation   = "reserved for another tenant, or not for this one"
+	excludedJurisdiction  = "outside the required jurisdiction"
+	excludedDenied        = "in a jurisdiction the provider policy denies"
+	excludedThirdParty    = "run by a third party, which the tenant does not allow"
+	excludedSelector      = "not matching the selector"
+	excludedCordoned      = "cordoned"
+	excludedInconsistent  = "contradicted by the cluster's own claims"
+	excludedOutdated      = "running an operator older than the hub's minimum"
+	excludedSandboxClass  = "not running the agent's sandbox class"
+	excludedClassNotReady = "the agent's sandbox class is not Ready there"
 )
 
 // fleetSchedule is what the scheduler needs to know about one placed agent.
@@ -202,6 +203,8 @@ func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fle
 			d.excluded[excludedCordoned]++
 		case meta.IsStatusConditionFalse(fc.Status.Conditions, platformv1beta1.ConditionConsistent):
 			d.excluded[excludedInconsistent]++
+		case s.sandboxClass != "" && fc.Status.Reported != nil && slices.Contains(fc.Status.Reported.SandboxClassesNotReady, s.sandboxClass):
+			d.excluded[excludedClassNotReady]++
 		case meta.IsStatusConditionFalse(fc.Status.Conditions, platformv1beta1.ConditionCompatible):
 			d.excluded[excludedOutdated]++
 		default:
