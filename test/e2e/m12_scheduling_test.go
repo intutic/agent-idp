@@ -140,7 +140,7 @@ spec:
 				"-o", "jsonpath={.status.phase}"))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("Ready"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		}, 10*time.Minute, 5*time.Second).Should(Succeed()) // a real Hugging Face download (~1 GB); 60s failed on a slow link
 
 		By("creating the ModelBuild")
 		buildName := "finetune"
