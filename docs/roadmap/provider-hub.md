@@ -66,7 +66,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 1 | M53 | `SandboxClass` with the `agent-sandbox` and `substrate` providers; `ManagedAgent.spec.sandbox.className`; one Substrate pool per class in use | Yes, for gVisor. A `microvm` class needs nodes with `/dev/kvm`, which kind on this hardware lacks |
 | 2 | M23h | `FleetCluster.spec.sandboxClasses` and placement by class | Yes, the OCM fleet lane |
 | 3 | M54 | `SandboxService` sandboxes as Substrate actors, after a spike | Yes |
-| 4 | | Substrate's credential-provider and object-store plugins as install options | Install values only; the cloud plugins need a cloud lane |
+| 4 | | Substrate's credential-provider and object-store plugins as install options. Deferred 2026-11-12 until a Helm-installable release (Decisions) | None until then; the cloud plugins need a cloud lane |
 | 5 | | OpenRL: an install option, callers limited by NetworkPolicy, the loop as a `ModelBuild`, the adapter as a `ModelArtifact`, rollouts in slice 3 sandboxes | CPU mode only |
 | 6 | | Enforce or refuse the ignored hardware fields; DRA; queue labels on model pools and sandboxes; Cohorts; a RayJob runner | Kueue and RayJob; the GPU parts need a GPU lane |
 | 7 | | Each upstream Managed, Unmanaged or Removed, with one inventory | Yes |
@@ -103,6 +103,15 @@ Each slice has a live gate and waits for a go-ahead before the next.
   Coexisting with Open Data Hub and running on OpenShift become slices.
 - Rationale: a virtual control plane registered as a spoke reuses fleet placement as it is;
   the 2026-09-22 decision that a reserved cluster is the strong isolation mode stands.
+
+### Substrate's cloud plugins wait for a Helm-installable release — 2026-11-12
+
+- Decision: slice 4 adds no install option. The GCP Secret Manager credential provider and the
+  Azure Blob object store become options when one ships a release that installs through
+  Substrate's Helm chart; a row in deferred.md and the weekly upstream watch track it.
+- Rationale: neither has a release, both install only through Substrate's own `ate-setup` or
+  kustomize path rather than the chart `kagent install` uses, and each needs a cloud account
+  to gate. Options nobody can install or test here would be untested code.
 
 ### Sandbox servers reach Substrate's router through an operator relay — 2026-11-12
 
