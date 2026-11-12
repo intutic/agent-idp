@@ -68,7 +68,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 3 | M54 | `SandboxService` sandboxes as Substrate actors, after a spike | Yes |
 | 4 | | Substrate's credential-provider and object-store plugins as install options. Deferred 2026-11-12 until a Helm-installable release (Decisions) | None until then; the cloud plugins need a cloud lane |
 | 5 | M55 | OpenRL: the loop as a `ModelBuild` (method `openrl`) with the server beside it in the same pod, the adapter as a `ModelArtifact` ([rl-builds.md](../guides/rl-builds.md)) | CPU mode only |
-| 6 | | Enforce or refuse the ignored hardware fields; DRA; queue labels on model pools and sandboxes; Cohorts; a RayJob runner | Kueue and RayJob; the GPU parts need a GPU lane |
+| 6 | | Refuse the hardware fields nothing honours; KubeRay 1.7.2. Kueue on serving, cohorts and a RayJob runner declined, DRA and GPU-model matching wait for the GPU lane (Decisions) | Done for the local parts |
 | 7 | | Each upstream Managed, Unmanaged or Removed, with one inventory | Yes |
 | 8 | | Coexist with a `DataScienceCluster` | If Open Data Hub runs on kind in its non-OpenShift mode |
 | 9 | | Run on OpenShift | No |
@@ -103,6 +103,17 @@ Each slice has a live gate and waits for a go-ahead before the next.
   Coexisting with Open Data Hub and running on OpenShift become slices.
 - Rationale: a virtual control plane registered as a spoke reuses fleet placement as it is;
   the 2026-09-22 decision that a reserved cluster is the strong isolation mode stands.
+
+### No Kueue on serving, no cohorts, no RayJob runner yet — 2026-11-12
+
+- Decision: slice 6 ends with the hardware refusals and KubeRay 1.7.2. Model pools and sandboxes
+  get no Kueue queue label; tenants get no cohorts; builds get no RayJob runner.
+- Rationale: a tenant's `maxGPUs` already bounds serving through the Workspace's ResourceQuota on
+  `requests.nvidia.com/gpu`, and Kueue on a RayService fights its scale-to-zero (charts/agent-idp
+  README); sandboxes use no GPUs. Cohorts need a tenant group, which the API does not have. No
+  build method needs a Ray cluster: Unsloth and OpenRL run as Argo steps. Each returns when its
+  consumer does: a tenant group, a Ray-native build method. DRA and matching GPU models wait for
+  the GPU lane.
 
 ### Hardware the platform cannot honour is refused — 2026-11-12
 
