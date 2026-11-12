@@ -43,11 +43,15 @@ characters for that reason.
 
 The Workspace reports these pools in its `SandboxClassPoolsReady` condition, separately from
 `Ready`: a class pool that cannot start does not take the namespace's default pool down with it.
+A pool is created only while its class is Ready, and deleted only when no agent in the namespace
+names the class: a class being edited, or one that stops being Ready, keeps the pool its agents
+run in.
 
 `substrate.workerImage` must match the class (`ateworker-gvisor` or `ateworker-microvm`). Left
 empty, it takes the image of kagent's own pool, which is valid only when that pool runs the same
-class. `substrate.sandboxConfig` names a Substrate `SandboxConfig`; empty takes the class's
-default.
+class. `substrate.sandboxConfig` names a Substrate `SandboxConfig`; empty takes kagent's pool's
+when that pool runs the same class, else the class's default (the one annotated
+`sandboxconfig.ate.dev/is-class-default`).
 
 A `microvm` class needs nodes with `/dev/kvm` (bare metal or nested virtualisation); Substrate's
 workers request the `ate.dev/kvm` device. The kind lane has none, so such a class is not Ready there.
@@ -71,19 +75,34 @@ gvisor             agent-sandbox   Sandboxed   True    2m
 substrate-gvisor   substrate       Sandboxed   True    2m
 ```
 
-An agent naming a class that is missing, not Ready, or the wrong provider for its harness
-reports it in its `HarnessReady`, `SandboxReady` and `NetworkReady` conditions
-(`SandboxClassNotFound`, `SandboxClassNotReady`, `SandboxClassProviderMismatch`) and waits. That
-check runs where the agent runs, so it holds on fleet member clusters, which run without
-admission webhooks. Admission warns about a class that is not Ready rather than refusing the
-agent: readiness belongs to one cluster, and a class applied a moment before its agent has not
-been checked yet.
+An agent naming a class that is missing, not Ready, the wrong provider for its harness, or not
+permitted for its tenant (below) reports it and waits: in `SandboxReady` when the harness runs in
+agent-sandbox, and in `HarnessReady` and `NetworkReady` when it runs through kagent
+(`SandboxClassNotFound`, `SandboxClassNotReady`, `SandboxClassProviderMismatch`,
+`SandboxClassIsolationDenied`). That check runs where the agent runs, so it holds on fleet member
+clusters, which run without admission webhooks. Admission warns about a class that is not Ready
+rather than refusing the agent: readiness belongs to one cluster, and a class applied a moment
+before its agent has not been checked yet. Editing a class keeps it Ready until it is checked
+again, so its agents do not stop meanwhile.
+
+Admission refuses a new agent naming a class that does not exist. It only warns when the agent is
+placed (its class lives on the member clusters; there `sandbox.enabled` is left for you to set,
+since the hub cannot tell which provider the class has) and when an existing agent is updated after
+its class was deleted, so the agent can still be edited and deleted.
+
+## In a fleet
+
+A FleetCluster lists the classes its cluster runs in `spec.sandboxClasses`, and an agent naming a
+class is placed, and kept, only on clusters listing it. A member installs its classes from its
+own chart; on OCM it also claims the ones Ready there, and the hub flags a record that asserts a
+class the member does not report. See [fleet.md](fleet.md#placing-an-agent).
 
 ## Isolation
 
 `isolation` is the admin's statement of what a class's sandboxes share with the node:
 `Sandboxed` (the default) or `HostKernel`. A Tenant whose `isolationMode` is not `namespace`
-may only use `Sandboxed` classes.
+may only use `Sandboxed` classes: admission refuses the agent, and on a cluster without
+admission (a fleet member) the agent reports `SandboxClassIsolationDenied` and does not run.
 
 ## What cannot change
 

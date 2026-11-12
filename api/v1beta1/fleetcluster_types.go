@@ -158,6 +158,16 @@ type FleetClusterSpec struct {
 	// cordoned stops new placements onto the cluster. Agents already there stay.
 	// +optional
 	Cordoned bool `json:"cordoned,omitempty"`
+
+	// sandboxClasses are the SandboxClasses the cluster runs, as the fleet admin asserts them. An
+	// agent naming a class (spec.sandbox.className) is placed, and kept, only on clusters listing
+	// it. An OCM member also reports the classes Ready there; one listed here and not reported
+	// makes the record inconsistent.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=40
+	// +listType=set
+	// +optional
+	SandboxClasses []string `json:"sandboxClasses,omitempty"`
 }
 
 // FleetClusterReported is what the cluster says about itself: on OCM its ClusterClaims
@@ -184,6 +194,10 @@ type FleetClusterReported struct {
 	// zone to compare them with.
 	// +optional
 	Zones []string `json:"zones,omitempty"`
+	// sandboxClasses are the SandboxClasses Ready on an OCM member, from its
+	// sandbox-classes.agentidp.io ClusterClaim. A Karmada member has no channel for them.
+	// +optional
+	SandboxClasses []string `json:"sandboxClasses,omitempty"`
 }
 
 // FleetClusterObserved is the backend's own record of the cluster, as last read.

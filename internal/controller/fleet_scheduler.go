@@ -47,6 +47,7 @@ const (
 	excludedCordoned     = "cordoned"
 	excludedInconsistent = "contradicted by the cluster's own claims"
 	excludedOutdated     = "running an operator older than the hub's minimum"
+	excludedSandboxClass = "not running the agent's sandbox class"
 )
 
 // fleetSchedule is what the scheduler needs to know about one placed agent.
@@ -62,6 +63,8 @@ type fleetSchedule struct {
 	// reservedFor is the tenant name when the agent's tenant is cluster-isolated.
 	reservedFor     string
 	allowThirdParty bool
+	// sandboxClass is the SandboxClass the agent names, "" for none: only clusters asserting it.
+	sandboxClass    string
 	currentlyPlaced []string
 }
 
@@ -183,6 +186,8 @@ func scheduleFleet(s fleetSchedule, clusters []platformv1beta1.FleetCluster) fle
 			reason = excludedThirdParty
 		case s.selector != nil && !s.selector.Matches(fleetClusterLabels(fc)):
 			reason = excludedSelector
+		case s.sandboxClass != "" && !slices.Contains(fc.Spec.SandboxClasses, s.sandboxClass):
+			reason = excludedSandboxClass
 		}
 		if reason != "" {
 			d.excluded[reason]++

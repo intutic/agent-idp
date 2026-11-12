@@ -44,6 +44,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/fleet"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/sandboxclass"
 )
 
 // reportInterval is how often a spoke re-reports an unchanged agent, so the hub's lastReportTime
@@ -279,6 +280,9 @@ func (r *FleetReporterReconciler) claimVersion(ctx context.Context) error {
 		if err := r.applyVersionClaim(ctx); err != nil && !meta.IsNoMatchError(err) {
 			log.Error(err, "claiming the operator version")
 		}
+		if err := r.applySandboxClassesClaim(ctx); err != nil && !meta.IsNoMatchError(err) {
+			log.Error(err, "claiming the Ready sandbox classes")
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -288,20 +292,41 @@ func (r *FleetReporterReconciler) claimVersion(ctx context.Context) error {
 }
 
 func (r *FleetReporterReconciler) applyVersionClaim(ctx context.Context) error {
+	return r.applyClaim(ctx, fleet.OperatorVersionClaim, r.Version)
+}
+
+// applySandboxClassesClaim keeps this cluster's sandbox-classes.agentidp.io ClusterClaim at the
+// SandboxClasses Ready here, which the hub compares with what the FleetCluster asserts.
+func (r *FleetReporterReconciler) applySandboxClassesClaim(ctx context.Context) error {
+	classes := &platformv1beta1.SandboxClassList{}
+	if err := r.List(ctx, classes); err != nil {
+		return err
+	}
+	var ready []string
+	for i := range classes.Items {
+		if sandboxclass.Ready(&classes.Items[i]) == nil {
+			ready = append(ready, classes.Items[i].Name)
+		}
+	}
+	return r.applyClaim(ctx, fleet.SandboxClassesClaim, fleet.SandboxClassesClaimValue(ready))
+}
+
+// applyClaim keeps the ClusterClaim name at value.
+func (r *FleetReporterReconciler) applyClaim(ctx context.Context, name, value string) error {
 	claim := &unstructured.Unstructured{}
 	claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
-	err := r.Get(ctx, client.ObjectKey{Name: fleet.OperatorVersionClaim}, claim)
+	err := r.Get(ctx, client.ObjectKey{Name: name}, claim)
 	if apierrors.IsNotFound(err) {
-		claim.SetName(fleet.OperatorVersionClaim)
-		claim.Object["spec"] = map[string]any{"value": r.Version}
+		claim.SetName(name)
+		claim.Object["spec"] = map[string]any{"value": value}
 		return r.Create(ctx, claim)
 	}
 	if err != nil {
 		return err
 	}
-	if value, _, _ := unstructured.NestedString(claim.Object, "spec", "value"); value == r.Version {
+	if current, _, _ := unstructured.NestedString(claim.Object, "spec", "value"); current == value {
 		return nil
 	}
-	claim.Object["spec"] = map[string]any{"value": r.Version}
+	claim.Object["spec"] = map[string]any{"value": value}
 	return r.Update(ctx, claim)
 }

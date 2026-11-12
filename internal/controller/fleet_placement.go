@@ -289,7 +289,7 @@ var errInvalidPlacement = errors.New("invalid placement")
 // residency requires, those its provider policy denies, its tenant's reservation and third-party
 // setting, and its selector. Shared by the placer and the admission webhook's preview.
 func placementSchedule(ctx context.Context, c client.Reader, ma *platformv1beta1.ManagedAgent) (fleetSchedule, error) {
-	s := fleetSchedule{agentUID: string(ma.UID), count: max(int(ma.Spec.Placement.NumberOfClusters), 1)}
+	s := fleetSchedule{agentUID: string(ma.UID), count: max(int(ma.Spec.Placement.NumberOfClusters), 1), sandboxClass: ma.Spec.Sandbox.ClassName}
 	var err error
 	if s.jurisdiction, err = providerrouter.AgentPlacementJurisdiction(ctx, c, ma); err != nil {
 		return s, err

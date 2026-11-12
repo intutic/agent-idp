@@ -84,7 +84,58 @@ const (
 	// OperatorVersionClaim is the ClusterClaim an OCM member's operator declares its own version
 	// with, so the hub knows it before any agent is placed there.
 	OperatorVersionClaim = "operator-version.agentidp.io"
+	// SandboxClassesClaim is the ClusterClaim an OCM member's operator declares the SandboxClasses
+	// Ready there with (SandboxClassesClaimValue), compared with the classes its FleetCluster asserts.
+	SandboxClassesClaim = "sandbox-classes.agentidp.io"
 )
+
+// A ClusterClaim's value is 1 to 1024 characters. A member with no Ready class claims noClasses
+// (not an object name), and a list that does not fit ends in truncatedClasses.
+const (
+	noClasses        = "-"
+	truncatedClasses = "..."
+	maxClaimValue    = 1024
+)
+
+// SandboxClassesClaimValue is the SandboxClassesClaim value for the classes Ready on a member:
+// their names, sorted and comma-separated.
+func SandboxClassesClaimValue(classes []string) string {
+	if len(classes) == 0 {
+		return noClasses
+	}
+	sorted := slices.Sorted(slices.Values(classes))
+	var b strings.Builder
+	for i, c := range sorted {
+		sep := ""
+		if i > 0 {
+			sep = ","
+		}
+		if b.Len()+len(sep)+len(c) > maxClaimValue-len(","+truncatedClasses) {
+			b.WriteString("," + truncatedClasses)
+			break
+		}
+		b.WriteString(sep + c)
+	}
+	return b.String()
+}
+
+// ParseSandboxClassesClaim reads a SandboxClassesClaim value: the classes, and whether the list
+// is complete (a truncated one cannot say a class is missing).
+func ParseSandboxClassesClaim(value string) (classes []string, complete bool) {
+	if value == noClasses {
+		return nil, true
+	}
+	complete = true
+	for c := range strings.SplitSeq(value, ",") {
+		switch {
+		case c == truncatedClasses:
+			complete = false
+		case c != "":
+			classes = append(classes, c)
+		}
+	}
+	return classes, complete
+}
 
 // PlacementName is the name of an agent's pre-Fleet-v2 Placement, in the agent's namespace.
 func PlacementName(agentName string) string { return "ma-" + agentName }

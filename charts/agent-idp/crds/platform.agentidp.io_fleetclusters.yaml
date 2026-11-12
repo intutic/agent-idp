@@ -141,6 +141,18 @@ spec:
                   it (e.g. eu-west).
                 pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                 type: string
+              sandboxClasses:
+                description: |-
+                  sandboxClasses are the SandboxClasses the cluster runs, as the fleet admin asserts them. An
+                  agent naming a class (spec.sandbox.className) is placed, and kept, only on clusters listing
+                  it. An OCM member also reports the classes Ready there; one listed here and not reported
+                  makes the record inconsistent.
+                items:
+                  maxLength: 40
+                  type: string
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
               tenant:
                 description: |-
                   tenant reserves the cluster for one Tenant with isolationMode cluster: only that tenant's
@@ -265,6 +277,13 @@ spec:
                     type: string
                   region:
                     type: string
+                  sandboxClasses:
+                    description: |-
+                      sandboxClasses are the SandboxClasses Ready on an OCM member, from its
+                      sandbox-classes.agentidp.io ClusterClaim. A Karmada member has no channel for them.
+                    items:
+                      type: string
+                    type: array
                   tenant:
                     type: string
                   zones:

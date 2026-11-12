@@ -59,6 +59,11 @@ func TestFleetClusterConditions(t *testing.T) {
 		o.blockedReason, o.blockedMessage = reason, reason
 		return o
 	}
+	runsClasses := func(classes ...string) *platformv1beta1.FleetCluster {
+		fc := fleetClusterFor("eu", "EU", "", "")
+		fc.Spec.SandboxClasses = classes
+		return fc
+	}
 	cases := []struct {
 		name                          string
 		fc                            *platformv1beta1.FleetCluster
@@ -89,6 +94,18 @@ func TestFleetClusterConditions(t *testing.T) {
 				return o
 			}(),
 			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
+		{"an asserted sandbox class the spoke reports not Ready disagrees", runsClasses("gvisor", "microvm"),
+			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "gvisor,substrate-gvisor"}),
+			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
+		{"a spoke may run classes the record does not assert", runsClasses("gvisor"),
+			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "gvisor,substrate-gvisor"}),
+			"True", "True", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeAgrees},
+		{"a spoke with no Ready class contradicts any asserted one", runsClasses("gvisor"),
+			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "-"}),
+			"True", "False", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeDisagrees},
+		{"a truncated class list cannot say one is missing", runsClasses("zzz"),
+			withClaims(healthy, map[string]string{fleet.SandboxClassesClaim: "gvisor,..."}),
+			"True", "True", "True", platformv1beta1.ReasonManagedClusterReady, platformv1beta1.ReasonSpokeAgrees},
 		{"no OCM on the hub", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonBackendNotInstalled, false),
 			"False", "True", "False", platformv1beta1.ReasonBackendNotInstalled, platformv1beta1.ReasonSpokeAgrees},
 		{"no such ManagedCluster", fleetClusterFor("eu", "EU", "", ""), unavailable(platformv1beta1.ReasonManagedClusterNotFound, false),

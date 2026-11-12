@@ -71,6 +71,10 @@ func labelled(k, v string) func(*platformv1beta1.FleetCluster) {
 	}
 }
 
+func runs(classes ...string) func(*platformv1beta1.FleetCluster) {
+	return func(fc *platformv1beta1.FleetCluster) { fc.Spec.SandboxClasses = classes }
+}
+
 func TestScheduleFleet(t *testing.T) {
 	gold := labels.SelectorFromSet(labels.Set{"tier": "gold"})
 	cases := []struct {
@@ -116,6 +120,15 @@ func TestScheduleFleet(t *testing.T) {
 			fleetSchedule{count: 5, selector: gold},
 			[]platformv1beta1.FleetCluster{member("gold", "EU", labelled("tier", "gold")), member("plain", "EU")},
 			[]string{"gold"}, map[string]int{excludedSelector: 1}},
+		{"an agent naming a sandbox class goes only where the class is asserted, even off a cluster it runs on now",
+			fleetSchedule{count: 5, sandboxClass: "microvm", currentlyPlaced: []string{"dropped"}},
+			[]platformv1beta1.FleetCluster{member("vm", "EU", runs("gvisor", "microvm")), member("plain", "EU", runs("gvisor")),
+				member("dropped", "EU"), member("none", "EU")},
+			[]string{"vm"}, map[string]int{excludedSandboxClass: 3}},
+		{"an agent naming no class ignores what clusters assert",
+			fleetSchedule{count: 5},
+			[]platformv1beta1.FleetCluster{member("vm", "EU", runs("microvm")), member("none", "EU")},
+			[]string{"none", "vm"}, map[string]int{}},
 		{"a record being deleted is never chosen",
 			fleetSchedule{count: 5, currentlyPlaced: []string{"leaving"}},
 			[]platformv1beta1.FleetCluster{member("leaving", "EU", func(fc *platformv1beta1.FleetCluster) {

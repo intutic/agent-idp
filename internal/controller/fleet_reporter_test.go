@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -266,3 +267,41 @@ func TestMarkUnheard(t *testing.T) {
 		t.Error("marking again must not stack prefixes")
 	}
 }
+
+var _ = Describe("FleetReporter sandbox-classes claim", func() {
+	It("claims the SandboxClasses Ready on this cluster, and '-' when none is", func() {
+		r := &FleetReporterReconciler{Client: k8sClient}
+		claimValue := func() string {
+			GinkgoHelper()
+			Expect(r.applySandboxClassesClaim(ctx)).To(Succeed())
+			claim := &unstructured.Unstructured{}
+			claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: fleet.SandboxClassesClaim}, claim)).To(Succeed())
+			v, _, _ := unstructured.NestedString(claim.Object, "spec", "value")
+			return v
+		}
+		DeferCleanup(func() {
+			claim := &unstructured.Unstructured{}
+			claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
+			claim.SetName(fleet.SandboxClassesClaim)
+			_ = k8sClient.Delete(ctx, claim)
+		})
+		Expect(claimValue()).To(Equal("-"))
+
+		suffix := randSuffix()
+		for i, name := range []string{"rep-ready-" + suffix, "rep-down-" + suffix} {
+			class := &platformv1beta1.SandboxClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1beta1.SandboxClassSpec{
+				Provider: platformv1beta1.SandboxProviderAgentSandbox, AgentSandbox: &platformv1beta1.SandboxClassAgentSandbox{RuntimeClassName: "gvisor"}}}
+			Expect(k8sClient.Create(ctx, class)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+			status := metav1.ConditionTrue
+			if i == 1 {
+				status = metav1.ConditionFalse
+			}
+			class.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: status, Reason: "Test",
+				ObservedGeneration: class.Generation, LastTransitionTime: metav1.Now()}}
+			Expect(k8sClient.Status().Update(ctx, class)).To(Succeed())
+		}
+		Expect(claimValue()).To(Equal("rep-ready-" + suffix))
+	})
+})

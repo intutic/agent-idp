@@ -70,7 +70,16 @@ A cluster is eligible when its record is Ready and all of these hold:
 - it is in the jurisdiction the tenant's residency requires;
 - it is not in a jurisdiction the agent's ProviderPolicy lists in `deniedJurisdictions`;
 - it is run by a third party only if the tenant allows that;
-- it matches the selector.
+- it matches the selector;
+- if the agent names a SandboxClass (`spec.sandbox.className`), the record lists that class in
+  `spec.sandboxClasses`.
+
+`spec.sandboxClasses` is the fleet admin's assertion, like `jurisdiction`. An OCM member also
+claims the classes Ready there (ClusterClaim `sandbox-classes.agentidp.io`); they appear in the
+record's `status.reported.sandboxClasses`, and a class the record asserts but the member does not
+report Ready makes the record inconsistent. A Karmada member has no channel for its classes, so
+there the assertion stands alone. Classes do not travel with a placement: each member installs
+its own from the chart. See [sandbox-classes.md](sandbox-classes.md).
 
 Clusters already running the agent keep it while they stay eligible. A cordoned, inconsistent,
 outdated or frozen cluster keeps its agents and takes no new ones.

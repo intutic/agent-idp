@@ -17,6 +17,8 @@ limitations under the License.
 package fleet
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -149,5 +151,32 @@ func TestBuildReporterAddon(t *testing.T) {
 	}
 	if mca := BuildReporterClusterAddon("spoke-eu"); mca.GetNamespace() != "spoke-eu" || mca.GetName() != ReporterAddonName {
 		t.Errorf("ManagedClusterAddOn %s/%s", mca.GetNamespace(), mca.GetName())
+	}
+}
+
+func TestSandboxClassesClaim(t *testing.T) {
+	if v := SandboxClassesClaimValue(nil); v != "-" {
+		t.Errorf("no classes: %q (a claim value may not be empty)", v)
+	}
+	if got, complete := ParseSandboxClassesClaim("-"); len(got) != 0 || !complete {
+		t.Errorf("parse no classes: %v %v", got, complete)
+	}
+	v := SandboxClassesClaimValue([]string{"substrate-gvisor", "gvisor"})
+	if v != "gvisor,substrate-gvisor" {
+		t.Errorf("value = %q, want sorted names", v)
+	}
+	if got, complete := ParseSandboxClassesClaim(v); !slices.Equal(got, []string{"gvisor", "substrate-gvisor"}) || !complete {
+		t.Errorf("parse = %v %v", got, complete)
+	}
+	many := make([]string, 0, 40)
+	for i := range 40 {
+		many = append(many, fmt.Sprintf("class-%02d-%s", i, strings.Repeat("x", 30)))
+	}
+	long := SandboxClassesClaimValue(many)
+	if len(long) > 1024 || !strings.HasSuffix(long, ",...") {
+		t.Fatalf("value of %d characters ending %q: want at most 1024, marked truncated", len(long), long[len(long)-8:])
+	}
+	if got, complete := ParseSandboxClassesClaim(long); complete || len(got) == 0 || len(got) == len(many) {
+		t.Errorf("truncated parse: %d classes, complete=%v", len(got), complete)
 	}
 }
