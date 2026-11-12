@@ -208,7 +208,7 @@ spec:
 				"-o", "jsonpath={.status.phase}"))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(Equal("Ready"))
-		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		}, 10*time.Minute, 5*time.Second).Should(Succeed()) // a real Hugging Face download (~1 GB), as above
 
 		By("creating a RayService-backed ModelPool (pods won't actually run without a real GPU node — see this suite's doc)")
 		poolName := "gang-pool"
