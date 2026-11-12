@@ -130,8 +130,9 @@ spec:
                 properties:
                   accelerator:
                     default: none
-                    description: accelerator selects the compute class backing this
-                      workload.
+                    description: |-
+                      accelerator selects the compute class backing this workload: a gpu-* value requests whole
+                      NVIDIA GPUs (count of them). The GPU model is not yet matched to nodes: any GPU node serves.
                     enum:
                     - none
                     - gpu-l4
@@ -159,6 +160,13 @@ spec:
                     - timeslice
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: 'fractional GPU sharing (mig, mps, timeslice) is not implemented
+                    yet: a workload gets whole GPUs'
+                  rule: '!has(self.fractional) || self.fractional == ''none'''
+                - message: 'no serving engine here runs on TPUs: use a gpu-* accelerator,
+                    or none'
+                  rule: '!has(self.accelerator) || !self.accelerator.startsWith(''tpu-'')'
               quantization:
                 default: none
                 description: quantization selects a quantization/precision profile.

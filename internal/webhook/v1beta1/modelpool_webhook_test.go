@@ -38,6 +38,23 @@ var _ = Describe("ModelPool Webhook", func() {
 		}
 	}
 
+	Context("hardware the platform cannot honour", func() {
+		It("refuses GPU sharing and TPUs, and admits whole GPUs", func() {
+			mig := newPool(uniqueName("pool-mig"), "")
+			mig.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "mig"}
+			Expect(k8sClient.Create(ctx, mig)).To(MatchError(ContainSubstring("fractional GPU sharing")))
+
+			tpu := newPool(uniqueName("pool-tpu"), "")
+			tpu.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "tpu-v5e"}
+			Expect(k8sClient.Create(ctx, tpu)).To(MatchError(ContainSubstring("runs on TPUs")))
+
+			gpu := newPool(uniqueName("pool-gpu"), "")
+			gpu.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+			Expect(k8sClient.Create(ctx, gpu)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(gpu) })
+		})
+	})
+
 	Context("quantization validation", func() {
 		It("denies gguf on the vLLM and SGLang engines, allows it on ollama, and refuses a non-GGUF quantization on ollama", func() {
 			pool := newPool(uniqueName("pool-gguf"), "gguf")

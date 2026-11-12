@@ -104,6 +104,17 @@ Each slice has a live gate and waits for a go-ahead before the next.
 - Rationale: a virtual control plane registered as a spoke reuses fleet placement as it is;
   the 2026-09-22 decision that a reserved cluster is the strong isolation mode stands.
 
+### Hardware the platform cannot honour is refused — 2026-11-12
+
+- Decision: `hardware.fractional` other than `none` and `tpu-*` accelerators are refused by the
+  API (CEL, so spokes without webhooks refuse them too). The GPU model in `gpu-*` stays accepted
+  and is not yet matched to nodes; that waits for the GPU lane, with the node label made a chart
+  setting (GKE's `cloud.google.com/gke-accelerator` and the GPU Operator's
+  `nvidia.com/gpu.product` differ).
+- Rationale: nothing read `fractional`; a TPU pool served on CPU on the standalone engines and
+  asked Ray for NVIDIA GPUs. A value the API accepts and ignores is a defect here. Matching GPU
+  models can only be gated on a GPU node, which costs cloud spend.
+
 ### OpenRL runs beside each RL loop, not as a shared service — 2026-11-12
 
 - Decision: an openrl ModelBuild runs its own OpenRL server as a native sidecar of the loop's pod,

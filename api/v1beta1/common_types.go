@@ -203,8 +203,13 @@ var AllowedProviders = []string{
 
 // HardwareSpec describes the accelerator profile requested for a self-hosted model
 // backend. Shared by ManagedAgent.spec.model.hardware and ModelPool.spec.hardware.
+// The values nothing here can honour are refused rather than ignored (2026-11-12): GPU sharing,
+// and TPUs, which no serving engine here runs on.
+// +kubebuilder:validation:XValidation:rule="!has(self.fractional) || self.fractional == 'none'",message="fractional GPU sharing (mig, mps, timeslice) is not implemented yet: a workload gets whole GPUs"
+// +kubebuilder:validation:XValidation:rule="!has(self.accelerator) || !self.accelerator.startsWith('tpu-')",message="no serving engine here runs on TPUs: use a gpu-* accelerator, or none"
 type HardwareSpec struct {
-	// accelerator selects the compute class backing this workload.
+	// accelerator selects the compute class backing this workload: a gpu-* value requests whole
+	// NVIDIA GPUs (count of them). The GPU model is not yet matched to nodes: any GPU node serves.
 	// +kubebuilder:validation:Enum=none;gpu-l4;gpu-a100;gpu-h100;gpu-b200;tpu-v5e;tpu-v6e
 	// +kubebuilder:default=none
 	// +optional
