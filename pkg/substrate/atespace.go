@@ -19,6 +19,7 @@ package substrate
 import (
 	"context"
 	"slices"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -85,4 +86,67 @@ func setMember(policy *ateapipb.AccessPolicy, role, member string, grant bool) b
 	}
 	policy.Bindings = append(policy.Bindings, &ateapipb.Binding{Role: role, Members: []string{member}})
 	return true
+}
+
+// PruneAtespaces deletes the atespaces keep refuses that are older than minAge and empty but for
+// their access policy, and answers the ones it deleted and the ones it kept because they still hold
+// actors or templates. kagent makes an atespace per namespace and never deletes one, so without
+// this every namespace that ever ran an agent leaves one behind.
+func PruneAtespaces(ctx context.Context, api ateapipb.ControlClient, keep func(string) bool, minAge time.Duration) (pruned, busy []string, err error) {
+	var names []string
+	for token := ""; ; {
+		resp, err := api.ListAtespaces(ctx, &ateapipb.ListAtespacesRequest{Options: &ateapipb.ListOptions{PageToken: token}})
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, a := range resp.GetAtespaces() {
+			md := a.GetMetadata()
+			if created := md.GetCreateTime(); keep(md.GetName()) || (created != nil && time.Since(created.AsTime()) < minAge) {
+				continue
+			}
+			names = append(names, md.GetName())
+		}
+		if token = resp.GetNextPageToken(); token == "" {
+			break
+		}
+	}
+	for _, name := range names {
+		empty, err := atespaceEmpty(ctx, api, name)
+		if err != nil {
+			return pruned, busy, err
+		}
+		if !empty {
+			busy = append(busy, name)
+			continue
+		}
+		ref := &ateapipb.ObjectRef{Name: name}
+		_, err = api.DeleteAtespaceAccessPolicy(ctx, &ateapipb.DeleteAtespaceAccessPolicyRequest{Atespace: ref, Name: accessPolicyName})
+		if err != nil && status.Code(err) != codes.NotFound {
+			return pruned, busy, err
+		}
+		_, err = api.DeleteAtespace(ctx, &ateapipb.DeleteAtespaceRequest{Atespace: ref})
+		switch status.Code(err) {
+		case codes.OK, codes.NotFound:
+			pruned = append(pruned, name)
+		case codes.FailedPrecondition: // something landed in it since the check
+			busy = append(busy, name)
+		default:
+			return pruned, busy, err
+		}
+	}
+	return pruned, busy, nil
+}
+
+// atespaceEmpty answers whether atespace holds no actor and no actor template.
+func atespaceEmpty(ctx context.Context, api ateapipb.ControlClient, atespace string) (bool, error) {
+	one := &ateapipb.ListOptions{PageSize: 1}
+	actors, err := api.ListActors(ctx, &ateapipb.ListActorsRequest{Atespace: atespace, Options: one})
+	if err != nil {
+		return false, err
+	}
+	templates, err := api.ListActorTemplates(ctx, &ateapipb.ListActorTemplatesRequest{Atespace: atespace, Options: one})
+	if err != nil {
+		return false, err
+	}
+	return len(actors.GetActors()) == 0 && len(templates.GetActorTemplates()) == 0, nil
 }

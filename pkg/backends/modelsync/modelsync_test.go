@@ -127,3 +127,17 @@ func TestAttach_CachePVCIsHandedToTheSyncGroup(t *testing.T) {
 		t.Fatalf("an emptyDir needs no fsGroup: %+v", plain.SecurityContext)
 	}
 }
+
+func TestAttach_AssignedIDsLeavesUserAndFSGroupToTheCluster(t *testing.T) {
+	cached := &platformv1beta1.ModelPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns"},
+		Spec: platformv1beta1.ModelPoolSpec{Storage: &platformv1beta1.ModelPoolStorage{Cache: &platformv1beta1.ModelPoolCache{Size: resource.MustParse("5Gi")}}}}
+	var spec corev1.PodSpec
+	Plan(cached, "a", "s3://models/ns/a", "org/model", Options{ClientImage: "rclone", Endpoint: "http://minio:9000", AssignedIDs: true}).Attach(&spec)
+	if spec.SecurityContext != nil && spec.SecurityContext.FSGroup != nil {
+		t.Errorf("OpenShift assigns the fsGroup; got %d", *spec.SecurityContext.FSGroup)
+	}
+	sc := spec.InitContainers[0].SecurityContext
+	if sc.RunAsUser != nil || sc.RunAsGroup != nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
+		t.Errorf("the sync keeps runAsNonRoot and takes its user from the namespace: %+v", sc)
+	}
+}

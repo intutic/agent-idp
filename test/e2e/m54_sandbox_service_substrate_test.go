@@ -22,6 +22,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -35,8 +36,18 @@ import (
 
 // pushToKindRegistry tags a host image into kind-registry and answers its digest-pinned reference
 // there, which atelet pulls (Agent Substrate runs only pinned images).
+// On a cloud lane (E2E_IMAGE_REGISTRY set) it copies the image into that registry instead.
 func pushToKindRegistry(image, name string) string {
 	GinkgoHelper()
+	if registry := os.Getenv("E2E_IMAGE_REGISTRY"); registry != "" {
+		ref := registry + "/" + name
+		_, err := utils.Run(exec.Command("docker", "buildx", "imagetools", "create", "-t", ref, image))
+		Expect(err).NotTo(HaveOccurred())
+		digest, err := utils.Run(exec.Command("docker", "buildx", "imagetools", "inspect", ref, "--format", "{{.Manifest.Digest}}"))
+		Expect(err).NotTo(HaveOccurred())
+		repo := ref[:strings.LastIndex(ref, ":")] // name always carries a tag
+		return repo + "@" + strings.TrimSpace(digest)
+	}
 	ref := "localhost:5001/" + name
 	for _, args := range [][]string{{"pull", "-q", image}, {"tag", image, ref}, {"push", "-q", ref}} {
 		_, err := utils.Run(exec.Command("docker", args...))
@@ -185,6 +196,21 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(out)).To(MatchRegexp(`^e2e-m54\|[1-9][0-9]*`))
 		}, 3*time.Minute, 10*time.Second).Should(Succeed())
+	})
+
+	// Opt-in (E2E_LONG_EXEC=1): the longest command the contract allows runs through the relay and
+	// Substrate's router, whose requestTimeout bounds only resolving the actor.
+	It("[long] runs a command for most of an hour through the relay", func() {
+		if os.Getenv("E2E_LONG_EXEC") == "" {
+			Skip("set E2E_LONG_EXEC=1 to run a 59-minute command")
+		}
+		raw, _ := json.Marshal(map[string]any{"sandbox_id": id, "command": "sleep 3540 && echo done-after-59m", "timeout": 3600})
+		cmd := fmt.Sprintf(`curl -sS -m 3700 -X POST '%s/exec' -H 'Content-Type: application/json' --data-binary @-`, url)
+		c := exec.Command("kubectl", "-n", ns, "exec", "-i", probe, "--", "sh", "-c", cmd)
+		c.Stdin = strings.NewReader(string(raw))
+		out, err := utils.Run(c)
+		Expect(err).NotTo(HaveOccurred(), out)
+		Expect(out).To(ContainSubstring("done-after-59m"))
 	})
 
 	It("deletes its actors before the service goes", func() {

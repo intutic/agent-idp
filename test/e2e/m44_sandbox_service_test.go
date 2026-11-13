@@ -218,9 +218,9 @@ var _ = Describe("M44: sandbox service (TrueForge's sandbox provider contract se
 	})
 
 	It("gives the sandbox no egress", func() {
-		_, v := run(`python3 -c "import urllib.request; urllib.request.urlopen('http://agentidp-gateway.agentidp-system.svc.cluster.local/', timeout=5)" 2>&1; echo exit=$?`, nil)
+		code, v := run(`python3 -c "import urllib.request; urllib.request.urlopen('http://agentidp-gateway.agentidp-system.svc.cluster.local/', timeout=5)" 2>&1; echo exit=$?`, nil)
 		_, out := result(v)
-		Expect(out).To(ContainSubstring("exit=1"))
+		Expect(out).To(ContainSubstring("exit=1"), "HTTP %d: %v", code, v)
 	})
 
 	It("refuses another tenant's sandbox, and callers outside its namespaces cannot reach it", func() {

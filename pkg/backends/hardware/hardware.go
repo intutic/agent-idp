@@ -23,10 +23,14 @@ limitations under the License.
 package hardware
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
@@ -58,8 +62,52 @@ func count(h *platformv1beta1.HardwareSpec) int64 {
 	return int64(h.Count)
 }
 
-// Apply adds the GPU request/limit to container and the GPU-node toleration to podSpec when h
-// is accelerated; a no-op otherwise, so callers can always call it.
+// Node labels that say which GPU a node has and how it shares it: GKE's, and those NVIDIA's GPU
+// Feature Discovery (the GPU Operator) sets.
+const (
+	gkeAcceleratorLabel = "cloud.google.com/gke-accelerator"
+	gkeSharingLabel     = "cloud.google.com/gke-gpu-sharing-strategy"
+	gkePartitionLabel   = "cloud.google.com/gke-gpu-partition-size"
+	gfdProductLabel     = "nvidia.com/gpu.product"
+	gfdSharingLabel     = "nvidia.com/gpu.sharing-strategy"
+	gfdMIGStrategyLabel = "nvidia.com/mig.strategy"
+)
+
+// gpuModel is how each accelerator value is named on nodes: GKE's accelerator label values,
+// GPU Feature Discovery's product label values, and the product name a DRA driver publishes.
+type gpuModel struct {
+	gke, gfd, dra []string
+}
+
+var gpuModels = map[string]gpuModel{
+	"gpu-l4": {gke: []string{"nvidia-l4"}, gfd: []string{"NVIDIA-L4"}, dra: []string{"NVIDIA L4"}},
+	"gpu-a100": {gke: []string{"nvidia-tesla-a100", "nvidia-a100-80gb"},
+		gfd: []string{"NVIDIA-A100-SXM4-40GB", "NVIDIA-A100-SXM4-80GB", "NVIDIA-A100-PCIE-40GB", "NVIDIA-A100-80GB-PCIe"},
+		dra: []string{"NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-80GB", "NVIDIA A100-PCIE-40GB", "NVIDIA A100 80GB PCIe"}},
+	"gpu-h100": {gke: []string{"nvidia-h100-80gb", "nvidia-h100-mega-80gb"},
+		gfd: []string{"NVIDIA-H100-80GB-HBM3", "NVIDIA-H100-PCIe", "NVIDIA-H100-NVL"},
+		dra: []string{"NVIDIA H100 80GB HBM3", "NVIDIA H100 PCIe", "NVIDIA H100 NVL"}},
+	"gpu-b200": {gke: []string{"nvidia-b200"}, gfd: []string{"NVIDIA-B200"}, dra: []string{"NVIDIA B200"}},
+}
+
+// sharing is how a fractional value shows on nodes: GKE's sharing strategy and GPU Feature
+// Discovery's ("" for MIG, which both mark differently).
+var sharing = map[string]struct{ gke, gfd string }{
+	"timeslice": {gke: "time-sharing", gfd: "time-slicing"},
+	"mps":       {gke: "mps", gfd: "mps"},
+}
+
+// fractional answers h's GPU-sharing strategy, "" when it asks for whole GPUs.
+func fractional(h *platformv1beta1.HardwareSpec) string {
+	if h.Fractional == "none" {
+		return ""
+	}
+	return h.Fractional
+}
+
+// Apply adds the GPU request/limit to container, and to podSpec the GPU-node toleration and a
+// node affinity for the GPU model and sharing h asks for; a no-op when h is not accelerated, so
+// callers can always call it.
 func Apply(podSpec *corev1.PodSpec, container *corev1.Container, h *platformv1beta1.HardwareSpec) {
 	if !Accelerated(h) {
 		return
@@ -76,4 +124,116 @@ func Apply(podSpec *corev1.PodSpec, container *corev1.Container, h *platformv1be
 	podSpec.Tolerations = append(podSpec.Tolerations, corev1.Toleration{
 		Key: gpuTaintKey, Operator: corev1.TolerationOpEqual, Value: gpuTaintValue, Effect: corev1.TaintEffectNoSchedule,
 	})
+	if terms := NodeTerms(h); len(terms) > 0 {
+		if podSpec.Affinity == nil {
+			podSpec.Affinity = &corev1.Affinity{}
+		}
+		if podSpec.Affinity.NodeAffinity == nil {
+			podSpec.Affinity.NodeAffinity = &corev1.NodeAffinity{}
+		}
+		podSpec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{NodeSelectorTerms: terms}
+	}
+	if fractional(h) == "mps" {
+		podSpec.HostIPC = true // an MPS client reaches the node's MPS control daemon over IPC
+	}
+}
+
+// NodeTerms are the node selector terms (any one matches) for the GPU model and sharing h asks
+// for: one for GKE's labels and one for GPU Feature Discovery's. Nil when h names a model this
+// package does not know and no sharing, so any GPU node serves.
+func NodeTerms(h *platformv1beta1.HardwareSpec) []corev1.NodeSelectorTerm {
+	in := func(key string, values ...string) corev1.NodeSelectorRequirement {
+		return corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: values}
+	}
+	model, known := gpuModels[h.Accelerator]
+	var gke, gfd []corev1.NodeSelectorRequirement
+	if known {
+		gke = append(gke, in(gkeAcceleratorLabel, model.gke...))
+	}
+	switch f := fractional(h); f {
+	case "":
+		if known {
+			gfd = append(gfd, in(gfdProductLabel, model.gfd...))
+		}
+	case "mig":
+		// GPU Feature Discovery names a MIG slice's product "<model>-MIG-<profile>", which a node
+		// selector cannot match by prefix: on its nodes a mig workload takes any MIG slice.
+		gke = append(gke, corev1.NodeSelectorRequirement{Key: gkePartitionLabel, Operator: corev1.NodeSelectorOpExists})
+		gfd = append(gfd, in(gfdMIGStrategyLabel, "single"))
+	default:
+		gke = append(gke, in(gkeSharingLabel, sharing[f].gke))
+		if known {
+			shared := make([]string, 0, 2*len(model.gfd))
+			for _, p := range model.gfd { // a shared GPU's product carries -SHARED unless renamed
+				shared = append(shared, p, p+"-SHARED")
+			}
+			gfd = append(gfd, in(gfdProductLabel, shared...))
+		}
+		gfd = append(gfd, in(gfdSharingLabel, sharing[f].gfd))
+	}
+	var terms []corev1.NodeSelectorTerm
+	for _, t := range [][]corev1.NodeSelectorRequirement{gke, gfd} {
+		if len(t) > 0 {
+			terms = append(terms, corev1.NodeSelectorTerm{MatchExpressions: t})
+		}
+	}
+	return terms
+}
+
+// DRA allocation: a GPU as a ResourceClaim of NVIDIA's DRA driver instead of the device plugin's
+// nvidia.com/gpu count.
+const (
+	// AllocationDRA is the operator's GPU_ALLOCATION value that turns DRA allocation on.
+	AllocationDRA = "dra"
+	// DRADeviceClass is the DeviceClass NVIDIA's DRA driver installs for whole GPUs.
+	DRADeviceClass = "gpu.nvidia.com"
+	// claimName is the pod's name for its GPU claim.
+	claimName = "gpu"
+)
+
+// ClaimTemplate is the ResourceClaimTemplate for h's GPUs: count of DRADeviceClass, of the model
+// h names (by the driver's productName attribute) when this package knows it.
+func ClaimTemplate(name, namespace string, h *platformv1beta1.HardwareSpec) *resourcev1.ResourceClaimTemplate {
+	req := &resourcev1.ExactDeviceRequest{DeviceClassName: DRADeviceClass,
+		AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: count(h)}
+	if model, ok := gpuModels[h.Accelerator]; ok {
+		quoted := make([]string, len(model.dra))
+		for i, p := range model.dra {
+			quoted[i] = strconv.Quote(p)
+		}
+		req.Selectors = []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{
+			Expression: fmt.Sprintf("device.attributes['%s'].productName in [%s]", DRADeviceClass, strings.Join(quoted, ", "))}}}
+	}
+	return &resourcev1.ResourceClaimTemplate{
+		TypeMeta:   metav1.TypeMeta{APIVersion: resourcev1.SchemeGroupVersion.String(), Kind: "ResourceClaimTemplate"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: resourcev1.ResourceClaimTemplateSpec{Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{
+			Requests: []resourcev1.DeviceRequest{{Name: claimName, Exactly: req}}}}},
+	}
+}
+
+// UseClaim moves a pod Apply set up for the device plugin onto the ResourceClaimTemplate
+// template: each container's nvidia.com/gpu count becomes the pod's GPU claim, and the node
+// affinity goes, since the claim's selector picks the GPU model. The GPU-node toleration stays.
+func UseClaim(podSpec *corev1.PodSpec, template string) {
+	claimed := false
+	for _, list := range [][]corev1.Container{podSpec.InitContainers, podSpec.Containers} {
+		for i := range list {
+			c := &list[i]
+			if _, ok := c.Resources.Limits[GPUResourceName]; !ok {
+				continue
+			}
+			delete(c.Resources.Limits, GPUResourceName)
+			delete(c.Resources.Requests, GPUResourceName)
+			c.Resources.Claims = append(c.Resources.Claims, corev1.ResourceClaim{Name: claimName})
+			claimed = true
+		}
+	}
+	if !claimed {
+		return
+	}
+	podSpec.ResourceClaims = append(podSpec.ResourceClaims, corev1.PodResourceClaim{Name: claimName, ResourceClaimTemplateName: &template})
+	if a := podSpec.Affinity; a != nil && a.NodeAffinity != nil {
+		a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = nil
+	}
 }

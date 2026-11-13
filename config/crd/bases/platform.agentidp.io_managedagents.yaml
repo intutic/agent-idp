@@ -384,14 +384,16 @@ spec:
                     - Vendor
                     type: string
                   hardware:
-                    description: hardware configures the accelerator profile for self-hosted
-                      (VLLM/SGLang) backends.
+                    description: |-
+                      hardware restates the accelerator profile of the ModelPool that serves this agent. The pool's
+                      spec.hardware is what runs; admission warns when this one differs from it.
                     properties:
                       accelerator:
                         default: none
                         description: |-
-                          accelerator selects the compute class backing this workload: a gpu-* value requests whole
-                          NVIDIA GPUs (count of them). The GPU model is not yet matched to nodes: any GPU node serves.
+                          accelerator selects the compute class backing this workload: a gpu-* value requests count
+                          NVIDIA GPUs of that model, matched to nodes by the GKE accelerator label or the GPU
+                          Operator's product label (or, with DRA allocation, by the device's product name).
                         enum:
                         - none
                         - gpu-l4
@@ -410,8 +412,10 @@ spec:
                       fractional:
                         default: none
                         description: |-
-                          fractional selects a GPU-sharing strategy for isolation-sensitive vs. cost-sensitive
-                          tenants sharing one physical device.
+                          fractional runs the workload on one share of a GPU that nodes already share: timeslice
+                          (time-slicing, no memory isolation), mps (NVIDIA MPS, the pod gets hostIPC) or mig (a MIG
+                          slice, single strategy). The node's sharing is set up by the cluster (a GKE node pool's
+                          gpu-sharing-strategy or partition size, or the GPU Operator's config); this selects it.
                         enum:
                         - none
                         - mig
@@ -420,12 +424,14 @@ spec:
                         type: string
                     type: object
                     x-kubernetes-validations:
-                    - message: 'fractional GPU sharing (mig, mps, timeslice) is not
-                        implemented yet: a workload gets whole GPUs'
-                      rule: '!has(self.fractional) || self.fractional == ''none'''
                     - message: 'no serving engine here runs on TPUs: use a gpu-* accelerator,
                         or none'
                       rule: '!has(self.accelerator) || !self.accelerator.startsWith(''tpu-'')'
+                    - message: 'fractional GPU sharing needs a gpu-* accelerator and
+                        count 1: a workload gets one share of one GPU'
+                      rule: '!has(self.fractional) || self.fractional == ''none''
+                        || (has(self.accelerator) && self.accelerator.startsWith(''gpu-'')
+                        && (!has(self.count) || self.count == 1))'
                   loraAdapters:
                     description: loraAdapters lists per-tenant LoRA adapters to multiplex
                       onto the base model.
@@ -548,8 +554,6 @@ spec:
                 x-kubernetes-validations:
                 - message: provider required when backend is ExternalAPI
                   rule: self.backend != 'ExternalAPI' || has(self.provider)
-                - message: hardware required for self-hosted GPU backends
-                  rule: '!(self.backend in [''VLLM'',''SGLang'']) || has(self.hardware)'
                 - message: 'modelPoolRef required for self-hosted backends: name the
                     ModelPool that serves this agent'
                   rule: '!(self.backend in [''VLLM'',''SGLang'',''Ollama'']) || has(self.modelPoolRef)'

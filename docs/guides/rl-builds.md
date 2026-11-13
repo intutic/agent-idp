@@ -52,10 +52,13 @@ wait containers get one.
 
 ## Limits
 
-- **CPU only, for now.** OpenRL's cluster mode needs two or more GPUs and DRA; this platform's GPU
-  lane has one. On CPU the server trains in fp32: Qwen2.5-0.5B with a LoRA needs about 4 GiB
-  (chart value `workflowTemplates.openrl.serverResources`), and upstream's two-step tiny RL loop
-  takes about three minutes on kind, the download included.
+- **One GPU at most.** The server runs single-process: on CPU by default (fp32; Qwen2.5-0.5B
+  with a LoRA needs about 4 GiB, chart value `workflowTemplates.openrl.serverResources`, and
+  upstream's two-step tiny RL loop takes about three minutes on kind, the download included), or
+  on one NVIDIA GPU with the `server-gpu` target of `images/openrl` as `serverImage`,
+  `nvidia.com/gpu: 1` in `serverResources.limits`, and the GPU nodes' taint in
+  `workflowTemplates.openrl.tolerations`. OpenRL's cluster mode (two or more GPUs and DRA) is not
+  wired.
 - **One base per build.** A server holds one base model.
 - **A restart loses the run.** Sessions live in the server's memory; only saved checkpoints
   survive, on a volume that goes with the workflow.

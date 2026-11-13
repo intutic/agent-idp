@@ -124,9 +124,17 @@ How it is wired:
   spec or the daemon token changes: templates are immutable). It labels the namespace
   `ate.dev/api-access=true`, which ate-system's NetworkPolicy requires of API callers.
 - Each server calls Substrate's API with its own service-account token, and reaches its actors
-  through the operator's relay (Service `agentidp-substrate-relay`). The router admits only the
+  through the relay (Deployment and Service `agentidp-substrate-relay`: the operator's binary and
+  service account, so the operator's identity, in pods of its own). The router admits only the
   identities its install lists, and every server has its own, so the relay is the one listed: it
-  admits a server only to actors in its own namespace's atespace.
+  admits a server only to actors in its own namespace's atespace. It sends at most 20 TokenReviews
+  a second for tokens it has not seen (a burst of 40); past that it answers 429, so a stream of junk
+  tokens costs the API server little.
+- kagent makes an atespace for every namespace that runs an agent and never deletes one. The
+  operator's atespace sweeper deletes, every ten minutes, the atespaces of namespaces that no longer
+  exist, once they are ten minutes old and hold nothing but their access policy. One that still
+  holds actors or templates is logged (`Kept atespaces of deleted namespaces`) and left for the
+  admin.
 - Deleting the service deletes its actors, then its templates and the server's role, before the
   service goes (finalizer `platform.agentidp.io/substrate-actors`).
 - The exec daemon reaches each actor as a digest-pinned image volume (chart value

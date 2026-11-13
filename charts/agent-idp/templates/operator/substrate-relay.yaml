@@ -1,0 +1,107 @@
+{{- if .Values.kagent.substrateSandboxes.enabled }}
+{{- $port := .Values.kagent.substrateSandboxes.relayPort }}
+# M54: sandbox servers on a substrate SandboxClass reach their actors through this relay to
+# Substrate's router (internal/controller/substrate_relay.go). It runs the operator's binary under
+# the operator's service account, so its pod certificate is the identity Substrate's router admits,
+# apart from the operator so sandbox traffic and operator restarts do not touch each other.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentidp-substrate-relay
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+    control-plane: substrate-relay
+spec:
+  replicas: {{ .Values.kagent.substrateSandboxes.relayReplicas }}
+  selector:
+    matchLabels: {control-plane: substrate-relay, app.kubernetes.io/name: agent-idp}
+  template:
+    metadata:
+      labels: {control-plane: substrate-relay, app.kubernetes.io/name: agent-idp}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      serviceAccountName: agentidp-controller-manager
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: relay
+        image: "{{ .Values.operator.image.repository }}:{{ .Values.operator.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        command: [/manager]
+        args:
+        - --substrate-relay-only
+        - --substrate-relay-bind-address=:{{ $port }}
+        - --metrics-bind-address=0
+        - --health-probe-bind-address=:8081
+        - --kube-api-qps={{ .Values.operator.kubeAPIQPS }}
+        - --kube-api-burst={{ .Values.operator.kubeAPIBurst }}
+        ports:
+        - {containerPort: {{ $port }}, name: substrate-relay, protocol: TCP}
+        - {containerPort: 8081, name: health, protocol: TCP}
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+        livenessProbe:
+          httpGet: {path: /healthz, port: 8081}
+          periodSeconds: 20
+        readinessProbe:
+          httpGet: {path: /readyz, port: 8081}
+          periodSeconds: 10
+        resources:
+          {{- toYaml .Values.kagent.substrateSandboxes.relayResources | nindent 10 }}
+        volumeMounts:
+        - {mountPath: /run/substrate-podidentity, name: substrate-podidentity, readOnly: true}
+        - {mountPath: /run/substrate-servicedns, name: substrate-servicedns, readOnly: true}
+      volumes:
+      - name: substrate-podidentity
+        projected:
+          sources:
+          - podCertificate: {signerName: podidentity.podcert.ate.dev/identity, keyType: ECDSAP256, credentialBundlePath: credential-bundle.pem}
+      - name: substrate-servicedns
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector: {matchLabels: {podcert.ate.dev/canarying: live}}
+              path: trust-bundle.pem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentidp-substrate-relay
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  selector: {control-plane: substrate-relay, app.kubernetes.io/name: agent-idp}
+  ports:
+  - {name: http, port: {{ $port }}, targetPort: substrate-relay, protocol: TCP}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The relay's pods are left out of the namespace's default deny, as the operator's are (both call
+# the API server, which a namespaced policy cannot name portably); this admits only sandbox servers
+# to the relay port, and the kubelet's probes.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-substrate-relay-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {control-plane: substrate-relay, app.kubernetes.io/name: agent-idp}
+  policyTypes: [Ingress]
+  ingress:
+  - ports:
+    - {protocol: TCP, port: 8081}
+  - from:
+    - namespaceSelector: {}
+      podSelector: {matchExpressions: [{key: platform.agentidp.io/sandbox-server, operator: Exists}]}
+    ports:
+    - {protocol: TCP, port: {{ $port }}}
+{{- end }}
+{{- end }}

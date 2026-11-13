@@ -327,3 +327,33 @@ func TestAuthentication(t *testing.T) {
 		t.Error("an empty authenticator requires a credential")
 	}
 }
+
+// A sandbox in steady use must not expire between bumps when its idle TTL is near a minute.
+func TestBumpKeepsAShortTTLSandboxAlive(t *testing.T) {
+	kube := fake.NewClientBuilder().WithScheme(newScheme()).Build()
+	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	s := &Server{Kube: kube, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Namespace: ns, IdleTTL: time.Minute,
+		Clock: func() time.Time { return now }}
+	claim := &unstructured.Unstructured{}
+	claim.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+	claim.SetNamespace(ns)
+	claim.SetName("c")
+	if err := kube.Create(context.Background(), claim); err != nil {
+		t.Fatal(err)
+	}
+	deadline := func() time.Time {
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(sandbox.SandboxClaimGVK)
+		_ = kube.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "c"}, got)
+		v, _, _ := unstructured.NestedString(got.Object, "spec", "lifecycle", "shutdownTime")
+		at, _ := time.Parse(time.RFC3339, v)
+		return at
+	}
+	for range 12 { // a command every 10s for two minutes
+		s.bump(context.Background(), "c")
+		if !deadline().After(now) {
+			t.Fatalf("at %s the deadline %s has passed while the sandbox is in use", now, deadline())
+		}
+		now = now.Add(10 * time.Second)
+	}
+}

@@ -17,6 +17,8 @@ limitations under the License.
 package hardware
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -60,5 +62,86 @@ func TestApply(t *testing.T) {
 	}
 	if len(pod.Tolerations) != 1 || pod.Tolerations[0].Key != "nvidia.com/gpu" || pod.Tolerations[0].Effect != corev1.TaintEffectNoSchedule {
 		t.Errorf("tolerations = %+v, want the nvidia.com/gpu=present:NoSchedule toleration", pod.Tolerations)
+	}
+}
+
+func TestNodeTerms(t *testing.T) {
+	term := func(terms []corev1.NodeSelectorTerm, key string) []string {
+		for _, tm := range terms {
+			for _, r := range tm.MatchExpressions {
+				if r.Key == key {
+					return append(r.Values, string(r.Operator))
+				}
+			}
+		}
+		return nil
+	}
+	l4 := NodeTerms(&platformv1beta1.HardwareSpec{Accelerator: "gpu-l4"})
+	if len(l4) != 2 || !slices.Equal(term(l4, gkeAcceleratorLabel), []string{"nvidia-l4", "In"}) ||
+		!slices.Equal(term(l4, gfdProductLabel), []string{"NVIDIA-L4", "In"}) {
+		t.Errorf("gpu-l4: %+v, want a GKE term and a GPU Feature Discovery term (either matches)", l4)
+	}
+	ts := NodeTerms(&platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "timeslice"})
+	if !slices.Equal(term(ts, gkeSharingLabel), []string{"time-sharing", "In"}) || !slices.Equal(term(ts, gfdSharingLabel), []string{"time-slicing", "In"}) ||
+		!slices.Contains(term(ts, gfdProductLabel), "NVIDIA-L4-SHARED") {
+		t.Errorf("timeslice: %+v", ts)
+	}
+	if len(ts[0].MatchExpressions) != 2 {
+		t.Errorf("timeslice GKE term %+v: want the model and the sharing strategy together", ts[0])
+	}
+	mig := NodeTerms(&platformv1beta1.HardwareSpec{Accelerator: "gpu-h100", Fractional: "mig"})
+	if !slices.Equal(term(mig, gkePartitionLabel), []string{"Exists"}) || !slices.Equal(term(mig, gfdMIGStrategyLabel), []string{"single", "In"}) ||
+		term(mig, gfdProductLabel) != nil {
+		t.Errorf("mig: %+v", mig)
+	}
+}
+
+func TestApplySharing(t *testing.T) {
+	pod, c := &corev1.PodSpec{}, &corev1.Container{}
+	Apply(pod, c, &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "mps", Count: 1})
+	if !pod.HostIPC || pod.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		t.Errorf("mps: hostIPC=%v affinity=%+v", pod.HostIPC, pod.Affinity)
+	}
+	if got := c.Resources.Limits[GPUResourceName]; got.Value() != 1 {
+		t.Errorf("a GPU share is requested as one nvidia.com/gpu, got %v", got)
+	}
+	pod = &corev1.PodSpec{}
+	Apply(pod, &corev1.Container{}, &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "timeslice"})
+	if pod.HostIPC {
+		t.Error("only MPS needs the node's IPC namespace")
+	}
+}
+
+func TestDRA(t *testing.T) {
+	h := &platformv1beta1.HardwareSpec{Accelerator: "gpu-h100", Count: 2}
+	tmpl := ClaimTemplate("pool-gpu", "ns", h)
+	req := tmpl.Spec.Spec.Devices.Requests[0].Exactly
+	if req.DeviceClassName != DRADeviceClass || req.Count != 2 || len(req.Selectors) != 1 ||
+		!strings.Contains(req.Selectors[0].CEL.Expression, `"NVIDIA H100 80GB HBM3"`) {
+		t.Errorf("claim template request %+v", req)
+	}
+	pod, c := &corev1.PodSpec{}, &corev1.Container{}
+	Apply(pod, c, h)
+	pod.Containers = []corev1.Container{*c, {Name: "sidecar"}}
+	UseClaim(pod, "pool-gpu")
+	if _, ok := pod.Containers[0].Resources.Limits[GPUResourceName]; ok {
+		t.Error("the nvidia.com/gpu count must go under DRA")
+	}
+	if len(pod.Containers[0].Resources.Claims) != 1 || len(pod.Containers[1].Resources.Claims) != 0 {
+		t.Errorf("claims: GPU container %v, sidecar %v; want only the GPU container to claim", pod.Containers[0].Resources.Claims, pod.Containers[1].Resources.Claims)
+	}
+	if len(pod.ResourceClaims) != 1 || *pod.ResourceClaims[0].ResourceClaimTemplateName != "pool-gpu" {
+		t.Errorf("pod claims %+v", pod.ResourceClaims)
+	}
+	if pod.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		t.Error("the claim's selector picks the model; the node affinity must go")
+	}
+	if len(pod.Tolerations) != 1 {
+		t.Error("GPU nodes stay tainted under DRA: keep the toleration")
+	}
+	cpu := &corev1.PodSpec{Containers: []corev1.Container{{Name: "x"}}}
+	UseClaim(cpu, "t")
+	if len(cpu.ResourceClaims) != 0 {
+		t.Error("a pod without a GPU gets no claim")
 	}
 }

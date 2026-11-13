@@ -98,8 +98,10 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: agentidp-dex}
 subjects:
 - {kind: ServiceAccount, name: dex, namespace: {{ .Release.Namespace }}}
+{{- if .Values.networkPolicy.enabled }}
 ---
 {{ include "agent-idp.apiServerEgress" (dict "ctx" . "name" "agentidp-allow-dex-apiserver-egress" "app" "dex") }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: apps/v1
@@ -126,8 +128,10 @@ spec:
       securityContext:
         # The image names its user (dex) rather than its UID, which runAsNonRoot cannot check.
         runAsNonRoot: true
+        {{- if not (include "agent-idp.openshift" .) }}
         runAsUser: 1001
         runAsGroup: 1001
+        {{- end }}
         seccompProfile: {type: RuntimeDefault}
       containers:
       - name: dex

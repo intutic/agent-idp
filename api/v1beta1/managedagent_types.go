@@ -222,7 +222,6 @@ func (e HarnessEnvVar) EnvVar() corev1.EnvVar {
 // ModelSpec selects and configures the model backend a ManagedAgent talks to.
 //
 // +kubebuilder:validation:XValidation:rule="self.backend != 'ExternalAPI' || has(self.provider)",message="provider required when backend is ExternalAPI"
-// +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang']) || has(self.hardware)",message="hardware required for self-hosted GPU backends"
 // +kubebuilder:validation:XValidation:rule="!(self.backend in ['VLLM','SGLang','Ollama']) || has(self.modelPoolRef)",message="modelPoolRef required for self-hosted backends: name the ModelPool that serves this agent"
 // +kubebuilder:validation:XValidation:rule="!has(self.objective) || has(self.modelPoolRef)",message="model.objective names one of the ModelPool's routing.objectives, so it needs modelPoolRef"
 // +kubebuilder:validation:XValidation:rule="(self.backend == 'Vendor') == has(self.vendor)",message="model.vendor is set exactly when backend is Vendor"
@@ -265,7 +264,8 @@ type ModelSpec struct {
 	// +optional
 	Objective string `json:"objective,omitempty"`
 
-	// hardware configures the accelerator profile for self-hosted (VLLM/SGLang) backends.
+	// hardware restates the accelerator profile of the ModelPool that serves this agent. The pool's
+	// spec.hardware is what runs; admission warns when this one differs from it.
 	// +optional
 	Hardware *HardwareSpec `json:"hardware,omitempty"`
 

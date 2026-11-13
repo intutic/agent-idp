@@ -426,3 +426,44 @@ node. With a 2-vCPU node added, M20c passed 3/3. The lane script now adds that `
 whenever `WITH_KAITO=1` runs on the full platform, taking the lane to 10 vCPUs of
 `CPUS_ALL_REGIONS`. Teardown removed the cluster, its three pools, disks, bucket, NAT, router and
 the `aidp-lane` registry. Cost: about an hour of the three nodes, within the approved $2–4.
+
+## The provider-hub gaps lane — GPU, gVisor, microVMs and Substrate on GKE (2026-11-12)
+
+Three throwaway lanes in `us-central1-a`, each torn down the same day with the `aidp-lane` registry:
+**A**, the full platform (`PLATFORM=full NO_GPU=1 WITH_KVM=1`) plus a GKE Sandbox pool
+(`WITH_GVISOR=1`); **B**, the serving profile on one Spot L4 (`GPU_MODE=whole|timeslice|mps|dra`,
+`GPU_MACHINE_TYPE=g2-standard-8` for the sharing modes); **C**, OpenShift (OKD) on a VM, below.
+
+Passed:
+
+- **A:** M53 5/5, including a Declarative agent in a Substrate microVM (Kata on Cloud Hypervisor)
+  on a nested-virtualization node, answering through the gateway; M54 4/4 (sandboxes as Substrate
+  actors, through the relay Deployment); M44 12/12 on GKE Sandbox (real gVisor).
+- **B:** M56 in every mode: the GPU model is matched (a `gpu-l4` pool serves on the L4, a
+  `gpu-h100` pool stays Pending saying why), two pools share one L4 under time-sharing and under
+  MPS, and with `gpuAllocation: dra` a pool claims the L4 from NVIDIA's DRA driver by product name.
+  M55 trains on the L4 (`nvidia-smi` shows the OpenRL server's process).
+
+What the lanes found, each fixed in the tree:
+
+1. **atelet pulls actor images itself, anonymously.** A Substrate actor's image in a private Artifact
+   Registry failed its golden snapshot (`DENIED: Unauthenticated request`). On GKE,
+   `install-kagent-v1.sh` now points atelet at the node's kubelet credential provider.
+2. **A sandbox's idle deadline expired while it was in use.** The server moved it at most once a
+   minute; with `idleTTLSeconds` 60 a busy sandbox expired between moves. It now moves at least
+   every quarter of the TTL.
+3. **The Code Mode relay could not resolve NATS on GKE.** GKE's resolv.conf (`ndots:5`, six search
+   domains, two answered by the metadata server) made the relay's lookup outlast its 10-second dial.
+   The relay now dials an absolute name (trailing dot).
+4. **The OpenRL GPU image saw no driver, then no compiler.** GKE mounts the driver under
+   `/usr/local/nvidia`, which `LD_LIBRARY_PATH` must name; Triton compiles kernels at run time and
+   needs `gcc`. The CPU fallback had hidden both: the build passed on CPU while holding the GPU.
+5. **Substrate's microvm class ships no SandboxConfig through `kagent install`.**
+   `hack/kind/install-substrate-microvm.sh` stages Kata's kernel and image, virtiofsd and Cloud
+   Hypervisor into Substrate's object store from a Job (checked against the template's digests) and
+   applies the `microvm` SandboxConfig.
+6. **Smaller fixes:** M53's agent-sandbox class copies the cluster's `gvisor` RuntimeClass (handler
+   and scheduling) instead of naming `runsc`; release manifests download with retries
+   (`manifest()`), since a cut download stopped bootstraps; the DRA driver takes ~20 minutes to
+   publish its ResourceSlice on a fresh node; two lanes at once need distinct `MASTER_CIDR`, and one
+   region holds one all-subnets Cloud NAT, which the lanes share.

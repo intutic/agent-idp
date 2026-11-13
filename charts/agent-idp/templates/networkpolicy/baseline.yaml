@@ -28,7 +28,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-    - {key: control-plane, operator: NotIn, values: [controller-manager]}
+    - {key: control-plane, operator: NotIn, values: [controller-manager, substrate-relay]}
   policyTypes: [Ingress, Egress]
 ---
 apiVersion: networking.k8s.io/v1
@@ -41,7 +41,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-    - {key: control-plane, operator: NotIn, values: [controller-manager]}
+    - {key: control-plane, operator: NotIn, values: [controller-manager, substrate-relay]}
   policyTypes: [Ingress, Egress]
   ingress:
   - from:
@@ -60,7 +60,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-    - {key: control-plane, operator: NotIn, values: [controller-manager]}
+    - {key: control-plane, operator: NotIn, values: [controller-manager, substrate-relay]}
   policyTypes: [Egress]
   egress:
   - to:

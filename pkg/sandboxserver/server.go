@@ -427,14 +427,16 @@ func (s *Server) awaitDaemon(ctx context.Context, claim string) (string, error) 
 	}
 }
 
-// bump moves claim's idle deadline to IdleTTL from now, at most once a minute.
+// bump moves claim's idle deadline to IdleTTL from now, at most once a minute, and at least every
+// quarter of IdleTTL: with a TTL near a minute, a once-a-minute bump let a sandbox in steady use
+// expire between bumps (found live on GKE, 2026-11-12).
 func (s *Server) bump(ctx context.Context, claim string) {
 	s.mu.Lock()
 	if s.bumped == nil {
 		s.bumped = map[string]time.Time{}
 	}
 	last, now := s.bumped[claim], s.now()
-	due := now.Sub(last) >= bumpEvery
+	due := now.Sub(last) >= min(bumpEvery, s.IdleTTL/4)
 	if due {
 		s.bumped[claim] = now
 	}

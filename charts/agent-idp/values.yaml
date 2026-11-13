@@ -85,6 +85,10 @@ operator:
     vllmStandaloneImage: ""
     sglangStandaloneImage: ""
     ollamaStandaloneImage: ""
+    # gpuAllocation is how ModelPools get GPUs: "" asks the NVIDIA device plugin for
+    # nvidia.com/gpu; "dra" claims them from NVIDIA's DRA driver (DeviceClass gpu.nvidia.com),
+    # selecting the model by product name. DRA serves Standalone pools with whole GPUs.
+    gpuAllocation: ""
     # endpointPickerImage: llm-d's endpoint picker a ModelPool in routing.mode InferencePool
     # runs (empty = the operator's pinned llm-d-router release, hack/versions.env
     # LLM_D_ROUTER_VERSION).
@@ -129,6 +133,11 @@ apiServer:
   # kubectl -n agentidp-system port-forward svc/agentidp-api 8091). The bundled Dex's issuer and
   # the console's sign-in redirect are built from it.
   externalURL: https://localhost:8091
+  # route (OpenShift): a Route to the API with TLS passed through; host empty lets the router
+  # name it. Rendered only where route.openshift.io is served.
+  route:
+    enabled: false
+    host: ""
   # oidc lets the API accept ID tokens from an OpenID Connect provider besides Kubernetes tokens:
   # the bundled Dex (dex.enabled fills issuerURL and jwksURL), or any issuer a deployment names
   # here (Keycloak, Okta, Google...). The API verifies tokens itself — signature, issuer,
@@ -320,14 +329,19 @@ kagent:
   # an actor's model and tool traffic — NetworkPolicies that admit "kagent" must admit it too.
   substrateNamespace: ate-system
   # SandboxServices on a substrate SandboxClass (M54; docs/guides/sandbox-classes.md): the operator
-  # calls Substrate's API with its pod certificate and relays sandbox servers' requests to
-  # Substrate's router on relayPort (Service agentidp-substrate-relay). Substrate's install must
+  # calls Substrate's API with its pod certificate, and a relay Deployment
+  # (agentidp-substrate-relay, the operator's binary and service account, so the same identity)
+  # passes sandbox servers' requests to Substrate's router on relayPort. Substrate's install must
   # make the operator's identity a bootstrap owner and admit it at the router
   # (hack/kind/install-kagent-v1.sh does). Off where Substrate is not installed: the pod
   # certificate's signer would never answer, and the operator would not start.
   substrateSandboxes:
     enabled: false
     relayPort: 8094
+    relayReplicas: 2
+    relayResources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {memory: 256Mi}
   # The identity (kagent's x-user-id, unsecure auth mode) the operator creates
   # AgentInstances under and the session router invokes them as. Instances are creator-scoped.
   principal: agentidp-operator
@@ -709,6 +723,10 @@ workflowTemplates:
       requests: {cpu: 500m, memory: 1Gi}
       limits: {memory: 4Gi}
     volumeSize: 20Gi
+    # tolerations for the build's pod. GPU mode: serverImage the server-gpu target of
+    # images/openrl, serverResources with nvidia.com/gpu: 1 in its limits, and the GPU nodes'
+    # taint here ([{key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}]).
+    tolerations: []
 
 sandboxPool:
   enabled: true

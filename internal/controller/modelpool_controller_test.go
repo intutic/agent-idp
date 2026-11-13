@@ -30,6 +30,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -42,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/inference"
@@ -177,6 +179,41 @@ var _ = Describe("ModelPoolReconciler", func() {
 		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Reason).To(Equal("DeploymentNotReady"))
+	})
+
+	It("claims a Standalone pool's GPU from the DRA driver when GPUs are allocated by DRA, and refuses a shared GPU there", func() {
+		artifact := newVerifiedArtifact("dra-artifact-" + randSuffix())
+		name := "dra-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier, GPUAllocation: hardware.AllocationDRA}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		tmpl := &resourcev1.ResourceClaimTemplate{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-gpu"}, tmpl)).To(Succeed())
+		Expect(tmpl.Spec.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression).To(ContainSubstring(`"NVIDIA L4"`))
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		podSpec := dep.Spec.Template.Spec
+		Expect(podSpec.ResourceClaims).To(HaveLen(1))
+		Expect(*podSpec.ResourceClaims[0].ResourceClaimTemplateName).To(Equal(name + "-gpu"))
+		Expect(podSpec.Containers[0].Resources.Limits).NotTo(HaveKey(corev1.ResourceName("nvidia.com/gpu")))
+
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "timeslice", Count: 1}
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
+		Expect(cond.Reason).To(Equal("UnsupportedHardware"))
+		Expect(cond.Message).To(ContainSubstring("fractional"))
 	})
 
 	It("scales a Standalone pool with an HPA when maxReplicas lies above its floor, without resetting replicas on the way in, and drops the HPA on the way out", func() {

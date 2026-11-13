@@ -209,3 +209,11 @@ for classes an installation adds itself.
 {{- if $i }}{{ "\n" }}{{ end }}- {protocol: TCP, port: {{ $p }}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+agent-idp.openshift is "true" on a cluster serving OpenShift's SecurityContextConstraints, whose
+restricted SCC assigns pods' user and fsGroup from the namespace's range and refuses fixed ones.
+*/}}
+{{- define "agent-idp.openshift" -}}
+{{- if .Capabilities.APIVersions.Has "security.openshift.io/v1" }}true{{ end }}
+{{- end }}

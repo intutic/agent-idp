@@ -374,8 +374,8 @@ fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM c
 	-$(KIND) delete cluster --name agentidp-spoke-us
 	-$(KIND) delete cluster --name agentidp-spoke-$(or $(RESERVED_TENANT),acme)
 	-$(KIND) delete cluster --name $(MIXED_KARMADA_SPOKE)
-	@# Only the mixed lane records this spoke; the single-backend lanes would find its record stale.
-	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster $(MIXED_KARMADA_SPOKE) --ignore-not-found --wait=false
+	@# The hub's records of the deleted spokes; bring-up joins and accepts them afresh.
+	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster,managedcluster agentidp-spoke-eu agentidp-spoke-us agentidp-spoke-$(or $(RESERVED_TENANT),acme) $(MIXED_KARMADA_SPOKE) --ignore-not-found --wait=false
 	@# The vCluster lane's spoke (hack/fleet/bootstrap-fleet-vcluster.sh): its port-forward, records and vCluster.
 	-@pid_file="$${TMPDIR:-/tmp}/agentidp-vcluster/agentidp-spoke-vc.pid"; \
 	  if [ -f "$$pid_file" ]; then loop="$$(cat "$$pid_file")"; kids="$$(pgrep -P "$$loop")"; \
@@ -383,6 +383,8 @@ fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM c
 	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster,managedcluster agentidp-spoke-vc --ignore-not-found --wait=false
 	-helm --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --kube-context kind-$(DEV_KIND_CLUSTER) -n vc-agentidp-spoke-vc uninstall agentidp-spoke-vc --ignore-not-found
 	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete ns vc-agentidp-spoke-vc --ignore-not-found --wait=false
+	@# OCM keeps a deleted cluster's namespace while its lease is there.
+	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete ns agentidp-spoke-eu agentidp-spoke-us agentidp-spoke-$(or $(RESERVED_TENANT),acme) $(MIXED_KARMADA_SPOKE) agentidp-spoke-vc --ignore-not-found --wait=false
 	@# The Karmada lane's port-forward to karmada-apiserver (hack/fleet/bootstrap-fleet-karmada.sh).
 	-@pid_file="$(or $(KARMADA_DATA),$${TMPDIR:-/tmp}/agentidp-karmada)-work/port-forward.pid"; \
 	  if [ -f "$$pid_file" ]; then loop="$$(cat "$$pid_file")"; kids="$$(pgrep -P "$$loop")"; \

@@ -47,7 +47,8 @@ type inventoryComponent struct {
 	namespace, workload string
 }
 
-// inventoryComponents are the upstreams the platform integrates with, in bootstrap's order.
+// inventoryComponents are the upstreams the platform integrates with, in bootstrap's order, then
+// those it runs beside.
 var inventoryComponents = []inventoryComponent{
 	{"cert-manager", schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}, "cert-manager", "cert-manager"},
 	{"kagent", schema.GroupVersionKind{Group: "api.kagent.dev", Version: "v1alpha3", Kind: "AgentTemplate"}, "kagent", "kagent-controller"},
@@ -63,6 +64,10 @@ var inventoryComponents = []inventoryComponent{
 	{"external-secrets", schema.GroupVersionKind{Group: "external-secrets.io", Version: "v1", Kind: "ExternalSecret"}, "external-secrets", "external-secrets"},
 	{"open-cluster-management", schema.GroupVersionKind{Group: "cluster.open-cluster-management.io", Version: "v1", Kind: "ManagedCluster"},
 		"open-cluster-management", "cluster-manager"},
+	// Not installed by bootstrap: reported so an Open Data Hub the platform runs beside is visible
+	// (its operator as OLM installs it, in openshift-operators).
+	{"open-data-hub", schema.GroupVersionKind{Group: "datasciencecluster.opendatahub.io", Version: "v3", Kind: "DataScienceCluster"},
+		"openshift-operators", "opendatahub-operator-controller-manager"},
 }
 
 // PlatformInventoryReconciler keeps the inventory ("cluster") of the upstreams this platform

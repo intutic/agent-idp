@@ -17,7 +17,16 @@ limitations under the License.
 package substrate
 
 import (
+	"context"
+	"maps"
+	"slices"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/intutic/agent-idp/pkg/substrate/ateapipb"
 )
@@ -62,5 +71,81 @@ func TestSetMember(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// pruneFake is ate-api for PruneAtespaces: atespaces with their age, contents and policy.
+type pruneFake struct {
+	ateapipb.ControlClient
+	age      map[string]time.Duration
+	actors   map[string]int
+	policies map[string]bool
+	deleted  []string
+}
+
+func (f *pruneFake) ListAtespaces(_ context.Context, in *ateapipb.ListAtespacesRequest, _ ...grpc.CallOption) (*ateapipb.ListAtespacesResponse, error) {
+	names := slices.Sorted(maps.Keys(f.age))
+	page, next := names[:2], "p2" // two pages, so pagination is exercised
+	if in.GetOptions().GetPageToken() == "p2" {
+		page, next = names[2:], ""
+	}
+	out := &ateapipb.ListAtespacesResponse{NextPageToken: next}
+	for _, n := range page {
+		out.Atespaces = append(out.Atespaces, &ateapipb.Atespace{Metadata: &ateapipb.ResourceMetadata{Name: n,
+			CreateTime: timestamppb.New(time.Now().Add(-f.age[n]))}})
+	}
+	return out, nil
+}
+
+func (f *pruneFake) ListActors(_ context.Context, in *ateapipb.ListActorsRequest, _ ...grpc.CallOption) (*ateapipb.ListActorsResponse, error) {
+	out := &ateapipb.ListActorsResponse{}
+	for range f.actors[in.GetAtespace()] {
+		out.Actors = append(out.Actors, &ateapipb.Actor{})
+	}
+	return out, nil
+}
+
+func (f *pruneFake) ListActorTemplates(context.Context, *ateapipb.ListActorTemplatesRequest, ...grpc.CallOption) (*ateapipb.ListActorTemplatesResponse, error) {
+	return &ateapipb.ListActorTemplatesResponse{}, nil
+}
+
+func (f *pruneFake) DeleteAtespaceAccessPolicy(
+	_ context.Context, in *ateapipb.DeleteAtespaceAccessPolicyRequest, _ ...grpc.CallOption,
+) (*ateapipb.AccessPolicy, error) {
+	if in.GetName() != accessPolicyName {
+		return nil, status.Error(codes.InvalidArgument, "name")
+	}
+	if !f.policies[in.GetAtespace().GetName()] {
+		return nil, status.Error(codes.NotFound, "no policy")
+	}
+	delete(f.policies, in.GetAtespace().GetName())
+	return &ateapipb.AccessPolicy{}, nil
+}
+
+func (f *pruneFake) DeleteAtespace(_ context.Context, in *ateapipb.DeleteAtespaceRequest, _ ...grpc.CallOption) (*ateapipb.Atespace, error) {
+	n := in.GetAtespace().GetName()
+	if f.actors[n] > 0 || f.policies[n] { // as ate-api: a foreign key holds a non-empty atespace
+		return nil, status.Error(codes.FailedPrecondition, "not empty")
+	}
+	f.deleted = append(f.deleted, n)
+	return &ateapipb.Atespace{}, nil
+}
+
+func TestPruneAtespaces(t *testing.T) {
+	f := &pruneFake{
+		age:      map[string]time.Duration{"gone": time.Hour, "gone-with-policy": time.Hour, "live": time.Hour, "orphan-actors": time.Hour, "young": time.Minute},
+		actors:   map[string]int{"orphan-actors": 2},
+		policies: map[string]bool{"gone-with-policy": true},
+	}
+	keep := func(n string) bool { return n == "live" }
+	pruned, busy, err := PruneAtespaces(context.Background(), f, keep, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"gone", "gone-with-policy"}; !slices.Equal(pruned, want) || !slices.Equal(f.deleted, want) {
+		t.Errorf("pruned %v, deleted %v; want %v (a kept, young or non-empty atespace stays)", pruned, f.deleted, want)
+	}
+	if !slices.Equal(busy, []string{"orphan-actors"}) {
+		t.Errorf("busy = %v, want the atespace still holding actors", busy)
 	}
 }

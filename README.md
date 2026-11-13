@@ -183,7 +183,9 @@ A self-hosted model (`ModelPool`) can be routed through the shared Gateway inste
 and prefix-cache hits, and a second pool can take a weighted share as a canary. See
 [docs/guides/inference-pool-routing.md](docs/guides/inference-pool-routing.md). A Standalone pool whose
 `autoscaling.maxReplicas` lies above its floor scales on CPU with a HorizontalPodAutoscaler
-([docs/guides/modelpool-autoscaling.md](docs/guides/modelpool-autoscaling.md)).
+([docs/guides/modelpool-autoscaling.md](docs/guides/modelpool-autoscaling.md)). A pool's `hardware`
+picks the GPU model, a share of a GPU (time-slicing, MPS or MIG), or GPUs claimed through DRA
+([docs/guides/gpu-hardware.md](docs/guides/gpu-hardware.md)).
 
 A harness whose model only its vendor hosts (`model.backend: Vendor`) reaches the vendor through
 its egress gateway. The gateway terminates the vendor's TLS with a CA of the agent's own, holds the

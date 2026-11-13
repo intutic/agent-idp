@@ -62,6 +62,19 @@ CHART_DIR="${ROOT_DIR}/charts/agent-idp"
 
 log() { echo "==> $*"; }
 
+# manifest URL: a release manifest downloaded with retries into a cache, so a connection the
+# network drops halfway (kubectl apply -f <url> has no retry) does not stop the bootstrap.
+manifest() {
+  local url="$1" dir="${TMPDIR:-/tmp}/agentidp-manifests" file
+  file="${dir}/$(printf '%s' "${url}" | shasum -a 256 | cut -c1-16)-${url##*/}"
+  mkdir -p "${dir}"
+  if [[ ! -s "${file}" ]]; then
+    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o "${file}.part" "${url}" || { echo "could not download ${url}" >&2; return 1; }
+    mv -f "${file}.part" "${file}"
+  fi
+  printf '%s\n' "${file}"
+}
+
 # TARGET=gke stands the same platform up on an existing GKE cluster instead of kind — the closing
 # lane (hack/serving/bootstrap-serving-gke.sh PLATFORM=full) runs it so the kind gates can run
 # unchanged against real cloud infrastructure. It needs:
@@ -195,7 +208,7 @@ kubectl wait --for=condition=Ready nodes --all --timeout=120s
 fi
 
 log "3/15: cert-manager ${CERT_MANAGER_VERSION} (our admission webhooks need it)"
-kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
+kubectl apply -f "$(manifest "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml")"
 kubectl -n cert-manager wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 # A cluster that still runs kagent 0.10.x (agents.kagent.dev) cannot take kagent 1.0: one CRD group,
@@ -232,7 +245,7 @@ for crd in sandboxes.agents.x-k8s.io sandboxclaims.extensions.agents.x-k8s.io \
     exit 1
   fi
 done
-kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
+kubectl apply -f "$(manifest "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml")"
 # What a pre-1.0 install left behind for its conversion webhook (agent-sandbox v1.0.0's upgrade
 # notes); nothing on a fresh cluster.
 kubectl -n agent-sandbox-system delete svc/agent-sandbox-webhook-service secret/agent-sandbox-webhook-certs \
@@ -254,15 +267,15 @@ kubectl -n spire-server wait --for=condition=Ready pods -l app.kubernetes.io/nam
 log "7/15: Gateway API ${GATEWAY_API_VERSION} CRDs + Inference Extension ${GATEWAY_API_INFERENCE_EXTENSION_VERSION} + agentgateway ${AGENTGATEWAY_VERSION} (M15 traffic plane — fronts both kagent's per-agent Services and sandboxed agents' headless Services; installed after both exist as API groups so HTTPRoutes/AgentgatewayBackends this operator creates always have a real target group to validate against, even though neither hard-depends on live objects existing yet)"
 # Gateway API's own CRDs (Gateway/HTTPRoute/GatewayClass/...) are a separate k8s-sigs
 # project agentgateway does NOT bundle — install the standard channel first.
-kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml"
+kubectl apply -f "$(manifest "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml")"
 # Gateway API Inference Extension's InferencePool (its stable v1 only): a ModelPool with
 # spec.routing.mode InferencePool routes its model traffic through the Gateway to an endpoint
 # picker. Before agentgateway, whose controller watches InferencePools when the extension is on.
-kubectl apply -f "https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/${GATEWAY_API_INFERENCE_EXTENSION_VERSION}/v1-manifests.yaml"
+kubectl apply -f "$(manifest "https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/${GATEWAY_API_INFERENCE_EXTENSION_VERSION}/v1-manifests.yaml")"
 # llm-d's InferenceObjective (a ModelPool's routing.objectives; the endpoint picker reads them) and
 # InferenceModelRewrite, at the router release the endpoint picker runs.
 for crd in inferenceobjectives inferencemodelrewrites; do
-  kubectl apply --server-side -f "https://raw.githubusercontent.com/llm-d/llm-d-router/${LLM_D_ROUTER_VERSION}/config/crd/bases/llm-d.ai_${crd}.yaml"
+  kubectl apply --server-side -f "$(manifest "https://raw.githubusercontent.com/llm-d/llm-d-router/${LLM_D_ROUTER_VERSION}/config/crd/bases/llm-d.ai_${crd}.yaml")"
 done
 # CRD chart before control plane — verified live (kind, Aug 2026): installing the
 # "agentgateway" control-plane chart before agentgateway-crds' CRDs exist crash-loops the
@@ -352,7 +365,7 @@ kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f -
 # creates on the first run — that patch deliberately overrides quick-start-minimal's own
 # (broken — see the GOTCHA below) default, and a plain re-apply here would otherwise 409.
 kubectl apply --server-side --force-conflicts -n argo -f \
-  "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml"
+  "$(manifest "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml")"
 # quick-start-minimal bundles its own MinIO (an old quay.io tag that no longer pulls — found live
 # 2026-09-24, 401 from quay.io) and an httpbin demo; neither is used: the artifact repository is
 # pointed at the chart's MinIO below. Drop them so the readiness wait is on Argo itself.
@@ -363,7 +376,7 @@ kubectl -n argo wait --for=condition=Available --timeout="${READY_TIMEOUT}" depl
 log "10b/15: Argo Events ${ARGO_EVENTS_VERSION} (row 6, M19b — cluster-wide controller; the chart renders the EventBus + sensor ServiceAccount in the pipelines namespace)"
 kubectl create ns argo-events --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply --server-side --force-conflicts -n argo-events -f \
-  "https://github.com/argoproj/argo-events/releases/download/${ARGO_EVENTS_VERSION}/install.yaml"
+  "$(manifest "https://github.com/argoproj/argo-events/releases/download/${ARGO_EVENTS_VERSION}/install.yaml")"
 kubectl -n argo-events wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 log "11/15: Kyverno ${KYVERNO_VERSION} (policy engine — M11's baseline ClusterPolicies need its CRDs live before our chart applies them)"
@@ -376,7 +389,7 @@ helm upgrade --install kyverno kyverno/kyverno --version "${KYVERNO_VERSION}" \
 log "12/15: Kueue ${KUEUE_VERSION} (per-tenant GPU/CPU quota over Argo fine-tune Workflow pods, M12e — see charts/agent-idp/README.md for why this stays off the RayService serving path)"
 # --server-side, not plain apply: same large-CRD annotation-limit reason as the Argo step
 # below (Kueue's CRDs embed similarly large OpenAPI schemas).
-kubectl apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml"
+kubectl apply --server-side -f "$(manifest "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml")"
 kubectl -n kueue-system wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 # GOTCHA (verified live, Aug 2026): kueue-webhook-service has no Endpoints for a few seconds
 # right after the Deployment goes Available — any ClusterQueue/LocalQueue/ResourceFlavor
@@ -484,6 +497,11 @@ if [[ "${TARGET}" != "gke" ]]; then
     "http://localhost:${LOCAL_REGISTRY_PORT}/v2/sandbox-exec/manifests/${IMG_TAG}" | awk 'tolower($1)=="docker-content-digest:" {print $2}' | tr -d '\r')"
   [[ "${exec_digest}" == sha256:* ]] || { echo "could not resolve sandbox-exec's digest in kind-registry" >&2; exit 1; }
   SANDBOX_EXEC_SUBSTRATE_IMAGE="localhost:${LOCAL_REGISTRY_PORT}/sandbox-exec@${exec_digest}"
+else
+  # On GKE atelet pulls the exec daemon from the lane registry, by digest (M54).
+  exec_digest="$(docker buildx imagetools inspect "${IMG_PREFIX}/sandbox-exec:${IMG_TAG}" --format '{{.Manifest.Digest}}')"
+  [[ "${exec_digest}" == sha256:* ]] || { echo "could not resolve sandbox-exec's digest in ${IMG_PREFIX}" >&2; exit 1; }
+  SANDBOX_EXEC_SUBSTRATE_IMAGE="${IMG_PREFIX}/sandbox-exec@${exec_digest}"
 fi
 image a2acaller "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.a2acaller"
 image memory-mcp "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.memory-mcp"

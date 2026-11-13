@@ -63,6 +63,10 @@ type Options struct {
 	// Provider is the kind of S3 store as rclone names it (AWS, GCS, Ceph, Minio, Other...):
 	// stores differ in how they sign requests. Empty: AWS without an endpoint, Other with one.
 	Provider string
+	// AssignedIDs leaves the sync's user and the pod's fsGroup to the cluster: OpenShift's
+	// restricted SecurityContextConstraints assign them from the namespace's range (the fsGroup
+	// too, so the volume is still writable) and refuse any other.
+	AssignedIDs bool
 }
 
 // Load is what an engine builder needs: the reference to load, and the sync to run first.
@@ -75,6 +79,8 @@ type Load struct {
 	Init *corev1.Container
 	// Volume is the model directory: the pool's cache PVC or an emptyDir.
 	Volume corev1.Volume
+	// assignedIDs is Options.AssignedIDs.
+	assignedIDs bool
 }
 
 // Synced reports whether the engine loads files this plan mirrored from the store.
@@ -90,7 +96,7 @@ func IsOllama(uri string) bool { return strings.HasPrefix(uri, "ollama://") }
 // sourceRef its spec.source.ref (the fallback the engine resolves itself when the artifact
 // was not put in the store).
 func Plan(pool *platformv1beta1.ModelPool, artifactName, uri, sourceRef string, opts Options) Load {
-	load := Load{Ref: sourceRef, Volume: cacheVolume(pool)}
+	load := Load{Ref: sourceRef, Volume: cacheVolume(pool), assignedIDs: opts.AssignedIDs}
 	switch {
 	case IsS3(uri):
 		dest := CacheMountPath + "/" + artifactName
@@ -141,13 +147,17 @@ echo "synced s3://%[1]s -> %[2]s"`, bucketAndPrefix, dest)
 			corev1.EnvVar{Name: "RCLONE_CONFIG_STORE_FORCE_PATH_STYLE", Value: "true"})
 	}
 	user, nonRoot := syncGroup, true
+	sc := &corev1.SecurityContext{RunAsUser: &user, RunAsGroup: &user, RunAsNonRoot: &nonRoot}
+	if opts.AssignedIDs {
+		sc = &corev1.SecurityContext{RunAsNonRoot: &nonRoot}
+	}
 	return &corev1.Container{
 		Name:    InitContainerName,
 		Image:   opts.ClientImage,
 		Command: []string{"/bin/sh", "-c", script},
 		Env:     env,
 		// The sync runs as syncGroup, so the model directory it creates belongs to that group.
-		SecurityContext: &corev1.SecurityContext{RunAsUser: &user, RunAsGroup: &user, RunAsNonRoot: &nonRoot},
+		SecurityContext: sc,
 		VolumeMounts:    []corev1.VolumeMount{{Name: CacheVolumeName, MountPath: CacheMountPath}},
 	}
 }
@@ -176,7 +186,7 @@ func (l Load) Attach(podSpec *corev1.PodSpec) {
 	podSpec.Volumes = append(podSpec.Volumes, l.Volume)
 	if l.Init != nil {
 		podSpec.InitContainers = append(podSpec.InitContainers, *l.Init)
-		if l.Volume.PersistentVolumeClaim != nil {
+		if l.Volume.PersistentVolumeClaim != nil && !l.assignedIDs {
 			if podSpec.SecurityContext == nil {
 				podSpec.SecurityContext = &corev1.PodSecurityContext{}
 			}

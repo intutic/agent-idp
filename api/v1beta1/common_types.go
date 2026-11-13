@@ -202,21 +202,23 @@ var AllowedProviders = []string{
 }
 
 // HardwareSpec describes the accelerator profile requested for a self-hosted model
-// backend. Shared by ManagedAgent.spec.model.hardware and ModelPool.spec.hardware.
-// The values nothing here can honour are refused rather than ignored (2026-11-12): GPU sharing,
-// and TPUs, which no serving engine here runs on.
-// +kubebuilder:validation:XValidation:rule="!has(self.fractional) || self.fractional == 'none'",message="fractional GPU sharing (mig, mps, timeslice) is not implemented yet: a workload gets whole GPUs"
+// backend, read from ModelPool.spec.hardware. TPUs are refused rather than ignored: no serving
+// engine here runs on them.
 // +kubebuilder:validation:XValidation:rule="!has(self.accelerator) || !self.accelerator.startsWith('tpu-')",message="no serving engine here runs on TPUs: use a gpu-* accelerator, or none"
+// +kubebuilder:validation:XValidation:rule="!has(self.fractional) || self.fractional == 'none' || (has(self.accelerator) && self.accelerator.startsWith('gpu-') && (!has(self.count) || self.count == 1))",message="fractional GPU sharing needs a gpu-* accelerator and count 1: a workload gets one share of one GPU"
 type HardwareSpec struct {
-	// accelerator selects the compute class backing this workload: a gpu-* value requests whole
-	// NVIDIA GPUs (count of them). The GPU model is not yet matched to nodes: any GPU node serves.
+	// accelerator selects the compute class backing this workload: a gpu-* value requests count
+	// NVIDIA GPUs of that model, matched to nodes by the GKE accelerator label or the GPU
+	// Operator's product label (or, with DRA allocation, by the device's product name).
 	// +kubebuilder:validation:Enum=none;gpu-l4;gpu-a100;gpu-h100;gpu-b200;tpu-v5e;tpu-v6e
 	// +kubebuilder:default=none
 	// +optional
 	Accelerator string `json:"accelerator,omitempty"`
 
-	// fractional selects a GPU-sharing strategy for isolation-sensitive vs. cost-sensitive
-	// tenants sharing one physical device.
+	// fractional runs the workload on one share of a GPU that nodes already share: timeslice
+	// (time-slicing, no memory isolation), mps (NVIDIA MPS, the pod gets hostIPC) or mig (a MIG
+	// slice, single strategy). The node's sharing is set up by the cluster (a GKE node pool's
+	// gpu-sharing-strategy or partition size, or the GPU Operator's config); this selects it.
 	// +kubebuilder:validation:Enum=none;mig;mps;timeslice
 	// +kubebuilder:default=none
 	// +optional

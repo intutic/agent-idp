@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/equality"
+
 	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -267,6 +269,7 @@ func (v *ManagedAgentCustomValidator) validate(ctx context.Context, ma *platform
 	}
 	warnings = append(warnings, v.externalWarnings(ma)...)
 	warnings = append(warnings, v.replicasWarnings(ma)...)
+	warnings = append(warnings, v.hardwareWarnings(ctx, ma)...)
 	classWarnings, err := v.validateHarnessClass(ctx, ma)
 	if err != nil {
 		return nil, err
@@ -717,6 +720,23 @@ func (v *ManagedAgentCustomValidator) replicasWarnings(ma *platformv1beta1.Manag
 		why = "kagent runs one instance per session, and its capacity is the Substrate WorkerPool's"
 	}
 	return admission.Warnings{fmt.Sprintf("spec.replicas=%d has no effect: %s; it reports no replicas for an autoscaler to scale", *r, why)}
+}
+
+// hardwareWarnings says when spec.model.hardware disagrees with the ModelPool's: the pool's
+// hardware is what serves the agent.
+func (v *ManagedAgentCustomValidator) hardwareWarnings(ctx context.Context, ma *platformv1beta1.ManagedAgent) admission.Warnings {
+	m := ma.Spec.Model
+	if m.Hardware == nil || m.ModelPoolRef == "" {
+		return nil
+	}
+	pool := &platformv1beta1.ModelPool{}
+	if v.Client.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: m.ModelPoolRef}, pool) != nil {
+		return nil
+	}
+	if equality.Semantic.DeepEqual(m.Hardware, pool.Spec.Hardware) {
+		return nil
+	}
+	return admission.Warnings{fmt.Sprintf("model.hardware differs from ModelPool %s's hardware, which is what serves this agent", pool.Name)}
 }
 
 // externalWarnings tells the author of an External agent what the platform does not do for it.

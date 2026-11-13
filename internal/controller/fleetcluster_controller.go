@@ -410,11 +410,8 @@ func fleetClusterConditions(fc *platformv1beta1.FleetCluster, obs fleetClusterOb
 			Labels:          obs.labels,
 			Zones:           obs.zones,
 		}
-		classesClaim, classesClaimed := obs.claims[fleet.SandboxClassesClaim]
-		classesComplete := false
-		if classesClaimed {
-			reported.SandboxClasses, classesComplete = fleet.ParseSandboxClassesClaim(classesClaim)
-		}
+		var classesComplete bool
+		reported.SandboxClasses, _, classesComplete = fleet.ParseSandboxClassesClaims(obs.claims)
 		// A claim the cluster does not make is no disagreement; one it makes must match. A tenant
 		// claim on a cluster this record does not reserve is a disagreement too.
 		var diffs []string

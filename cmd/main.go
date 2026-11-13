@@ -40,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -91,6 +92,8 @@ func main() {
 	var metricsAddr string
 	var apiAddr, apiCertPath, apiDexURL string
 	var substrateRelayAddr string
+	var substrateRelayPort int
+	var substrateRelayOnly bool
 	var apiOIDC apiserver.OIDCConfig
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
@@ -112,7 +115,11 @@ func main() {
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.StringVar(&apiAddr, "api-bind-address", ":8091", "The address the platform API + console (row 5) binds to; \"0\" disables it.")
 	flag.StringVar(&substrateRelayAddr, "substrate-relay-bind-address", "0",
-		"The address the relay from sandbox servers to Agent Substrate's router binds to (Service agentidp-substrate-relay); \"0\" disables it.")
+		"The address the relay from sandbox servers to Agent Substrate's router binds to in this process; \"0\" serves none here.")
+	flag.IntVar(&substrateRelayPort, "substrate-relay-port", 0,
+		"The port of Service agentidp-substrate-relay, where sandbox servers reach the relay when it runs in its own Deployment; 0 when none does.")
+	flag.BoolVar(&substrateRelayOnly, "substrate-relay-only", false,
+		"Serve only the relay to Agent Substrate's router (at --substrate-relay-bind-address): no controllers, webhooks or APIs.")
 	flag.StringVar(&apiCertPath, "api-cert-path", "", "The directory that contains the platform API's tls.crt/tls.key; empty generates a self-signed pair.")
 	flag.StringVar(&apiOIDC.IssuerURL, "api-oidc-issuer-url", "",
 		"An OpenID Connect issuer whose ID tokens the platform API accepts besides Kubernetes tokens; empty disables OIDC sign-in.")
@@ -244,6 +251,19 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
+	}
+
+	// OpenShift's restricted SecurityContextConstraints assign pods' user and fsGroup from the
+	// namespace's range and refuse fixed ones: the pods the operator renders then leave them unset.
+	_, sccErr := discovery.NewDiscoveryClientForConfigOrDie(restConfig).ServerResourcesForGroupVersion("security.openshift.io/v1")
+	assignedIDs := sccErr == nil
+	if assignedIDs {
+		setupLog.Info("OpenShift detected: rendered pods take their user and fsGroup from the namespace")
+	}
+
+	if substrateRelayOnly {
+		runSubstrateRelay(mgr, substrateRelayAddr)
+		return
 	}
 
 	if err := controller.SetupIndexers(context.Background(), mgr.GetFieldIndexer()); err != nil {
@@ -378,7 +398,7 @@ func main() {
 		setupLog.Error(err, "invalid KAGENT_API_VERSION")
 		os.Exit(1)
 	}
-	substrateAPI, substrateRelay := setupSubstrate(mgr, substrateRelayAddr)
+	substrateAPI, substrateRelay := setupSubstrate(mgr, substrateRelayAddr, substrateRelayPort)
 	kagentOptions := controller.KagentOptions{
 		API:              kagentAPI,
 		Namespace:        os.Getenv("KAGENT_NAMESPACE"),
@@ -509,6 +529,8 @@ func main() {
 		VLLMStandaloneImage:   os.Getenv("VLLM_STANDALONE_IMAGE"),
 		SGLangStandaloneImage: os.Getenv("SGLANG_STANDALONE_IMAGE"),
 		OllamaStandaloneImage: os.Getenv("OLLAMA_STANDALONE_IMAGE"),
+		GPUAllocation:         os.Getenv("GPU_ALLOCATION"),
+		AssignedIDs:           assignedIDs,
 		LiteLLM:               liteLLMClient,
 		StoreClientImage:      os.Getenv("OBJECT_STORE_CLIENT_IMAGE"),
 		ModelStoreEndpoint:    os.Getenv("OBJECT_STORE_ENDPOINT"),
@@ -762,6 +784,7 @@ func main() {
 		Relay:              substrateRelay,
 		Kagent:             kagentOptions,
 		SubstrateExecImage: os.Getenv("SANDBOX_EXEC_SUBSTRATE_IMAGE"),
+		AssignedIDs:        assignedIDs,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "sandboxservice")
 		os.Exit(1)
@@ -887,12 +910,12 @@ func parseRuntimeClassNames(v string) map[string]string {
 	return out
 }
 
-// setupSubstrate dials Agent Substrate's API with this pod's certificate when one is mounted (the
+// dialSubstrate dials Agent Substrate's API with this pod's certificate when one is mounted (the
 // chart mounts it when Substrate is installed, and the install makes this identity a bootstrap
-// owner), and serves the relay to its router on relayAddr. Without a certificate it answers nil.
-func setupSubstrate(mgr ctrl.Manager, relayAddr string) (ateapipb.ControlClient, controller.SubstrateRelayOptions) {
+// owner and a router client); nil when none is.
+func dialSubstrate() (ateapipb.ControlClient, *tls.Config) {
 	if _, err := os.Stat(substrate.ClientCertFile); err != nil {
-		return nil, controller.SubstrateRelayOptions{}
+		return nil, nil
 	}
 	cfg, err := substrate.TLSConfig(substrate.ClientCertFile, substrate.CAFile)
 	if err != nil {
@@ -903,6 +926,53 @@ func setupSubstrate(mgr ctrl.Manager, relayAddr string) (ateapipb.ControlClient,
 	if err != nil {
 		setupLog.Error(err, "Could not dial Agent Substrate's API")
 		os.Exit(1)
+	}
+	return api, cfg
+}
+
+// addSubstrateRelay adds the relay to Substrate's router, serving at addr, and answers its port.
+func addSubstrateRelay(mgr ctrl.Manager, api ateapipb.ControlClient, cfg *tls.Config, addr string) int {
+	_, port, err := net.SplitHostPort(addr)
+	portNum, perr := strconv.Atoi(port)
+	router, uerr := url.Parse(cmp.Or(os.Getenv("SUBSTRATE_ROUTER_URL"), substrate.DefaultRouterURL))
+	if err = errors.Join(err, perr, uerr); err != nil {
+		setupLog.Error(err, "Invalid Substrate relay settings")
+		os.Exit(1)
+	}
+	if err := mgr.Add(&controller.SubstrateRelay{Client: mgr.GetClient(), API: api, Addr: addr, Router: router, TLS: cfg}); err != nil {
+		setupLog.Error(err, "Could not add the Substrate relay")
+		os.Exit(1)
+	}
+	return portNum
+}
+
+// runSubstrateRelay is --substrate-relay-only: the relay alone, as the operator's identity, in its
+// own Deployment, so sandbox traffic and the operator's restarts do not touch each other.
+func runSubstrateRelay(mgr ctrl.Manager, addr string) {
+	api, cfg := dialSubstrate()
+	if api == nil || addr == "0" {
+		setupLog.Error(errors.New("no Substrate credentials or no --substrate-relay-bind-address"), "Cannot serve the Substrate relay")
+		os.Exit(1)
+	}
+	addSubstrateRelay(mgr, api, cfg, addr)
+	if err := errors.Join(mgr.AddHealthzCheck("healthz", healthz.Ping), mgr.AddReadyzCheck("readyz", healthz.Ping)); err != nil {
+		setupLog.Error(err, "Failed to set up health checks")
+		os.Exit(1)
+	}
+	setupLog.Info("Starting the Substrate relay")
+	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		setupLog.Error(err, "Failed to run the Substrate relay")
+		os.Exit(1)
+	}
+}
+
+// setupSubstrate dials Agent Substrate's API for the operator, labels its namespace for the API,
+// adds the atespace sweeper, and answers where sandbox servers reach the relay: one served in this
+// process (relayAddr), or the relay Deployment's Service (relayPort).
+func setupSubstrate(mgr ctrl.Manager, relayAddr string, relayPort int) (ateapipb.ControlClient, controller.SubstrateRelayOptions) {
+	api, cfg := dialSubstrate()
+	if api == nil {
+		return nil, controller.SubstrateRelayOptions{}
 	}
 	ns := cmp.Or(os.Getenv("OPERATOR_NAMESPACE"), "agentidp-system")
 	// ate-system's NetworkPolicy admits ate-api callers only from namespaces carrying this label.
@@ -915,20 +985,16 @@ func setupSubstrate(mgr ctrl.Manager, relayAddr string) (ateapipb.ControlClient,
 		setupLog.Error(err, "Could not label the operator's namespace for Agent Substrate's API", "label", substrate.APIAccessLabel)
 		os.Exit(1)
 	}
-	if relayAddr == "0" {
+	if err := mgr.Add(&controller.AtespaceSweeper{Client: mgr.GetClient(), API: api}); err != nil {
+		setupLog.Error(err, "Could not add the atespace sweeper")
+		os.Exit(1)
+	}
+	if relayAddr != "0" {
+		relayPort = addSubstrateRelay(mgr, api, cfg, relayAddr)
+	}
+	if relayPort == 0 {
 		return api, controller.SubstrateRelayOptions{}
 	}
-	_, port, err := net.SplitHostPort(relayAddr)
-	portNum, perr := strconv.Atoi(port)
-	router, uerr := url.Parse(cmp.Or(os.Getenv("SUBSTRATE_ROUTER_URL"), substrate.DefaultRouterURL))
-	if err = errors.Join(err, perr, uerr); err != nil {
-		setupLog.Error(err, "Invalid Substrate relay settings")
-		os.Exit(1)
-	}
-	if err := mgr.Add(&controller.SubstrateRelay{Client: mgr.GetClient(), API: api, Addr: relayAddr, Router: router, TLS: cfg}); err != nil {
-		setupLog.Error(err, "Could not add the Substrate relay")
-		os.Exit(1)
-	}
-	return api, controller.SubstrateRelayOptions{Namespace: ns, Port: int32(portNum),
-		URL: fmt.Sprintf("http://agentidp-substrate-relay.%s.svc.cluster.local:%d", ns, portNum)}
+	return api, controller.SubstrateRelayOptions{Namespace: ns, Port: int32(relayPort),
+		URL: fmt.Sprintf("http://agentidp-substrate-relay.%s.svc.cluster.local:%d", ns, relayPort)}
 }

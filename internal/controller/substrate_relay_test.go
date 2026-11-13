@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -129,5 +130,17 @@ func TestSubstrateRelay(t *testing.T) {
 	}
 	if reviews != 3 {
 		t.Errorf("TokenReviews = %d, want 3 (one per distinct token, a refused one too, each remembered)", reviews)
+	}
+	busy := 0
+	for i := range 2 * relayReviewBurst {
+		if code, _ := call(fmt.Sprintf("junk-%d", i), "team-a/sbx-1"); code == http.StatusTooManyRequests {
+			busy++
+		}
+	}
+	if busy == 0 || reviews > 3+relayReviewBurst+relayReviewRate {
+		t.Errorf("a flood of distinct junk tokens: %d refused as busy, %d TokenReviews; want the reviews bounded", busy, reviews)
+	}
+	if code, _ := call("team-a-token", "team-a/sbx-1"); code != http.StatusOK {
+		t.Errorf("a remembered token during a flood: %d, want it served without a review", code)
 	}
 }

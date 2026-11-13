@@ -79,13 +79,13 @@ spec:
   method: openrl
   base: {artifactRef: base}
   rl:
-    image: ghcr.io/intutic/openrl-tiny-loop:dev
+    image: %[2]s
     command: [python, examples/tiny/tiny_rl.py]
     args: [steps=2]
   exports:
   - {format: lora, target: vllm-dynamic-lora}
   pipelineRef: aidp-rl-openrl
-`, ns))
+`, ns, e2eImage("openrl-tiny-loop")))
 		Eventually(func(g Gomega) {
 			g.Expect(get("modelbuild", "rl", "{.status.phase}")).To(Equal("Ready"),
 				get("modelbuild", "rl", `{.status.conditions[?(@.type=="TrainingComplete")].message}`))

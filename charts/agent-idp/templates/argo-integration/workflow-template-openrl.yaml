@@ -56,6 +56,9 @@ spec:
     # and init containers, which set up and report this step, get their own copy.
     podSpecPatch: |
       automountServiceAccountToken: false
+      {{- with $o.tolerations }}
+      tolerations: {{ toJson . }}
+      {{- end }}
       containers:
       - name: wait
         volumeMounts:

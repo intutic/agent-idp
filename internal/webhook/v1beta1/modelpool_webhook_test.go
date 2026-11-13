@@ -38,11 +38,20 @@ var _ = Describe("ModelPool Webhook", func() {
 		}
 	}
 
-	Context("hardware the platform cannot honour", func() {
-		It("refuses GPU sharing and TPUs, and admits whole GPUs", func() {
-			mig := newPool(uniqueName("pool-mig"), "")
-			mig.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "mig"}
-			Expect(k8sClient.Create(ctx, mig)).To(MatchError(ContainSubstring("fractional GPU sharing")))
+	Context("hardware rules", func() {
+		It("admits one share of a GPU and whole GPUs, and refuses several shares, a share of no GPU, and TPUs", func() {
+			share := newPool(uniqueName("pool-mps"), "")
+			share.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "mps", Count: 1}
+			Expect(k8sClient.Create(ctx, share)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(share) })
+
+			shares := newPool(uniqueName("pool-ts2"), "")
+			shares.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "timeslice", Count: 2}
+			Expect(k8sClient.Create(ctx, shares)).To(MatchError(ContainSubstring("fractional GPU sharing needs")))
+
+			cpu := newPool(uniqueName("pool-mig-cpu"), "")
+			cpu.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "none", Fractional: "mig"}
+			Expect(k8sClient.Create(ctx, cpu)).To(MatchError(ContainSubstring("fractional GPU sharing needs")))
 
 			tpu := newPool(uniqueName("pool-tpu"), "")
 			tpu.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "tpu-v5e"}

@@ -62,13 +62,4 @@ spec:
   - ports:
     - {protocol: TCP, port: {{ .Values.apiServer.port }}}
   {{- end }}
-  {{- if .Values.kagent.substrateSandboxes.enabled }}
-  # M54: the relay to Agent Substrate's router admits only sandbox servers (it then checks each
-  # one's token and that the actor is its own).
-  - from:
-    - namespaceSelector: {}
-      podSelector: {matchExpressions: [{key: platform.agentidp.io/sandbox-server, operator: Exists}]}
-    ports:
-    - {protocol: TCP, port: {{ .Values.kagent.substrateSandboxes.relayPort }}}
-  {{- end }}
 {{- end }}

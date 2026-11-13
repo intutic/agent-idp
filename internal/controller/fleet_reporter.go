@@ -304,11 +304,27 @@ func (r *FleetReporterReconciler) applySandboxClassesClaim(ctx context.Context) 
 	}
 	var ready []string
 	for i := range classes.Items {
-		if sandboxclass.Ready(&classes.Items[i]) == nil {
-			ready = append(ready, classes.Items[i].Name)
+		// Only a class checked since its last edit: the hub places by this list, and a Ready from
+		// before an edit is no promise about the class as it is now.
+		if c := &classes.Items[i]; sandboxclass.Ready(c) == nil && c.Status.ObservedGeneration == c.Generation {
+			ready = append(ready, c.Name)
 		}
 	}
-	return r.applyClaim(ctx, fleet.SandboxClassesClaim, fleet.SandboxClassesClaimValue(ready))
+	values := fleet.SandboxClassesClaimValues(ready)
+	for i, v := range values {
+		if err := r.applyClaim(ctx, fleet.SandboxClassesClaimName(i), v); err != nil {
+			return err
+		}
+	}
+	for i := len(values); i < fleet.MaxSandboxClassesClaims; i++ { // the continuations a longer list left
+		claim := &unstructured.Unstructured{}
+		claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
+		claim.SetName(fleet.SandboxClassesClaimName(i))
+		if err := r.Delete(ctx, claim); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // applyClaim keeps the ClusterClaim name at value.

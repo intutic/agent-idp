@@ -103,14 +103,29 @@ type Options struct {
 	// Substrate, when set, keeps the sandboxes as Agent Substrate actors: no SandboxTemplate,
 	// warm pool or sandbox NetworkPolicy is rendered.
 	Substrate *SubstrateOptions
+	// AssignedIDs leaves pods' user, group and fsGroup to the cluster: OpenShift's restricted
+	// SecurityContextConstraints assign them from the namespace's range and refuse any other.
+	AssignedIDs bool
+}
+
+// ids is a pod security context's user, group and fsGroup: sandboxUID, or none where the cluster
+// assigns them.
+func (o Options) ids(sc *corev1.PodSecurityContext, fsGroup bool) *corev1.PodSecurityContext {
+	if !o.AssignedIDs {
+		sc.RunAsUser, sc.RunAsGroup = ptr.To(int64(sandboxUID)), ptr.To(int64(sandboxUID))
+		if fsGroup {
+			sc.FSGroup = ptr.To(int64(sandboxUID))
+		}
+	}
+	return sc
 }
 
 // SubstrateOptions are a service's on a Substrate SandboxClass.
 type SubstrateOptions struct {
 	// Template is the service's current ActorTemplate (BuildActorTemplate).
 	Template string
-	// RelayURL is the operator's relay to the router, served on RelayPort by the operator's pods in
-	// RelayNamespace.
+	// RelayURL is the relay to the router, served on RelayPort in RelayNamespace by the relay
+	// Deployment's pods (or the operator's, when it serves the relay in process).
 	RelayURL       string
 	RelayNamespace string
 	RelayPort      int32
@@ -260,9 +275,8 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 
 	pod := corev1.PodSpec{
 		AutomountServiceAccountToken: ptr.To(false),
-		SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(sandboxUID)),
-			RunAsGroup: ptr.To(int64(sandboxUID)), FSGroup: ptr.To(int64(sandboxUID)),
-			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+		SecurityContext: o.ids(&corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true),
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}, true),
 		// The daemon is copied in, so the sandbox's own image needs nothing of it.
 		InitContainers: []corev1.Container{{
 			Name: "agentidp-exec", Image: o.ExecImage, Args: []string{"install", execBinDir + "/sandbox-exec"},
@@ -292,8 +306,10 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 		pod.RuntimeClassName = ptr.To(ss.Spec.Runtime)
 	}
 	if ss.Spec.CodeMode {
+		// The trailing dot makes the name absolute: GKE's resolv.conf (ndots:5, six search domains,
+		// two answered by the metadata server) made the relay's lookup outlast its dial timeout.
 		pod.Containers[0].Env = append(pod.Containers[0].Env, corev1.EnvVar{Name: "SANDBOX_EXEC_NATS_RELAY",
-			Value: fmt.Sprintf("%s.%s.svc.cluster.local:%d", NATSName(ss.Name), ns, NATSPort)})
+			Value: fmt.Sprintf("%s.%s.svc.cluster.local.:%d", NATSName(ss.Name), ns, NATSPort)})
 	}
 	podMap, err := toMap(&pod)
 	if err != nil {
@@ -395,7 +411,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 		serverEgress = []networkingv1.NetworkPolicyEgressRule{dnsEgress(),
 			{To: []networkingv1.NetworkPolicyPeer{namespaced(substrate.Namespace, map[string]string{"app": "ate-api-server"})},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &https}}},
-			{To: []networkingv1.NetworkPolicyPeer{namespaced(s.RelayNamespace, map[string]string{"control-plane": "controller-manager"})},
+			{To: []networkingv1.NetworkPolicyPeer{relayPeer(s.RelayNamespace)},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &relayPort}}},
 		}
 	}
@@ -536,8 +552,8 @@ func buildNATS(ss *platformv1beta1.SandboxService, o Options, natsLabels, sandbo
 				ObjectMeta: metav1.ObjectMeta{Labels: natsLabels()},
 				Spec: corev1.PodSpec{
 					AutomountServiceAccountToken: ptr.To(false),
-					SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), RunAsUser: ptr.To(int64(sandboxUID)),
-						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+					SecurityContext: o.ids(&corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}, false),
 					Containers: []corev1.Container{{
 						Name: "nats", Image: o.NATSImage, Args: []string{"-c", "/etc/nats/nats.conf"},
 						Env: []corev1.EnvVar{{Name: "TRUEFORGE_PASSWORD", ValueFrom: password(NATSPasswordKeys[0])},
@@ -581,4 +597,13 @@ func buildNATS(ss *platformv1beta1.SandboxService, o Options, natsLabels, sandbo
 		},
 	}
 	return &NATSObjects{Config: cm, Deployment: dep, Service: svc, NetworkPolicy: np}
+}
+
+// relayPeer is the relay's pods in ns: the relay Deployment's, or the operator's when it serves the
+// relay in process.
+func relayPeer(ns string) networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
+		PodSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: "control-plane", Operator: metav1.LabelSelectorOpIn, Values: []string{"controller-manager", "substrate-relay"}}}}}
 }

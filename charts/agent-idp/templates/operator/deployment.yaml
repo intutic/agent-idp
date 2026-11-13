@@ -74,7 +74,7 @@ spec:
         - --kube-api-burst={{ .Values.operator.kubeAPIBurst }}
         - --managedagent-max-concurrent-reconciles={{ .Values.operator.managedAgentMaxConcurrentReconciles }}
         {{- if .Values.kagent.substrateSandboxes.enabled }}
-        - --substrate-relay-bind-address=:{{ .Values.kagent.substrateSandboxes.relayPort }}
+        - --substrate-relay-port={{ .Values.kagent.substrateSandboxes.relayPort }}
         {{- end }}
         ports:
         - {containerPort: 8081, name: health, protocol: TCP}
@@ -85,9 +85,6 @@ spec:
         {{- end }}
         {{- if .Values.webhooks.enabled }}
         - {containerPort: 9443, name: webhook-server, protocol: TCP}
-        {{- end }}
-        {{- if .Values.kagent.substrateSandboxes.enabled }}
-        - {containerPort: {{ .Values.kagent.substrateSandboxes.relayPort }}, name: substrate-relay, protocol: TCP}
         {{- end }}
         securityContext:
           readOnlyRootFilesystem: true
@@ -204,6 +201,9 @@ spec:
         {{- end }}
         {{- if .Values.operator.env.ollamaStandaloneImage }}
         - {name: OLLAMA_STANDALONE_IMAGE, value: {{ .Values.operator.env.ollamaStandaloneImage | quote }}}
+        {{- end }}
+        {{- if .Values.operator.env.gpuAllocation }}
+        - {name: GPU_ALLOCATION, value: {{ .Values.operator.env.gpuAllocation | quote }}}
         {{- end }}
         {{- if .Values.operator.env.prometheusAddress }}
         - {name: PROMETHEUS_ADDRESS, value: {{ .Values.operator.env.prometheusAddress | quote }}}

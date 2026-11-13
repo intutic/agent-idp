@@ -78,9 +78,12 @@ A cluster is eligible when its record is Ready and all of these hold:
 claims the classes Ready there (ClusterClaim `sandbox-classes.agentidp.io`); they appear in the
 record's `status.reported.sandboxClasses`. A class the record asserts that the member does not
 report Ready is listed in `status.reported.sandboxClassesNotReady`: new agents naming it are not
-placed there, and agents already there stay. The claim is refreshed every minute, so the hub sees
-a change about two minutes late at most, and it stays on a member whose operator is removed. A
-Karmada member has no channel for its classes, so there the assertion stands alone. Classes do not travel with a placement: each member installs
+placed there, and agents already there stay. Only a class checked since its last edit is
+claimed, and a list longer than one claim's 1024 characters goes on in `sandbox-classes-1.agentidp.io`
+up to `-4`; past that the list reads as incomplete and the hub stops flagging missing classes. The
+claim is refreshed every minute, so the hub sees a change about two minutes late at most, and it
+stays on a member whose operator is removed. A Karmada member has no channel for its classes, so
+there the assertion stands alone. Classes do not travel with a placement: each member installs
 its own from the chart. See [sandbox-classes.md](sandbox-classes.md).
 
 Clusters already running the agent keep it while they stay eligible. A cordoned, inconsistent,
@@ -168,7 +171,8 @@ The US spoke runs the metering pipeline (`METERED_SPOKES`, `hack/fleet/spoke-val
 for M23g.
 
 The OCM and Karmada lanes share spoke names, so run them one at a time: `make fleet-down` in
-between. Then run the specs:
+between. It also deletes the hub's FleetCluster and ManagedCluster records of the spokes and their
+namespaces; the next bring-up joins and accepts them afresh. Then run the specs:
 
 ```bash
 make e2e-fleet

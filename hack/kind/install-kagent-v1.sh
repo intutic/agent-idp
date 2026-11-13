@@ -70,6 +70,13 @@ kubectl config view --minify --flatten --context "${CONTEXT}" >"${WORK}/kubeconf
   if [ -n "${ATELET_LOCAL_REGISTRY:-}" ]; then
     echo 'atelet:'
     echo "  extraArgs: [--localhost-registry-replacement=${ATELET_LOCAL_REGISTRY}]"
+  elif [ "$(kubectl --context "${CONTEXT}" get nodes -o jsonpath='{.items[0].metadata.labels.cloud\.google\.com/gke-nodepool}' 2>/dev/null)" != "" ]; then
+    # GKE: atelet pulls actor images itself; the node's kubelet credential provider lets it pull
+    # from the project's private Artifact Registry as the kubelet does (found live 2026-11-12:
+    # anonymous pulls were DENIED and every golden snapshot crashed).
+    echo 'atelet:'
+    echo '  imageCredentialProviderConfig: /etc/srv/kubernetes/cri_auth_config.yaml'
+    echo '  imageCredentialProviderBinDir: /home/kubernetes/bin'
   fi
   echo 'ateApi:'
   echo '  extraArgs: [--template-resync-interval=250ms]'

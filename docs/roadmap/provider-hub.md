@@ -68,7 +68,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 3 | M54 | `SandboxService` sandboxes as Substrate actors, after a spike | Yes |
 | 4 | | Substrate's credential-provider and object-store plugins as install options. Deferred 2026-11-12 until a Helm-installable release (Decisions) | None until then; the cloud plugins need a cloud lane |
 | 5 | M55 | OpenRL: the loop as a `ModelBuild` (method `openrl`) with the server beside it in the same pod, the adapter as a `ModelArtifact` ([rl-builds.md](../guides/rl-builds.md)) | CPU mode only |
-| 6 | | Refuse the hardware fields nothing honours; KubeRay 1.7.2. Kueue on serving, cohorts and a RayJob runner declined, DRA and GPU-model matching wait for the GPU lane (Decisions) | Done for the local parts |
+| 6 | | GPU model matching, GPU sharing (`timeslice`, `mps`, `mig`) and DRA allocation; TPUs refused; KubeRay 1.7.2. Kueue on serving, cohorts and a RayJob runner declined (Decisions) | Unit and envtest; the GPU parts on the GKE GPU lane |
 | 7 | | A read-only inventory of the upstreams (`kubectl get platforminventory cluster -o yaml`): API served, controller Available, version. Managed/Unmanaged declined (Decisions) | Yes |
 | 8 | | Coexist with a `DataScienceCluster` | No: ODH's non-OpenShift mode targets AWS, Azure and CoreWeave, not kind (2026-11-12) |
 | 9 | | Run on OpenShift | No |
@@ -137,19 +137,32 @@ Each slice has a live gate and waits for a go-ahead before the next.
   `requests.nvidia.com/gpu`, and Kueue on a RayService fights its scale-to-zero (charts/agent-idp
   README); sandboxes use no GPUs. Cohorts need a tenant group, which the API does not have. No
   build method needs a Ray cluster: Unsloth and OpenRL run as Argo steps. Each returns when its
-  consumer does: a tenant group, a Ray-native build method. DRA and matching GPU models wait for
-  the GPU lane.
+  consumer does: a tenant group, a Ray-native build method.
 
 ### Hardware the platform cannot honour is refused — 2026-11-12
 
 - Decision: `hardware.fractional` other than `none` and `tpu-*` accelerators are refused by the
-  API (CEL, so spokes without webhooks refuse them too). The GPU model in `gpu-*` stays accepted
-  and is not yet matched to nodes; that waits for the GPU lane, with the node label made a chart
-  setting (GKE's `cloud.google.com/gke-accelerator` and the GPU Operator's
-  `nvidia.com/gpu.product` differ).
+  API. Superseded the same day for `fractional` and the GPU model (next entry); TPUs stay refused.
 - Rationale: nothing read `fractional`; a TPU pool served on CPU on the standalone engines and
-  asked Ray for NVIDIA GPUs. A value the API accepts and ignores is a defect here. Matching GPU
-  models can only be gated on a GPU node, which costs cloud spend.
+  asked Ray for NVIDIA GPUs. A value the API accepts and ignores is a defect here.
+
+### The GPU model and GPU sharing are enforced; DRA is an operator setting — 2026-11-12
+
+- Decision: `hardware.accelerator` selects the GPU model through a node affinity with two terms,
+  either of which matches: GKE's `cloud.google.com/gke-accelerator` and GPU Feature Discovery's
+  `nvidia.com/gpu.product`. `hardware.fractional` is allowed again for one share (count 1) of a
+  `gpu-*` accelerator: `timeslice` and `mps` select nodes by GKE's
+  `cloud.google.com/gke-gpu-sharing-strategy` or GFD's `nvidia.com/gpu.sharing-strategy` (an MPS
+  pod gets `hostIPC`), and `mig` selects a partitioned node (GKE's partition-size label, or GFD's
+  single MIG strategy). The cluster sets up the sharing; the API selects it. With the operator
+  setting `operator.env.gpuAllocation: dra`, a Standalone pool's GPUs become a ResourceClaim of
+  NVIDIA's DRA driver (DeviceClass `gpu.nvidia.com`, the model by `productName`); a shared GPU or a
+  Ray pool under DRA reports `UnsupportedHardware`. `ManagedAgent.spec.model.hardware` is no longer
+  required: the pool's hardware serves the agent, and admission warns when the two differ.
+- Rationale: two label families cover GKE and every cluster running the GPU Operator without a
+  chart setting. GKE's DRA support shares no GPU, and a Ray worker's GPU count comes from the
+  device plugin's resource. A MIG slice's GFD product name carries its profile, which a node
+  selector cannot match by prefix, so on GFD nodes `mig` takes any slice of the single strategy.
 
 ### OpenRL runs beside each RL loop, not as a shared service — 2026-11-12
 
@@ -177,9 +190,26 @@ Each slice has a live gate and waits for a go-ahead before the next.
   Substrate's bootstrap owners and the router's allowlist.
 - Rationale: the router admits only the SPIFFE IDs its install lists, and each server, in its own
   namespace, has its own; an access policy can be granted at run time, an install value cannot.
-  The relay admits a server only to its own namespace's atespace. It carries sandbox traffic
-  through the manager; it moves to its own Deployment when that shows in the manager's CPU or
-  memory.
+  The relay admits a server only to its own namespace's atespace.
+- Amended the same day: the relay runs in its own Deployment (`agentidp-substrate-relay`, the
+  manager binary with `--substrate-relay-only` under the operator's service account, so the same
+  identity), so an operator restart no longer cuts a running command and sandbox traffic no
+  longer shares the operator's process. It sends at most 20 TokenReviews a second for tokens it
+  has not seen. The operator also sweeps the atespaces of deleted namespaces, which kagent never
+  deletes.
+
+### OpenShift through the Helm chart, not an OLM bundle — 2026-11-12
+
+- Decision: on a cluster serving `security.openshift.io/v1`, the operator leaves the user, group
+  and fsGroup of the pods it renders (sandbox servers, sandboxes, a pool's model sync) to the
+  SecurityContextConstraints, and the chart leaves out MinIO's fsGroup and Dex's user; the chart
+  adds a passthrough Route to the API when `apiServer.route.enabled`. No OLM bundle.
+- Rationale: OpenShift's restricted SCC assigns those IDs from the namespace's range and refuses
+  any other, and everything else in the chart already runs non-root without privileges. An OLM
+  bundle would package the operator alone, while the platform needs kagent, Substrate,
+  agentgateway, Argo and the rest installed first; OpenShift installs Helm charts natively, so the
+  chart stays the one install path. A bundle returns when the prerequisites can be OLM
+  dependencies.
 
 ## Not building
 

@@ -14,6 +14,25 @@ spec:
   - {name: https, port: {{ .Values.apiServer.port }}, protocol: TCP, targetPort: api}
   selector:
     {{- include "agent-idp.operator.selectorLabels" . | nindent 4 }}
+{{- if and .Values.apiServer.route.enabled (.Capabilities.APIVersions.Has "route.openshift.io/v1") }}
+---
+# OpenShift: the API and console through the cluster's router, TLS passed through to the operator,
+# which terminates it (apiServer.externalURL must then be https://<this host>).
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: agentidp-api
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  {{- with .Values.apiServer.route.host }}
+  host: {{ . }}
+  {{- end }}
+  to: {kind: Service, name: agentidp-api}
+  port: {targetPort: https}
+  tls: {termination: passthrough, insecureEdgeTerminationPolicy: Redirect}
+{{- end }}
 {{- if .Values.certManager.enabled }}
 ---
 apiVersion: cert-manager.io/v1

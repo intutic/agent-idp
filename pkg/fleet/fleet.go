@@ -90,51 +90,77 @@ const (
 )
 
 // A ClusterClaim's value is 1 to 1024 characters. A member with no Ready class claims noClasses
-// (not an object name), and a list that does not fit ends in truncatedClasses.
+// (not an object name). A list that does not fit one claim goes on in the next
+// (SandboxClassesClaimName), each but the last ending in truncatedClasses; past
+// MaxSandboxClassesClaims the last one ends in it too, and the list reads as incomplete.
 const (
 	noClasses        = "-"
 	truncatedClasses = "..."
 	maxClaimValue    = 1024
+	// MaxSandboxClassesClaims bounds the claims the list takes: OCM syncs at most 20 custom
+	// claims a cluster, and the other agentidp.io claims take four.
+	MaxSandboxClassesClaims = 5
 )
 
-// SandboxClassesClaimValue is the SandboxClassesClaim value for the classes Ready on a member:
-// their names, sorted and comma-separated.
-func SandboxClassesClaimValue(classes []string) string {
-	if len(classes) == 0 {
-		return noClasses
+// SandboxClassesClaimName is the name of the i-th claim of the Ready-classes list.
+func SandboxClassesClaimName(i int) string {
+	if i == 0 {
+		return SandboxClassesClaim
 	}
-	sorted := slices.Sorted(slices.Values(classes))
-	var b strings.Builder
-	for i, c := range sorted {
-		sep := ""
-		if i > 0 {
-			sep = ","
-		}
-		if b.Len()+len(sep)+len(c) > maxClaimValue-len(","+truncatedClasses) {
-			b.WriteString("," + truncatedClasses)
-			break
-		}
-		b.WriteString(sep + c)
-	}
-	return b.String()
+	return fmt.Sprintf("sandbox-classes-%d.agentidp.io", i)
 }
 
-// ParseSandboxClassesClaim reads a SandboxClassesClaim value: the classes, and whether the list
-// is complete (a truncated one cannot say a class is missing).
-func ParseSandboxClassesClaim(value string) (classes []string, complete bool) {
-	if value == noClasses {
-		return nil, true
+// SandboxClassesClaimValues are the claim values for the classes Ready on a member: their names,
+// sorted and comma-separated, over as many claims (SandboxClassesClaimName) as they need.
+func SandboxClassesClaimValues(classes []string) []string {
+	if len(classes) == 0 {
+		return []string{noClasses}
 	}
-	complete = true
-	for c := range strings.SplitSeq(value, ",") {
-		switch {
-		case c == truncatedClasses:
-			complete = false
-		case c != "":
-			classes = append(classes, c)
+	var values []string
+	var b strings.Builder
+	for _, c := range slices.Sorted(slices.Values(classes)) {
+		if b.Len() > 0 && b.Len()+len(","+c) > maxClaimValue-len(","+truncatedClasses) {
+			b.WriteString("," + truncatedClasses)
+			values = append(values, b.String())
+			b.Reset()
+			if len(values) == MaxSandboxClassesClaims {
+				return values
+			}
+		}
+		if b.Len() > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(c)
+	}
+	return append(values, b.String())
+}
+
+// ParseSandboxClassesClaims reads the Ready-classes list from a member's claims: the classes,
+// whether the member claims them at all, and whether the list is complete (an incomplete one
+// cannot say a class is missing).
+func ParseSandboxClassesClaims(claims map[string]string) (classes []string, claimed, complete bool) {
+	for i := range MaxSandboxClassesClaims {
+		value, ok := claims[SandboxClassesClaimName(i)]
+		if !ok {
+			return classes, i > 0, false
+		}
+		if value == noClasses {
+			return nil, true, true
+		}
+		more := false
+		for c := range strings.SplitSeq(value, ",") {
+			switch {
+			case c == truncatedClasses:
+				more = true
+			case c != "":
+				classes = append(classes, c)
+			}
+		}
+		if !more {
+			return classes, true, true
 		}
 	}
-	return classes, complete
+	return classes, true, false
 }
 
 // PlacementName is the name of an agent's pre-Fleet-v2 Placement, in the agent's namespace.

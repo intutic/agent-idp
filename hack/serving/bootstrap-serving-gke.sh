@@ -40,7 +40,8 @@
 # kubectl works from the workstation. teardown-serving-gke.sh removes the NAT and router too.
 # GKE 1.35 turns authorized networks ON for a private-nodes cluster with an EMPTY allowlist,
 # which made the public endpoint unreachable from the workstation (dial timeout, found live):
-# the workstation's public IP is allowlisted at create time (AUTHORIZED_CIDR overrides it).
+# the workstation's public IP is allowlisted at create time (AUTHORIZED_CIDR overrides it: behind a
+# VPN whose exit address rotates, pass its range, e.g. a /24, or kubectl times out mid-lane).
 #
 # Prerequisites: gcloud logged in (this script never authenticates), the operator image
 # cross-built and pushed: docker buildx build --platform=linux/amd64 --push -t "${IMAGE_REPO}:${IMAGE_TAG}" .
@@ -82,6 +83,17 @@ fi
 
 log() { printf '\n==> %s\n' "$*"; }
 kc() { kubectl --kubeconfig "${LANE_KUBECONFIG}" "$@"; }
+# manifest URL: a release manifest downloaded with retries into a cache (as hack/kind/bootstrap.sh).
+manifest() {
+  local url="$1" dir="${TMPDIR:-/tmp}/agentidp-manifests" file
+  file="${dir}/$(printf '%s' "${url}" | shasum -a 256 | cut -c1-16)-${url##*/}"
+  mkdir -p "${dir}"
+  if [[ ! -s "${file}" ]]; then
+    curl -fsSL --retry 6 --retry-all-errors --retry-delay 5 -o "${file}.part" "${url}" || { echo "could not download ${url}" >&2; return 1; }
+    mv -f "${file}.part" "${file}"
+  fi
+  printf '%s\n' "${file}"
+}
 
 REGION="${ZONE%-*}"
 NAT_ROUTER="${NAT_ROUTER:-${CLUSTER}-nat-router}"
@@ -125,7 +137,7 @@ if ! gcloud container clusters describe "${CLUSTER}" --zone "${ZONE}" --project 
   gcloud container clusters create "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
     --release-channel regular --num-nodes "${DEFAULT_NODES}" --machine-type "${DEFAULT_MACHINE_TYPE}" --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" \
     ${PLATFORM_CLUSTER_FLAGS[@]+"${PLATFORM_CLUSTER_FLAGS[@]}"} \
-    --enable-ip-alias --enable-private-nodes --master-ipv4-cidr 172.16.8.0/28 \
+    --enable-ip-alias --enable-private-nodes --master-ipv4-cidr "${MASTER_CIDR:-172.16.8.0/28}" \
     --enable-master-authorized-networks --master-authorized-networks "${AUTHORIZED_CIDR:-$(curl -fsS -m 10 https://ifconfig.me)/32}" \
     --no-enable-basic-auth ${SUBSTRATE_CLUSTER_FLAGS[@]+"${SUBSTRATE_CLUSTER_FLAGS[@]}"} \
     ${POD_SNAPSHOT_CLUSTER_FLAGS[@]+"${POD_SNAPSHOT_CLUSTER_FLAGS[@]}"} --quiet
@@ -168,13 +180,52 @@ if [[ "${WITH_KAITO:-0}" == "1" && "${PLATFORM}" == "full" ]]; then
   fi
 fi
 
+# WITH_GVISOR=1 adds a GKE Sandbox (gVisor) node pool, so sandboxes run under GKE's real gvisor
+# RuntimeClass rather than the dev profile's runc stand-in (M44, M53's agent-sandbox class). N2,
+# as GKE Sandbox refuses E2's shared-core types; 2 more of CPUS_ALL_REGIONS.
+if [[ "${WITH_GVISOR:-0}" == "1" ]]; then
+  log "2f/5: GKE Sandbox node pool gvisor (${GVISOR_MACHINE_TYPE:-n2-standard-2})"
+  if ! gcloud container node-pools describe gvisor --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
+    gcloud container node-pools create gvisor --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
+      --machine-type "${GVISOR_MACHINE_TYPE:-n2-standard-2}" --sandbox type=gvisor \
+      --num-nodes 1 --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" --quiet
+  fi
+  SNAPSHOT_VALUES+=(--set sandboxPool.runtimeClass.installDummy=false)
+fi
+
+# WITH_KVM=1 adds a node pool with nested virtualization, so /dev/kvm exists and Agent Substrate's
+# atelet advertises ate.dev/kvm there: the microvm SandboxClass (M53) runs on it. N2, since E2 has no
+# nested virtualization; the flag can only be set when a pool is created. 2 more of CPUS_ALL_REGIONS.
+if [[ "${WITH_KVM:-0}" == "1" ]]; then
+  log "2d/5: node pool kvm (${KVM_MACHINE_TYPE:-n2-standard-2}, nested virtualization)"
+  if ! gcloud container node-pools describe kvm --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
+    gcloud container node-pools create kvm --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
+      --machine-type "${KVM_MACHINE_TYPE:-n2-standard-2}" --enable-nested-virtualization --node-labels nested-virtualization=enabled \
+      --num-nodes 1 --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" --quiet
+  fi
+fi
+
+# GPU_MODE (M56) is what the L4 pool offers: whole (the device plugin, one pod per GPU), timeslice
+# or mps (GKE's gpu-sharing-strategy, two clients per GPU), or dra (GKE's device plugin off, NVIDIA's
+# driver and DRA driver installed below, the operator at gpuAllocation dra). A pool's sharing is
+# fixed at creation: to switch modes, delete the l4-spot pool and rerun.
+GPU_MODE="${GPU_MODE:-whole}"
+case "${GPU_MODE}" in
+  whole) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=default"; GPU_POOL_FLAGS=() ;;
+  timeslice) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=default,gpu-sharing-strategy=time-sharing,max-shared-clients-per-gpu=2"; GPU_POOL_FLAGS=() ;;
+  mps) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=default,gpu-sharing-strategy=mps,max-shared-clients-per-gpu=2"; GPU_POOL_FLAGS=() ;;
+  dra) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=disabled"
+       GPU_POOL_FLAGS=(--node-labels "gke-no-default-nvidia-gpu-device-plugin=true,nvidia.com/gpu.present=true") ;;
+  *) echo "GPU_MODE must be whole, timeslice, mps or dra" >&2; exit 1 ;;
+esac
+
 # NO_GPU=1 skips the L4 pool (the closing lane's platform phase: CPUS_ALL_REGIONS leaves 6 vCPUs,
 # and the G2 node alone takes 4 of them, so the platform and the GPU run as two lanes in turn).
 if [[ "${NO_GPU:-0}" != "1" ]]; then
 log "2/5: Spot L4 node pool"
 if ! gcloud container node-pools describe l4-spot --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
   gcloud container node-pools create l4-spot --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
-    --machine-type g2-standard-4 --accelerator type=nvidia-l4,count=1,gpu-driver-version=default \
+    --machine-type "${GPU_MACHINE_TYPE:-g2-standard-4}" --accelerator "${GPU_ACCELERATOR}" ${GPU_POOL_FLAGS[@]+"${GPU_POOL_FLAGS[@]}"} \
     --num-nodes 1 --spot --disk-size 100 --disk-type "${GPU_DISK_TYPE}" --quiet
 fi
 fi
@@ -189,7 +240,26 @@ kc get nodes -o wide
 # pd-standard (DISKS_TOTAL_GB, plenty free). A cluster-local change on the throwaway lane cluster.
 kc annotate storageclass standard-rwo storageclass.kubernetes.io/is-default-class=false --overwrite >/dev/null
 kc annotate storageclass standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
-if [[ "${NO_GPU:-0}" != "1" ]]; then
+GPU_VALUES=()
+if [[ "${NO_GPU:-0}" != "1" && "${GPU_MODE}" == "dra" ]]; then
+  log "2e/5: NVIDIA driver (GKE's installer) and NVIDIA's DRA driver ${NVIDIA_DRA_DRIVER_VERSION}"
+  kc apply -f "${GKE_GPU_DRIVER_INSTALLER}" >/dev/null
+  # GKE admits system-*-critical priority only in kube-system (or with a ResourceQuota), hence "".
+  helm upgrade --install nvidia-dra-driver-gpu oci://registry.k8s.io/dra-driver-nvidia/charts/dra-driver-nvidia-gpu --kubeconfig "${LANE_KUBECONFIG}" \
+    --version "${NVIDIA_DRA_DRIVER_VERSION}" -n nvidia-dra-driver-gpu --create-namespace \
+    --set nvidiaDriverRoot=/home/kubernetes/bin/nvidia/ --set gpuResourcesEnabledOverride=true \
+    --set resources.computeDomains.enabled=false --set kubeletPlugin.priorityClassName="" --set controller.priorityClassName="" \
+    --set 'kubeletPlugin.tolerations[0].key=nvidia.com/gpu' --set 'kubeletPlugin.tolerations[0].operator=Exists' \
+    --set 'kubeletPlugin.tolerations[0].effect=NoSchedule' --wait --timeout 10m
+  log "waiting for a ResourceSlice to publish the L4 (the driver installer takes most of it)"
+  for _ in $(seq 1 150); do
+    kc get resourceslices -o jsonpath='{range .items[*].spec.devices[*]}{.attributes.productName.string}{"\n"}{end}' 2>/dev/null | grep -q 'NVIDIA L4' && break
+    sleep 10
+  done
+  kc get resourceslices -o jsonpath='{range .items[*].spec.devices[*]}{.attributes.productName.string}{"\n"}{end}' | grep -q 'NVIDIA L4' \
+    || { echo "no ResourceSlice publishes an NVIDIA L4 after 25 minutes" >&2; exit 1; }
+  GPU_VALUES=(--set-string operator.env.gpuAllocation=dra)
+elif [[ "${NO_GPU:-0}" != "1" ]]; then
 log "waiting for the GPU node to advertise nvidia.com/gpu"
 for _ in $(seq 1 60); do
   gpus="$(kc get nodes -o jsonpath='{range .items[*]}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' | grep -c '^[1-9]' || true)"
@@ -217,21 +287,21 @@ if [[ "${PLATFORM}" == "full" ]]; then
   log "4-5/5: the full platform via hack/kind/bootstrap.sh TARGET=gke (images pushed to ${IMAGE_REGISTRY}, tag ${IMAGE_TAG})"
   TARGET=gke LANE_KUBECONFIG="${LANE_KUBECONFIG}" IMAGE_REGISTRY="${IMAGE_REGISTRY}" IMAGE_TAG="${IMAGE_TAG}" \
     READY_TIMEOUT="${READY_TIMEOUT:-600s}" \
-    CHART_EXTRA_ARGS="--set-string operator.env.vllmStandaloneImage=${VLLM_GPU_IMAGE} --set-string operator.env.sglangStandaloneImage=${SGLANG_GPU_IMAGE} ${KAITO_VALUES[*]+${KAITO_VALUES[*]}} ${SNAPSHOT_VALUES[*]+${SNAPSHOT_VALUES[*]}}" \
+    CHART_EXTRA_ARGS="--set-string operator.env.vllmStandaloneImage=${VLLM_GPU_IMAGE} --set-string operator.env.sglangStandaloneImage=${SGLANG_GPU_IMAGE} ${KAITO_VALUES[*]+${KAITO_VALUES[*]}} ${SNAPSHOT_VALUES[*]+${SNAPSHOT_VALUES[*]}} ${GPU_VALUES[*]+${GPU_VALUES[*]}}" \
     "${ROOT_DIR}/hack/kind/bootstrap.sh"
   log "full platform lane ready — KUBECONFIG=${LANE_KUBECONFIG}"
   exit 0
 fi
 
 log "4/5: cert-manager ${CERT_MANAGER_VERSION}, Argo Workflows ${ARGO_WORKFLOWS_VERSION}, CRDs"
-kc apply -f "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml"
+kc apply -f "$(manifest "https://github.com/cert-manager/cert-manager/releases/download/${CERT_MANAGER_VERSION}/cert-manager.yaml")"
 kc -n cert-manager wait --for=condition=Available --timeout=300s deployment --all
 # Argo Workflows, because a ModelPool waits on a Ready ModelArtifact and the artifact
 # reconciler onboards it through an Argo Workflow (the first lane run stopped at
 # `no matches for kind "Workflow"`). Same install as hack/kind/bootstrap.sh step 10.
 kc create ns argo --dry-run=client -o yaml | kc apply -f - >/dev/null
 kc apply --server-side --force-conflicts -n argo -f \
-  "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml" >/dev/null
+  "$(manifest "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml")" >/dev/null
 # quick-start-minimal's bundled MinIO pulls from quay.io, which stopped serving anonymous pulls on
 # 2026-09-24, and its httpbin demo is unused: dropped as in hack/kind/bootstrap.sh step 10 (the
 # artifact repository is pointed at the chart's MinIO below).
@@ -284,7 +354,7 @@ helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}"
   --set operator.env.sglangStandaloneImage="${SGLANG_GPU_IMAGE}" \
   --set-string workflowTemplates.onboardImage="${IMAGE_REGISTRY}/model-onboard:${IMAGE_TAG}" \
   --set minio.persistence.enabled=true \
-  ${KAITO_VALUES[@]+"${KAITO_VALUES[@]}"} ${SUBSTRATE_VALUES[@]+"${SUBSTRATE_VALUES[@]}"} \
+  ${KAITO_VALUES[@]+"${KAITO_VALUES[@]}"} ${SUBSTRATE_VALUES[@]+"${SUBSTRATE_VALUES[@]}"} ${GPU_VALUES[@]+"${GPU_VALUES[@]}"} \
   --wait --timeout 10m
 kc -n "${NS}" get deploy
 

@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/time/rate"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,6 +46,10 @@ import (
 const (
 	relayReviewTTL  = time.Minute
 	relayRefusedTTL = 10 * time.Second
+	// relayReviewRate bounds the TokenReviews the relay sends for tokens it has not seen, so a
+	// stream of distinct junk tokens costs the API server at most this many reviews a second.
+	relayReviewRate  = 20
+	relayReviewBurst = 40
 )
 
 // relayActorRE is an actor name: a DNS label, so no list, path or atespace hides in one.
@@ -56,8 +61,7 @@ var relayActorRE = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 // admits only the server of a SandboxService on a sandbox class, and only to that service's own
 // actors (by their template), the daemon's two calls, and forwards with the operator's pod
 // certificate. kagent's actors share the namespace's atespace, so the namespace alone is not enough.
-// shortcut: sandbox traffic flows through the manager; move the relay to its own Deployment when
-// it shows in the manager's CPU or memory.
+// The chart runs it in its own Deployment (--substrate-relay-only) under the operator's identity.
 type SubstrateRelay struct {
 	Client client.Client
 	API    ateapipb.ControlClient
@@ -66,6 +70,7 @@ type SubstrateRelay struct {
 	TLS    *tls.Config
 
 	mu       sync.Mutex
+	limit    *rate.Limiter       // TokenReviews for unseen tokens; nil until first use
 	reviewed map[string]reviewed // token → its service account, "" if refused
 	owners   map[string]reviewed // "<atespace>/<actor>" → its service
 }
@@ -112,6 +117,11 @@ func (r *SubstrateRelay) Handler() http.Handler {
 			return
 		}
 		ns, sa, err := r.caller(req.Context(), req.Header.Get(substrate.RelayTokenHeader))
+		if errors.Is(err, errRelayBusy) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
+			return
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
@@ -165,6 +175,9 @@ func (r *SubstrateRelay) ownerOf(ctx context.Context, atespace, name string) (st
 	return svc, nil
 }
 
+// errRelayBusy is a token the relay could not review now: too many unseen tokens this second.
+var errRelayBusy = errors.New("the relay is reviewing too many new tokens: retry shortly")
+
 // caller answers the namespace and name of the service account the token belongs to.
 func (r *SubstrateRelay) caller(ctx context.Context, token string) (string, string, error) {
 	if token == "" {
@@ -176,6 +189,15 @@ func (r *SubstrateRelay) caller(ctx context.Context, token string) (string, stri
 	got, ok := r.reviewed[token]
 	r.mu.Unlock()
 	if !ok || !now.Before(got.until) {
+		r.mu.Lock()
+		if r.limit == nil {
+			r.limit = rate.NewLimiter(relayReviewRate, relayReviewBurst)
+		}
+		allowed := r.limit.Allow()
+		r.mu.Unlock()
+		if !allowed {
+			return "", "", errRelayBusy
+		}
 		review := &authenticationv1.TokenReview{Spec: authenticationv1.TokenReviewSpec{
 			Token: token, Audiences: []string{substrate.RelayAudience}}}
 		if err := r.Client.Create(ctx, review); err != nil {

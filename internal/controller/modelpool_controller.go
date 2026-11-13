@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 	"github.com/intutic/agent-idp/pkg/backends/ollamastandalone"
 	"github.com/intutic/agent-idp/pkg/backends/sglangstandalone"
@@ -127,6 +128,11 @@ type ModelPoolReconciler struct {
 	VLLMStandaloneImage   string
 	SGLangStandaloneImage string
 	OllamaStandaloneImage string
+	// GPUAllocation is how pools get GPUs: "" (the device plugin's nvidia.com/gpu) or
+	// hardware.AllocationDRA (a ResourceClaim of NVIDIA's DRA driver).
+	GPUAllocation string
+	// AssignedIDs is true where the cluster assigns pods' user and fsGroup (OpenShift).
+	AssignedIDs bool
 
 	// PrometheusAddress is the Prometheus a QueueDepth pool's KEDA ScaledObject queries, and
 	// PrometheusNamespace where it runs, which the pool's NetworkPolicy lets scrape the engine.
@@ -177,6 +183,7 @@ type ModelPoolReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools/finalizers,verbs=update
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=list
 // +kubebuilder:rbac:groups=ray.io,resources=rayservices,verbs=get;list;watch;create;update;patch;delete
@@ -238,7 +245,7 @@ func (r *ModelPoolReconciler) storeClientImage() string {
 // syncOptions are the platform-side inputs of a pool's model sync (pkg/backends/modelsync).
 func (r *ModelPoolReconciler) syncOptions() modelsync.Options {
 	return modelsync.Options{ClientImage: r.storeClientImage(), Endpoint: r.ModelStoreEndpoint, Region: r.modelStoreRegion(),
-		Provider: r.ModelStoreProvider}
+		Provider: r.ModelStoreProvider, AssignedIDs: r.AssignedIDs}
 }
 
 // ensureModelStoreSecret copies the model store's credentials into pool's namespace (owned by
@@ -388,10 +395,44 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: modelPoolRequeueInterval}, nil
 	}
 
+	if msg := r.unsupportedGPU(pool); msg != "" {
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
+			metav1.ConditionFalse, "UnsupportedHardware", msg)
+		return ctrl.Result{}, r.Status().Update(ctx, pool)
+	}
 	if pool.Spec.Serving.Mode == servingModeStandalone {
 		return r.reconcileStandalone(ctx, pool, artifact)
 	}
 	return r.reconcileRayService(ctx, pool, artifact)
+}
+
+// unsupportedGPU says why pool's GPU cannot be allocated the way this operator allocates GPUs
+// ("" when it can): DRA allocation serves Standalone pools with whole GPUs.
+func (r *ModelPoolReconciler) unsupportedGPU(pool *platformv1beta1.ModelPool) string {
+	h := pool.Spec.Hardware
+	if r.GPUAllocation != hardware.AllocationDRA || !hardware.Accelerated(h) {
+		return ""
+	}
+	if h.Fractional != "" && h.Fractional != "none" {
+		return "GPUs are allocated by DRA here, which shares no GPU: set hardware.fractional to none"
+	}
+	if pool.Spec.Serving.Mode != servingModeStandalone {
+		return "GPUs are allocated by DRA here, which this operator does for Standalone pools only: set serving.mode Standalone"
+	}
+	return ""
+}
+
+// gpuClaim applies the pool's ResourceClaimTemplate when GPUs are allocated by DRA and the pool
+// asks for one, and answers its name ("" otherwise).
+func (r *ModelPoolReconciler) gpuClaim(ctx context.Context, pool *platformv1beta1.ModelPool) (string, error) {
+	if r.GPUAllocation != hardware.AllocationDRA || !hardware.Accelerated(pool.Spec.Hardware) {
+		return "", nil
+	}
+	t := hardware.ClaimTemplate(pool.Name+"-gpu", pool.Namespace, pool.Spec.Hardware)
+	if err := r.Applier.Apply(ctx, t, pool); err != nil {
+		return "", fmt.Errorf("applying the pool's GPU ResourceClaimTemplate: %w", err)
+	}
+	return t.Name, nil
 }
 
 // checkArtifact resolves pool's referenced ModelArtifact and reports ArtifactReady. Returns
@@ -470,8 +511,15 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		svc = vllmstandalone.BuildService(pool)
 		endpoint, port = vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort
 	}
-	if err := r.reconcilePrefill(ctx, pool, load, &dep); err != nil {
+	claim, err := r.gpuClaim(ctx, pool)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if err := r.reconcilePrefill(ctx, pool, load, claim, &dep); err != nil {
+		return ctrl.Result{}, err
+	}
+	if claim != "" {
+		hardware.UseClaim(&dep.Spec.Template.Spec, claim)
 	}
 	if pool.Spec.Autoscaling.StandaloneHPA() {
 		if err := r.handOffReplicas(ctx, dep.Namespace, dep.Name); err != nil {

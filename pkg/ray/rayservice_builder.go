@@ -20,18 +20,20 @@ import (
 	"fmt"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 	"github.com/intutic/agent-idp/pkg/ray/serveconfig"
 	"k8s.io/utils/ptr"
 )
 
 // gpuResourceName is the standard NVIDIA device-plugin resource key GPU requests/limits
-// are expressed under — the one accelerator mapping this adapter can make without a
-// cloud- or node-pool-specific nodeSelector/toleration, which belongs in prod Helm values
-// (M11), not here. Real GPU scheduling is asserted end-to-end in M12.
+// are expressed under; the worker's GPU-node toleration and model affinity come from
+// pkg/backends/hardware, as the Standalone engines' do.
 const gpuResourceName = "nvidia.com/gpu"
 
 // headContainerName/workerContainerName name the one container each pod template carries.
@@ -236,6 +238,19 @@ func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []an
 		container["env"] = loraEnv
 	}
 
+	podSpec := map[string]any{"containers": []any{container}}
+	if hw := pool.Spec.Hardware; hardware.Accelerated(hw) {
+		// The same GPU-node toleration, model affinity and MPS IPC the Standalone engines get.
+		scheduling := &corev1.PodSpec{}
+		hardware.Apply(scheduling, &corev1.Container{}, hw)
+		extra, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(scheduling)
+		for _, k := range []string{"tolerations", "affinity", "hostIPC"} {
+			if v, ok := extra[k]; ok {
+				podSpec[k] = v
+			}
+		}
+	}
+
 	return map[string]any{
 		"groupName": workerGroupName,
 		// unstructured.SetNestedMap panics on int32 ("cannot deep copy int32" — verified
@@ -248,9 +263,7 @@ func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []an
 		"template": map[string]any{
 			// The pool label the router's egress policy and the pool's NetworkPolicy select.
 			"metadata": map[string]any{"labels": map[string]any{platformv1beta1.LabelModelPool: pool.Name}},
-			"spec": map[string]any{
-				"containers": []any{container},
-			},
+			"spec":     podSpec,
 		},
 	}
 }

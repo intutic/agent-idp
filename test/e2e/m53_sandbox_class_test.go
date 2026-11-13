@@ -19,6 +19,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -43,6 +44,7 @@ import (
 //     saying why;
 //   - a microvm class, only where a node offers /dev/kvm (kind on this hardware has none).
 var _ = Describe("M53: sandbox classes (SandboxClass → agent-sandbox RuntimeClass or a Substrate pool per class)", Ordered, func() {
+	hasGVisor := false
 	const (
 		testNamespace   = "e2e-m53"
 		gatewayEndpoint = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
@@ -71,11 +73,17 @@ var _ = Describe("M53: sandbox classes (SandboxClass → agent-sandbox RuntimeCl
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", testNamespace))
 		Expect(err).NotTo(HaveOccurred())
 		onboardNamespaceForKagent(testNamespace, "")
+		// A second RuntimeClass like the cluster's gvisor one: handler runsc on kind, GKE Sandbox's
+		// handler and node scheduling on a GKE lane with a GKE Sandbox pool.
+		if gvisor, err := utils.Run(exec.Command("kubectl", "get", "runtimeclass", "gvisor", "-o", "json")); err == nil {
+			var rc map[string]any
+			Expect(json.Unmarshal([]byte(gvisor), &rc)).To(Succeed())
+			rcJSON, _ := json.Marshal(map[string]any{"apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass",
+				"metadata": map[string]any{"name": runtimeClass}, "handler": rc["handler"], "scheduling": rc["scheduling"], "overhead": rc["overhead"]})
+			applyManifestM15(string(rcJSON))
+			hasGVisor = true
+		}
 		applyManifestM15(fmt.Sprintf(`
-apiVersion: node.k8s.io/v1
-kind: RuntimeClass
-metadata: {name: %[2]s}
-handler: runsc
 ---
 apiVersion: platform.agentidp.io/v1beta1
 kind: SandboxClass
@@ -187,15 +195,18 @@ spec:
 	})
 
 	It("runs a sandboxed harness under an agent-sandbox class's RuntimeClass", func() {
+		if !hasGVisor {
+			Skip("no RuntimeClass gvisor on this cluster: the agent-sandbox class needs gVisor nodes")
+		}
 		applyManifestM15(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ManagedAgent
 metadata: {name: on-runsc, namespace: %s}
 spec:
-  harness: {type: Custom, image: "ghcr.io/intutic/harness-echo:dev"}
+  harness: {type: Custom, image: %q}
   model: {backend: ExternalAPI, provider: openai, model: mockllm, apiKeySecret: m53-key}
   sandbox: {className: %s, ttlSeconds: 600}
-`, testNamespace, asClass))
+`, testNamespace, e2eImage("harness-echo"), asClass))
 		Eventually(func(g Gomega) {
 			g.Expect(condition("managedagent", "on-runsc", "SandboxReady")).To(HavePrefix("True|"))
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pods", "-o",
@@ -258,6 +269,37 @@ spec:
   provider: substrate
   substrate: {sandboxClass: microvm, workerImage: "ghcr.io/kagent-dev/substrate/ateworker-microvm:v1.0.0"}
 `)
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "sandboxclass", "e2e-m53-vm", "--ignore-not-found"))
+		})
 		Eventually(func() string { return classReady("e2e-m53-vm") }, 2*time.Minute, 5*time.Second).Should(HavePrefix("True|"))
+
+		By("a Declarative agent on the class runs in a microVM pool and answers through the gateway")
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: on-microvm, namespace: %s}
+spec:
+  harness: {type: Declarative, systemMessage: "You run in a microVM."}
+  model: {backend: ExternalAPI, provider: openai, model: mockllm}
+  sandbox: {className: e2e-m53-vm}
+`, testNamespace))
+		DeferCleanup(func() {
+			_, _ = utils.Run(exec.Command("kubectl", "-n", testNamespace, "delete", "managedagent", "on-microvm", "--ignore-not-found", "--timeout=180s"))
+		})
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "workerpool.ate.dev", "kagent-default-e2e-m53-vm", "-o",
+				`jsonpath={.spec.sandboxClasses[0].name}|{.status.readyReplicas}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("microvm|1"))
+			g.Expect(condition("managedagent", "on-microvm", "HarnessReady")).To(HavePrefix("True|AgentReady"))
+		}, 10*time.Minute, 10*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) {
+			status, reply := gatewayRPC(gatewayEndpoint, testNamespace, "on-microvm", fmt.Sprintf(
+				`{"jsonrpc":"2.0","id":"1","method":"message/send","params":{"message":{"kind":"message","role":"user","messageId":"m-%d","contextId":"m53vm","parts":[{"kind":"text","text":"hello microvm"}]}}}`,
+				time.Now().UnixNano()), false)
+			g.Expect(status).To(Equal(200), reply)
+			g.Expect(reply).To(ContainSubstring("hello microvm"), "mockllm echoes the prompt")
+		}, 8*time.Minute, 10*time.Second).Should(Succeed())
 	})
 })

@@ -300,8 +300,64 @@ var _ = Describe("FleetReporter sandbox-classes claim", func() {
 			}
 			class.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: status, Reason: "Test",
 				ObservedGeneration: class.Generation, LastTransitionTime: metav1.Now()}}
+			class.Status.ObservedGeneration = class.Generation
 			Expect(k8sClient.Status().Update(ctx, class)).To(Succeed())
 		}
 		Expect(claimValue()).To(Equal("rep-ready-" + suffix))
+
+		ready := &platformv1beta1.SandboxClass{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "rep-ready-" + suffix}, ready)).To(Succeed())
+		ready.Spec.AgentSandbox.RuntimeClassName = "edited"
+		Expect(k8sClient.Update(ctx, ready)).To(Succeed())
+		Expect(claimValue()).To(Equal("-"), "a class edited since its last check is no longer claimed")
+	})
+
+	It("continues a long list in numbered claims and deletes them when it shrinks", func() {
+		r := &FleetReporterReconciler{Client: k8sClient}
+		suffix := randSuffix()
+		classes := make([]*platformv1beta1.SandboxClass, 0, 40)
+		for i := range 40 {
+			class := &platformv1beta1.SandboxClass{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("rep-long-%02d-%s-%s", i, suffix, strings.Repeat("x", 18))},
+				Spec: platformv1beta1.SandboxClassSpec{Provider: platformv1beta1.SandboxProviderAgentSandbox,
+					AgentSandbox: &platformv1beta1.SandboxClassAgentSandbox{RuntimeClassName: "gvisor"}}}
+			Expect(k8sClient.Create(ctx, class)).To(Succeed())
+			class.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Test",
+				ObservedGeneration: class.Generation, LastTransitionTime: metav1.Now()}}
+			class.Status.ObservedGeneration = class.Generation
+			Expect(k8sClient.Status().Update(ctx, class)).To(Succeed())
+			classes = append(classes, class)
+		}
+		claims := func() map[string]string {
+			GinkgoHelper()
+			Expect(r.applySandboxClassesClaim(ctx)).To(Succeed())
+			out := map[string]string{}
+			for i := range fleet.MaxSandboxClassesClaims {
+				claim := &unstructured.Unstructured{}
+				claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
+				if k8sClient.Get(ctx, client.ObjectKey{Name: fleet.SandboxClassesClaimName(i)}, claim) == nil {
+					out[fleet.SandboxClassesClaimName(i)], _, _ = unstructured.NestedString(claim.Object, "spec", "value")
+				}
+			}
+			return out
+		}
+		DeferCleanup(func() {
+			for i := range fleet.MaxSandboxClassesClaims {
+				claim := &unstructured.Unstructured{}
+				claim.SetGroupVersionKind(fleet.ClusterClaimGVK)
+				claim.SetName(fleet.SandboxClassesClaimName(i))
+				_ = k8sClient.Delete(ctx, claim)
+			}
+		})
+		got, _, complete := fleet.ParseSandboxClassesClaims(claims())
+		Expect(complete).To(BeTrue())
+		for _, c := range classes {
+			Expect(got).To(ContainElement(c.Name))
+		}
+		Expect(claims()).To(HaveKey(fleet.SandboxClassesClaimName(1)))
+
+		for _, c := range classes {
+			Expect(k8sClient.Delete(ctx, c)).To(Succeed())
+		}
+		Eventually(claims).Should(Equal(map[string]string{fleet.SandboxClassesClaim: "-"}))
 	})
 })
