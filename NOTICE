@@ -29,4 +29,7 @@ GKE Pod Snapshots CRDs, not a copy.
 third_party/proto/kagent/ holds protocol buffer definitions from kagent
 (Apache License, Version 2.0).
 
+third_party/proto/substrate/ holds protocol buffer definitions from Agent Substrate
+(Apache License, Version 2.0).
+
 None of these upstream projects publishes a NOTICE file of its own.

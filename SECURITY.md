@@ -27,7 +27,7 @@ feature work. You will be credited in the advisory unless you ask otherwise.
 
 ## Supported versions
 
-Agent-IDP has no released versions. The API is `v1alpha1`, the Helm chart installs `:dev` image
+Agent-IDP has no released versions. The API is `v1beta1`, the Helm chart installs `:dev` image
 tags, and only `main` is supported — fixes land there and nowhere else. Do not run this in
 production; nothing about the current state is stabilised or supported for that.
 

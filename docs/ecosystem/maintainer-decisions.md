@@ -5,7 +5,7 @@ code: each item below is one decision for the maintainers. For each, this page s
 decision takes, what it costs, and what is already prepared. Nothing here has been done on
 anyone's behalf; every item needs a yes first.
 
-Prepared 2026-10-20.
+Prepared 2026-10-20; the pre-publication checks re-run 2026-11-13.
 
 ## 1. Make the repository public
 
@@ -25,10 +25,10 @@ otherwise; everything below was done or checked on that date.
 | CODEOWNERS | present: `.github/CODEOWNERS` names `@ishangupta-ds`, the one maintainer in MAINTAINERS.md; add each new maintainer there too |
 | SECURITY.md | present: GitHub private vulnerability reporting |
 | MAINTAINERS.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md | present |
-| Credentials in history | gitleaks 8.30.1, run before the rewrite, over all 185 commits on every ref (PR refs included): 53 findings, every one a test fixture. They are AWS's documented example key `AKIAIOSFODNN7EXAMPLE`, alphabet-sequence keys (`AKIAABCDEFGHIJKLMNOP`, `glpat-ABCDEFGHIJKLMNOPQRST`, `sk-ZYXW…`), JWTs whose signature decodes to `signature`, and strings such as `placeholder-not-real`. No real credential. GitHub's secret scanning turns on with public visibility as a second check. |
-| GCP project ID in history | **Rewritten 2026-10-20.** `git filter-repo --replace-text` replaced it with `example-gcp-project` in every commit on `main`, which was then force-pushed. The final tree was byte-identical before and after, and 113 commits from 2026-09-20 on got new hashes. Hash references in docs were remapped. The old history is in a local bundle outside the repository (`~/agent-idp-history-backup-2026-10-20.bundle`), with filter-repo's old-to-new commit map beside it. |
+| Credentials in history | gitleaks 8.30.1, re-run 2026-11-13 over all 308 commits on every local ref: 39 findings, every one a test fixture (the 2026-10-20 run, over 185 commits and the PR refs, found 53, likewise fixtures). They are AWS's documented example key `AKIAIOSFODNN7EXAMPLE`, alphabet-sequence keys (`AKIAABCDEFGHIJKLMNOP`, `glpat-ABCDEFGHIJKLMNOPQRST`, `sk-ZYXW…`), JWTs whose signature decodes to `signature`, and strings such as `placeholder-not-real`. No real credential. GitHub's secret scanning turns on with public visibility as a second check. |
+| GCP project ID in history | **Rewritten 2026-10-20.** `git filter-repo --replace-text` replaced it with `example-gcp-project` in every commit on `main`, which was then force-pushed. The final tree was byte-identical before and after, and 113 commits from 2026-09-20 on got new hashes. Hash references in docs were remapped. The old history is in a local bundle outside the repository (`~/agent-idp-history-backup-2026-10-20.bundle`), with filter-repo's old-to-new commit map beside it. A second rewrite on 2026-10-25 removed a 64 MB binary committed by mistake. The current tree has no project ID, local path or internal host name (checked 2026-11-13). |
 | Author emails | `main` has one author address throughout (ishangupta.ds@gmail.com, also in every Signed-off-by line). The older `ishangupta-dvible@example.com` survives only in pull-request refs (below). |
-| **Still on GitHub: pull-request refs** | GitHub keeps `refs/pull/<n>/head` forever, and no push can rewrite it. PRs #1, #8, #9 and #10 still point at commits carrying the project ID, and PRs #1 to #9 at commits with the old author address. Their pages show those commits to anyone who can read the repository. **Before going public:** open a GitHub Support request ("remove sensitive data from a repository": [support.github.com](https://support.github.com/contact)), name repository `intutic/agent-idp`, PRs #1 to #10, and the two strings, and ask them to dereference the PR refs and purge cached views. Then check that a PR's Commits tab no longer opens those commits. |
+| **Still on GitHub: pull-request refs** (re-checked 2026-11-13: PRs #1–#10 still carry them) | GitHub keeps `refs/pull/<n>/head` forever, and no push can rewrite it. PRs #1, #8, #9 and #10 still point at commits carrying the project ID, and PRs #1 to #9 at commits with the old author address. Their pages show those commits to anyone who can read the repository. **Before going public:** open a GitHub Support request ("remove sensitive data from a repository": [support.github.com](https://support.github.com/contact)), name repository `intutic/agent-idp`, PRs #1 to #10, and the two strings, and ask them to dereference the PR refs and purge cached views. Then check that a PR's Commits tab no longer opens those commits. |
 | The `intutic-staging` cluster name | kept on purpose (decided 2026-10-20). It names a cluster in the `intutic` organization, which the repository path already names, and `hack/kind/bootstrap.sh` uses it to refuse to target that cluster. |
 | Open Dependabot alerts | none after `6f15fed` (source-map-js); GitHub re-scans on push |
 
@@ -44,7 +44,7 @@ stand alone either way.
 `application.yml` form. The answers are drafted in
 [cncf-sandbox-application.md](cncf-sandbox-application.md), refreshed 2026-10-20. Before filing,
 the maintainers still have to provide:
-- the business-separation statement;
+- the business-separation statement (MAINTAINERS.md now names Intutic AI, so the form will ask);
 - the contacts and the signatory;
 - the trademark and account donation;
 - the IP-policy checkboxes;
@@ -52,6 +52,7 @@ the maintainers still have to provide:
 
 **What it costs:**
 - a public repository, so item 1 comes first;
+- re-running the license scan: the harness catalog grew from 10 to 43 images since it ran, and one of them (Open WebUI, on by default) is under a non-allowlisted license that needs a decision ([the draft's license answer](cncf-sandbox-application.md));
 - ~~deciding the two license items the scan (2026-10-20) found~~: decided 2026-10-23. MinIO is off by default, with a bring-your-own `objectStore` and rclone in place of `mc`; Claude Code is build-it-yourself, never published. See [the draft's license answer](cncf-sandbox-application.md). Everything else is allowlisted;
 - above all, a second maintainer from another organization. A single-maintainer project is a
   standing objection, and the TOC can also read the project as "an operator enabling other
