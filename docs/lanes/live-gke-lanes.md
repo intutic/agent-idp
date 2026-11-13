@@ -467,3 +467,30 @@ What the lanes found, each fixed in the tree:
    (`manifest()`), since a cut download stopped bootstraps; the DRA driver takes ~20 minutes to
    publish its ResourceSlice on a fresh node; two lanes at once need distinct `MASTER_CIDR`, and one
    region holds one all-subnets Cloud NAT, which the lanes share.
+
+### Lane C: OpenShift and Open Data Hub on a VM (2026-11-12 and 13)
+
+OKD 4.22 through OpenShift Local (`crc`, OKD preset, so no pull secret) on an `n2` VM with nested
+virtualization, reached over IAP. agent-sandbox v1.0.6 and the chart (images from the lane
+registry through the cluster's global pull secret), then Open Data Hub 3.6 from its catalog image.
+
+Passed: the operator, MinIO and Dex ran under `restricted-v2` with user IDs from their namespace's
+range; the operator logged that it detected OpenShift; the API answered through its passthrough
+Route; a TrueForge `SandboxService` ran `id` in a sandbox as the sandbox namespace's user and
+wrote to `/workspace`; a `DataScienceCluster` (Kueue, Ray, pipelines and dashboard `Removed`)
+became Ready beside it; `PlatformInventory` reported `open-data-hub` served and ready at v3.6.0.
+
+Found, and fixed or documented ([openshift.md](../guides/openshift.md)):
+
+1. **The API-server egress policy defaulted to a CiliumNetworkPolicy**, which OVN-Kubernetes does
+   not serve, so a `SandboxService` never reconciled. OpenShift needs `apiServerEgress` mode `cidr`
+   with the API's endpoints on port 6443; the operator now logs an error at start when the mode is
+   `cilium` and Cilium's policy is not served.
+2. **Dex with neither connectors nor dev users crash-loops**, which held `helm --wait` to its
+   deadline. The chart now refuses to render it.
+3. **A `DataScienceCluster` needs a `DSCInitialization` first** on Open Data Hub 3.6; OLM does not
+   create one.
+4. **Lane traps:** `crc daemon` stops with the SSH session that started it unless the user lingers
+   (`loginctl enable-linger`); a Spot VM restarted overnight and OKD needed `crc stop` then
+   `crc start`; the registry token in the global pull secret is an hour-long access token, refreshed
+   before each run.

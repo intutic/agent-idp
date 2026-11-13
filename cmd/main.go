@@ -255,7 +255,8 @@ func main() {
 
 	// OpenShift's restricted SecurityContextConstraints assign pods' user and fsGroup from the
 	// namespace's range and refuse fixed ones: the pods the operator renders then leave them unset.
-	_, sccErr := discovery.NewDiscoveryClientForConfigOrDie(restConfig).ServerResourcesForGroupVersion("security.openshift.io/v1")
+	disco := discovery.NewDiscoveryClientForConfigOrDie(restConfig)
+	_, sccErr := disco.ServerResourcesForGroupVersion("security.openshift.io/v1")
 	assignedIDs := sccErr == nil
 	if assignedIDs {
 		setupLog.Info("OpenShift detected: rendered pods take their user and fsGroup from the namespace")
@@ -519,6 +520,11 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "Invalid API server egress configuration")
 		os.Exit(1)
+	}
+	if _, err := disco.ServerResourcesForGroupVersion("cilium.io/v2"); apiServerEgress.Mode == "cilium" && err != nil {
+		setupLog.Error(err, "API server egress mode is cilium but no CiliumNetworkPolicy is served: "+
+			"sandbox servers, endpoint pickers and runtime connectors fail to reconcile until "+
+			"networkPolicy.apiServerEgress is mode cidr with the API server's endpoints")
 	}
 	if err := (&controller.ModelPoolReconciler{
 		Client:                mgr.GetClient(),

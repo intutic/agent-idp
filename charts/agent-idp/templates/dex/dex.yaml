@@ -1,4 +1,7 @@
 {{- if .Values.dex.enabled }}
+{{- if not (or .Values.dex.connectors .Values.dex.devUsers) }}
+{{- fail "dex.enabled needs dex.connectors or dex.devUsers: Dex refuses to start with no way to sign in" }}
+{{- end }}
 {{- $issuer := printf "%s/dex" (trimSuffix "/" .Values.apiServer.externalURL) }}
 # Dex, the chart's optional OpenID Connect provider for console sign-in. It is served under
 # /dex on the platform API's own origin (the operator reverse-proxies it), so the issuer is

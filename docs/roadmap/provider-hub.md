@@ -70,8 +70,8 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 5 | M55 | OpenRL: the loop as a `ModelBuild` (method `openrl`) with the server beside it in the same pod, the adapter as a `ModelArtifact` ([rl-builds.md](../guides/rl-builds.md)) | CPU mode only |
 | 6 | | GPU model matching, GPU sharing (`timeslice`, `mps`, `mig`) and DRA allocation; TPUs refused; KubeRay 1.7.2. Kueue on serving, cohorts and a RayJob runner declined (Decisions) | Unit and envtest; the GPU parts on the GKE GPU lane |
 | 7 | | A read-only inventory of the upstreams (`kubectl get platforminventory cluster -o yaml`): API served, controller Available, version. Managed/Unmanaged declined (Decisions) | Yes |
-| 8 | | Coexist with a `DataScienceCluster` | No: ODH's non-OpenShift mode targets AWS, Azure and CoreWeave, not kind (2026-11-12) |
-| 9 | | Run on OpenShift | No |
+| 8 | | Coexist with a `DataScienceCluster`: the inventory reports Open Data Hub; the platform creates and reads no ODH objects ([openshift.md](../guides/openshift.md)) | No: ODH's non-OpenShift mode targets AWS, Azure and CoreWeave. Checked on OKD 4.22 with ODH 3.6 (2026-11-13) |
+| 9 | | Run on OpenShift through the Helm chart: SCC-assigned IDs, a Route to the API, the API-server egress policy in `cidr` mode ([openshift.md](../guides/openshift.md)) | No: checked on OKD 4.22 (OpenShift Local) on a GCE VM (2026-11-13) |
 | 10 | | vCluster as a fleet spoke. Spiked 2026-11-12: joins over OCM, runs gVisor, no Substrate (Decisions) | Yes |
 
 ## Decisions
