@@ -88,7 +88,8 @@ that takes four settings:
 What it runs:
 
 - **Sandboxes.** Each one is a SandboxClaim on the service's agent-sandbox warm pool: a gVisor
-  pod (`spec.runtime`), non-root, with no service account token, its root at `/workspace`. Its
+  pod (`spec.runtime` names the RuntimeClass, or the one `operator.env.runtimeClassNames` maps it
+  to), non-root, with no service account token, its root at `/workspace`. Its
   image is `spec.image`; the default carries the shell, GNU coreutils and Python that TrueForge's
   client uses.
 - **Lifecycle.** TrueForge names its sandboxes itself and never deletes them. A sandbox starts on

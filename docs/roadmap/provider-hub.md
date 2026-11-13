@@ -126,8 +126,8 @@ Each slice has a live gate and waits for a go-ahead before the next.
 - Rationale: those states mean the operator installs and removes components; here it never has,
   and D7 keeps every upstream a prerequisite that bootstrap installs, so a cluster's owner
   upgrades each on its own schedule. What a hub needs from them is to know what the cluster runs.
-  An "Unmanaged" switch for one upstream returns with slice 8, if Open Data Hub's Kueue conflicts
-  with this chart's.
+  Slice 8 found no need for an "Unmanaged" switch: with Open Data Hub's Kueue `Unmanaged`, the
+  platform's queues run on Red Hat's Kueue unchanged (checked on OKD 4.22, 2026-11-13).
 
 ### No Kueue on serving, no cohorts, no RayJob runner yet — 2026-11-12
 

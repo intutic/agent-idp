@@ -155,3 +155,11 @@ admission (a fleet member) the agent reports `SandboxClassIsolationDenied` and d
 - `className` and `sandbox.runtime` both pick a runtime, so an agent with a class leaves
   `runtime` at its default. A shared `sandbox.warmPool` runs its owner's runtime, so it cannot
   be combined with a class either.
+
+## On OpenShift
+
+Substrate classes need Agent Substrate installed with the extra steps in
+[openshift.md](openshift.md#agent-substrate-and-kagent); the chart then renders the
+`agent-substrate` SCC and the operator grants it to each Workspace namespace's workers. An
+`agent-sandbox` class over gVisor does not run there (CRI-O 1.35); name a Kata RuntimeClass
+instead.
