@@ -935,9 +935,14 @@ harnessClasses:
     defaults: {command: [python3, /app/main.py]}
     a2aPort: 8081
     bridge: {image: {repository: ghcr.io/intutic/harness-agentcore-bridge, tag: dev}}
+  # openwebui is off and has no image: the image bundles Open WebUI, whose licence (BSD-3-Clause
+  # plus a branding clause) is outside the CNCF licence allowlist, so this project does not
+  # publish it. Build it yourself (docs/guides/byo-harness.md), push it to your registry, then
+  # set enabled and image. dev-values.yaml enables the locally built image for kind and CI.
   openwebui:
+    enabled: false
     description: Open WebUI's chat pipeline, the agent's tools as an MCP tool server.
-    image: {repository: ghcr.io/intutic/harness-openwebui, tag: dev}
+    image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], kagentBYO: true, asyncTasks: true,
       cancel: true, inputRequired: false, toolGates: true}
     defaults: {command: [python3, /app/main.py]}

@@ -15,6 +15,7 @@ The form and the Sandbox README require things this repository doesn't have yet:
 - [ ] **Website and public roadmap.** The master plan exists, but not in a public form.
 - [ ] **Trademark and account donation** — the form's checkbox commits to donating the name and accounts to CNCF.
 - [ ] **Contribution Agreement signatory** for the contributing entity.
+- [ ] **Licence findings settled.** The 2026-11-13 scan left SWE-agent's GPL-3.0 `bashlex`, Cline's proprietary SAP packages, and 72 transitive packages in 23 images under non-allowlisted licences: each needs an exception request or its image shipped unpublished ([license-scan.md](license-scan.md)).
 
 ## Eligibility risk to address head-on
 
@@ -36,7 +37,7 @@ If the TOC still sees it as an operator-shaped project, the fallback is to propo
   - inside kagent 1.0, through an in-image bridge;
   - or off the platform altogether (`harness.type: External`), where the gateway adds auth, guardrails and metering.
 
-  A cluster-scoped `HarnessClass` names a harness image and what it can do. The chart ships 43, from agent frameworks (LangGraph, CrewAI, AutoGen, Google ADK, Microsoft Agent Framework, PydanticAI, Strands, Mastra, the OpenAI Agents SDK and more) to coding agents (OpenHands, goose, Aider, SWE-agent, Codex, Gemini CLI, Cline and more), each calling its bound tools over MCP or UTCP. Five ship off and without an image because their CLI's license forbids publishing it (Claude Code, Cursor, Copilot, Antigravity, n8n).
+  A cluster-scoped `HarnessClass` names a harness image and what it can do. The chart ships 43, from agent frameworks (LangGraph, CrewAI, AutoGen, Google ADK, Microsoft Agent Framework, PydanticAI, Strands, Mastra, the OpenAI Agents SDK and more) to coding agents (OpenHands, goose, Aider, SWE-agent, Codex, Gemini CLI, Cline and more), each calling its bound tools over MCP or UTCP. Six ship off and without an image, for the adopter to build: five because their license forbids publishing them (Claude Code, Cursor, Copilot, Antigravity, n8n), and Open WebUI because its license is outside the CNCF allowlist.
 - **Sandbox.** A cluster-scoped `SandboxClass` names a sandbox provider — agent-sandbox (a RuntimeClass: gVisor, Kata) or Agent Substrate (gVisor or microVM actors, suspended when idle) — and a `SandboxService` serves sandboxes to code-running agents, with idle suspend and per-tenant metering.
 - **Broker tools and memory.** `ToolBinding` brokers credentials, from Secrets, External Secrets, or SPIFFE identity with no secret at all. `MemoryBinding` provisions per-agent vector memory with DLP on writes.
 - **Govern.** `GuardrailPolicy` covers DLP, prompt injection, egress, and cost and loop breakers. `ApprovalPolicy` and `ApprovalRequest` add human approval enforced by RBAC. `ProviderPolicy` and Tenant residency are enforced at admission and at runtime.
@@ -85,24 +86,15 @@ What remains is trigger-gated, each item with a checkable condition ([docs/roadm
 
 **Landscape.** _Proposed category:_ AI / agent platforms.
 
-**License exceptions / non-allowlisted dependencies.** From a scan run 2026-10-20, **re-run before filing**: since then the Go modules added go-jose v4, a2a-go v2 and kagent's Go module (all Apache-2.0), `third_party/proto/substrate/` is vendored (Apache-2.0, in NOTICE), and the harness catalog grew from 10 to 43 images. One of the new images needs a decision (below).
+**License exceptions / non-allowlisted dependencies.** From a full scan run 2026-11-13 ([license-scan.md](license-scan.md)): go-licenses over all 9 Go modules, and a syft SBOM of every image the project would publish (42 harness images, 15 platform images; 3,440 packages).
 
-- **Go code: all allowlisted.** go-licenses v2.0.1 over the root module and the 7 nested modules found 226 distinct dependencies: Apache-2.0 (114), BSD-3-Clause (70), MIT (38), ISC (2), BSD-2-Clause (2). The only "unknowns" are this project's own nested modules, which the root LICENSE (Apache-2.0) covers.
-- **Third-party material in the repository:** upstream CRDs and kagent protos, all Apache-2.0 (see NOTICE).
-- **Images the chart installs:** LiteLLM is MIT outside its `enterprise/` directory, which the chart does not enable. Dex, Milvus and the OpenTelemetry Collector are Apache-2.0. Presidio is MIT. Postgres and pgvector use the PostgreSQL License. rclone, the object-store client, is MIT.
-- **Decided (2026-10-23): no exceptions needed.**
-  - **MinIO (AGPL-3.0) is no longer installed by default.** The chart's `objectStore` takes any
-    S3-compatible store the adopter brings (AWS S3, GCS, Ceph RGW, SeaweedFS). `minio.enabled`
-    installs a development MinIO from its upstream image; `dev-values.yaml` uses it for kind and
-    CI. The MinIO client (`mc`, also AGPL-3.0) was replaced everywhere by rclone (MIT). The
-    project does not redistribute MinIO.
-  - **Claude Code (proprietary, Anthropic Commercial Terms) is build-it-yourself.** The repository
-    holds only the Apache-2.0 Dockerfile and adapter; the CLI is downloaded when the adopter builds
-    the image. The project never publishes the image (CI builds it for the conformance check and
-    does not push it), and the chart ships the `claudecode` HarnessClass off, with no image
-    (docs/guides/byo-harness.md, "Claude Code").
-- **Harness images, Python packages:** LangGraph, CrewAI, Microsoft Agent Framework, OpenHands SDK and SWE-agent are MIT. AutoGen is MIT for code (CC-BY-4.0 covers only its docs). Google ADK, Aider and goose are Apache-2.0. LiteLLM is MIT as above. Of the CLIs added since: Codex, Gemini CLI, Grok CLI, Continue and Qwen Code are Apache-2.0, OpenCode is MIT; OpenRL is Apache-2.0. The rest of the 43 still need the scan.
-- **Open: Open WebUI.** The `openwebui` harness class is on by default and its image bundles Open WebUI, whose "Open WebUI License" is BSD-3-Clause plus a clause forbidding changes to its branding: not OSI-approved, not on the CNCF allowlist. Either ship it off and unpublished like the five above, or ask for an exception.
+- **Go code: all allowlisted.** 222 packages: Apache-2.0 (88), BSD-3-Clause (73), MIT (39), MIT-0 (9), ISC (2), BSD-2-Clause (2), and the project's own.
+- **Third-party material in the repository:** upstream CRDs, kagent's protos and Agent Substrate's proto, all Apache-2.0 (see NOTICE).
+- **Images the chart installs from their publishers:** LiteLLM is MIT outside its `enterprise/` directory, which the chart does not enable. Dex, Milvus and the OpenTelemetry Collector are Apache-2.0. Presidio is MIT. Postgres and pgvector use the PostgreSQL License. rclone, the object-store client, is MIT.
+- **Not published, so not counted:** MinIO (AGPL-3.0) is off by default, with a bring-your-own `objectStore` and rclone in place of `mc` (decided 2026-10-23). Six harness images are built by the adopter and never published, their classes shipped off: Claude Code, Cursor, Copilot and Antigravity (proprietary CLIs), n8n (Sustainable Use License), and Open WebUI (BSD-3-Clause plus a branding clause; decided 2026-11-13).
+- **Project images: 3,351 of 3,440 packages allowlisted.** certifi (MPL-2.0) and sharp's libvips (LGPL) are under blanket exceptions. One proprietary package, `lmnr-claude-code-proxy` in the OpenHands image, is now removed (2026-11-13). The rest:
+  - **Open, a decision:** SWE-agent's image carries `bashlex` (GPL-3.0-or-later, needed by SWE-ReX), and Cline's carries SAP's `@sap/xssec` and `@sap/xsenv` (SAP Developer License, proprietary, through its SAP AI Core provider). Either image can ship build-it-yourself like Open WebUI.
+  - **Open, exceptions or unpublished images:** 72 transitive packages in 23 images are under licences not on the allowlist, mostly permissive or weak copyleft: MPL-2.0 (tqdm, orjson, pathspec and others), LGPL (func-timeout, setuptools' vendored autocommand), Unlicense, BlueOak-1.0.0, CNRI-Python (regex), CC0-1.0, Unicode-3.0 and others. [license-scan.md](license-scan.md) lists them by image. Each needs an exception request, unless its image ships unpublished. The other 33 images are entirely allowlisted.
 
 **Contacts and signatory.** _To be completed by the maintainers._
 

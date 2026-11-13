@@ -5,8 +5,9 @@
 The harness classes the chart installs. A `ManagedAgent` names one with `spec.harness.type` (the Type
 column; any case). Every image is built from `images/harness-<image>` with the versions pinned in
 `hack/versions.env`, and passes the Agent Runtime Contract checker in CI. An image marked *built locally*
-contains software whose licence forbids publishing it: its class ships disabled, and you build and push the
-image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) shows how).
+contains software whose licence forbids publishing it, or one outside the CNCF licence allowlist: its class
+ships disabled, and you build and push the image yourself
+([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) shows how).
 
 | Type | Class | Image | What it runs | Workspace | Streams steps |
 |---|---|---|---|---|---|
@@ -28,7 +29,7 @@ image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) s
 | `AISDKHarness` | `aisdkharness` | `harness-aisdkharness` | An AI SDK HarnessAgent driving OpenCode over ACP, working in the agent's workspace. | yes |  |
 | `Eve` | `eve` | `harness-eve` | Vercel's eve, its app served in the sandbox, one durable eve session per conversation. |  |  |
 | `AgentCore` | `agentcore` | `harness-agentcore` | An image written to the AWS Bedrock AgentCore Runtime contract (POST /invocations), served through its bridge. |  |  |
-| `OpenWebUI` | `openwebui` | `harness-openwebui` | Open WebUI's chat pipeline, the agent's tools as an MCP tool server. |  |  |
+| `OpenWebUI` | `openwebui` | `harness-openwebui` (built locally) | Open WebUI's chat pipeline, the agent's tools as an MCP tool server. |  |  |
 | `AnthropicManaged` | `anthropicmanaged` | `harness-anthropicmanaged` | An Anthropic Managed Agents agent, its loop and tool container Anthropic's, the agent's tools called from the sandbox. |  | yes |
 | `Devin` | `devin` | `harness-devin` | A Devin session, its loop and machine Cognition's, one session per conversation. |  | yes |
 | `Cursor` | `cursor` | `harness-cursor` (built locally) | Cursor's agent CLI over the Agent Client Protocol, on a model Cursor hosts, working in the agent's workspace. | yes | yes |

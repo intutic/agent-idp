@@ -11,8 +11,9 @@
 #   context     images (default: every Dockerfile can COPY arc-shim) or root (the Go SDK)
 #   base        true: a base image, passed to every build as --build-arg <NAME>_IMAGE
 #   from        the base this image is FROM: built first when the image is
-#   publishable false: the image contains software whose licence forbids publishing it; CI builds
-#               and checks it, never pushes it, and its class ships disabled
+#   publishable false: the image contains software whose licence forbids publishing it, or one
+#               outside the CNCF licence allowlist (Open WebUI); CI builds and checks it, never
+#               pushes it, and its class ships disabled
 #   conformance false: not checked on its own (a base image)
 #
 # classes: the HarnessClass objects the chart installs.
@@ -77,7 +78,7 @@ images:
   - {name: agentcore-bridge, context: root, conformance: false}
   - {name: agentcore}
   - {name: n8n, from: acp-base, pins: [N8N_VERSION], publishable: false}
-  - {name: openwebui, pins: [OPEN_WEBUI_VERSION, TORCH_VERSION]}
+  - {name: openwebui, pins: [OPEN_WEBUI_VERSION, TORCH_VERSION], publishable: false}
   - {name: anthropicmanaged, pins: [ANTHROPIC_PY_VERSION]}
   - {name: devin}
   - {name: cursor, from: acp-base, pins: [CURSOR_CLI_VERSION, CURSOR_CLI_SHA256_ARM64, CURSOR_CLI_SHA256_X64], publishable: false, conformance: false}
@@ -248,6 +249,11 @@ classes:
   - class: openwebui
     type: OpenWebUI
     image: openwebui
+    note: |
+      openwebui is off and has no image: the image bundles Open WebUI, whose licence (BSD-3-Clause
+      plus a branding clause) is outside the CNCF licence allowlist, so this project does not
+      publish it. Build it yourself (docs/guides/byo-harness.md), push it to your registry, then
+      set enabled and image. dev-values.yaml enables the locally built image for kind and CI.
     description: Open WebUI's chat pipeline, the agent's tools as an MCP tool server.
     tier: nightly
     tools: mcp

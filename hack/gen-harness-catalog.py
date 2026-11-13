@@ -167,8 +167,9 @@ def guide(cat: dict) -> str:
            "The harness classes the chart installs. A `ManagedAgent` names one with `spec.harness.type` (the Type",
            "column; any case). Every image is built from `images/harness-<image>` with the versions pinned in",
            "`hack/versions.env`, and passes the Agent Runtime Contract checker in CI. An image marked *built locally*",
-           "contains software whose licence forbids publishing it: its class ships disabled, and you build and push the",
-           "image yourself ([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) shows how).", "",
+           "contains software whose licence forbids publishing it, or one outside the CNCF licence allowlist: its class",
+           "ships disabled, and you build and push the image yourself",
+           "([byo-harness.md](byo-harness.md#claude-code-build-it-yourself) shows how).", "",
            "| Type | Class | Image | What it runs | Workspace | Streams steps |", "|---|---|---|---|---|---|"]
     for c in cat["classes"]:
         img = images[c["image"]]

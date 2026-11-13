@@ -9,11 +9,15 @@ FROM ${BRIDGE_IMAGE} AS bridge
 FROM python:3.12-slim
 ARG OPENHANDS_SDK_VERSION
 ARG LITELLM_PY_VERSION
+# lmnr-claude-code-proxy (pulled in by lmnr, the SDK's tracing) is proprietary ("all rights
+# reserved"): only lmnr's Claude Agent SDK instrumentation imports it, which OpenHands never loads,
+# so it is removed rather than redistributed.
 # uv resolves the SDK's OpenTelemetry pins where pip's backtracking gives up (lmnr pins one
 # semantic-conventions build; pip tries every opentelemetry-instrumentation release against it).
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir uv \
  && uv pip install --system --no-cache "openhands-sdk==${OPENHANDS_SDK_VERSION}" "openhands-tools==${OPENHANDS_SDK_VERSION}" "litellm==${LITELLM_PY_VERSION}" \
+ && uv pip uninstall --system lmnr-claude-code-proxy \
  && pip uninstall -y uv
 WORKDIR /app
 COPY arc-shim/arc_shim.py /app/arc_shim.py

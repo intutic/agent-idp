@@ -42,7 +42,7 @@ stand alone either way.
 
 **What it takes:** a GitHub issue on [cncf/sandbox](https://github.com/cncf/sandbox) from its
 `application.yml` form. The answers are drafted in
-[cncf-sandbox-application.md](cncf-sandbox-application.md), refreshed 2026-10-20. Before filing,
+[cncf-sandbox-application.md](cncf-sandbox-application.md), refreshed 2026-11-13. Before filing,
 the maintainers still have to provide:
 - the business-separation statement (MAINTAINERS.md now names Intutic AI, so the form will ask);
 - the contacts and the signatory;
@@ -52,8 +52,8 @@ the maintainers still have to provide:
 
 **What it costs:**
 - a public repository, so item 1 comes first;
-- re-running the license scan: the harness catalog grew from 10 to 43 images since it ran, and one of them (Open WebUI, on by default) is under a non-allowlisted license that needs a decision ([the draft's license answer](cncf-sandbox-application.md));
-- ~~deciding the two license items the scan (2026-10-20) found~~: decided 2026-10-23. MinIO is off by default, with a bring-your-own `objectStore` and rclone in place of `mc`; Claude Code is build-it-yourself, never published. See [the draft's license answer](cncf-sandbox-application.md). Everything else is allowlisted;
+- ~~re-running the license scan~~: re-run 2026-11-13 over all 9 Go modules and every image the project would publish ([license-scan.md](license-scan.md)). Go is all allowlisted. Open WebUI is now off and unpublished, like Claude Code, and a proprietary package left the OpenHands image. Still open: decide SWE-agent (GPL-3.0 `bashlex`) and Cline (SAP's proprietary `@sap/xssec`/`@sap/xsenv`), each build-it-yourself or changed; and, for the 72 transitive packages under non-allowlisted licences (mostly MPL-2.0, Unlicense, BlueOak) in 23 images, either request exceptions or ship those images unpublished;
+- ~~deciding the two license items the scan (2026-10-20) found~~: decided 2026-10-23. MinIO is off by default, with a bring-your-own `objectStore` and rclone in place of `mc`; Claude Code is build-it-yourself, never published. See [the draft's license answer](cncf-sandbox-application.md);
 - above all, a second maintainer from another organization. A single-maintainer project is a
   standing objection, and the TOC can also read the project as "an operator enabling other
   projects". The draft argues against that reading, with a fallback: propose the Agent Runtime

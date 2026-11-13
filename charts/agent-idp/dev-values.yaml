@@ -28,6 +28,9 @@ harnessClasses:
   claudecode:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-claudecode, tag: dev}
+  openwebui:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-openwebui, tag: dev}
   cursor:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-cursor, tag: dev}
