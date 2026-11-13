@@ -340,8 +340,8 @@ DEV_KIND_CLUSTER ?= agentidp
 
 .PHONY: ai-conformance
 ai-conformance: ## M25: run the e2e gates cited by docs/conformance/k8s-ai-conformance-self-assessment.md against the dev kind cluster.
-	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=$(DEV_KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -timeout 180m -ginkgo.v \
-		-ginkgo.timeout=175m -ginkgo.focus="M5:|M9:|M11:|M12e:|M15:|M16:|M21:|M22:|M24:|M25:|M36:|M37:"
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=$(DEV_KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -timeout 210m -ginkgo.v \
+		-ginkgo.timeout=205m -ginkgo.focus="M5:|M5b:|M9:|M11:|M12e:|M15:|M16:|M19:|M21:|M22:|M24:|M25:|M31:|M36:|M37:|M37b:|M53:|M54:"
 
 .PHONY: agent-conformance
 agent-conformance: ## M25: check one agent against the Agent Runtime Contract, e.g. make agent-conformance URL=http://.../a2a/ns/name/
