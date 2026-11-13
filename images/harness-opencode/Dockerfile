@@ -5,7 +5,8 @@ ARG ACP_BASE_IMAGE=ghcr.io/intutic/harness-acp-base:dev
 FROM ${ACP_BASE_IMAGE}
 ARG OPENCODE_VERSION
 USER root
-RUN npm install -g "opencode-ai@${OPENCODE_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "opencode-ai@${OPENCODE_VERSION}" && npm cache clean --force
 # OpenCode reads its model from its config file, so the adapter renders one per conversation: the
 # platform's model as an OpenAI-compatible provider, no update checks or sharing (the sandbox has no
 # route out), every permission granted (the sandbox contains the agent).

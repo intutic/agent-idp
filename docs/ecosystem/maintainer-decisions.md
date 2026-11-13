@@ -52,7 +52,11 @@ the maintainers still have to provide:
 
 **What it costs:**
 - a public repository, so item 1 comes first;
-- ~~re-running the license scan~~: re-run 2026-11-13 over all 9 Go modules and every image the project would publish ([license-scan.md](license-scan.md)). Go is all allowlisted. Open WebUI is now off and unpublished, like Claude Code, and a proprietary package left the OpenHands image. Still open: decide SWE-agent (GPL-3.0 `bashlex`) and Cline (SAP's proprietary `@sap/xssec`/`@sap/xsenv`), each build-it-yourself or changed; and, for the 72 transitive packages under non-allowlisted licences (mostly MPL-2.0, Unlicense, BlueOak) in 23 images, either request exceptions or ship those images unpublished;
+- ~~re-running the license scan~~: re-run 2026-11-13 over all 9 Go modules and every image the project publishes ([license-scan.md](license-scan.md)).
+  - Go is all allowlisted.
+  - Open WebUI, SWE-agent (GPL-3.0 `bashlex`) and Cline (SAP's proprietary packages) now ship unpublished, like Claude Code.
+  - A proprietary package left the OpenHands image, and Node.js's bundled npm left every image.
+  - **Still open:** 71 transitive packages (61 names) in 22 images under non-allowlisted licences, mostly MPL-2.0, Unlicense and BlueOak. For each, request a CNCF exception or ship that image unpublished. The scan doc's appendix lists them by image;
 - ~~deciding the two license items the scan (2026-10-20) found~~: decided 2026-10-23. MinIO is off by default, with a bring-your-own `objectStore` and rclone in place of `mc`; Claude Code is build-it-yourself, never published. See [the draft's license answer](cncf-sandbox-application.md);
 - above all, a second maintainer from another organization. A single-maintainer project is a
   standing objection, and the TOC can also read the project as "an operator enabling other

@@ -14,7 +14,8 @@ ARG TARGETARCH
 USER root
 # The release tarball, its dependencies installed as Roo's own install script does, and its ripgrep
 # where the extension looks for it.
-RUN set -eu; case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    set -eu; case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
       arm64) platform=linux-arm64 sum="${ROO_CLI_SHA256_ARM64}" ;; \
       amd64) platform=linux-x64 sum="${ROO_CLI_SHA256_X64}" ;; \
       *) echo "no Roo CLI release for ${TARGETARCH}" >&2; exit 1 ;; \

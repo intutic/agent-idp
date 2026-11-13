@@ -37,14 +37,14 @@ ships disabled, and you build and push the image yourself
 | `N8n` | `n8n` | `harness-n8n` (built locally) | An n8n AI Agent workflow (chat trigger, OpenAI chat model, memory, MCP tools). |  |  |
 | `Agentico` | `agentico` | `harness-agentico` | DoorDash's Agentic Orchestrator, its supervisor on OpenCode, one server per conversation. | yes |  |
 | `OpenHands` | `openhands` | `harness-openhands` | OpenHands, a coding agent, working in the agent's workspace. | yes |  |
-| `SWEAgent` | `sweagent` | `harness-sweagent` | SWE-agent, a coding agent, working in the agent's workspace. | yes |  |
+| `SWEAgent` | `sweagent` | `harness-sweagent` (built locally) | SWE-agent, a coding agent, working in the agent's workspace. | yes |  |
 | `Goose` | `goose` | `harness-goose` | Goose, a coding agent, working in the agent's workspace. | yes |  |
 | `Aider` | `aider` | `harness-aider` | Aider, a coding assistant, working in the agent's workspace. | yes |  |
 | `Codex` | `codex` | `harness-codex` | Codex, OpenAI's coding agent CLI, as an app-server, working in the agent's workspace. | yes | yes |
 | `QwenCode` | `qwencode` | `harness-qwencode` | Qwen Code, a coding agent speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
 | `OpenCode` | `opencode` | `harness-opencode` | OpenCode, a coding agent speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
 | `Gemini` | `gemini` | `harness-gemini` | Gemini CLI, Google's coding agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
-| `Cline` | `cline` | `harness-cline` | Cline, a coding agent, as its CLI in print mode, working in the agent's workspace. | yes | yes |
+| `Cline` | `cline` | `harness-cline` (built locally) | Cline, a coding agent, as its CLI in print mode, working in the agent's workspace. | yes | yes |
 | `OpenClaw` | `openclaw` | `harness-openclaw` | OpenClaw, a personal agent, over its Gateway, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
 | `Hermes` | `hermes` | `harness-hermes` | Hermes Agent, Nous Research's agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |
 | `Grok` | `grok` | `harness-grok` | Grok Build, xAI's coding agent, speaking the Agent Client Protocol, working in the agent's workspace. | yes | yes |

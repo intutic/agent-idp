@@ -8,7 +8,8 @@ ARG ZOD_VERSION
 ARG AI_SDK_WORKFLOW_VERSION
 ARG WORKFLOW_VERSION
 USER root
-RUN npm install --omit=dev --no-audit --no-fund "ai@${AI_SDK_VERSION}" "@ai-sdk/openai-compatible@${AI_SDK_OPENAI_COMPATIBLE_VERSION}" "zod@${ZOD_VERSION}" \
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install --omit=dev --no-audit --no-fund "ai@${AI_SDK_VERSION}" "@ai-sdk/openai-compatible@${AI_SDK_OPENAI_COMPATIBLE_VERSION}" "zod@${ZOD_VERSION}" \
       "@ai-sdk/workflow@${AI_SDK_WORKFLOW_VERSION}" "workflow@${WORKFLOW_VERSION}" && npm cache clean --force
 COPY harness-aisdkworkflow/main.ts /app/main.ts
 USER 65532:65532

@@ -6,7 +6,8 @@ ARG ACP_BASE_IMAGE=ghcr.io/intutic/harness-acp-base:dev
 FROM ${ACP_BASE_IMAGE}
 ARG OPENCLAW_VERSION
 USER root
-RUN npm install -g "openclaw@${OPENCLAW_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "openclaw@${OPENCLAW_VERSION}" && npm cache clean --force
 # OpenClaw's config, rendered per conversation: its Gateway local, on loopback, on a port of the
 # conversation's own (the sandbox's network reaches nothing else of it); the platform's model as an
 # OpenAI-compatible provider; the bound tools as its one MCP server (the ACP bridge refuses

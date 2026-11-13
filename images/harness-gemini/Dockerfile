@@ -7,7 +7,8 @@ ARG ACP_BASE_IMAGE=ghcr.io/intutic/harness-acp-base:dev
 FROM ${ACP_BASE_IMAGE}
 ARG GEMINI_CLI_VERSION
 USER root
-RUN npm install -g "@google/gemini-cli@${GEMINI_CLI_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "@google/gemini-cli@${GEMINI_CLI_VERSION}" && npm cache clean --force
 # Gemini CLI's settings, rendered per conversation: API-key auth (the key is the platform's
 # placeholder: the guardian holds the real one), the agent's model, no folder trust (an untrusted
 # folder turns its MCP servers off; the sandbox is the boundary), no update checks, usage

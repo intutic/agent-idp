@@ -6,7 +6,8 @@ ARG AI_SDK_VERSION
 ARG AI_SDK_OPENAI_COMPATIBLE_VERSION
 ARG ZOD_VERSION
 USER root
-RUN npm install --omit=dev --no-audit --no-fund "ai@${AI_SDK_VERSION}" "@ai-sdk/openai-compatible@${AI_SDK_OPENAI_COMPATIBLE_VERSION}" "zod@${ZOD_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install --omit=dev --no-audit --no-fund "ai@${AI_SDK_VERSION}" "@ai-sdk/openai-compatible@${AI_SDK_OPENAI_COMPATIBLE_VERSION}" "zod@${ZOD_VERSION}" && npm cache clean --force
 COPY harness-vercelai/main.ts /app/main.ts
 USER 65532:65532
 ENTRYPOINT ["node", "/app/main.ts"]

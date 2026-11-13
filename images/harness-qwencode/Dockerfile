@@ -5,7 +5,8 @@ ARG ACP_BASE_IMAGE=ghcr.io/intutic/harness-acp-base:dev
 FROM ${ACP_BASE_IMAGE}
 ARG QWEN_CODE_VERSION
 USER root
-RUN npm install -g "@qwen-code/qwen-code@${QWEN_CODE_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "@qwen-code/qwen-code@${QWEN_CODE_VERSION}" && npm cache clean --force
 # Qwen Code's settings: every tool offered to the model up front (tool search would hide the
 # bound MCP tools behind a discovery step), OpenAI-compatible auth, no telemetry (the sandbox has
 # no route out).

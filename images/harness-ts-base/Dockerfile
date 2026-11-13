@@ -11,10 +11,19 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY sdk/ts/arc/src ./src
 RUN npm run build && npm pack --silent && mv intutic-arc-*.tgz /intutic-arc.tgz
 
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim AS node
+# Node without npm, corepack or yarn (node:24-bookworm-slim is this Debian plus those): nothing
+# runs them at run time, and npm's own dependencies are outside the CNCF licence allowlist. A build
+# step that needs npm bind-mounts it from the node image, so no layer carries it; the npm and npx
+# links below resolve only during such a step.
+FROM debian:bookworm-slim
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 COPY --from=sdk /intutic-arc.tgz /opt/intutic-arc.tgz
 WORKDIR /app
-RUN printf '{"name":"agentidp-harness","private":true,"type":"module"}\n' > package.json \
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    printf '{"name":"agentidp-harness","private":true,"type":"module"}\n' > package.json \
     && npm install --omit=dev --no-audit --no-fund /opt/intutic-arc.tgz && npm cache clean --force
 # The workspace the SDK keeps its tasks in (contract 0.3, §3a), owned by the harness's user.
 RUN mkdir -p /workspace /home/harness && chown 65532:65532 /workspace /home/harness

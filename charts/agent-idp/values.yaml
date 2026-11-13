@@ -1010,9 +1010,14 @@ harnessClasses:
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, toolGates: true, intuticHooks: openhands}
     defaults: {command: [python3, /app/main.py]}
+  # sweagent is off and has no image: the image carries bashlex (GPL-3.0-or-later), which SWE-ReX,
+  # SWE-agent's runtime, needs to run commands, so this project does not publish it. Build it
+  # yourself (docs/guides/byo-harness.md), push it to your registry, then set enabled and image.
+  # dev-values.yaml enables the locally built image for kind and CI.
   sweagent:
+    enabled: false
     description: SWE-agent, a coding agent, working in the agent's workspace.
-    image: {repository: ghcr.io/intutic/harness-sweagent, tag: dev}
+    image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, toolGates: true}
     defaults: {command: [python3, /app/main.py]}
@@ -1059,10 +1064,15 @@ harnessClasses:
       toolGates: true}
     defaults: {command: [python3, /app/main.py]}
   # cline: the Cline CLI in print mode, one run per turn (docs/ecosystem/cline-headless.md: its ACP
-  # mode cannot reach the platform's model); each turn carries the conversation so far.
+  # mode cannot reach the platform's model); each turn carries the conversation so far. It is off
+  # and has no image: Cline installs SAP's @sap/xssec and @sap/xsenv (SAP Developer License,
+  # proprietary) for its SAP AI Core provider, so this project does not publish the image. Build it
+  # yourself (docs/guides/byo-harness.md), push it to your registry, then set enabled and image.
+  # dev-values.yaml enables the locally built image for kind and CI.
   cline:
+    enabled: false
     description: Cline, a coding agent, as its CLI in print mode, working in the agent's workspace.
-    image: {repository: ghcr.io/intutic/harness-cline, tag: dev}
+    image: {repository: "", tag: ""}
     capabilities: {toolCalling: true, toolProtocols: [mcp, utcp], workspace: true, kagentBYO: true,
       asyncTasks: true, cancel: true, inputRequired: true, eventStream: true, toolGates: true,
       intuticHooks: cline}

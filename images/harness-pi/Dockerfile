@@ -6,7 +6,8 @@ ARG ACP_BASE_IMAGE=ghcr.io/intutic/harness-acp-base:dev
 FROM ${ACP_BASE_IMAGE}
 ARG PI_VERSION
 USER root
-RUN npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "@earendil-works/pi-coding-agent@${PI_VERSION}" && npm cache clean --force
 COPY arc-shim/arc_pi.py /app/
 COPY harness-pi/main.py /app/main.py
 USER 65532:65532

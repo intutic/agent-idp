@@ -12,8 +12,9 @@
 #   base        true: a base image, passed to every build as --build-arg <NAME>_IMAGE
 #   from        the base this image is FROM: built first when the image is
 #   publishable false: the image contains software whose licence forbids publishing it, or one
-#               outside the CNCF licence allowlist (Open WebUI); CI builds and checks it, never
-#               pushes it, and its class ships disabled
+#               outside the CNCF licence allowlist (Open WebUI, SWE-agent's bashlex, Cline's SAP
+#               packages; docs/ecosystem/license-scan.md); CI builds and checks it, never pushes it,
+#               and its class ships disabled
 #   conformance false: not checked on its own (a base image)
 #
 # classes: the HarnessClass objects the chart installs.
@@ -86,13 +87,13 @@ images:
   - {name: claudecode, pins: [CLAUDE_CODE_VERSION], publishable: false}
   - {name: aider, pins: [AIDER_CHAT_VERSION]}
   - {name: openhands, pins: [OPENHANDS_SDK_VERSION, LITELLM_PY_VERSION]}
-  - {name: sweagent, pins: [SWE_AGENT_REF, LITELLM_PY_VERSION]}
+  - {name: sweagent, pins: [SWE_AGENT_REF, LITELLM_PY_VERSION], publishable: false}
   - {name: goose, pins: [GOOSE_VERSION]}
   - {name: codex, pins: [CODEX_VERSION]}
   - {name: qwencode, from: acp-base, pins: [QWEN_CODE_VERSION]}
   - {name: opencode, from: acp-base, pins: [OPENCODE_VERSION]}
   - {name: gemini, from: acp-base, pins: [GEMINI_CLI_VERSION]}
-  - {name: cline, from: acp-base, pins: [CLINE_VERSION]}
+  - {name: cline, from: acp-base, pins: [CLINE_VERSION], publishable: false}
   - {name: openclaw, from: acp-base, pins: [OPENCLAW_VERSION]}
   - {name: hermes, pins: [HERMES_AGENT_REF, UV_VERSION]}
   - {name: grok, from: acp-base, pins: [GROK_BUILD_VERSION]}
@@ -337,6 +338,11 @@ classes:
   - class: sweagent
     type: SWEAgent
     image: sweagent
+    note: |
+      sweagent is off and has no image: the image carries bashlex (GPL-3.0-or-later), which SWE-ReX,
+      SWE-agent's runtime, needs to run commands, so this project does not publish it. Build it
+      yourself (docs/guides/byo-harness.md), push it to your registry, then set enabled and image.
+      dev-values.yaml enables the locally built image for kind and CI.
     description: SWE-agent, a coding agent, working in the agent's workspace.
     tier: nightly
     tools: utcp
@@ -398,7 +404,11 @@ classes:
     image: cline
     note: |
       cline: the Cline CLI in print mode, one run per turn (docs/ecosystem/cline-headless.md: its ACP
-      mode cannot reach the platform's model); each turn carries the conversation so far.
+      mode cannot reach the platform's model); each turn carries the conversation so far. It is off
+      and has no image: Cline installs SAP's @sap/xssec and @sap/xsenv (SAP Developer License,
+      proprietary) for its SAP AI Core provider, so this project does not publish the image. Build it
+      yourself (docs/guides/byo-harness.md), push it to your registry, then set enabled and image.
+      dev-values.yaml enables the locally built image for kind and CI.
     description: Cline, a coding agent, as its CLI in print mode, working in the agent's workspace.
     tier: nightly
     tools: mcp

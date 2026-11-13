@@ -8,7 +8,8 @@ ARG ACP_BASE_IMAGE=ghcr.io/intutic/harness-acp-base:dev
 FROM ${ACP_BASE_IMAGE}
 ARG COPILOT_CLI_VERSION
 USER root
-RUN npm install -g "@github/copilot@${COPILOT_CLI_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "@github/copilot@${COPILOT_CLI_VERSION}" && npm cache clean --force
 USER 65532:65532
 # Copilot's bring-your-own-key provider is the platform's model: its base URL, key (the platform's
 # placeholder: the guardian holds the real one) and model from the adapter's env. Offline: no

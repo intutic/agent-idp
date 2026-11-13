@@ -7,7 +7,8 @@ FROM ${ACP_BASE_IMAGE}
 ARG GROK_BUILD_VERSION
 USER root
 # Its postinstall copies the binary into root's view of ~/.grok as well: the copy goes.
-RUN npm install -g "@xai-official/grok@${GROK_BUILD_VERSION}" && npm cache clean --force && rm -rf /home/harness/.grok
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "@xai-official/grok@${GROK_BUILD_VERSION}" && npm cache clean --force && rm -rf /home/harness/.grok
 # Grok Build's config, rendered per conversation: the platform's model as a custom model on the
 # chat completions API for every role (its key the platform's placeholder, in
 # AGENTIDP_GROK_API_KEY: the guardian holds the real one), the bound tools as its one MCP server,

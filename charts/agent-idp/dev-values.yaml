@@ -40,6 +40,12 @@ harnessClasses:
   n8n:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-n8n, tag: dev}
+  sweagent:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-sweagent, tag: dev}
+  cline:
+    enabled: true
+    image: {repository: ghcr.io/intutic/harness-cline, tag: dev}
   copilot:
     enabled: true
     image: {repository: ghcr.io/intutic/harness-copilot, tag: dev}

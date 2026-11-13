@@ -7,7 +7,15 @@
 ARG BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev
 FROM ${BRIDGE_IMAGE} AS bridge
 # Node 24 (LTS): OpenClaw needs 24.22.1 or later.
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim AS node
+# Node without npm, corepack or yarn (node:24-bookworm-slim is this Debian plus those): nothing
+# runs them at run time, and npm's own dependencies are outside the CNCF licence allowlist. A build
+# step that needs npm bind-mounts it from the node image, so no layer carries it; the npm and npx
+# links below resolve only during such a step.
+FROM debian:bookworm-slim
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 RUN apt-get update && apt-get install -y --no-install-recommends python3 git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY arc-shim/arc_shim.py arc-shim/arc_stdio.py arc-shim/arc_acp.py /app/

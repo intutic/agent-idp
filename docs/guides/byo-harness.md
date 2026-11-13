@@ -321,11 +321,19 @@ The same goes for `Copilot` (`images/harness-copilot`, GitHub's proprietary CLI)
 Sustainable Use License allows internal use but not publishing its image. Build each with
 `hack/build-harness-images.sh copilot`, `antigravity` or `n8n`, push it to your registry, and
 enable `harnessClasses.copilot`, `harnessClasses.antigravity` or `harnessClasses.n8n` with your
-image, as above. `OpenWebUI` (`images/harness-openwebui`) is built and enabled the same way
-(`hack/build-harness-images.sh openwebui`, `harnessClasses.openwebui`): Open WebUI's licence is
-BSD-3-Clause plus a clause that keeps its branding, which you may publish but which is outside
-the CNCF licence allowlist, so this project does not publish the image. The adapter leaves Open
-WebUI's branding as it is. `Cursor` (`images/harness-cursor`) is built the same way, and runs only on
+image, as above. Three more are built and enabled the same way (`hack/build-harness-images.sh
+<image>`, `harnessClasses.<class>`) because each carries software outside the CNCF licence
+allowlist ([license-scan.md](../ecosystem/license-scan.md)), which this project therefore does not
+publish:
+
+- `OpenWebUI` (`images/harness-openwebui`): Open WebUI's licence is BSD-3-Clause plus a clause that
+  keeps its branding. The adapter leaves the branding as it is.
+- `SWEAgent` (`images/harness-sweagent`): SWE-ReX, SWE-agent's runtime, needs `bashlex`
+  (GPL-3.0-or-later).
+- `Cline` (`images/harness-cline`): Cline installs SAP's `@sap/xssec` and `@sap/xsenv` (SAP
+  Developer License, proprietary) for its SAP AI Core provider.
+
+`Cursor` (`images/harness-cursor`) is built the same way, and runs only on
 Cursor's own service: run `hack/vendor-smoke.sh cursor` with your key before you enable it
 ([vendor-models.md](vendor-models.md#6-cursor-the-cursor-class-after-your-smoke-run)).
 

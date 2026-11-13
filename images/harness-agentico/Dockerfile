@@ -11,7 +11,8 @@ ARG AGENTICO_SHA256_AMD64
 ARG OPENCODE_VERSION
 ARG TARGETARCH
 USER root
-RUN set -eu; arch="${TARGETARCH:-$(dpkg --print-architecture)}"; case "$arch" in \
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    set -eu; arch="${TARGETARCH:-$(dpkg --print-architecture)}"; case "$arch" in \
       arm64) sum="${AGENTICO_SHA256_ARM64}" ;; \
       amd64) sum="${AGENTICO_SHA256_AMD64}" ;; \
       *) echo "no agentico release for $arch" >&2; exit 1 ;; \

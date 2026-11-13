@@ -6,6 +6,7 @@ ARG ACP_BASE_IMAGE=ghcr.io/intutic/harness-acp-base:dev
 FROM ${ACP_BASE_IMAGE}
 ARG DSH_VERSION
 USER root
-RUN npm install -g "@deepseek-ai/dsh@${DSH_VERSION}" && npm cache clean --force
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install -g "@deepseek-ai/dsh@${DSH_VERSION}" && npm cache clean --force
 COPY harness-dsh/main.py harness-dsh/agentidp-gate.mjs /app/
 USER 65532:65532

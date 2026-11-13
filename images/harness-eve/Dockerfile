@@ -10,7 +10,8 @@ ARG ZOD_VERSION
 USER root
 COPY harness-eve/app /app/eve
 WORKDIR /app/eve
-RUN npm install --omit=dev --no-audit --no-fund /opt/intutic-arc.tgz "eve@${EVE_VERSION}" "ai@${AI_SDK_VERSION}" \
+RUN --mount=type=bind,from=node:24-bookworm-slim,source=/usr/local/lib/node_modules/npm,target=/usr/local/lib/node_modules/npm \
+    npm install --omit=dev --no-audit --no-fund /opt/intutic-arc.tgz "eve@${EVE_VERSION}" "ai@${AI_SDK_VERSION}" \
       "@ai-sdk/openai-compatible@${AI_SDK_OPENAI_COMPATIBLE_VERSION}" "zod@${ZOD_VERSION}" \
     && npx eve build --skip-sandbox-prewarm && npm cache clean --force \
     && mkdir -p .eve && chown -R 65532:65532 .eve

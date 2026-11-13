@@ -15,7 +15,7 @@ The form and the Sandbox README require things this repository doesn't have yet:
 - [ ] **Website and public roadmap.** The master plan exists, but not in a public form.
 - [ ] **Trademark and account donation** — the form's checkbox commits to donating the name and accounts to CNCF.
 - [ ] **Contribution Agreement signatory** for the contributing entity.
-- [ ] **Licence findings settled.** The 2026-11-13 scan left SWE-agent's GPL-3.0 `bashlex`, Cline's proprietary SAP packages, and 72 transitive packages in 23 images under non-allowlisted licences: each needs an exception request or its image shipped unpublished ([license-scan.md](license-scan.md)).
+- [ ] **Licence findings settled.** The 2026-11-13 scan left 71 transitive packages (61 names) in 22 images under non-allowlisted licences: each needs an exception request or its image shipped unpublished ([license-scan.md](license-scan.md), appendix).
 
 ## Eligibility risk to address head-on
 
@@ -37,7 +37,7 @@ If the TOC still sees it as an operator-shaped project, the fallback is to propo
   - inside kagent 1.0, through an in-image bridge;
   - or off the platform altogether (`harness.type: External`), where the gateway adds auth, guardrails and metering.
 
-  A cluster-scoped `HarnessClass` names a harness image and what it can do. The chart ships 43, from agent frameworks (LangGraph, CrewAI, AutoGen, Google ADK, Microsoft Agent Framework, PydanticAI, Strands, Mastra, the OpenAI Agents SDK and more) to coding agents (OpenHands, goose, Aider, SWE-agent, Codex, Gemini CLI, Cline and more), each calling its bound tools over MCP or UTCP. Six ship off and without an image, for the adopter to build: five because their license forbids publishing them (Claude Code, Cursor, Copilot, Antigravity, n8n), and Open WebUI because its license is outside the CNCF allowlist.
+  A cluster-scoped `HarnessClass` names a harness image and what it can do. The chart ships 43, from agent frameworks (LangGraph, CrewAI, AutoGen, Google ADK, Microsoft Agent Framework, PydanticAI, Strands, Mastra, the OpenAI Agents SDK and more) to coding agents (OpenHands, goose, Aider, SWE-agent, Codex, Gemini CLI, Cline and more), each calling its bound tools over MCP or UTCP. Eight ship off and without an image, for the adopter to build: five because their license forbids publishing them (Claude Code, Cursor, Copilot, Antigravity, n8n), and three because they carry software outside the CNCF allowlist (Open WebUI, SWE-agent, Cline).
 - **Sandbox.** A cluster-scoped `SandboxClass` names a sandbox provider — agent-sandbox (a RuntimeClass: gVisor, Kata) or Agent Substrate (gVisor or microVM actors, suspended when idle) — and a `SandboxService` serves sandboxes to code-running agents, with idle suspend and per-tenant metering.
 - **Broker tools and memory.** `ToolBinding` brokers credentials, from Secrets, External Secrets, or SPIFFE identity with no secret at all. `MemoryBinding` provisions per-agent vector memory with DLP on writes.
 - **Govern.** `GuardrailPolicy` covers DLP, prompt injection, egress, and cost and loop breakers. `ApprovalPolicy` and `ApprovalRequest` add human approval enforced by RBAC. `ProviderPolicy` and Tenant residency are enforced at admission and at runtime.
@@ -86,15 +86,19 @@ What remains is trigger-gated, each item with a checkable condition ([docs/roadm
 
 **Landscape.** _Proposed category:_ AI / agent platforms.
 
-**License exceptions / non-allowlisted dependencies.** From a full scan run 2026-11-13 ([license-scan.md](license-scan.md)): go-licenses over all 9 Go modules, and a syft SBOM of every image the project would publish (42 harness images, 15 platform images; 3,440 packages).
+**License exceptions / non-allowlisted dependencies.** From a full scan run 2026-11-13 ([license-scan.md](license-scan.md)): go-licenses over all 9 Go modules, and a syft SBOM of every image the project publishes (40 harness images, 15 platform images; 3,114 packages).
 
 - **Go code: all allowlisted.** 222 packages: Apache-2.0 (88), BSD-3-Clause (73), MIT (39), MIT-0 (9), ISC (2), BSD-2-Clause (2), and the project's own.
 - **Third-party material in the repository:** upstream CRDs, kagent's protos and Agent Substrate's proto, all Apache-2.0 (see NOTICE).
 - **Images the chart installs from their publishers:** LiteLLM is MIT outside its `enterprise/` directory, which the chart does not enable. Dex, Milvus and the OpenTelemetry Collector are Apache-2.0. Presidio is MIT. Postgres and pgvector use the PostgreSQL License. rclone, the object-store client, is MIT.
-- **Not published, so not counted:** MinIO (AGPL-3.0) is off by default, with a bring-your-own `objectStore` and rclone in place of `mc` (decided 2026-10-23). Six harness images are built by the adopter and never published, their classes shipped off: Claude Code, Cursor, Copilot and Antigravity (proprietary CLIs), n8n (Sustainable Use License), and Open WebUI (BSD-3-Clause plus a branding clause; decided 2026-11-13).
-- **Project images: 3,351 of 3,440 packages allowlisted.** certifi (MPL-2.0) and sharp's libvips (LGPL) are under blanket exceptions. One proprietary package, `lmnr-claude-code-proxy` in the OpenHands image, is now removed (2026-11-13). The rest:
-  - **Open, a decision:** SWE-agent's image carries `bashlex` (GPL-3.0-or-later, needed by SWE-ReX), and Cline's carries SAP's `@sap/xssec` and `@sap/xsenv` (SAP Developer License, proprietary, through its SAP AI Core provider). Either image can ship build-it-yourself like Open WebUI.
-  - **Open, exceptions or unpublished images:** 72 transitive packages in 23 images are under licences not on the allowlist, mostly permissive or weak copyleft: MPL-2.0 (tqdm, orjson, pathspec and others), LGPL (func-timeout, setuptools' vendored autocommand), Unlicense, BlueOak-1.0.0, CNRI-Python (regex), CC0-1.0, Unicode-3.0 and others. [license-scan.md](license-scan.md) lists them by image. Each needs an exception request, unless its image ships unpublished. The other 33 images are entirely allowlisted.
+- **Not published, so not counted:**
+  - MinIO (AGPL-3.0) is off by default, with a bring-your-own `objectStore` and rclone in place of `mc` (decided 2026-10-23).
+  - Eight harness images are built by the adopter and never published, their classes shipped off: Claude Code, Cursor, Copilot and Antigravity (proprietary CLIs), n8n (Sustainable Use License), Open WebUI (BSD-3-Clause plus a branding clause), SWE-agent (GPL-3.0 `bashlex`) and Cline (SAP's proprietary `@sap/xssec` and `@sap/xsenv`). The last three were decided 2026-11-13.
+- **Project images: 3,036 of 3,114 packages allowlisted.**
+  - certifi (MPL-2.0) and sharp's libvips (LGPL) are under blanket exceptions.
+  - A proprietary package (`lmnr-claude-code-proxy`) is now removed from the OpenHands image.
+  - The npm that ships with Node.js (Artistic-2.0, with BlueOak and CC dependencies) is now removed from every image.
+- **Open: 71 transitive packages (61 names) in 22 images** are under licences outside the allowlist. Most are permissive or weak copyleft: MPL-2.0 (tqdm, orjson and others), LGPL (func-timeout, setuptools' vendored autocommand), the Unlicense, BlueOak-1.0.0, CNRI-Python (regex), CC0-1.0 and Unicode-3.0. For each, the maintainers either file an exception request or ship that image unpublished. [license-scan.md](license-scan.md) lists every one, by image. The other 33 images are entirely allowlisted.
 
 **Contacts and signatory.** _To be completed by the maintainers._
 
