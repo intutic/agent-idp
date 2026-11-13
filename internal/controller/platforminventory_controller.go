@@ -23,6 +23,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -70,6 +71,13 @@ var inventoryComponents = []inventoryComponent{
 		"openshift-operators", "opendatahub-operator-controller-manager"},
 }
 
+// inventoryElsewhere is where an upstream's controller runs when an operator other than bootstrap
+// installed it and bootstrap's location has none: Red Hat's Kueue operator, behind Open Data
+// Hub's Kueue "Unmanaged", runs Kueue in its own namespace.
+var inventoryElsewhere = map[string]client.ObjectKey{
+	"kueue": {Namespace: "openshift-kueue-operator", Name: "kueue-controller-manager"},
+}
+
 // PlatformInventoryReconciler keeps the inventory ("cluster") of the upstreams this platform
 // integrates with: whether each one's API is served, and whether its controller is Available.
 type PlatformInventoryReconciler struct {
@@ -113,7 +121,13 @@ func (r *PlatformInventoryReconciler) observe(ctx context.Context, c inventoryCo
 		return got, err
 	}
 	dep := &appsv1.Deployment{}
-	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: c.workload}, dep); err != nil {
+	err = r.Client.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: c.workload}, dep)
+	if alt, ok := inventoryElsewhere[c.name]; ok && apierrors.IsNotFound(err) {
+		if err = r.Client.Get(ctx, alt, dep); err == nil {
+			got.Controller = alt.String()
+		}
+	}
+	if err != nil {
 		return got, client.IgnoreNotFound(err)
 	}
 	for _, cond := range dep.Status.Conditions {

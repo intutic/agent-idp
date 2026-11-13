@@ -31,6 +31,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 )
 
 // LabelConnector names the RuntimeConnector a pod runs.
@@ -146,8 +147,8 @@ func Build(rc *platformv1beta1.RuntimeConnector, o Options) (Objects, error) {
 		},
 	}
 
-	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
-	dns, gw, product := intstr.FromInt32(53), intstr.FromInt32(80), intstr.FromInt32(port)
+	tcp := corev1.ProtocolTCP
+	gw, product := intstr.FromInt32(80), intstr.FromInt32(port)
 	np := &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: meta(),
@@ -155,11 +156,7 @@ func Build(rc *platformv1beta1.RuntimeConnector, o Options) (Objects, error) {
 			PodSelector: metav1.LabelSelector{MatchLabels: PodLabels(rc.Name)},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
-						MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}}}},
-					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-				},
+				netpolicy.DNSEgress(),
 				{
 					To: []networkingv1.NetworkPolicyPeer{{
 						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": o.GatewayNamespace}},

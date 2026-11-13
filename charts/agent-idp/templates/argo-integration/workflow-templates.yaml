@@ -5,11 +5,12 @@ metadata:
   name: {{ .Values.workflowTemplates.pipelinesNamespace }}
   labels:
     {{- include "agent-idp.labels" . | nindent 4 }}
-    # M12e: forward-looking marker in case a real deployment tightens Kueue's default
-    # managedJobsNamespaceSelector (which out of the box already manages every namespace
-    # except kube-system/kueue-system — see hack/kind/bootstrap.sh's Kueue step doc). Not
-    # relied on by this chart or bootstrap.sh today; harmless either way.
+    # Upstream Kueue manages every namespace but kube-system/kueue-system and ignores these.
+    # Red Hat's Kueue (Open Data Hub's Kueue "Unmanaged") manages only namespaces labelled
+    # kueue.openshift.io/managed; elsewhere pipeline pods run unqueued, outside every quota
+    # (found on OKD 4.22, 2026-11-13). kueue-managed is that label's older spelling.
     kueue-managed: "true"
+    kueue.openshift.io/managed: "true"
 ---
 {{- if and .Values.minio.enabled (not .Values.objectStore.credentialsSecret) }}
 # The development MinIO's credentials, where the pipelines read the object store's Secret.

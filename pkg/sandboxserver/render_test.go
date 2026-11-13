@@ -35,3 +35,13 @@ func TestIDs(t *testing.T) {
 		t.Errorf("where the cluster assigns IDs none is fixed: %+v", assigned)
 	}
 }
+
+func TestRuntimeClass(t *testing.T) {
+	o := Options{RuntimeClassNames: map[string]string{"kata": "kata-qemu-runtime-rs"}}
+	for runtime, want := range map[string]string{"": "", "runc": "", "gvisor": "gvisor", "kata": "kata-qemu-runtime-rs"} {
+		got := o.runtimeClass(runtime)
+		if (got == nil) != (want == "") || (got != nil && *got != want) {
+			t.Errorf("runtime %q: RuntimeClass %v, want %q", runtime, got, want)
+		}
+	}
+}

@@ -85,6 +85,8 @@ type SandboxServiceReconciler struct {
 	SubstrateExecImage string
 	// AssignedIDs is true where the cluster assigns pods' user and fsGroup (OpenShift).
 	AssignedIDs bool
+	// RuntimeClassNames maps spec.runtime to this cluster's RuntimeClass (SANDBOX_RUNTIME_CLASS_NAMES).
+	RuntimeClassNames map[string]string
 }
 
 func (r *SandboxServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -198,7 +200,7 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 
 func (r *SandboxServiceReconciler) options() sandboxserver.Options {
 	return sandboxserver.Options{ServerImage: r.Image, ExecImage: r.ExecImage, GatewayName: r.GatewayName, GatewayNamespace: r.GatewayNamespace,
-		NATSImage: r.NATSImage, AssignedIDs: r.AssignedIDs}
+		NATSImage: r.NATSImage, AssignedIDs: r.AssignedIDs, RuntimeClassNames: r.RuntimeClassNames}
 }
 
 // reconcileNATS runs a codeMode service's NATS, its users' passwords minted once; without codeMode

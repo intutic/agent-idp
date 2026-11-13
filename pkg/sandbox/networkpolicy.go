@@ -22,12 +22,13 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime"
+
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/harness"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 )
-
-const dnsPort = int64(53)
 
 // namespaceMetadataNameLabel is the built-in label every namespace carries since
 // Kubernetes 1.21 (kubernetes.io/metadata.name = the namespace's own name), used here
@@ -40,10 +41,6 @@ const (
 	jsonKeyNamespaceSelector = "namespaceSelector"
 	jsonKeyMatchLabels       = "matchLabels"
 )
-
-// kubeSystemNamespace is where CoreDNS/kube-dns lives on every cluster this platform
-// targets (kind, and every managed Kubernetes offering used in the deployment plan).
-const kubeSystemNamespace = "kube-system"
 
 // BuildNetworkPolicy renders the ingress/egress rule lists for a sandboxed harness pod's
 // SandboxTemplate.spec.networkPolicy (agent-sandbox's restricted NetworkPolicySpec subset —
@@ -165,14 +162,14 @@ func guardianEgressRule() map[string]any {
 	}
 }
 
+// dnsEgressRule is netpolicy.DNSEgress in the unstructured form this package builds rules in.
 func dnsEgressRule() map[string]any {
-	return map[string]any{
-		"to": []any{namespaceSelectorPeer(kubeSystemNamespace)},
-		"ports": []any{
-			map[string]any{"protocol": "UDP", "port": dnsPort},
-			map[string]any{"protocol": "TCP", "port": dnsPort},
-		},
+	rule := netpolicy.DNSEgress()
+	out, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&rule)
+	if err != nil {
+		panic(err) // a typed NetworkPolicyEgressRule always converts
 	}
+	return out
 }
 
 func namespaceEgressRule(namespace string) map[string]any {

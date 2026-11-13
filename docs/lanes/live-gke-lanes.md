@@ -494,3 +494,51 @@ Found, and fixed or documented ([openshift.md](../guides/openshift.md)):
    (`loginctl enable-linger`); a Spot VM restarted overnight and OKD needed `crc stop` then
    `crc start`; the registry token in the global pull secret is an hour-long access token, refreshed
    before each run.
+
+### Lane D: what lane C left unchecked on OpenShift (2026-11-13)
+
+Two VMs in `us-central1-a`, deleted the same day with the `aidp-lane` registry, the lane NAT, a
+private DNS zone and the boot image: **OpenShift Local** (OKD preset) as in lane C, and a
+**single-node OKD 4.22** installed with `openshift-install` (bootstrap-in-place, platform
+`none`) from the SCOS live ISO turned into a GCE image, on an `n2` with nested virtualization,
+so its node has `/dev/kvm` for Kata and Substrate's microVMs.
+
+Passed ([openshift.md](../guides/openshift.md) has the settings):
+
+- **Webhooks:** cert-manager v1.21.2 under `restricted-v2`; the chart's certificates issued; the
+  ManagedAgent webhook refused an unknown `sandbox.className` and defaulted the guardrail policy.
+- **Kata:** kata-deploy 4.3.1; a `SandboxService` with `runtime: kata` ran its sandbox under
+  `kata-qemu-runtime-rs` (guest kernel 6.18, host 6.12) through the new runtime map.
+- **Open Data Hub's Kueue `Unmanaged`** with Red Hat's Kueue operator 1.5.1 (its public Konflux
+  bundle, `registry.redhat.io` digests mirrored to the same-digest quay builds): the platform's
+  queues on that Kueue, a tenant's queue admitting a pipeline pod, the `DataScienceCluster` Ready.
+- **kagent 1.0 and Substrate 1.0:** installed by `kagent install` once the cluster served
+  PodCertificateRequests (`CustomNoUpgrade`) and the SCCs were granted; a `SandboxService` on
+  `substrate-gvisor` ran a command in an actor.
+
+Found, and fixed in the tree:
+
+1. **DNS through every NetworkPolicy the platform writes was broken on OpenShift.** The rules
+   admitted `kube-system` on 53; OpenShift's DNS pods are in `openshift-dns` on 5353. A sandbox
+   server could not resolve Substrate's API. One shared rule (`netpolicy.DNSEgress`) now admits
+   both, in the operator's seven policy builders and the chart's two.
+2. **`runtime: kata` named a RuntimeClass `kata` with no way to change it** for a SandboxService.
+   `operator.env.runtimeClassNames` now maps a runtime to the cluster's RuntimeClass for agents
+   and SandboxServices alike.
+3. **Substrate's workers in every agent namespace need an SCC** (root, `spc_t`, added
+   capabilities, a host path). The chart renders `agent-substrate` and the operator binds each
+   Workspace namespace's `ateworker` to it.
+4. **The inventory reported Red Hat's Kueue as not ready**: it looked only in `kueue-system`.
+5. **Red Hat's Kueue skips unlabelled namespaces**, so queued pipeline pods ran outside every
+   quota. The chart labels the pipelines namespace `kueue.openshift.io/managed`.
+
+Not fixed, documented: gVisor does not run under CRI-O 1.35; Substrate needs `CustomNoUpgrade`, a
+CRI-O sysctl for low ports and SCC grants at its install; kata-deploy's installer and Go shim
+fail under SELinux and CRI-O 1.35 on OKD.
+
+Lane traps: a CRI-O handler whose binary does not follow containerd's shim naming
+(`containerd-shim-<name>-v2`) is dropped silently, and restoring containers created under another
+`runtime_type` crashed CRI-O; pods created as cluster-admin get `anyuid`, so a controller's later
+update (Kueue lifting its scheduling gate) is refused; a `pkill -f` pattern matches its own SSH
+command.
+

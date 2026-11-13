@@ -21,6 +21,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -152,6 +154,21 @@ var _ = Describe("WorkspaceReconciler", func() {
 		Expect(cm.Data[substrate.CredentialPolicyKey]).NotTo(ContainSubstring(agentNS))
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: agentNS}, ns)).To(Succeed())
 		Expect(ns.Labels).NotTo(HaveKey(platformv1beta1.LabelTenant))
+	})
+
+	It("on OpenShift, lets the namespace's Substrate workers use their SCC, and only there", func() {
+		reconcile() // adds the finalizer
+		reconcile()
+		rb := &rbacv1.RoleBinding{}
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{Name: substrateWorkerSCCBinding, Namespace: agentNS}, rb))).
+			To(BeTrue(), "no binding without a worker SCC role")
+
+		r.Substrate.WorkerSCCRole = "agentidp-substrate-worker-scc"
+		reconcile()
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: substrateWorkerSCCBinding, Namespace: agentNS}, rb)).To(Succeed())
+		Expect(rb.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "agentidp-substrate-worker-scc"}))
+		Expect(rb.Subjects).To(Equal([]rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: substrate.WorkerServiceAccount, Namespace: agentNS}}))
+		Expect(rb.OwnerReferences).To(HaveLen(1))
 	})
 
 	It("gives each Substrate SandboxClass in use its own pool, apart from the namespace's Ready, and prunes it when unused", func() {

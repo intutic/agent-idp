@@ -107,6 +107,11 @@ operator:
     kueueEnabled: false
     defaultKueueQueue: ""
     kueueFlavorName: ""
+    # runtimeClassNames maps a sandbox runtime (an agent's sandbox.runtime, a SandboxService's
+    # runtime) to the RuntimeClass this cluster serves it under; an unmapped runtime names its
+    # RuntimeClass. OpenShift sandboxed containers serves Kata as "kata" (no entry needed);
+    # upstream kata-deploy as kata-qemu-runtime-rs and others: {kata: kata-qemu-runtime-rs}.
+    runtimeClassNames: {}
 
 # User-facing ClusterRoles: a viewer/editor/admin trio per CRD plus the aggregates
 # agentidp-viewer, agentidp-editor and agentidp-admin that collect them (bind those).
@@ -342,6 +347,15 @@ kagent:
     relayResources:
       requests: {cpu: 50m, memory: 64Mi}
       limits: {memory: 256Mi}
+  # On OpenShift: the SecurityContextConstraints Agent Substrate's pool workers run under (root,
+  # SELinux type spc_t, the capabilities they add, unconfined seccomp and AppArmor, a hostPath to
+  # /var/lib/ate; not privileged, no host network). The operator binds each Workspace namespace's
+  # worker ServiceAccount (ateworker) to it. create: false names an SCC you manage; Substrate's
+  # node agent (atelet) needs it too, granted at Substrate's install (docs/guides/openshift.md).
+  # Ignored on clusters without SecurityContextConstraints.
+  openshiftWorkerSCC:
+    create: true
+    name: agent-substrate
   # The identity (kagent's x-user-id, unsecure auth mode) the operator creates
   # AgentInstances under and the session router invokes them as. Instances are creator-scoped.
   principal: agentidp-operator

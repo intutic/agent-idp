@@ -53,6 +53,9 @@ const SandboxConfigDefaultClass = "gvisor"
 // the operator sets no label of its own on the pool template.
 const WorkerPoolLabel = "ate.dev/worker-pool"
 
+// WorkerServiceAccount is the ServiceAccount Substrate runs a namespace's pool workers under.
+const WorkerServiceAccount = "ateworker"
+
 // kagent 1.0 (from alpha5) pins each ActorTemplate to its pool by a worker selector on these two
 // labels, and Substrate registers a pool's workers with the pool's own labels. A pool without them
 // gets workers that never take an actor: ate-api reports "no worker has room for the actor" and
@@ -68,7 +71,7 @@ const (
 // namespace), so every tenant pool runs exactly the worker build and sandbox config kagent was
 // installed with. A class's configRef names a cluster-scoped SandboxConfig, so it is valid in any
 // namespace. The pool carries kagent's two worker-pool labels. The worker ServiceAccount is left
-// to Substrate, which creates "ateworker" in the pool's namespace.
+// to Substrate, which creates WorkerServiceAccount in the pool's namespace.
 func BuildWorkerPool(namespace, name string, source *unstructured.Unstructured, replicas int64) (*unstructured.Unstructured, error) {
 	classes, _, _ := unstructured.NestedSlice(source.Object, "spec", "sandboxClasses")
 	workerImage, _, _ := unstructured.NestedString(source.Object, "spec", "workerImage")

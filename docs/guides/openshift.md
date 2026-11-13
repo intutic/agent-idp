@@ -2,9 +2,10 @@
 
 The chart installs on OpenShift and OKD with Helm, under the default `restricted-v2` security
 context constraints. There is no OLM bundle ([provider-hub.md](../roadmap/provider-hub.md),
-Decisions). Checked on OKD 4.22 (OpenShift Local, OKD preset) on 2026-11-13: the operator,
-MinIO and Dex ran with user IDs from their namespace's range, the API answered through its Route,
-and a TrueForge `SandboxService` ran a command in a sandbox as the sandbox namespace's user.
+Decisions). Checked on OKD 4.22 on 2026-11-13, on OpenShift Local and on a single-node OKD
+cluster: the operator, MinIO, Dex and cert-manager ran with user IDs from their namespace's
+range, the API answered through its Route, the admission webhooks served, and TrueForge
+`SandboxService`s ran commands in sandboxes under `runc`, Kata and Agent Substrate.
 
 ## What the platform does on its own
 
@@ -14,6 +15,13 @@ and a TrueForge `SandboxService` ran a command in a sandbox as the sandbox names
   them from the namespace's range. The operator logs `OpenShift detected` at start.
 - **A Route to the API.** `apiServer.route.enabled: true` renders a passthrough Route, so TLS
   ends at the API itself. Leave `route.host` empty to let the router name it.
+- **DNS.** Every NetworkPolicy the platform writes admits OpenShift's DNS (namespace
+  `openshift-dns`, port 5353 behind the `dns-default` Service) beside CoreDNS in `kube-system`.
+- **Agent Substrate's workers.** The chart renders the `agent-substrate` SCC
+  (`kagent.openshiftWorkerSCC`), and the operator lets each Workspace namespace's Substrate
+  workers (ServiceAccount `ateworker`) use it. See [Agent Substrate and kagent](#agent-substrate-and-kagent).
+- **Webhooks.** With cert-manager installed (its release manifests run under `restricted-v2`), the
+  admission webhooks serve as on any cluster.
 
 ## What you set
 
@@ -51,13 +59,93 @@ The platform runs beside an Open Data Hub 3.6 operator and its `DataScienceClust
 `DataScienceCluster` v3 is served and whether `openshift-operators/opendatahub-operator-controller-manager`
 is Available. The platform creates no Open Data Hub objects and reads none.
 
-Checked with Open Data Hub's Kueue, Ray and pipelines components `Removed`. With its Kueue
-`Managed`, both installs would own Kueue's cluster-scoped objects; this has not been tried.
+Open Data Hub 3.6 refuses its Kueue component as `Managed` ("no longer supported"). The choice
+is `Removed` or `Unmanaged`; `Unmanaged` means Red Hat's Kueue operator (OLM package
+`kueue-operator`) runs Kueue and Open Data Hub configures it. Both were checked. With
+`Unmanaged` (Kueue operator 1.5.1), the platform's Kueue use works unchanged: `kueue.enabled`
+and `operator.env.kueueEnabled` create the platform's ResourceFlavor, ClusterQueues and
+LocalQueues against that Kueue (it serves `kueue.x-k8s.io/v1beta2`), a tenant's queue admitted
+a pipeline pod, and the `DataScienceCluster` stayed Ready. Two things differ from upstream Kueue:
 
-## Not checked on OpenShift
+- Red Hat's Kueue manages only namespaces labelled `kueue.openshift.io/managed=true`. Elsewhere a
+  queued pod runs at once, outside every quota. The chart labels the pipelines namespace.
+- Leave Open Data Hub's `autoCreateQueues` off (its default): on, it creates a ClusterQueue and
+  LocalQueues named `default`, the names the chart's own fallback queue uses.
 
-- kagent and Agent Substrate: Substrate's node agent needs privileged host access, which means a
-  custom SCC. Sandboxed agents and Substrate-class sandboxes are untested here.
-- gVisor: the checked sandbox ran with the default runtime (`runtime: runc`). OpenShift
-  sandboxed containers (Kata) is the platform's own option; the platform does not map to it yet.
-- Webhooks, which need cert-manager (on OpenShift, the cert-manager Operator).
+`PlatformInventory` finds Kueue's controller where Red Hat's operator runs it
+(`openshift-kueue-operator/kueue-controller-manager`) as well as where bootstrap installs it.
+
+## Sandboxes under Kata
+
+OpenShift sandboxed containers serves Kata as the RuntimeClass `kata`, which is what
+`runtime: kata` names: nothing to set. Where Kata comes from upstream kata-deploy, its
+RuntimeClasses have other names; map the runtime to one:
+
+```yaml
+operator:
+  env:
+    runtimeClassNames: {kata: kata-qemu-runtime-rs}
+```
+
+The map applies to agents' `sandbox.runtime` and to a `SandboxService`'s `runtime` alike. Checked
+on single-node OKD 4.22 with kata-deploy 4.3.1: a `SandboxService` with `runtime: kata` ran its
+sandbox under `kata-qemu-runtime-rs` (guest kernel 6.18 on a 6.12 host), under `restricted-v2`
+with the namespace's user, `/workspace` writable. On OKD, kata-deploy needs care that OpenShift
+sandboxed containers handles itself:
+
+- its service accounts need the `privileged` SCC and the chart's `selinux.enabled: true`;
+- its installer could not write CRI-O's drop-in under SELinux; the handlers had to be added by
+  hand (`/etc/crio/crio.conf.d/99-kata-deploy`);
+- the Go shim's pods were killed as soon as they started (CRI-O 1.35 reported the sandbox not
+  ready); the Rust shim (`kata-qemu-runtime-rs`) works.
+
+OKD's CentOS Stream CoreOS ships no sandboxed-containers extension, so on OKD kata-deploy is the
+only route; on OpenShift Container Platform use the sandboxed containers operator.
+
+## gVisor
+
+gVisor does not run under OpenShift's CRI-O 1.35 (OKD 4.22). `runsc` refuses the SELinux label
+CRI-O gives every container ("SELinux is not supported"); blanking it in a wrapper got the
+sandbox to boot, but CRI-O never finished creating the pod. gVisor's own CRI-O instructions
+(`runtime_type = "vm"` with `containerd-shim-runsc-v1`) need CRI-O 1.37. Use Kata, or Agent
+Substrate's gVisor class, which runs gVisor itself rather than through CRI-O.
+
+## Agent Substrate and kagent
+
+kagent 1.0 and Agent Substrate install with `kagent install` (as
+`hack/kind/install-kagent-v1.sh` runs it) and run on OKD 4.22, with these additions:
+
+1. **PodCertificateRequest and ClusterTrustBundle.** Substrate's identity needs the
+   `certificates.k8s.io/v1beta1` API and three Kubernetes feature gates that OpenShift 4.22 does
+   not turn on. The only way is the `CustomNoUpgrade` feature set, which permanently blocks the
+   cluster's upgrades, plus an unsupported API server override:
+
+   ```bash
+   oc patch featuregate cluster --type merge -p '{"spec":{"featureSet":"CustomNoUpgrade",
+     "customNoUpgrade":{"enabled":["PodCertificateRequest","ClusterTrustBundle","ClusterTrustBundleProjection"]}}}'
+   oc patch kubeapiserver cluster --type merge -p '{"spec":{"unsupportedConfigOverrides":
+     {"apiServerArguments":{"runtime-config":["certificates.k8s.io/v1beta1=true"]}}}}'
+   ```
+
+   The node reboots. Until OpenShift enables these, Substrate on OpenShift is a test setup.
+2. **Low ports.** Substrate's API server binds 443 as a non-root user, which containerd allows by
+   default and CRI-O does not. Give CRI-O `default_sysctls = ["net.ipv4.ip_unprivileged_port_start=0"]`
+   (a MachineConfig drop-in under `/etc/crio/crio.conf.d/`).
+3. **SCCs.** Grant before `kagent install`:
+
+   | ServiceAccount | SCC | Why |
+   |---|---|---|
+   | `ate-system/atelet` | `agent-substrate` (this chart) | root, host paths, the kubelet's device-plugin socket; SELinux type `spc_t` |
+   | `ate-system/rustfs`, `ate-system/k8s-credential-provider` | `nonroot-v2` | fixed non-root user IDs |
+   | every ServiceAccount in `kagent` | an SCC like `anyuid` that also allows `seccompProfiles: [runtime/default]` | kagent's bundled PostgreSQL runs as root with a seccomp profile |
+   | `kagent/kagent-default` | `agent-substrate` | kagent's own WorkerPool |
+
+   The platform grants `agent-substrate` to every Workspace namespace's workers itself. Install
+   the chart before `kagent install` so the SCC exists, or apply it from
+   `charts/agent-idp/templates/operator/substrate-scc.yaml`.
+4. **Storage.** kagent's PostgreSQL and Substrate's object store need a default StorageClass.
+
+Checked on single-node OKD 4.22: every Substrate and kagent pod ran, kagent's WorkerPool and a
+Workspace's pools became Ready, and a `SandboxService` on the `substrate-gvisor` class ran a
+command in an actor through the operator's relay. The `microvm` class registers its KVM device
+on nodes with `/dev/kvm`; it was not run.

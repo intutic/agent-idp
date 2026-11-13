@@ -37,6 +37,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 )
 
 // Group and kinds of the Gateway API Inference Extension.
@@ -307,8 +308,8 @@ func BuildEPP(p Pool) (*corev1.ConfigMap, *corev1.ServiceAccount, *rbacv1.Role, 
 // the serving port. Its API-server access is a separate policy (pkg/netpolicy.APIServerEgress),
 // since only a CNI-specific or CIDR rule can express it.
 func BuildEPPNetworkPolicy(p Pool, gatewayNamespace string, gatewayPodLabels map[string]string) *networkingv1.NetworkPolicy {
-	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
-	grpc, serving, dns := intstr.FromInt32(EPPGRPCPort), intstr.FromInt32(p.TargetPort), intstr.FromInt32(53)
+	tcp := corev1.ProtocolTCP
+	grpc, serving := intstr.FromInt32(EPPGRPCPort), intstr.FromInt32(p.TargetPort)
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Name: EPPName(p.Name), Namespace: p.Namespace},
@@ -323,11 +324,7 @@ func BuildEPPNetworkPolicy(p Pool, gatewayNamespace string, gatewayPodLabels map
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &grpc}},
 			}},
 			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
-						MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}}}},
-					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-				},
+				netpolicy.DNSEgress(),
 				{
 					To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: p.PodLabels}}},
 					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &serving}},

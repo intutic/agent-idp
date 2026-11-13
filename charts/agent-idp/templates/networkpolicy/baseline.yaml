@@ -63,11 +63,17 @@ spec:
     - {key: control-plane, operator: NotIn, values: [controller-manager, substrate-relay]}
   policyTypes: [Egress]
   egress:
+  # DNS: CoreDNS in kube-system, or OpenShift's in openshift-dns (its pods listen on 5353).
   - to:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: kube-system
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: openshift-dns
     ports:
     - {protocol: UDP, port: 53}
     - {protocol: TCP, port: 53}
+    - {protocol: UDP, port: 5353}
+    - {protocol: TCP, port: 5353}
 {{- end }}

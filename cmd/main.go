@@ -668,6 +668,7 @@ func main() {
 			Namespace:                 os.Getenv("SUBSTRATE_NAMESPACE"),
 			WorkerReplicas:            workerReplicas,
 			RestartCredentialProvider: os.Getenv("SUBSTRATE_RESTART_CREDENTIAL_PROVIDER") != "false",
+			WorkerSCCRole:             os.Getenv("SUBSTRATE_WORKER_SCC_ROLE"),
 		},
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspace")
@@ -791,6 +792,7 @@ func main() {
 		Kagent:             kagentOptions,
 		SubstrateExecImage: os.Getenv("SANDBOX_EXEC_SUBSTRATE_IMAGE"),
 		AssignedIDs:        assignedIDs,
+		RuntimeClassNames:  parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "sandboxservice")
 		os.Exit(1)

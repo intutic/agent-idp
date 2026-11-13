@@ -1,0 +1,47 @@
+{{- if and (include "agent-idp.openshift" .) .Values.kagent.openshiftWorkerSCC.name }}
+{{- if .Values.kagent.openshiftWorkerSCC.create }}
+# Agent Substrate's node agent and pool workers on OpenShift (found on OKD 4.22, 2026-11-13): the
+# restricted SCCs refuse their root user, added capabilities, unconfined seccomp and host paths,
+# and SELinux type container_t cannot remount /sys/fs/cgroup or reach the kubelet's device-plugin
+# socket. Narrower than privileged: no privileged containers, host network, PID, IPC or ports.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: {{ .Values.kagent.openshiftWorkerSCC.name }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+allowPrivilegedContainer: false
+allowPrivilegeEscalation: false
+allowHostDirVolumePlugin: true
+allowHostNetwork: false
+allowHostPID: false
+allowHostIPC: false
+allowHostPorts: false
+allowedCapabilities: [NET_ADMIN, SYS_ADMIN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, FSETID, CHOWN, NET_RAW, SETFCAP]
+requiredDropCapabilities: []
+defaultAddCapabilities: []
+readOnlyRootFilesystem: false
+runAsUser: {type: RunAsAny}
+seLinuxContext: {type: MustRunAs, seLinuxOptions: {type: spc_t}}
+fsGroup: {type: RunAsAny}
+supplementalGroups: {type: RunAsAny}
+seccompProfiles: ["*"]
+volumes: [configMap, downwardAPI, emptyDir, hostPath, persistentVolumeClaim, projected, secret, ephemeral]
+users: []
+groups: []
+priority: 5
+---
+{{- end }}
+# What the operator binds each Workspace namespace's Substrate workers to (SUBSTRATE_WORKER_SCC_ROLE).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-substrate-worker-scc
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [security.openshift.io]
+  resources: [securitycontextconstraints]
+  resourceNames: [{{ .Values.kagent.openshiftWorkerSCC.name | quote }}]
+  verbs: [use]
+{{- end }}

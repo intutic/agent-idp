@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -89,7 +90,14 @@ type SubstrateOptions struct {
 	// RestartCredentialProvider re-pins the provider Deployment's pod template on policy changes.
 	// Off when the provider hot-reloads its policy file (checked on the lane; see the docs).
 	RestartCredentialProvider bool
+	// WorkerSCCRole is the ClusterRole that may use the SecurityContextConstraints Substrate's
+	// workers need on OpenShift (SUBSTRATE_WORKER_SCC_ROLE); each namespace's worker ServiceAccount
+	// is bound to it. Empty binds nothing (every other cluster).
+	WorkerSCCRole string
 }
+
+// substrateWorkerSCCBinding is the RoleBinding that grants a namespace's workers WorkerSCCRole.
+const substrateWorkerSCCBinding = "agentidp-substrate-worker-scc"
 
 func (o SubstrateOptions) namespace() string {
 	if o.Namespace != "" {
@@ -127,6 +135,7 @@ type WorkspaceReconciler struct {
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=ate.dev,resources=workerpools,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=agentidp-substrate-worker-scc
 
 // Reconcile implements the flow above.
 func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -258,6 +267,19 @@ func (r *WorkspaceReconciler) applyWorkerPool(ctx context.Context, ws *platformv
 	pool, err := substrate.BuildWorkerPool(ws.Namespace, poolName, source, r.Substrate.WorkerReplicas)
 	if err != nil {
 		return false, "", err
+	}
+	if role := r.Substrate.WorkerSCCRole; role != "" {
+		// OpenShift: the namespace's pools (this one and every class pool) share one worker
+		// ServiceAccount, which the restricted SCCs refuse.
+		binding := &rbacv1.RoleBinding{
+			TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "RoleBinding"},
+			ObjectMeta: metav1.ObjectMeta{Name: substrateWorkerSCCBinding, Namespace: ws.Namespace},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: substrate.WorkerServiceAccount, Namespace: ws.Namespace}},
+		}
+		if err := r.Applier.Apply(ctx, binding, ws); err != nil {
+			return false, "", fmt.Errorf("applying RoleBinding %s: %w", substrateWorkerSCCBinding, err)
+		}
 	}
 	if err := r.Applier.Apply(ctx, pool, ws); err != nil {
 		return false, "", err

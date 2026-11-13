@@ -60,6 +60,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/memory"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 )
 
 // RAGEngineGVK is KAITO's RAGEngine at its storage version.
@@ -263,8 +264,8 @@ func (p *Provisioner) buildEngine(class *platformv1beta1.MemoryClass, mb *platfo
 // baseline makes default-deny.
 func (p *Provisioner) buildNetworkPolicy(mb *platformv1beta1.MemoryBinding) *networkingv1.NetworkPolicy {
 	enginePort := intstr.FromInt32(5000)
-	dns, qdrant, https := intstr.FromInt32(53), intstr.FromInt32(qdrantPort), intstr.FromInt32(443)
-	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+	qdrant, https := intstr.FromInt32(qdrantPort), intstr.FromInt32(443)
+	tcp := corev1.ProtocolTCP
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Name: EngineName(mb), Namespace: mb.Namespace, Labels: labels(mb)},
@@ -278,7 +279,7 @@ func (p *Provisioner) buildNetworkPolicy(mb *platformv1beta1.MemoryBinding) *net
 				Ports: []networkingv1.NetworkPolicyPort{{Port: &enginePort}},
 			}},
 			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}}},
+				netpolicy.DNSEgress(),
 				{
 					To: []networkingv1.NetworkPolicyPeer{{
 						NamespaceSelector: &metav1.LabelSelector{},

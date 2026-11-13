@@ -17,6 +17,7 @@ limitations under the License.
 package netpolicy
 
 import (
+	"reflect"
 	"testing"
 
 	networkingv1 "k8s.io/api/networking/v1"
@@ -43,8 +44,8 @@ func TestBuildWorkerPoolNetworkPolicy(t *testing.T) {
 	if got := namespaces(np.Spec.Ingress[0].From); len(got) != 2 || got[0] != "ate-system" || got[1] != "kagent" {
 		t.Errorf("ingress from = %v", got)
 	}
-	if len(np.Spec.Egress) != 3 || namespaces(np.Spec.Egress[0].To)[0] != "kube-system" || len(np.Spec.Egress[0].Ports) != 2 {
-		t.Errorf("egress[0] must be DNS to kube-system: %+v", np.Spec.Egress[0])
+	if len(np.Spec.Egress) != 3 || !reflect.DeepEqual(np.Spec.Egress[0], DNSEgress()) {
+		t.Errorf("egress[0] must be DNS: %+v", np.Spec.Egress[0])
 	}
 	if got := namespaces(np.Spec.Egress[1].To); len(got) != 2 || got[0] != "ate-system" || got[1] != "kagent" {
 		t.Errorf("egress to = %v — model and tool traffic leaves through Substrate's egress gateway, nothing else", got)

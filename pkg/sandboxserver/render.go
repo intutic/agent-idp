@@ -36,6 +36,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/gateway"
+	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"github.com/intutic/agent-idp/pkg/sandboxexec"
 	"github.com/intutic/agent-idp/pkg/substrate"
@@ -106,6 +107,20 @@ type Options struct {
 	// AssignedIDs leaves pods' user, group and fsGroup to the cluster: OpenShift's restricted
 	// SecurityContextConstraints assign them from the namespace's range and refuse any other.
 	AssignedIDs bool
+	// RuntimeClassNames maps spec.runtime to the RuntimeClass this cluster serves it under
+	// (SANDBOX_RUNTIME_CLASS_NAMES, as for agents); an unmapped runtime names its RuntimeClass.
+	RuntimeClassNames map[string]string
+}
+
+// runtimeClass is the sandboxes' RuntimeClass for rt: none for runc, the cluster's default.
+func (o Options) runtimeClass(rt string) *string {
+	if rt == "" || rt == "runc" {
+		return nil
+	}
+	if name := o.RuntimeClassNames[rt]; name != "" {
+		return ptr.To(name)
+	}
+	return ptr.To(rt)
 }
 
 // ids is a pod security context's user, group and fsGroup: sandboxUID, or none where the cluster
@@ -219,17 +234,7 @@ func sandboxEgress(cidrs []string) ([]networkingv1.NetworkPolicyEgressRule, erro
 		}
 		peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: c}})
 	}
-	return []networkingv1.NetworkPolicyEgressRule{dnsEgress(), {To: peers}}, nil
-}
-
-// dnsEgress admits the cluster's DNS.
-func dnsEgress() networkingv1.NetworkPolicyEgressRule {
-	tcp, udp, dns := corev1.ProtocolTCP, corev1.ProtocolUDP, intstr.FromInt32(53)
-	return networkingv1.NetworkPolicyEgressRule{
-		To: []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{
-			MatchLabels: map[string]string{"kubernetes.io/metadata.name": "kube-system"}}}},
-		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-	}
+	return []networkingv1.NetworkPolicyEgressRule{netpolicy.DNSEgress(), {To: peers}}, nil
 }
 
 // Build renders ss: the sandboxes' SandboxTemplate and zero-replica warm pool (each sandbox a
@@ -255,7 +260,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 		}
 		tcp := corev1.ProtocolTCP
 		if len(ss.Spec.EgressCIDRs) == 0 { // the relay finds the NATS by name
-			egress = append(egress, dnsEgress())
+			egress = append(egress, netpolicy.DNSEgress())
 		}
 		egress = append(egress, networkingv1.NetworkPolicyEgressRule{
 			To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: natsLabels()}}},
@@ -302,9 +307,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 				SecretName: TokenSecretName(ss.Name), DefaultMode: ptr.To(int32(0o440))}}},
 		},
 	}
-	if ss.Spec.Runtime != "" && ss.Spec.Runtime != "runc" {
-		pod.RuntimeClassName = ptr.To(ss.Spec.Runtime)
-	}
+	pod.RuntimeClassName = o.runtimeClass(ss.Spec.Runtime)
 	if ss.Spec.CodeMode {
 		// The trailing dot makes the name absolute: GKE's resolv.conf (ndots:5, six search domains,
 		// two answered by the metadata server) made the relay's lookup outlast its dial timeout.
@@ -408,7 +411,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
 				PodSelector:       &metav1.LabelSelector{MatchLabels: pods}}
 		}
-		serverEgress = []networkingv1.NetworkPolicyEgressRule{dnsEgress(),
+		serverEgress = []networkingv1.NetworkPolicyEgressRule{netpolicy.DNSEgress(),
 			{To: []networkingv1.NetworkPolicyPeer{namespaced(substrate.Namespace, map[string]string{"app": "ate-api-server"})},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &https}}},
 			{To: []networkingv1.NetworkPolicyPeer{relayPeer(s.RelayNamespace)},

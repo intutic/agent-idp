@@ -46,8 +46,6 @@ func WorkerPoolPolicyName(pool string) string { return "agentidp-workerpool-" + 
 func BuildWorkerPoolNetworkPolicy(
 	namespace, pool string, poolSelector map[string]string, kagentNamespace, substrateNamespace string,
 ) *networkingv1.NetworkPolicy {
-	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
-	dns := intstr.FromInt32(dnsPort)
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1"},
 		ObjectMeta: metav1.ObjectMeta{Name: WorkerPoolPolicyName(pool), Namespace: namespace},
@@ -58,10 +56,7 @@ func BuildWorkerPoolNetworkPolicy(
 				{From: []networkingv1.NetworkPolicyPeer{namespacePeer(substrateNamespace), namespacePeer(kagentNamespace)}},
 			},
 			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
-					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-				},
+				DNSEgress(),
 				{To: []networkingv1.NetworkPolicyPeer{namespacePeer(substrateNamespace), namespacePeer(kagentNamespace)}},
 				// The one thing in its own namespace an actor may talk to: an agent's guardian
 				// proxy (internal/controller/guardian.go), which holds the model credential.
@@ -93,8 +88,8 @@ const (
 // internet (everything but RFC 1918 and the link-local/metadata range) for the egress gateway
 // container: the pod is the tenant's one door out, and the allowlist inside it decides per host.
 func BuildGuardianNetworkPolicy(namespace, agent, systemNamespace string, internet bool, callerNamespaces ...string) *networkingv1.NetworkPolicy {
-	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
-	dns, proxy, egress := intstr.FromInt32(dnsPort), intstr.FromInt32(guardianPort), intstr.FromInt32(guardianEgressPort)
+	tcp := corev1.ProtocolTCP
+	proxy, egress := intstr.FromInt32(guardianPort), intstr.FromInt32(guardianEgressPort)
 	from := []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}
 	for _, ns := range callerNamespaces {
 		if ns != "" && ns != namespace {
@@ -102,10 +97,7 @@ func BuildGuardianNetworkPolicy(namespace, agent, systemNamespace string, intern
 		}
 	}
 	egressRules := []networkingv1.NetworkPolicyEgressRule{
-		{
-			To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
-			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-		},
+		DNSEgress(),
 		{To: []networkingv1.NetworkPolicyPeer{namespacePeer(systemNamespace)}},
 	}
 	if internet {
@@ -176,8 +168,8 @@ func ModelPoolPodLabels(pool string) map[string]string {
 // scraped there, on servingPort's /metrics.
 func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servingPort int32, gatewayProxy map[string]string,
 	scraper string) *networkingv1.NetworkPolicy {
-	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
-	dns, serving := intstr.FromInt32(dnsPort), intstr.FromInt32(servingPort)
+	tcp := corev1.ProtocolTCP
+	serving := intstr.FromInt32(servingPort)
 	https, http, store := intstr.FromInt32(443), intstr.FromInt32(80), intstr.FromInt32(modelStorePort)
 	self := networkingv1.NetworkPolicyPeer{PodSelector: &metav1.LabelSelector{MatchLabels: ModelPoolPodLabels(pool)}}
 	router := networkingv1.NetworkPolicyPeer{
@@ -208,10 +200,7 @@ func BuildModelPoolNetworkPolicy(namespace, pool, systemNamespace string, servin
 				{From: []networkingv1.NetworkPolicyPeer{self}},
 			},
 			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					To:    []networkingv1.NetworkPolicyPeer{namespacePeer(kubeSystemNamespace)},
-					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-				},
+				DNSEgress(),
 				{To: []networkingv1.NetworkPolicyPeer{self}},
 				{
 					To: []networkingv1.NetworkPolicyPeer{{

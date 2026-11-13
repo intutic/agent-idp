@@ -128,8 +128,18 @@ spec:
         {{- if .Values.sandboxSnapshots.enabled }}
         - {name: SANDBOX_SNAPSHOT_STORAGE_CONFIG, value: {{ .Values.sandboxSnapshots.storageConfigName | quote }}}
         {{- end }}
+        {{- if and (include "agent-idp.openshift" .) .Values.kagent.openshiftWorkerSCC.name }}
+        - {name: SUBSTRATE_WORKER_SCC_ROLE, value: agentidp-substrate-worker-scc}
+        {{- end }}
+        {{- $rcNames := dict }}
         {{- if and .Values.sandboxPool.runtimeClass.installDummy (ne (.Values.sandboxPool.runtimeClass.dummyName | default "gvisor") "gvisor") }}
-        - {name: SANDBOX_RUNTIME_CLASS_NAMES, value: "gvisor={{ .Values.sandboxPool.runtimeClass.dummyName }}"}
+        {{- $_ := set $rcNames "gvisor" .Values.sandboxPool.runtimeClass.dummyName }}
+        {{- end }}
+        {{- $rcNames = merge (deepCopy (.Values.operator.env.runtimeClassNames | default dict)) $rcNames }}
+        {{- if $rcNames }}
+        {{- $rcPairs := list }}
+        {{- range $runtime, $class := $rcNames }}{{ $rcPairs = append $rcPairs (printf "%s=%s" $runtime $class) }}{{ end }}
+        - {name: SANDBOX_RUNTIME_CLASS_NAMES, value: {{ join "," $rcPairs | quote }}}
         {{- end }}
         - {name: A2ACALLER_IMAGE, value: "{{ .Values.agentWorkflow.image.repository }}:{{ .Values.agentWorkflow.image.tag }}"}
         - {name: CONNECTOR_IMAGE, value: "{{ .Values.runtimeConnector.image.repository }}:{{ .Values.runtimeConnector.image.tag }}"}

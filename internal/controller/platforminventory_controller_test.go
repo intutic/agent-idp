@@ -54,14 +54,21 @@ var _ = Describe("PlatformInventoryReconciler", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kuberay-system"}}
 		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 		labels := map[string]string{"app": "kuberay"}
-		dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "kuberay-operator", Namespace: "kuberay-system"},
-			Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
-				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "operator", Image: "quay.io/kuberay/operator:v1.7.2"}}}}}}
-		Expect(k8sClient.Create(ctx, dep)).To(Succeed())
-		DeferCleanup(func() { _ = k8sClient.Delete(ctx, dep) })
-		dep.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}}
-		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		available := func(namespace, name, image string) {
+			dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: labels},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: image}}}}}}
+			Expect(k8sClient.Create(ctx, dep)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, dep) })
+			dep.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}}
+			Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		}
+		available("kuberay-system", "kuberay-operator", "quay.io/kuberay/operator:v1.7.2")
+		// Red Hat's Kueue operator (Open Data Hub's Kueue, Unmanaged) runs Kueue in its own namespace.
+		rh := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift-kueue-operator"}}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, rh))).To(Succeed())
+		available("openshift-kueue-operator", "kueue-controller-manager", "registry.redhat.io/kueue/kueue-rhel9@sha256:574c")
 
 		r := &PlatformInventoryReconciler{Client: k8sClient, Mapper: k8sClient.RESTMapper()}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inv)})
@@ -74,6 +81,8 @@ var _ = Describe("PlatformInventoryReconciler", func() {
 		Expect(byName).To(HaveLen(len(inventoryComponents)))
 		Expect(byName["kuberay"]).To(Equal(platformv1beta1.InventoryComponent{Name: "kuberay", API: "ray.io/v1, RayService", APIServed: true,
 			Controller: "kuberay-system/kuberay-operator", Ready: true, Version: "v1.7.2"}))
+		Expect(byName["kueue"].Controller).To(Equal("openshift-kueue-operator/kueue-controller-manager"))
+		Expect(byName["kueue"].Ready).To(BeTrue())
 		// envtest serves no Volcano CRDs and runs no Volcano.
 		Expect(byName["volcano"].APIServed).To(BeFalse())
 		Expect(byName["volcano"].Ready).To(BeFalse())
