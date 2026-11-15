@@ -150,8 +150,23 @@ admission (a fleet member) the agent reports `SandboxClassIsolationDenied` and d
 ## What cannot change
 
 - A class's `provider` and `substrate.sandboxClass` are immutable, as a WorkerPool's class is.
-- An agent's `className` is fixed for its lifetime: it cannot be added, removed or changed.
-  Recreate the agent to move it.
+- An agent's `className` cannot be added or removed. It may change to another class of the
+  same provider (so `sandbox.enabled` stays as it is) on an agent without `placement`; anything
+  else means recreating the agent.
+  - On a `substrate` class, kagent starts new conversations in the new class's pool and keeps
+    each running conversation on the pool it started in (checked on kind, 2026-11-14). The
+    Workspace keeps that pool while a live session names it (`AgentSession.status.workerPool`),
+    and its `SandboxClassPoolsReady` condition says `ClassPoolsDraining` until the last one
+    ends. A conversation that starts while the move is under way waits until the agent is Ready
+    on the new class.
+  - On an `agent-sandbox` class, the agent's sandboxes are recreated under the new
+    RuntimeClass; a hibernated (`Suspend`) workspace is not carried over.
+  - A placed agent's class is fixed: the fleet would drop it from clusters that lack the new
+    class before it could move.
+- A `substrate` class's `snapshotLocation` (where its actors' snapshots go; empty uses the
+  operator's `KAGENT_SNAPSHOT_LOCATION`) is immutable. It must use the same scheme as that default,
+  because Substrate stores snapshots through one back-end per install, and may not contain a
+  segment named `atespaces`. The class is not Ready otherwise.
 - `className` and `sandbox.runtime` both pick a runtime, so an agent with a class leaves
   `runtime` at its default. A shared `sandbox.warmPool` runs its owner's runtime, so it cannot
   be combined with a class either.

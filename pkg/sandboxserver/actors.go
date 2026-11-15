@@ -65,6 +65,8 @@ type ActorTemplateInputs struct {
 	// Token is the service's daemon token; WorkerPool the class's WorkerPool in Namespace.
 	Token, WorkerPool string
 	Resources         corev1.ResourceRequirements
+	// SnapshotLocation is the class's snapshot location; empty uses Substrate's default.
+	SnapshotLocation string
 }
 
 // TemplateService answers the SandboxService a template name (TemplateName) belongs to.
@@ -87,7 +89,11 @@ func BuildActorTemplate(in ActorTemplateInputs) *ateapipb.ActorTemplate {
 		{Name: "SANDBOX_EXEC_WORKDIR", Value: Workdir},
 	}
 	sum := sha256.New()
-	for _, s := range []string{in.Image, in.ExecImage, in.Token, in.WorkerPool, cpu.String(), mem.String()} {
+	parts := []string{in.Image, in.ExecImage, in.Token, in.WorkerPool, cpu.String(), mem.String()}
+	if in.SnapshotLocation != "" { // appended only when set, so existing templates keep their names
+		parts = append(parts, in.SnapshotLocation)
+	}
+	for _, s := range parts {
 		_, _ = fmt.Fprintf(sum, "%d:%s;", len(s), s)
 	}
 	return &ateapipb.ActorTemplate{
@@ -108,7 +114,8 @@ func BuildActorTemplate(in ActorTemplateInputs) *ateapipb.ActorTemplate {
 		},
 		Resources: &ateapipb.ResourceRequirements{Limits: &ateapipb.Resources{CpuMillicores: cpu.MilliValue(), MemoryBytes: mem.Value()}},
 		// MEMORY keeps a sandbox's processes across a suspend, as an idle sandbox did before.
-		SnapshotConfig: &ateapipb.SnapshotConfig{PreferredFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY},
+		SnapshotConfig: &ateapipb.SnapshotConfig{PreferredFidelity: ateapipb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			StorageLocation: in.SnapshotLocation},
 	}
 }
 

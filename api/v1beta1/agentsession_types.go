@@ -156,6 +156,13 @@ type AgentSessionStatus struct {
 	// +optional
 	KagentInstanceID string `json:"kagentInstanceID,omitempty"`
 
+	// workerPool is the Agent Substrate WorkerPool the kagent session was created against: the
+	// pool of the agent's SandboxClass at that moment. kagent keeps a session on that pool's
+	// template after the agent moves to another class, so the namespace's Workspace keeps the pool
+	// while a live session names it.
+	// +optional
+	WorkerPool string `json:"workerPool,omitempty"`
+
 	// startedAt records when this session began.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`

@@ -48,6 +48,7 @@ const (
 
 // SandboxClassSubstrate is a Substrate class's pool: what each agent namespace's WorkerPool for
 // this class runs.
+// +kubebuilder:validation:XValidation:rule="has(self.snapshotLocation) == has(oldSelf.snapshotLocation) && (!has(self.snapshotLocation) || self.snapshotLocation == oldSelf.snapshotLocation)",message="snapshotLocation is immutable: an actor that owns a snapshot keeps its location"
 type SandboxClassSubstrate struct {
 	// sandboxClass is Substrate's sandbox runtime family. microvm needs nodes offering /dev/kvm
 	// (Substrate requests the ate.dev/kvm device for its workers). Immutable, as a WorkerPool's is.
@@ -75,6 +76,15 @@ type SandboxClassSubstrate struct {
 	// +kubebuilder:validation:Maximum=64
 	// +optional
 	WorkerReplicas int32 `json:"workerReplicas,omitempty"`
+
+	// snapshotLocation is where the class's actors keep their snapshots, an object-store URI
+	// under the install's one storage back-end (its scheme must match the operator's default
+	// location, KAGENT_SNAPSHOT_LOCATION). Empty uses that default. Immutable. Needs Substrate's
+	// PerTemplateSnapshotLocation preview gate.
+	// +kubebuilder:validation:MaxLength=1024
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9+.-]*://[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*/?$`
+	// +optional
+	SnapshotLocation string `json:"snapshotLocation,omitempty"`
 }
 
 // SandboxClassAgentSandbox is an agent-sandbox class's pod shape.

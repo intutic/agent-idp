@@ -217,12 +217,31 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 			DeferCleanup(func() { deleteAndWait(ma) })
 
-			By("the class is fixed for the agent's lifetime")
+			By("the class may change to another of the same provider, with a warning about running conversations")
 			live := &platformv1beta1.ManagedAgent{}
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
 			other := sandboxClass(platformv1beta1.SandboxProviderSubstrate, "", true)
+			old := live.DeepCopy()
 			live.Spec.Sandbox.ClassName = other.Name
-			Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("sandbox.className is fixed for the agent's lifetime")))
+			w, err = v.ValidateUpdate(ctx, old, live)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(w).To(ContainElement(ContainSubstring("conversations already running stay in " + class.Name + "'s pool")))
+			Expect(k8sClient.Update(ctx, live)).To(Succeed())
+
+			By("but not to a class that does not exist, nor to another provider's, nor be removed")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
+			live.Spec.Sandbox.ClassName = "no-such-class"
+			Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("SandboxClass no-such-class, which does not exist")))
+			as := sandboxClass(platformv1beta1.SandboxProviderAgentSandbox, "", true)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
+			live.Spec.Sandbox.ClassName = as.Name
+			Expect(k8sClient.Update(ctx, live)).To(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
+			live.Spec.Sandbox.ClassName = ""
+			Expect(k8sClient.Update(ctx, live)).To(MatchError(ContainSubstring("sandbox.className cannot be added or removed")))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), live)).To(Succeed())
+			live.Spec.Sandbox.ClassName = class.Name
+			Expect(k8sClient.Update(ctx, live)).To(Succeed(), "and back again")
 
 			By("an agent whose class is deleted can still be edited, and is only warned")
 			Expect(k8sClient.Delete(ctx, class)).To(Succeed())

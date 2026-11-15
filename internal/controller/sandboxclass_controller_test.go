@@ -140,6 +140,27 @@ var _ = Describe("SandboxClassReconciler", func() {
 		By("a microvm class with its image still needs a node offering ate.dev/kvm (envtest has no nodes)")
 		Expect(ready(substrateClass("vm-b-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "microvm",
 			WorkerImage: "ghcr.io/kagent-dev/substrate/ateworker-microvm:v1.0.0"})).Reason).To(Equal("NoKVMNode"))
+
+		By("a snapshot location must use the install's storage back-end, and may not use Substrate's reserved segment")
+		r.Kagent.SnapshotLocation = "s3://ate-snapshots/kagent"
+		Expect(ready(substrateClass("loc-a-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor",
+			SnapshotLocation: "gs://other/class"})).Reason).To(Equal("SnapshotLocationSchemeMismatch"))
+		Expect(ready(substrateClass("loc-b-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor",
+			SnapshotLocation: "s3://ate-snapshots/atespaces"})).Reason).To(Equal("SnapshotLocationInvalid"))
+		Expect(ready(substrateClass("loc-c-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor",
+			SnapshotLocation: "s3://ate-snapshots/class-c"})).Status).To(Equal(metav1.ConditionTrue))
+
+		By("the location is immutable once set, and cannot be added later")
+		fixed := substrateClass("loc-d-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor", SnapshotLocation: "s3://ate-snapshots/d"})
+		Expect(k8sClient.Create(ctx, fixed)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, fixed) })
+		fixed.Spec.Substrate.SnapshotLocation = "s3://ate-snapshots/d2"
+		Expect(k8sClient.Update(ctx, fixed)).To(MatchError(ContainSubstring("snapshotLocation is immutable")))
+		bare := substrateClass("loc-e-"+suffix, platformv1beta1.SandboxClassSubstrate{SandboxClass: "gvisor"})
+		Expect(k8sClient.Create(ctx, bare)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, bare) })
+		bare.Spec.Substrate.SnapshotLocation = "s3://ate-snapshots/e"
+		Expect(k8sClient.Update(ctx, bare)).To(MatchError(ContainSubstring("snapshotLocation is immutable")))
 	})
 
 	It("refuses a provider block that does not match the provider, and a provider change", func() {

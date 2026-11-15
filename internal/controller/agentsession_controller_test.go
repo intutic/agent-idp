@@ -404,6 +404,14 @@ var _ = Describe("AgentSessionReconciler per-session sandbox claims (M5b)", func
 	})
 })
 
+// markHarnessReady records ma as Ready for its current spec, which a kagent session waits for.
+func markHarnessReady(ma *platformv1beta1.ManagedAgent) {
+	GinkgoHelper()
+	Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), ma)).To(Succeed())
+	setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionHarnessReady, metav1.ConditionTrue, "AgentReady", "")
+	Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
+}
+
 // fakeInstanceBroker stands in for kagent's SessionService at the reconciler-wiring level.
 type fakeInstanceBroker struct {
 	ready     bool
@@ -516,9 +524,17 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 Sessions (item 3)", func() {
 		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal("KagentAgentNotReady"))
 		Expect(got.Status.KagentInstanceID).To(BeEmpty())
 
+		By("kagent being ready is not enough while the agent is not Ready for its current spec")
 		broker.ready = true
 		got, _ = run()
+		Expect(got.Status.KagentInstanceID).To(BeEmpty(), "a session made mid-move could be pinned to the old pool's revision")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), ma)).To(Succeed())
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionHarnessReady, metav1.ConditionTrue, "AgentReady", "")
+		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
+
+		got, _ = run()
 		Expect(got.Status.KagentInstanceID).To(HavePrefix("inst-"))
+		Expect(got.Status.WorkerPool).To(Equal("kagent-default"), "the pool the session was created against")
 		Expect(findCondition(got.Status.Conditions, platformv1beta1.ConditionHarnessReady).Reason).To(Equal("KagentInstanceNotReady"))
 		got, res = run()
 		Expect(res.RequeueAfter).To(Equal(sessionMeteringRequeueInterval))
@@ -540,6 +556,7 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 Sessions (item 3)", func() {
 		defer srv.Close()
 		ma := newTestManagedAgent("v1-keyed-agent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		markHarnessReady(ma)
 		s := &platformv1beta1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "v1-keyed-sess-" + randSuffix(), Namespace: testDefaultNamespace},
 			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-k"},
@@ -582,6 +599,7 @@ var _ = Describe("AgentSessionReconciler kagent 1.0 Sessions (item 3)", func() {
 		defer srv.Close()
 		ma := newTestManagedAgent("v1-denied-agent-" + randSuffix())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+		markHarnessReady(ma)
 		s := &platformv1beta1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "v1-denied-sess-" + randSuffix(), Namespace: testDefaultNamespace},
 			Spec:       platformv1beta1.AgentSessionSpec{AgentRef: ma.Name, ContextID: "ctx-d"},

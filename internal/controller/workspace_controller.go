@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -374,18 +375,59 @@ func (r *WorkspaceReconciler) applyClassPools(ctx context.Context, ws *platformv
 			}
 		}
 	}
-	if msg := r.pruneClassPools(ctx, ws, base, named); msg != "" {
+	draining, err := r.drainingPools(ctx, ws.Namespace, base, named)
+	if err != nil {
+		return false, "ClassPoolsFailed", err.Error()
+	}
+	if msg := r.pruneClassPools(ctx, ws, base, named, draining); msg != "" {
 		problems = append(problems, msg)
 	}
 	slices.Sort(problems)
 	problems = slices.Compact(problems)
+	drainNote := drainingNote(draining)
 	switch {
+	case len(problems) > 0 && drainNote != "":
+		return false, "ClassPoolsNotReady", strings.Join(problems, "; ") + "; " + drainNote
 	case len(problems) > 0:
 		return false, "ClassPoolsNotReady", strings.Join(problems, "; ")
+	case drainNote != "":
+		return true, "ClassPoolsDraining", drainNote
 	case len(desired) == 0:
 		return true, "NoClassPools", "no agent here names a Substrate SandboxClass"
 	}
 	return true, "ClassPoolsReady", fmt.Sprintf("pools ready for %s", strings.Join(slices.Sorted(maps.Keys(desired)), ", "))
+}
+
+// drainingPools are the class pools no agent here names any more that a live session was created
+// against, with how many: kagent keeps such a session on that pool's template (found live
+// 2026-11-14, provider-hub part 2 slice 12), so the pool stays until the session ends.
+func (r *WorkspaceReconciler) drainingPools(ctx context.Context, namespace, base string, named map[string]bool) (map[string]int, error) {
+	sessions := &platformv1beta1.AgentSessionList{}
+	if err := r.List(ctx, sessions, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("listing AgentSessions: %w", err)
+	}
+	draining := map[string]int{}
+	for i := range sessions.Items {
+		if s := &sessions.Items[i]; s.Status.EndedAt == nil && s.Status.WorkerPool != "" && s.DeletionTimestamp.IsZero() {
+			draining[s.Status.WorkerPool]++
+		}
+	}
+	for name := range named {
+		delete(draining, substrate.ClassPoolName(base, name))
+	}
+	return draining, nil
+}
+
+// drainingNote says which pools are kept for live sessions ("" for none).
+func drainingNote(draining map[string]int) string {
+	if len(draining) == 0 {
+		return ""
+	}
+	var kept []string
+	for _, pool := range slices.Sorted(maps.Keys(draining)) {
+		kept = append(kept, fmt.Sprintf("%s (%d live sessions)", pool, draining[pool]))
+	}
+	return "kept until their sessions end: " + strings.Join(kept, ", ")
 }
 
 // applyClassPool applies one class's pool and policy, returning what is wrong with it, or "".
@@ -422,8 +464,8 @@ func (r *WorkspaceReconciler) applyClassPool(ctx context.Context, ws *platformv1
 }
 
 // pruneClassPools deletes this Workspace's class pools (and their policies) for classes no agent
-// here names, returning what failed, or "".
-func (r *WorkspaceReconciler) pruneClassPools(ctx context.Context, ws *platformv1beta1.Workspace, base string, named map[string]bool) string {
+// here names, except pools a live session still runs in (draining), returning what failed, or "".
+func (r *WorkspaceReconciler) pruneClassPools(ctx context.Context, ws *platformv1beta1.Workspace, base string, named map[string]bool, draining map[string]int) string {
 	pools := &unstructured.UnstructuredList{}
 	pools.SetGroupVersionKind(substrate.WorkerPoolGVK.GroupVersion().WithKind("WorkerPoolList"))
 	if err := r.List(ctx, pools, client.InNamespace(ws.Namespace), client.HasLabels{substrate.SandboxClassLabel}); err != nil {
@@ -433,7 +475,7 @@ func (r *WorkspaceReconciler) pruneClassPools(ctx context.Context, ws *platformv
 	for i := range pools.Items {
 		pool := &pools.Items[i]
 		class := pool.GetLabels()[substrate.SandboxClassLabel]
-		if named[class] && pool.GetName() == substrate.ClassPoolName(base, class) {
+		if (named[class] && pool.GetName() == substrate.ClassPoolName(base, class)) || draining[pool.GetName()] > 0 {
 			continue
 		}
 		if !metav1.IsControlledBy(pool, ws) {
@@ -571,6 +613,21 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				ss, ok := obj.(*platformv1beta1.SandboxService)
 				return ok && ss.Spec.ClassName != ""
 			}), predicate.GenerationChangedPredicate{})).
+		// A session ending, or going, is what lets a draining pool go.
+		Watches(&platformv1beta1.AgentSession{}, handler.EnqueueRequestsFromMapFunc(r.workspacesInNamespace),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc:  func(event.CreateEvent) bool { return false },
+				GenericFunc: func(event.GenericEvent) bool { return false },
+				DeleteFunc: func(e event.DeleteEvent) bool {
+					s, ok := e.Object.(*platformv1beta1.AgentSession)
+					return ok && s.Status.WorkerPool != ""
+				},
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					old, okOld := e.ObjectOld.(*platformv1beta1.AgentSession)
+					s, ok := e.ObjectNew.(*platformv1beta1.AgentSession)
+					return okOld && ok && s.Status.WorkerPool != "" && (old.Status.EndedAt == nil) != (s.Status.EndedAt == nil)
+				},
+			})).
 		// A class becoming Ready is what lets its pools be created.
 		Watches(&platformv1beta1.SandboxClass{}, handler.EnqueueRequestsFromMapFunc(r.allWorkspaces)).
 		Complete(r)

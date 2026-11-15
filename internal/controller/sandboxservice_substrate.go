@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -113,7 +114,12 @@ func (r *SandboxServiceReconciler) substrateOptions(ctx context.Context, ss *pla
 	tmpl := sandboxserver.BuildActorTemplate(sandboxserver.ActorTemplateInputs{
 		Namespace: ss.Namespace, Service: ss.Name, Image: ss.Spec.Image, ExecImage: r.SubstrateExecImage,
 		Token: string(token.Data[sandboxserver.TokenKey]), WorkerPool: pool, Resources: ss.Spec.Resources,
+		SnapshotLocation: class.Spec.Substrate.SnapshotLocation,
 	})
+	if tmpl.GetSnapshotConfig().GetStorageLocation() != "" {
+		// Substrate refuses a per-template location unless the caller allows preview fields.
+		ctx = metadata.AppendToOutgoingContext(ctx, "ate-preview-allowed", "true")
+	}
 	if _, err := r.Substrate.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: tmpl}); err != nil && status.Code(err) != codes.AlreadyExists {
 		if status.Code(err) == codes.InvalidArgument {
 			return nil, reasonSandboxServiceInvalid, "Agent Substrate refused the sandboxes' template: " + status.Convert(err).Message(), nil

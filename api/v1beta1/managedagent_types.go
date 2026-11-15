@@ -418,7 +418,10 @@ type SandboxSpec struct {
 	// Agent Substrate) and that provider's runtime. Unset keeps sandbox.enabled and
 	// sandbox.runtime deciding, as before SandboxClasses existed. An agent-sandbox class needs
 	// sandbox.enabled; a substrate class runs through kagent 1.0, so it needs sandbox.enabled
-	// false (a Declarative agent, or a byo harness). Immutable.
+	// false (a Declarative agent, or a byo harness). It cannot be added or removed, and may change
+	// only to a class of the same provider on an agent without placement: on a substrate class,
+	// new conversations start in the new class's pool and running ones finish in the old pool,
+	// which is kept until they end.
 	// +kubebuilder:validation:MaxLength=40
 	// +optional
 	ClassName string `json:"className,omitempty"`
@@ -680,7 +683,7 @@ type PlacementStatus struct {
 // top-level abstraction fanning out to kagent, agent-sandbox, KubeRay/RayService, the
 // guardian sidecar, and NetworkPolicy.
 // +kubebuilder:validation:XValidation:rule="has(self.placement) == has(oldSelf.placement)",message="placement cannot be added to or removed from an existing agent; recreate it"
-// +kubebuilder:validation:XValidation:rule="has(self.sandbox) && has(self.sandbox.className) ? (has(oldSelf.sandbox) && has(oldSelf.sandbox.className) && self.sandbox.className == oldSelf.sandbox.className) : !(has(oldSelf.sandbox) && has(oldSelf.sandbox.className))",message="sandbox.className is fixed for the agent's lifetime (it cannot be added, removed or changed): recreate the agent"
+// +kubebuilder:validation:XValidation:rule="has(self.sandbox) && has(self.sandbox.className) ? (has(oldSelf.sandbox) && has(oldSelf.sandbox.className) && (self.sandbox.className == oldSelf.sandbox.className || (!has(self.placement) && (has(self.sandbox.enabled) && self.sandbox.enabled) == (has(oldSelf.sandbox.enabled) && oldSelf.sandbox.enabled)))) : !(has(oldSelf.sandbox) && has(oldSelf.sandbox.className))",message="sandbox.className cannot be added or removed, and may change only to a class of the same provider (sandbox.enabled unchanged) on an agent without placement: recreate the agent otherwise"
 // +kubebuilder:validation:XValidation:rule="has(self.model) || self.harness.type == 'External'",message="model is required, except for an External harness, which brings its own"
 // +kubebuilder:validation:XValidation:rule="self.harness.type != 'External' || !has(self.sandbox) || !has(self.sandbox.enabled) || !self.sandbox.enabled",message="an External harness runs off the platform and cannot be sandboxed"
 // +kubebuilder:validation:XValidation:rule="self.harness.type != 'External' || !has(self.tools) || size(self.tools) == 0",message="an External harness calls its own tools; the platform cannot bind tools to it"

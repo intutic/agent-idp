@@ -398,6 +398,15 @@ func (o KagentOptions) workerPoolFor(class *platformv1beta1.SandboxClass) string
 	return substrate.ClassPoolName(o.workerPool(), class.Name)
 }
 
+// snapshotLocationFor is where actors of class (nil: none) keep their snapshots: the class's own
+// location, else the operator's default.
+func (o KagentOptions) snapshotLocationFor(class *platformv1beta1.SandboxClass) string {
+	if class != nil && class.Spec.Substrate != nil && class.Spec.Substrate.SnapshotLocation != "" {
+		return class.Spec.Substrate.SnapshotLocation
+	}
+	return o.SnapshotLocation
+}
+
 func (o KagentOptions) namespace() string {
 	if o.Namespace != "" {
 		return o.Namespace

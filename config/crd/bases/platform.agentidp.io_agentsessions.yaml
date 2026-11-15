@@ -243,6 +243,13 @@ spec:
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
+              workerPool:
+                description: |-
+                  workerPool is the Agent Substrate WorkerPool the kagent session was created against: the
+                  pool of the agent's SandboxClass at that moment. kagent keeps a session on that pool's
+                  template after the agent moves to another class, so the namespace's Workspace keeps the pool
+                  while a live session names it.
+                type: string
             type: object
         required:
         - spec

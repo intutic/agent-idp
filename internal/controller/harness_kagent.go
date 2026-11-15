@@ -157,6 +157,7 @@ func (r *KagentHarnessReconciler) reconcileV1alpha3(
 	}
 	inputs := r.Kagent.harnessInputs()
 	inputs.WorkerPool = r.Kagent.workerPoolFor(class)
+	inputs.SnapshotLocation = r.Kagent.snapshotLocationFor(class)
 	if err := inputs.Validate(); err != nil {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "KagentV1alpha3Misconfigured", Message: err.Error()}, nil
 	}

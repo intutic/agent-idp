@@ -44,6 +44,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/sandbox"
+	"github.com/intutic/agent-idp/pkg/sandboxclass"
 )
 
 // kagentInstanceFinalizer holds an AgentSession until its kagent 1.0 Session is deleted:
@@ -336,6 +337,24 @@ func (r *AgentSessionReconciler) reconcileKagentInstance(
 	var inst instance.Instance
 	var err error
 	if s.Status.KagentInstanceID == "" {
+		// kagent pins a session to the agent's revision at creation, and the pool the session is
+		// recorded against must be that revision's. Right after a class change the Harness names
+		// the new pool before kagent serves the new revision, so wait until the agent is Ready for
+		// its current spec.
+		if c := meta.FindStatusCondition(ma.Status.Conditions, platformv1beta1.ConditionHarnessReady); c == nil ||
+			c.Status != metav1.ConditionTrue || c.ObservedGeneration != ma.Generation {
+			set(metav1.ConditionFalse, "KagentAgentNotReady", "the agent is not Ready for its current spec yet")
+			return sessionClaimRequeueInterval, nil
+		}
+		class, problem, err := sandboxclass.Get(ctx, r.Client, ma)
+		if err != nil {
+			return 0, err
+		}
+		if problem != nil {
+			set(metav1.ConditionFalse, problem.Reason, problem.Message)
+			return sessionClaimRequeueInterval, nil
+		}
+		pool := r.Kagent.workerPoolFor(class)
 		inst, err = r.Instances.Create(ctx, s.Namespace, kagent.AgentName(ma), string(s.UID))
 		if errors.Is(err, instance.ErrNotReady) {
 			set(metav1.ConditionFalse, "KagentAgentNotReady", err.Error())
@@ -346,6 +365,7 @@ func (r *AgentSessionReconciler) reconcileKagentInstance(
 			return sessionClaimRequeueInterval, nil
 		}
 		s.Status.KagentInstanceID = inst.ID
+		s.Status.WorkerPool = pool
 	} else {
 		inst, err = r.Instances.Get(ctx, s.Status.KagentInstanceID)
 		if err != nil {

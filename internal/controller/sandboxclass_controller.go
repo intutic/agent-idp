@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -181,6 +182,9 @@ func (r *SandboxClassReconciler) checkSubstrate(ctx context.Context, class *plat
 	if config == "" {
 		return reason, msg, err
 	}
+	if reason, msg := r.checkSnapshotLocation(spec.SnapshotLocation); reason != "" {
+		return reason, msg, nil
+	}
 	if spec.SandboxClass == platformv1beta1.SubstrateSandboxClassMicroVM {
 		nodes := &corev1.NodeList{}
 		if err := r.Reader.List(ctx, nodes); err != nil {
@@ -198,6 +202,28 @@ func (r *SandboxClassReconciler) checkSubstrate(ctx context.Context, class *plat
 		return "BackendInstalled", fmt.Sprintf("Substrate microvm with SandboxConfig %s on %d KVM nodes", config, kvm), nil
 	}
 	return "BackendInstalled", fmt.Sprintf("Substrate %s with SandboxConfig %s", spec.SandboxClass, config), nil
+}
+
+// checkSnapshotLocation says why a class's snapshotLocation cannot be used here ("" when it can).
+// Substrate stores every location through the install's one storage back-end, so the scheme must
+// be the default location's; and it keeps each owner's snapshots under <location>/atespaces/, so
+// no segment may be "atespaces".
+func (r *SandboxClassReconciler) checkSnapshotLocation(loc string) (string, string) {
+	if loc == "" {
+		return "", ""
+	}
+	scheme, rest, _ := strings.Cut(loc, "://")
+	def, _, _ := strings.Cut(r.Kagent.SnapshotLocation, "://")
+	if def == "" || !strings.EqualFold(scheme, def) {
+		return "SnapshotLocationSchemeMismatch", fmt.Sprintf("snapshotLocation %s uses %s://, and this install stores snapshots through %q (KAGENT_SNAPSHOT_LOCATION): Substrate serves one storage back-end per install",
+			loc, scheme, r.Kagent.SnapshotLocation)
+	}
+	for seg := range strings.SplitSeq(rest, "/") {
+		if strings.EqualFold(seg, "atespaces") {
+			return "SnapshotLocationInvalid", fmt.Sprintf("snapshotLocation %s has a segment %q, which Substrate reserves", loc, seg)
+		}
+	}
+	return "", ""
 }
 
 // sandboxConfig returns the SandboxConfig a pool of spec's class would run: the one it names, or

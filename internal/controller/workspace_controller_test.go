@@ -236,8 +236,22 @@ var _ = Describe("WorkspaceReconciler", func() {
 		reconcile()
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: poolName, Namespace: agentNS}, pool)).To(Succeed())
 
-		By("deleting the class's last agent prunes its pool and policy")
+		By("a pool its agent moved away from stays while a live session was created against it")
+		sess := &platformv1beta1.AgentSession{ObjectMeta: metav1.ObjectMeta{Name: "drain-sess", Namespace: agentNS},
+			Spec: platformv1beta1.AgentSessionSpec{AgentRef: fastAgent.Name, ContextID: "ctx-drain"}}
+		Expect(k8sClient.Create(ctx, sess)).To(Succeed())
+		sess.Status.WorkerPool = poolName
+		Expect(k8sClient.Status().Update(ctx, sess)).To(Succeed())
 		Expect(k8sClient.Delete(ctx, fastAgent)).To(Succeed())
+		reconcile()
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: poolName, Namespace: agentNS}, pool)).To(Succeed(), "a live session runs in it")
+		c = condition(conditionWorkspaceClassPools)
+		Expect(c.Message).To(ContainSubstring("kept until their sessions end: " + poolName + " (1 live sessions)"))
+
+		By("once the session ends the pool and its policy go")
+		now := metav1.Now()
+		sess.Status.EndedAt = &now
+		Expect(k8sClient.Status().Update(ctx, sess)).To(Succeed())
 		reconcile()
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: poolName, Namespace: agentNS}, pool)).NotTo(Succeed())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "agentidp-workerpool-" + poolName, Namespace: agentNS}, np)).NotTo(Succeed())

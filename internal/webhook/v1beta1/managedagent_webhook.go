@@ -230,9 +230,22 @@ func (v *ManagedAgentCustomValidator) ValidateCreate(ctx context.Context, obj *p
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ManagedAgent.
-func (v *ManagedAgentCustomValidator) ValidateUpdate(ctx context.Context, _, newObj *platformv1beta1.ManagedAgent) (admission.Warnings, error) {
+func (v *ManagedAgentCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *platformv1beta1.ManagedAgent) (admission.Warnings, error) {
 	managedagentlog.Info("Validation for ManagedAgent upon update", "name", newObj.GetName())
+	if oldObj != nil && oldObj.Spec.Sandbox.ClassName != "" && oldObj.Spec.Sandbox.ClassName != newObj.Spec.Sandbox.ClassName {
+		ctx = context.WithValue(ctx, classChangedKey{}, oldObj.Spec.Sandbox.ClassName)
+	}
 	return v.validate(ctx, newObj)
+}
+
+// classChangedKey carries, through an update's validation, the SandboxClass an agent is moving
+// away from.
+type classChangedKey struct{}
+
+// classChangedFrom answers the class an update moves the agent away from ("" when it keeps it).
+func classChangedFrom(ctx context.Context) string {
+	from, _ := ctx.Value(classChangedKey{}).(string)
+	return from
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ManagedAgent.
@@ -421,8 +434,9 @@ func (v *ManagedAgentCustomValidator) validateIsolation(ctx context.Context, ma 
 // kernel for a tenant that requires isolation. Readiness is per cluster and is written after the
 // class exists, so a class that is not Ready (yet) only warns; the agent's conditions carry it.
 // A class missing here only warns for a placed agent, which runs on member clusters, and on an
-// update: className cannot change, so refusing would lock an agent whose class was deleted out of
-// every edit, its own deletion's finalizer updates aside.
+// update that keeps the class: refusing would lock an agent whose class was deleted out of every
+// edit, its own deletion's finalizer updates aside. An update that moves the agent to another
+// class must name one that exists, and is warned what moving costs.
 func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, ma *platformv1beta1.ManagedAgent,
 	tenant *platformv1beta1.Tenant) (admission.Warnings, error) {
 	class, problem, err := sandboxclass.Get(ctx, v.Client, ma)
@@ -431,7 +445,7 @@ func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, 
 		return nil, denyf("resolving sandbox.className: %v", err)
 	case problem != nil && ma.Spec.Placement != nil:
 		return admission.Warnings{problem.Message + "; it must exist on the clusters the agent is placed on"}, nil
-	case problem != nil && isUpdate(ctx):
+	case problem != nil && isUpdate(ctx) && classChangedFrom(ctx) == "":
 		return admission.Warnings{problem.Message + "; the agent waits until it does"}, nil
 	case problem != nil:
 		return nil, denyf("%s", problem.Message)
@@ -446,10 +460,20 @@ func (v *ManagedAgentCustomValidator) validateSandboxClass(ctx context.Context, 
 			return nil, denyf("%s", p.Message)
 		}
 	}
-	if p := sandboxclass.Ready(class); p != nil && ma.Spec.Placement == nil {
-		return admission.Warnings{p.Message + "; the agent waits until it is"}, nil
+	var warnings admission.Warnings
+	if from := classChangedFrom(ctx); from != "" {
+		if class.Spec.Provider == platformv1beta1.SandboxProviderSubstrate {
+			warnings = append(warnings, fmt.Sprintf("moving from SandboxClass %s to %s: new conversations start in %s's pool; "+
+				"conversations already running stay in %s's pool, which is kept until they end", from, class.Name, class.Name, from))
+		} else {
+			warnings = append(warnings, fmt.Sprintf("moving from SandboxClass %s to %s recreates the agent's sandboxes; "+
+				"a hibernated (Suspend) workspace is not carried over", from, class.Name))
+		}
 	}
-	return nil, nil
+	if p := sandboxclass.Ready(class); p != nil && ma.Spec.Placement == nil {
+		return append(warnings, p.Message+"; the agent waits until it is"), nil
+	}
+	return warnings, nil
 }
 
 // isUpdate reports whether the admission request in ctx is an update; a direct call has none.

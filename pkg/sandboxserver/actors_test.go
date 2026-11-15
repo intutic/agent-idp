@@ -149,6 +149,21 @@ func TestBuildActorTemplate(t *testing.T) {
 	if l := BuildActorTemplate(in).GetResources().GetLimits(); l.GetCpuMillicores() != 250 || l.GetMemoryBytes() != 512<<20 {
 		t.Errorf("limits from the spec = %v", l)
 	}
+
+	// A class's snapshot location rides on the template and is part of its name; without one the
+	// name is what it was before the field existed.
+	noLoc := BuildActorTemplate(in)
+	if noLoc.GetSnapshotConfig().GetStorageLocation() != "" {
+		t.Errorf("an unset location set %q", noLoc.GetSnapshotConfig().GetStorageLocation())
+	}
+	in.SnapshotLocation = "s3://snaps/class-a"
+	withLoc := BuildActorTemplate(in)
+	if withLoc.GetSnapshotConfig().GetStorageLocation() != "s3://snaps/class-a" {
+		t.Errorf("storage location = %q", withLoc.GetSnapshotConfig().GetStorageLocation())
+	}
+	if withLoc.GetMetadata().GetName() == noLoc.GetMetadata().GetName() {
+		t.Error("a location kept the template's name: Substrate would keep the old template")
+	}
 }
 
 func newActors(f *fakeControl, now *time.Time) *ActorSandboxes {

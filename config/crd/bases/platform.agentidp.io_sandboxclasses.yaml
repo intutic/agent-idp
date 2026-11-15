@@ -107,6 +107,15 @@ spec:
                       the class's default (the SandboxConfig annotated sandboxconfig.ate.dev/is-class-default).
                     maxLength: 253
                     type: string
+                  snapshotLocation:
+                    description: |-
+                      snapshotLocation is where the class's actors keep their snapshots, an object-store URI
+                      under the install's one storage back-end (its scheme must match the operator's default
+                      location, KAGENT_SNAPSHOT_LOCATION). Empty uses that default. Immutable. Needs Substrate's
+                      PerTemplateSnapshotLocation preview gate.
+                    maxLength: 1024
+                    pattern: ^[a-z][a-z0-9+.-]*://[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*/?$
+                    type: string
                   workerImage:
                     description: |-
                       workerImage is the Substrate worker image, which must match the class (ateworker-gvisor or
@@ -125,6 +134,11 @@ spec:
                 required:
                 - sandboxClass
                 type: object
+                x-kubernetes-validations:
+                - message: 'snapshotLocation is immutable: an actor that owns a snapshot
+                    keeps its location'
+                  rule: has(self.snapshotLocation) == has(oldSelf.snapshotLocation)
+                    && (!has(self.snapshotLocation) || self.snapshotLocation == oldSelf.snapshotLocation)
             required:
             - provider
             type: object
