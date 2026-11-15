@@ -233,6 +233,36 @@ var _ = Describe("AgentWorkflowReconciler", func() {
 		Expect(got.Status.Steps[0].SessionRef).NotTo(BeEmpty())
 	})
 
+	// A finished workflow whose Argo Workflow was pruned must not call its agents again.
+	It("never submits a second Workflow once the run finished and was pruned", func() {
+		name := "aw-pruned-" + randSuffix()
+		aw := newWorkflow(name, platformv1beta1.AgentWorkflowStep{
+			Name: "only-step", AgentRef: "some-agent", Input: "do the thing",
+		})
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, aw) })
+		reconcileTwice(name)
+
+		wf := findWorkflowByOwner(name)
+		patchWorkflowStatus(wf, nil, "Succeeded")
+		key := types.NamespacedName{Namespace: testDefaultNamespace, Name: name}
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		got := &platformv1beta1.AgentWorkflow{}
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(string(got.Status.Phase)).To(Equal("Succeeded"))
+
+		Expect(k8sClient.Delete(ctx, wf)).To(Succeed()) // Argo pruned the finished Workflow
+		_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(argo.WorkflowListGVK)
+		Expect(k8sClient.List(ctx, list, client.InNamespace(argo.DefaultNamespace),
+			client.MatchingLabels{platformv1beta1.LabelOwnerName: name})).To(Succeed())
+		Expect(list.Items).To(BeEmpty(), "a finished workflow called its agents again")
+		Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
+		Expect(string(got.Status.Phase)).To(Equal("Succeeded"))
+	})
+
 	Context("with an approval-gated second step", func() {
 		suspendGate := func(name string) (*platformv1beta1.AgentWorkflow, *unstructured.Unstructured) {
 			policy := &platformv1beta1.ApprovalPolicy{

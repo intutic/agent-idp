@@ -142,4 +142,30 @@ spec:
 		Expect(reasonLines[0]).To(Equal("TrustOnFirstUse"))
 		Expect(reasonLines[1]).To(Equal("lora"))
 	})
+
+	// Argo prunes finished Workflows (retentionPolicy). A reconciler that then finds no run must
+	// not onboard or train again: an operator restart re-reconciles every object.
+	It("runs nothing again for finished objects once their Workflows are gone and the operator restarts", func() {
+		ownerSel := "platform.agentidp.io/owner-namespace=" + testNamespace
+		By("deleting this namespace's finished Workflows, as Argo's retention would")
+		_, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-pipelines", "delete", "workflows", "-l", ownerSel, "--wait"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("restarting the operator")
+		_, err = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "rollout", "restart", "deployment/agentidp-controller-manager"))
+		Expect(err).NotTo(HaveOccurred())
+		_, err = utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "rollout", "status", "deployment/agentidp-controller-manager", "--timeout=180s"))
+		Expect(err).NotTo(HaveOccurred())
+
+		By("confirming no Workflow is submitted again, and every object keeps its outcome")
+		Consistently(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-pipelines", "get", "workflows", "-l", ownerSel, "-o", "name"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).To(BeEmpty(), "a finished object submitted a new run")
+			phases, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "modelartifacts,modelbuilds",
+				"-o", `jsonpath={range .items[*]}{.status.phase}{" "}{end}`))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.Fields(phases)).To(HaveEach("Ready"))
+		}, 90*time.Second, 5*time.Second).Should(Succeed())
+	})
 })

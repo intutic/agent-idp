@@ -107,6 +107,10 @@ func (r *ModelArtifactReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if r.Runner == nil {
 		return ctrl.Result{}, nil
 	}
+	if runFinished(ma.Status.Conditions, platformv1beta1.ConditionVerified, ma.Generation,
+		"TrustOnFirstUse", "ChecksumMatched", "ChecksumMismatch", "OnboardingFailed", "OnboardingIncomplete") {
+		return ctrl.Result{}, nil
+	}
 
 	owner := r.owner(ma)
 	ref, found, err := r.Runner.FindByOwner(ctx, owner)

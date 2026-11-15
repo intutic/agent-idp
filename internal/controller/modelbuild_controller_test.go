@@ -116,6 +116,38 @@ var _ = Describe("ModelBuildReconciler", func() {
 		Expect(cond.Reason).To(Equal("BuildSucceeded"))
 	})
 
+	// A finished build whose Workflow Argo pruned must not train again over its exports.
+	It("never submits a second run once the build finished and its run was pruned", func() {
+		for _, outcome := range []map[string]string{{}, nil} { // succeeded, then failed
+			name := "pruned-" + randSuffix()
+			mb := newBuild(name)
+			Expect(k8sClient.Create(ctx, mb)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, mb) })
+
+			runner := newFakePipelineRunner()
+			r := &ModelBuildReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+			for range 2 {
+				_, err := r.Reconcile(ctx, req)
+				Expect(err).NotTo(HaveOccurred())
+			}
+			owner := pipelinerunner.OwnerRef{Kind: ownerKindModelBuild, Namespace: testDefaultNamespace, Name: name}
+			runner.setResult(owner, outcome, "boom")
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+			finished := mb.Status.Phase
+			Expect(finished).To(BeElementOf(platformv1beta1.PhaseReady, platformv1beta1.PhaseFailed))
+
+			delete(runner.runs, ownerKey(owner)) // Argo pruned the finished Workflow
+			_, err = r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(runner.runs).NotTo(HaveKey(ownerKey(owner)), "a finished build was trained again")
+			Expect(k8sClient.Get(ctx, req.NamespacedName, mb)).To(Succeed())
+			Expect(mb.Status.Phase).To(Equal(finished))
+		}
+	})
+
 	It("runs an openrl build's loop with its command shell-quoted, and refuses a base not on Hugging Face", func() {
 		name := "openrl-" + randSuffix()
 		mb := newBuild(name)

@@ -145,6 +145,9 @@ func (r *AgentWorkflowReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if r.Runner == nil {
 		return ctrl.Result{}, nil
 	}
+	if runFinished(aw.Status.Conditions, conditionAgentWorkflowSubmitted, aw.Generation, "WorkflowSucceeded", "WorkflowFailed") {
+		return ctrl.Result{}, nil
+	}
 
 	ref, found, err := r.findOwnedWorkflow(ctx, aw)
 	if err != nil {

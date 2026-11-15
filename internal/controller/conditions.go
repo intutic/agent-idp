@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"slices"
+
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -47,6 +49,15 @@ func conditionReason(conditions []metav1.Condition, condType string) string {
 		return c.Reason
 	}
 	return ""
+}
+
+// runFinished reports whether conditions record that the object's pipeline run for generation
+// ended: condType was set at that generation with one of reasons. A reconciler that finds no
+// run checks it before submitting, because Argo prunes finished Workflows (retentionPolicy) and
+// a pruned run must not be submitted again.
+func runFinished(conditions []metav1.Condition, condType string, generation int64, reasons ...string) bool {
+	c := meta.FindStatusCondition(conditions, condType)
+	return c != nil && c.ObservedGeneration == generation && slices.Contains(reasons, c.Reason)
 }
 
 func conditionStatus(conditions []metav1.Condition, condType string) metav1.ConditionStatus {

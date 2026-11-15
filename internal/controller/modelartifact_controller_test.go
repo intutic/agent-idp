@@ -190,6 +190,34 @@ var _ = Describe("ModelArtifactReconciler", func() {
 		Expect(verified.Reason).To(Equal("TrustOnFirstUse"))
 	})
 
+	// Argo keeps a bounded number of finished Workflows. Once a finished run is pruned the
+	// reconciler no longer finds it, and must not onboard the artifact again on its next pass
+	// (an operator restart re-reconciles every object).
+	It("never submits a second run once the artifact's run finished and was pruned", func() {
+		name := "pruned-" + randSuffix()
+		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{})
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
+
+		runner := newFakePipelineRunner()
+		r := &ModelArtifactReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Runner: runner}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		owner := pipelinerunner.OwnerRef{Kind: ownerKindModelArtifact, Namespace: testDefaultNamespace, Name: name}
+		runner.setResult(owner, map[string]string{outputKeySHA256: "abc", outputKeyLicense: "mit", outputKeyURI: "s3://models/x"}, "")
+		Expect(reconcileUntilTerminal(r, name).Status.Phase).To(Equal(platformv1beta1.PhaseReady))
+
+		delete(runner.runs, ownerKey(owner)) // Argo pruned the finished Workflow
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(runner.runs).NotTo(HaveKey(ownerKey(owner)), "a finished artifact was onboarded again")
+		Expect(k8sClient.Get(ctx, req.NamespacedName, ma)).To(Succeed())
+		Expect(ma.Status.Phase).To(Equal(platformv1beta1.PhaseReady))
+	})
+
 	It("fails Verified on a checksum mismatch", func() {
 		name := "mismatch-" + randSuffix()
 		ma := newArtifact(name, platformv1beta1.ModelArtifactProvenance{SHA256: "expected-xyz"})

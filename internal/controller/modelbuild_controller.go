@@ -102,6 +102,9 @@ func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if r.Runner == nil {
 		return ctrl.Result{}, nil
 	}
+	if runFinished(mb.Status.Conditions, platformv1beta1.ConditionTrainingComplete, mb.Generation, "BuildSucceeded", "BuildFailed") {
+		return ctrl.Result{}, nil
+	}
 
 	owner := r.owner(mb)
 	ref, found, err := r.Runner.FindByOwner(ctx, owner)
