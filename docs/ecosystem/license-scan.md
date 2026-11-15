@@ -27,6 +27,25 @@ and the Governing Board's [approved exceptions](https://exceptions.cncf.io/). It
   - SWE-agent: GPL-3.0 `bashlex`.
   - Cline: SAP's proprietary packages.
 
+### Added 2026-11-15: harbor-runner
+
+`images/harbor-runner` (Harbor at `HARBOR_VERSION` with the platform's environment plug-in,
+[harbor.md](../guides/harbor.md)) joins the platform images: syft 1.57.1, 128 non-OS packages.
+
+- **Allowlisted:** 120, among them Harbor itself (Apache-2.0), the plug-in (Apache-2.0, this
+  project's), LiteLLM (MIT), boto3 (Apache-2.0) and CPython (PSF-2.0). Three licences syft lacked
+  were read from the packages' own LICENSE files: fastuuid and Jinja2 (BSD-3-Clause), tokenizers
+  (Apache-2.0).
+- **Blanket exception:** certifi (MPL-2.0).
+- **To settle: 4 packages, all already listed for other images.** They are Harbor's own
+  requirements, so they stay: `pathspec` (MPL-2.0, Harbor), `regex` (Apache-2.0 AND CNRI-Python,
+  through tiktoken), `tqdm` (MPL-2.0 AND MIT, through huggingface_hub and fsspec) and
+  `email-validator` (Unlicense, through pydantic's e-mail extra and FastAPI). The image follows the
+  same rule as the 22 below: an exception request, or build-it-yourself.
+
+The totals below are the 2026-11-13 scan's; with harbor-runner, 56 images and 75 packages to
+settle in 23 images.
+
 ## What was scanned, and how
 
 - **Go code:** go-licenses v2.0.1 `report ./...` in each of the 9 Go modules (the root module, the
@@ -179,6 +198,10 @@ and not under a blanket exception. A package used by several images is listed un
 | `eve` | `@speed-highlight/core` | 1.2.24 | npm | CC0-1.0 |
 |  | `glob` | 13.0.6 | npm | BlueOak-1.0.0 |
 | `googleadk` | `regex` | 2026.11.9 | PyPI | Apache-2.0 AND CNRI-Python |
+|  | `tqdm` | 4.70.1 | PyPI | MPL-2.0 AND MIT |
+| `harbor-runner` | `email-validator` | 2.4.0 | PyPI | Unlicense |
+|  | `pathspec` | 1.1.1 | PyPI | MPL-2.0 |
+|  | `regex` | 2026.11.9 | PyPI | Apache-2.0 AND CNRI-Python |
 |  | `tqdm` | 4.70.1 | PyPI | MPL-2.0 AND MIT |
 | `hermes` | `pathspec` | 1.1.1 | PyPI | MPL-2.0 |
 |  | `tqdm` | 4.70.0 | PyPI | MPL-2.0 AND MIT |

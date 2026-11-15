@@ -119,6 +119,10 @@ class in `spec.className`:
   Substrate's gateway; none is the default, as without `egressCIDRs`), `codeMode` (an actor opens no
   raw TCP to the NATS), a `runtime` other than the default, an image not pinned by digest. The
   service reports `Invalid` and says which.
+- A Native service ([harbor.md](harbor.md#on-an-agent-substrate-class)) works on a `substrate`
+  class too: each sandbox is an actor from a template per image the server makes, images by
+  digest, `native.user` and `native.egress` as Substrate can express them (the daemon drops to the
+  sandbox user; egress by hostname).
 - `className` is fixed for the service's lifetime.
 
 How it is wired:

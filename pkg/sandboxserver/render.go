@@ -17,7 +17,7 @@ limitations under the License.
 package sandboxserver
 
 import (
-	"errors"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -152,6 +152,9 @@ type SubstrateOptions struct {
 	RelayURL       string
 	RelayNamespace string
 	RelayPort      int32
+	// Native, for a Native service, carries the template inputs its server builds per-image
+	// templates from (ExecImage, WorkerPool, SnapshotLocation); Build fills in the rest.
+	Native *NativeActorsConfig
 }
 
 // The server's Substrate credentials: projected tokens for ate-api and the relay, and the
@@ -245,9 +248,30 @@ func sandboxEgress(cidrs []string) ([]networkingv1.NetworkPolicyEgressRule, erro
 	return []networkingv1.NetworkPolicyEgressRule{netpolicy.DNSEgress(), {To: peers}}, nil
 }
 
-// errNativeOnSubstrate: the Native flavor's per-sandbox images need a pod per sandbox.
-var errNativeOnSubstrate = errors.New("the Native flavor runs on pod sandboxes (no class, or an agent-sandbox class); " +
-	"on an Agent Substrate class it is not available yet")
+// sandboxWorkdirs are a sandbox container's working directory and the daemon's: a Native sandbox
+// runs commands in its image's own WORKDIR, as Docker does and Harbor's tasks expect (/workspace
+// stays its writable home); a TrueForge sandbox works in /workspace.
+func sandboxWorkdirs(native *platformv1beta1.SandboxServiceNative) (workingDir, execWorkdir string) {
+	if native != nil {
+		return "", "."
+	}
+	return Workdir, Workdir
+}
+
+// nativeActors completes cfg for ss: its sandboxes' size, user and egress.
+func (o Options) nativeActors(ss *platformv1beta1.SandboxService, cfg NativeActorsConfig) NativeActorsConfig {
+	cpu, mem := actorLimits(ss.Spec.Resources)
+	cfg.CPU, cfg.Memory = cpu.String(), mem.String()
+	native := ss.Spec.Native
+	if native.User != platformv1beta1.SandboxUserRoot {
+		cfg.RunAs = strconv.Itoa(sandboxUID)
+	}
+	cfg.Internet = native.Egress == platformv1beta1.SandboxEgressInternet
+	if native.Gateway {
+		cfg.GatewayHost = o.GatewayName + "." + o.GatewayNamespace + ".svc.cluster.local"
+	}
+	return cfg
+}
 
 // nativeEgress adds a Native service's internet and gateway egress to the sandboxes' egress rules.
 func (o Options) nativeEgress(native *platformv1beta1.SandboxServiceNative,
@@ -327,9 +351,6 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	}
 	native := ss.Spec.Native
 	egress = o.nativeEgress(native, egress)
-	if native != nil && o.Substrate != nil {
-		return Objects{}, errNativeOnSubstrate
-	}
 	natsLabels := func() map[string]string { return map[string]string{LabelNATS: ss.Name} }
 	natsPort, natsWSPort := intstr.FromInt32(NATSPort), intstr.FromInt32(NATSWebSocketPort)
 	if ss.Spec.CodeMode {
@@ -358,6 +379,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 
 	podSecurity, sandboxSecurity := o.sandboxSecurity(native, noPrivileges())
 
+	workingDir, execWorkdir := sandboxWorkdirs(native)
 	pod := corev1.PodSpec{
 		AutomountServiceAccountToken: ptr.To(false),
 		SecurityContext:              podSecurity,
@@ -368,8 +390,8 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 			SecurityContext: noPrivileges(),
 		}},
 		Containers: []corev1.Container{{
-			Name: ContainerName, Image: ss.Spec.Image, Command: []string{execBinDir + "/sandbox-exec", "serve"}, WorkingDir: Workdir,
-			Env: []corev1.EnvVar{{Name: "HOME", Value: Workdir}, {Name: "SANDBOX_EXEC_WORKDIR", Value: Workdir},
+			Name: ContainerName, Image: ss.Spec.Image, Command: []string{execBinDir + "/sandbox-exec", "serve"}, WorkingDir: workingDir,
+			Env: []corev1.EnvVar{{Name: "HOME", Value: Workdir}, {Name: "SANDBOX_EXEC_WORKDIR", Value: execWorkdir},
 				{Name: "SANDBOX_EXEC_TOKEN_FILE", Value: execTokenDir + "/" + TokenKey},
 				{Name: "SANDBOX_EXEC_MAX_UPLOAD", Value: strconv.Itoa(DefaultMaxUpload)}},
 			Ports: []corev1.ContainerPort{{Name: "exec", ContainerPort: sandboxexec.Port}},
@@ -475,6 +497,13 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_API_TOKEN_FILE", Value: apiTokenPath},
 			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_URL", Value: s.RelayURL},
 			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_TOKEN_FILE", Value: relayTokenPath})
+		if native != nil && s.Native != nil {
+			raw, err := json.Marshal(o.nativeActors(ss, *s.Native))
+			if err != nil {
+				return Objects{}, err
+			}
+			env = append(env, corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_NATIVE", Value: string(raw)})
+		}
 		mounts = append(mounts, corev1.VolumeMount{Name: "substrate", MountPath: substrateCredsDir, ReadOnly: true})
 		token := func(audience, path string) corev1.VolumeProjection {
 			return corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{

@@ -80,7 +80,8 @@ test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-b
 	@# The Harbor environment plug-in, against its pinned Harbor, in a venv under bin/ (uv).
 	. hack/versions.env && uv venv -q --allow-existing -p 3.12 $(LOCALBIN)/harbor-venv \
 		&& VIRTUAL_ENV=$(LOCALBIN)/harbor-venv uv pip install -q "harbor==$$HARBOR_VERSION" -e "sdk/python/agentidp-harbor[test]" \
-		&& cd sdk/python/agentidp-harbor && $(LOCALBIN)/harbor-venv/bin/python -m pytest -q -p no:cacheprovider
+		&& cd sdk/python/agentidp-harbor && $(LOCALBIN)/harbor-venv/bin/python -m pytest -q -p no:cacheprovider \
+		&& cd ../../../images/harbor-runner && $(LOCALBIN)/harbor-venv/bin/python -m pytest -q -p no:cacheprovider test_run.py
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +68,13 @@ type ActorTemplateInputs struct {
 	Resources         corev1.ResourceRequirements
 	// SnapshotLocation is the class's snapshot location; empty uses Substrate's default.
 	SnapshotLocation string
+	// Env is more environment for the sandbox (a Native caller's), on top of the daemon's own.
+	Env map[string]string
+	// Capabilities are added to the sandbox's (Substrate's names, no CAP_ prefix).
+	Capabilities []string
+	// ImageWorkdir runs commands in the image's own WORKDIR (a Native sandbox) rather than in the
+	// workspace.
+	ImageWorkdir bool
 }
 
 // TemplateService answers the SandboxService a template name (TemplateName) belongs to.
@@ -83,15 +91,32 @@ func TemplateService(name string) (string, bool) {
 // name carries a hash of everything in it: a changed spec or token is a new template.
 func BuildActorTemplate(in ActorTemplateInputs) *ateapipb.ActorTemplate {
 	cpu, mem := actorLimits(in.Resources)
-	env := []*ateapipb.EnvVar{
-		{Name: "SANDBOX_EXEC_TOKEN", Value: in.Token},
-		{Name: "SANDBOX_EXEC_PORT", Value: strconv.Itoa(actorPort)},
-		{Name: "SANDBOX_EXEC_WORKDIR", Value: Workdir},
+	execWorkdir := Workdir
+	if in.ImageWorkdir {
+		execWorkdir = "."
 	}
+	env := make([]*ateapipb.EnvVar, 0, 3+len(in.Env))
+	env = append(env,
+		&ateapipb.EnvVar{Name: "SANDBOX_EXEC_TOKEN", Value: in.Token},
+		&ateapipb.EnvVar{Name: "SANDBOX_EXEC_PORT", Value: strconv.Itoa(actorPort)},
+		&ateapipb.EnvVar{Name: "SANDBOX_EXEC_WORKDIR", Value: execWorkdir})
+
 	sum := sha256.New()
 	parts := []string{in.Image, in.ExecImage, in.Token, in.WorkerPool, cpu.String(), mem.String()}
 	if in.SnapshotLocation != "" { // appended only when set, so existing templates keep their names
 		parts = append(parts, in.SnapshotLocation)
+	}
+	for _, k := range sortedKeys(in.Env) { // likewise
+		env = append(env, &ateapipb.EnvVar{Name: k, Value: in.Env[k]})
+		parts = append(parts, k+"="+in.Env[k])
+	}
+	var sec *ateapipb.SecurityContext
+	if in.ImageWorkdir { // likewise
+		parts = append(parts, "workdir=image")
+	}
+	if len(in.Capabilities) > 0 { // likewise
+		sec = &ateapipb.SecurityContext{Capabilities: &ateapipb.Capabilities{Add: in.Capabilities}}
+		parts = append(parts, "caps="+strings.Join(in.Capabilities, ","))
 	}
 	for _, s := range parts {
 		_, _ = fmt.Fprintf(sum, "%d:%s;", len(s), s)
@@ -105,8 +130,9 @@ func BuildActorTemplate(in ActorTemplateInputs) *ateapipb.ActorTemplate {
 		}},
 		Containers: []*ateapipb.Container{{
 			Name: ContainerName, Image: in.Image, Command: []string{execMount + "/sandbox-exec", "serve"}, Env: env,
-			WakeupProbe:  &ateapipb.WakeupProbe{HttpGet: &ateapipb.HttpGetAction{Path: "/healthz", Port: actorPort}},
-			VolumeMounts: []*ateapipb.VolumeMount{{Name: "agentidp-bin", MountPath: execMount}, {Name: "workspace", MountPath: Workdir}},
+			WakeupProbe:     &ateapipb.WakeupProbe{HttpGet: &ateapipb.HttpGetAction{Path: "/healthz", Port: actorPort}},
+			VolumeMounts:    []*ateapipb.VolumeMount{{Name: "agentidp-bin", MountPath: execMount}, {Name: "workspace", MountPath: Workdir}},
+			SecurityContext: sec,
 		}},
 		Volumes: []*ateapipb.Volume{
 			{Name: "agentidp-bin", Image: &ateapipb.ImageVolumeSource{Reference: in.ExecImage}},
@@ -169,6 +195,9 @@ type ActorSandboxes struct {
 	IdleTTL                             time.Duration
 	Log                                 *slog.Logger
 	Clock                               func() time.Time
+	// Native, for a Native service, is what its per-image templates are built from (Image and Env
+	// filled per sandbox) and the egress each sandbox gets.
+	Native *NativeActors
 
 	mu      sync.Mutex
 	used    map[string]time.Time // actor → when its last command ended or started
@@ -244,18 +273,26 @@ func (a *ActorSandboxes) init() {
 }
 
 func (a *ActorSandboxes) createActor(ctx context.Context, name, id string) error {
+	return a.createActorFrom(ctx, name, id, a.Template)
+}
+
+func (a *ActorSandboxes) createActorFrom(ctx context.Context, name, id, template string) error {
 	a.create.Lock()
 	defer a.create.Unlock()
 	actors, err := ServiceActors(ctx, a.API, a.Atespace, a.Service)
 	if err != nil {
 		return err
 	}
+	// An actor being deleted no longer holds a slot: a trial that ends frees its sandbox for the next.
+	actors = slices.DeleteFunc(actors, func(act *ateapipb.Actor) bool {
+		return act.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_DELETING
+	})
 	if len(actors) >= a.MaxSandboxes {
 		return &httpError{http.StatusTooManyRequests, fmt.Sprintf("this sandbox service runs at most %d sandboxes", a.MaxSandboxes)}
 	}
 	_, err = a.API.CreateActor(ctx, &ateapipb.CreateActorRequest{Actor: &ateapipb.Actor{
 		Metadata:      &ateapipb.ResourceMetadata{Atespace: a.Atespace, Name: name},
-		ActorTemplate: &ateapipb.ObjectRef{Atespace: a.Atespace, Name: a.Template},
+		ActorTemplate: &ateapipb.ObjectRef{Atespace: a.Atespace, Name: template},
 	}})
 	if status.Code(err) == codes.AlreadyExists {
 		return nil
@@ -290,7 +327,6 @@ func (a *ActorSandboxes) Reap(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	suspendAfter := min(a.IdleTTL/4, maxSuspendAfter)
 	now := a.now()
 	for _, act := range actors {
 		name, state := act.GetMetadata().GetName(), act.GetStatus().GetState()
@@ -301,8 +337,8 @@ func (a *ActorSandboxes) Reap(ctx context.Context) error {
 			last = now
 			a.used[name] = last
 		}
-		del := now.Sub(last) >= a.IdleTTL
-		suspend := !del && state == ateapipb.ActorState_ACTOR_STATE_RUNNING && now.Sub(last) >= suspendAfter
+		del := now.Sub(last) >= a.ttlOf(name)
+		suspend := !del && state == ateapipb.ActorState_ACTOR_STATE_RUNNING && now.Sub(last) >= min(a.ttlOf(name)/4, maxSuspendAfter)
 		if a.busy[name] > 0 || (!del && !suspend) {
 			a.mu.Unlock()
 			continue

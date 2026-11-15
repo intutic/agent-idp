@@ -23,16 +23,21 @@ from typing import Any
 
 import httpx
 
-# HarnessClass name (lower case) -> (Harbor installed agent, the API its CLI speaks).
-AGENTS: dict[str, tuple[str, str]] = {
-    "claudecode": ("claude-code", "anthropic"),
-    "codex": ("codex", "openai"),
-    "aider": ("aider", "openai"),
-    "goose": ("goose", "openai"),
-    "opencode": ("opencode", "openai"),
-    "openhands": ("openhands", "openai"),
-    "qwencode": ("qwen-coder", "openai"),
-    "pi": ("pi", "openai"),
+# HarnessClass name (lower case) -> (Harbor agent, the API format it speaks to the gateway, whether
+# it appends /v1 to its base URL itself, as Claude Code and Goose do).
+# OpenHands replays as Harbor's openhands-sdk agent, the SDK the platform's OpenHands harness runs
+# (openhands-ai 1.x no longer ships the CLI Harbor's "openhands" agent drives).
+AGENTS: dict[str, tuple[str, str | None, bool]] = {
+    "claudecode": ("claude-code", "anthropic_messages", True),
+    "codex": ("codex", "openai_responses", False),
+    "aider": ("aider", "openai_chat_completions", False),
+    "goose": ("goose", "openai_chat_completions", True),
+    # OpenCode's own openai provider calls the Responses API; a format override swaps it for a
+    # chat-only package and breaks it.
+    "opencode": ("opencode", None, False),
+    "openhands": ("openhands-sdk", "openai_chat_completions", False),
+    "qwencode": ("qwen-coder", "openai_chat_completions", False),
+    "pi": ("pi", "openai_chat_completions", False),
 }
 
 _GROUP = "/apis/platform.agentidp.io/v1beta1/namespaces"
@@ -40,7 +45,9 @@ _RUN_LABEL = "platform.agentidp.io/replay-of"
 
 
 class ReplayError(Exception):
-    pass
+    def __init__(self, msg: str, status: int = 0):
+        super().__init__(msg)
+        self.status = status
 
 
 @dataclass
@@ -61,13 +68,16 @@ def plan(agent: dict, access: dict, key: str, tool_auth: dict[str, str]) -> Repl
         raise ReplayError(
             f"ManagedAgent {name}: harness type {harness.get('type')!r} is not a CLI Harbor installs; "
             f"Replay covers {', '.join(sorted(AGENTS))}")
-    harbor_agent, api = AGENTS[cls]
+    harbor_agent, api_format, adds_v1 = AGENTS[cls]
+    provider = "anthropic" if (api_format or "").startswith("anthropic") else "openai"
+    # Harbor's own flags carry the endpoint, key and format to each agent's own variables.
     base = access["baseURL"].rstrip("/")
-    if api == "anthropic" and base.endswith("/v1"):
-        base = base[: -len("/v1")]  # the CLI appends /v1/messages itself
-    prefix = api.upper()  # the variables Harbor reads for the CLI's provider
-    replay = Replay(args=["-a", harbor_agent, "-m", f"{api}/{access['model']}"],
-                    env={f"{prefix}_BASE_URL": base, f"{prefix}_API_KEY": key})
+    if adds_v1 and base.endswith("/v1"):
+        base = base[: -len("/v1")]
+    replay = Replay(args=["-a", harbor_agent, "-m", f"{provider}/{access['model']}", "--base-url", base,
+                          "--api-key-name", "AGENTIDP_REPLAY_KEY"], env={"AGENTIDP_REPLAY_KEY": key})
+    if api_format:
+        replay.args += ["--api-format", api_format]
     if system := harness.get("systemMessage"):
         replay.files["prompt.j2"] = system.replace("{", "{{ '{' }}") + "\n\n{{ instruction }}\n"
         replay.args += ["--ak", "prompt_template_path={workdir}/prompt.j2"]
@@ -99,7 +109,7 @@ class Kube:
     def get(self, path: str) -> dict:
         r = self.http.get(path)
         if r.status_code != 200:
-            raise ReplayError(f"GET {path}: {r.status_code} {r.text[:300]}")
+            raise ReplayError(f"GET {path}: {r.status_code} {r.text[:300]}", r.status_code)
         return r.json()
 
     def create(self, path: str, obj: dict) -> dict:

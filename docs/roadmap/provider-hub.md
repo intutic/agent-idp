@@ -344,6 +344,23 @@ Each slice has a live gate and waits for a go-ahead before the next.
     an MCP server in the runner backed by Harbor's environment calls, the clone lifecycle, and
     an A2A client. They make a slice of their own.
 
+### Part 2: nothing from slices 13 to 16 left narrowed — 2026-11-15
+
+- Decision: the user asked that nothing be deferred. What slices 13 to 16 had narrowed is built:
+  - **Native services on Substrate classes.** The server makes an ActorTemplate per image a caller
+    names, from the inputs the operator gives it; images by digest (the plug-in pins a task's
+    tag through the registry API); NonRoot by the exec daemon dropping to the sandbox user inside
+    the actor; Internet and gateway egress as Substrate hostname rules; each sandbox's TTL in its
+    actor's name; the relay carries `GET /files`.
+  - **Results in the object store:** the runner uploads each job and its summary to S3 or MinIO.
+  - **Terminus-2 nightly,** with mockllm taught Terminus's JSON reply.
+  - **Every Replay CLI** has a spec (nightly); **Bridge** is built (slice 16b).
+  - **The microVM spec** runs on a GCE VM with nested virtualisation (`hack/lanes/gce-kvm.sh`),
+    the Lima VM being too small for the whole platform; **the OKD lane** runs from its script.
+  - **harbor-runner** is in the licence scan.
+- Rationale: Substrate's limits are real (digests only; user by capabilities; egress by
+  hostname); each is met inside its model rather than refused.
+
 ## Not building
 
 Part 1's list (an out-of-tree contract, KubeVirt, NIM, KAI Scheduler, MultiKueue, a snapshot

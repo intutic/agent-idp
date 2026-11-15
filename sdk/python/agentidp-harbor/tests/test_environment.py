@@ -23,11 +23,15 @@ class FakeService:
         self.execs: list[dict] = []
         self.auth: list[str | None] = []
 
+    digests_only = False
+
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.auth.append(request.headers.get("authorization"))
         parts = request.url.path.strip("/").split("/")
         if request.method == "POST" and parts == ["v1", "sandboxes"]:
             body = json.loads(request.content)
+            if self.digests_only and "@sha256:" not in body["image"]:
+                return httpx.Response(400, json={"reason": "DigestRequired", "error": "pin it"})
             sid = str(uuid.uuid4())
             self.sandboxes[sid] = body
             return httpx.Response(201, json={"id": sid})
@@ -134,3 +138,34 @@ def test_a_task_without_a_prebuilt_image_is_refused(tmp_path):
             environment_dir=tmp_path / "environment", environment_name="task", session_id="s",
             trial_paths=TrialPaths(tmp_path / "trial"), task_env_config=EnvironmentConfig(),
             logger=logging.getLogger("test"), url="http://x")
+
+
+async def test_a_service_that_runs_only_pinned_images_gets_the_tag_pinned(env, monkeypatch):
+    e, service = env
+    service.digests_only = True
+
+    async def pin(image):
+        return "docker.io/alexgshaw/task@sha256:" + "cd" * 32
+    monkeypatch.setattr("agentidp_harbor.registry.pin", pin)
+    await e.start(force_build=False)
+    (created,) = service.sandboxes.values()
+    assert created["image"] == "docker.io/alexgshaw/task@sha256:" + "cd" * 32
+
+
+async def test_a_full_service_is_waited_out(env, monkeypatch):
+    e, service = env
+    answers = [429, 429]
+    real = service.handler
+
+    def handler(request):
+        if request.method == "POST" and request.url.path == "/v1/sandboxes" and answers:
+            answers.pop()
+            return httpx.Response(429, json={"error": "at most 1"})
+        return real(request)
+    e._client = httpx.AsyncClient(base_url="http://sandboxes.example", transport=httpx.MockTransport(handler))
+
+    async def fast(_):
+        return None
+    monkeypatch.setattr("agentidp_harbor.environment.asyncio.sleep", fast)
+    await e.start(force_build=False)
+    assert len(service.sandboxes) == 1 and not answers

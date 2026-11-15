@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from . import registry
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.models.trial.paths import EnvironmentPaths
@@ -103,10 +104,17 @@ class AgentIDPEnvironment(BaseEnvironment):
     async def start(self, force_build: bool) -> None:
         if force_build:
             self.logger.warning("AgentIDPEnvironment never builds: force_build is ignored, the task's docker_image is used")
-        body = {"image": self.task_env_config.docker_image, "env": self._startup_env() or {}, "ttlSeconds": self._ttl}
-        resp = await self._call("POST", "/v1/sandboxes", ok=(201,), json=body, timeout=_CREATE_TIMEOUT)
+        image = self.task_env_config.docker_image
+        body = {"image": image, "env": self._startup_env() or {}, "ttlSeconds": self._ttl}
+        resp = await self._create(body)
+        if resp.status_code == 400 and resp.json().get("reason") == "DigestRequired":
+            # The service runs only images pinned by digest (an Agent Substrate class): pin the tag.
+            body["image"] = image = await registry.pin(image)
+            resp = await self._create(body)
+        if resp.status_code == 400:
+            raise SandboxError(f"POST /v1/sandboxes: 400 {resp.json().get('error', resp.text)}")
         self._id = resp.json()["id"]
-        self.logger.info(f"Agent-IDP sandbox {self._id} from {self.task_env_config.docker_image}")
+        self.logger.info(f"Agent-IDP sandbox {self._id} from {image}")
         # The first command waits for the sandbox to start. Harbor expects its log directories,
         # writable by whichever user the agent and verifier run as (as its Kubernetes environment
         # makes them).
@@ -115,6 +123,21 @@ class AgentIDPEnvironment(BaseEnvironment):
         if res.return_code != 0:
             raise SandboxError(f"creating Harbor's log directories in sandbox {self._id}: {res.stderr or res.stdout}")
         await self._upload_environment_dir_after_start()
+
+    async def _create(self, body: dict[str, Any]) -> httpx.Response:
+        """POST /v1/sandboxes, waiting out 429: a service at maxSandboxes frees a slot when another
+        trial's sandbox is deleted (Harbor may run more trials at once than the service allows)."""
+        deadline = asyncio.get_running_loop().time() + _CREATE_TIMEOUT
+        delay = 2.0
+        while True:
+            resp = await self._call("POST", "/v1/sandboxes", ok=(201, 400, 429), json=body, timeout=_CREATE_TIMEOUT)
+            if resp.status_code != 429 or asyncio.get_running_loop().time() + delay > deadline:
+                break
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30.0)
+        if resp.status_code == 429:
+            raise SandboxError(f"POST /v1/sandboxes: 429 {resp.json().get('error', resp.text)} (still after {_CREATE_TIMEOUT:.0f}s)")
+        return resp
 
     async def stop(self, delete: bool) -> None:
         try:

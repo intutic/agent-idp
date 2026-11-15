@@ -99,6 +99,17 @@ func (r *SubstrateRelay) Start(ctx context.Context) error {
 	return nil
 }
 
+// relayed reports whether req is one of the daemon's calls the relay carries.
+func relayed(req *http.Request) bool {
+	switch req.URL.Path {
+	case "/exec":
+		return req.Method == http.MethodPost
+	case "/files":
+		return req.Method == http.MethodPost || req.Method == http.MethodGet
+	}
+	return false
+}
+
 // Handler is the relay.
 func (r *SubstrateRelay) Handler() http.Handler {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -112,8 +123,8 @@ func (r *SubstrateRelay) Handler() http.Handler {
 		FlushInterval: -1,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || (req.URL.Path != "/exec" && req.URL.Path != "/files") {
-			http.Error(w, "the relay carries only the sandbox daemon's POST /exec and /files", http.StatusForbidden)
+		if !relayed(req) {
+			http.Error(w, "the relay carries only the sandbox daemon's POST /exec, POST /files and GET /files", http.StatusForbidden)
 			return
 		}
 		ns, sa, err := r.caller(req.Context(), req.Header.Get(substrate.RelayTokenHeader))

@@ -111,9 +111,74 @@ caller's image and deleted after `ttlSeconds` (default `idleTTLSeconds`, at most
 a call. `status.activeSandboxes` counts them and each running one is metered as `sandbox_seconds`
 to the service's tenant, as a TrueForge service's are.
 
-Not yet: Native on an Agent Substrate class (its actors come from one immutable template per image,
-and the relay carries only the daemon's two POST calls); the service reports `Invalid` there.
 Harbor's compose tasks (several containers per task) need a Docker daemon and are not supported.
+
+### On an Agent Substrate class
+
+A Native service whose `className` names a `substrate` class keeps each sandbox as an Agent
+Substrate actor. What differs from pod sandboxes:
+
+- **Images by digest.** Substrate runs only images pinned by digest, so `spec.image` must be one
+  (`image@sha256:...`), and `POST /v1/sandboxes` with a tag answers `400` with
+  `"reason": "DigestRequired"`. The Harbor plug-in then resolves the tag through the registry's API
+  (anonymous pull tokens, as Docker Hub and GHCR serve them) and asks again; tasks keep naming
+  tags. Name `native.images` prefixes without the tag (`docker.io/library/python`), so a pinned
+  reference matches.
+- **A template per image.** The server makes an ActorTemplate for each image (and `env`) a caller
+  asks for, from the inputs of the service's own template; Substrate snapshots a template's first
+  actor, so the first sandbox from a new image takes longer. The operator deletes a template no
+  actor uses.
+- **User.** An actor runs its image's user. `native.user: Root` keeps it; `NonRoot` (the default)
+  has the exec daemon run every command, and own every uploaded file, as user 65532.
+- **Egress** is by hostname, Substrate's model: `egress: Internet` allows every name over HTTP and
+  TLS (a connection to a bare IP address matches no rule), and `native.gateway` allows the
+  gateway's name. `egressCIDRs` and `codeMode` remain refused on Substrate classes.
+- **TTL.** Each sandbox's TTL is kept in its actor's name, so a restarted server keeps it. An idle
+  actor is suspended after a quarter of it (at most five minutes) and resumed by its next call.
+- Downloads go through the operator's relay, which carries the daemon's `GET /files` too.
+
+## Results in the object store
+
+With `AGENTIDP_RESULTS_URL` set to `s3://<bucket>/<prefix>`, the runner uploads each Harbor job's
+directory (every trial's trajectory, verifier output and `result.json`) and the run's
+`summary.json` to `<prefix>/<namespace>/<job name>/`, and lists where in the summary's `results`.
+Name the job with Harbor's `--job-name`; its default is the start time. The store is any S3 API,
+configured with the standard AWS variables:
+
+```yaml
+        env:
+        - {name: AGENTIDP_RESULTS_URL, value: "s3://models/evals"}
+        - {name: AWS_ENDPOINT_URL, value: "http://minio.agentidp-system.svc.cluster.local:9000"}  # not for AWS S3
+        - {name: AWS_ACCESS_KEY_ID, valueFrom: {secretKeyRef: {name: object-store, key: accessKeyId}}}
+        - {name: AWS_SECRET_ACCESS_KEY, valueFrom: {secretKeyRef: {name: object-store, key: secretAccessKey}}}
+```
+
+A failed upload fails the run (`uploadError` in the summary): the results would go with the pod.
+The chart's development MinIO admits pods labelled `platform.agentidp.io/eval-runner: "true"`
+from any namespace; give the runner's pod template that label, and credentials of its own (with
+the chart's MinIO, a copy of `agentidp-object-store`; elsewhere, keys limited to the prefix).
+
+## Harbor's own agents on the platform's models
+
+Agents that call a model from the runner, such as `terminus-2`, take the gateway as their base URL
+and a key minted for the run: an External ManagedAgent with the model and a budget, whose
+`status.modelAccess` names the key's Secret and the router model.
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: ManagedAgent
+metadata: {name: terminus-run, namespace: team-a}
+spec:
+  harness: {type: External, external: {url: "https://terminus.invalid/"}}
+  model: {backend: ExternalAPI, provider: openai, model: gpt-5}
+  guardrails: {costCeilingUSD: "20"}     # the run's budget
+```
+
+Then run Harbor with `-a terminus-2 -m openai/<status.modelAccess.model> --base-url
+<status.modelAccess.baseURL>` and `OPENAI_API_KEY` from that Secret's `api-key`; spend is metered to
+the run identity, and deleting it revokes the key. Terminus installs tmux in each sandbox, so the
+service needs `native.user: Root` and `egress: Internet`. M60's nightly spec runs it end to end
+with mockllm.
 
 ## Evaluate a ManagedAgent (Replay)
 
@@ -124,10 +189,15 @@ that Harbor installs:
 | Harness type | Harbor agent | API on the gateway |
 |---|---|---|
 | ClaudeCode | `claude-code` | Anthropic Messages |
-| Codex, Aider, Goose, OpenCode, OpenHands, QwenCode, Pi | `codex`, `aider`, `goose`, `opencode`, `openhands`, `qwen-coder`, `pi` | OpenAI |
+| Codex | `codex` | OpenAI Responses |
+| Aider, Goose, QwenCode, Pi | `aider`, `goose`, `qwen-coder`, `pi` | OpenAI Chat Completions |
+| OpenCode | `opencode` | its own OpenAI provider (Responses) |
+| OpenHands | `openhands-sdk` (the SDK the platform's OpenHands harness runs; openhands-ai 1.x no longer ships the CLI Harbor's `openhands` drives) | OpenAI Chat Completions |
 
-Only `claude-code` is checked end to end (M60b); the others are mapped by name and rely on
-Harbor's handling of `OPENAI_BASE_URL`. Any other harness type is refused by name.
+Each is checked end to end in M60b (Claude Code in the fast lane, the rest nightly). The runner
+passes the gateway with Harbor's own `--base-url`, `--api-key-name` and `--api-format`, so each
+agent gets them in its own variables; Claude Code and Goose append `/v1` themselves and are given
+the base without it. Any other harness type is refused by name.
 
 What runs in each trial's sandbox:
 
@@ -154,6 +224,37 @@ The runner's ServiceAccount needs, in its namespace: `agentidp-editor` (it reads
 ToolBindings and creates and deletes the run identity) and `get` on Secrets (the run key and tool
 credentials). M60b (`test/e2e/m60b_harbor_replay_test.go`) is a complete example, with the task
 mounted from a ConfigMap.
+
+## Evaluate a ManagedAgent as it runs (Bridge)
+
+Replay leaves out what the platform wraps around an agent. Bridge runs the agent itself: set
+`AGENTIDP_BRIDGE_AGENT` to its name. For each trial the runner:
+
+1. serves an MCP server on the runner pod's port 8765, whose tools act in the trial's sandbox:
+   `shell` (a command, its exit code and output), `read_file` and `write_file`;
+2. clones the agent (`<agent>-trial-<hex>`, without `placement`) with one more tool, `sandbox`,
+   pointing at that server, and a ToolBinding whose Secret holds a token for this trial only;
+3. once the clone is Ready and the binding Bound, sends the task's instruction to the clone over
+   A2A through the gateway, and waits for its task to end;
+4. deletes the clone, its ToolBinding and Secret; Harbor's verifier then checks the sandbox.
+
+Everything the agent has on the platform runs: its harness, guardian, guardrails, approvals,
+memory and model access. What it needs:
+
+- **A harness that calls MCP tools:** its HarnessClass lists `mcp` in
+  `capabilities.toolProtocols`. Others are refused by name.
+- **A Service for the runner's MCP port**, named in `AGENTIDP_BRIDGE_SERVICE` as
+  `<service>.<namespace>.svc.cluster.local`, in the agent's namespace (the sandboxed harness reaches
+  Services there, as it reaches any bound tool).
+- **A gateway token:** a projected ServiceAccount token with audience `agentidp-gateway` at
+  `AGENTIDP_GATEWAY_TOKEN_FILE`.
+- **RBAC in its namespace:** `agentidp-editor` (agents and ToolBindings) and `get`, `create` and
+  `delete` on Secrets.
+- **Quota:** each clone is an agent of the tenant, so trials run at most as many at once as
+  `maxAgents` leaves room for. A clone takes about a minute to start (an AutoGen agent on kind).
+
+A harness sends no conversation ID on its tool calls, which is why each trial gets a clone of its
+own. M60b's Bridge spec (`test/e2e/m60b_harbor_replay_test.go`) is a complete example.
 
 ## Harbor without the plug-in
 

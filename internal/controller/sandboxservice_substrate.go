@@ -164,8 +164,14 @@ func (r *SandboxServiceReconciler) substrateOptions(ctx context.Context, ss *pla
 		}
 		return nil, "", "", fmt.Errorf("creating ActorTemplate %s: %w", tmpl.GetMetadata().GetName(), err)
 	}
-	return &sandboxserver.SubstrateOptions{Template: tmpl.GetMetadata().GetName(), RelayURL: r.Relay.URL,
-		RelayNamespace: r.Relay.Namespace, RelayPort: r.Relay.Port}, "", "", nil
+	opts := &sandboxserver.SubstrateOptions{Template: tmpl.GetMetadata().GetName(), RelayURL: r.Relay.URL,
+		RelayNamespace: r.Relay.Namespace, RelayPort: r.Relay.Port}
+	if ss.Spec.Native != nil {
+		// A Native server makes a template per image a caller names, from the same inputs.
+		opts.Native = &sandboxserver.NativeActorsConfig{ExecImage: r.SubstrateExecImage, WorkerPool: pool,
+			SnapshotLocation: class.Spec.Substrate.SnapshotLocation}
+	}
+	return opts, "", "", nil
 }
 
 // allowAPIAccess labels namespace so its pods pass ate-system's NetworkPolicy to ate-api.

@@ -116,7 +116,13 @@ func TestSubstrateRelay(t *testing.T) {
 		t.Errorf("another service account in the namespace: %d", code)
 	}
 	if code, _ := callAt(t, relay.URL, http.MethodGet, "/exec", "team-a-token", "team-a/sbx-1"); code != http.StatusForbidden {
-		t.Errorf("a GET: %d", code)
+		t.Errorf("a GET of /exec: %d", code)
+	}
+	if code, body := callAt(t, relay.URL, http.MethodGet, "/files", "team-a-token", "team-a/sbx-1"); code != http.StatusOK || body != "/files|team-a/sbx-1||Bearer daemon-token" {
+		t.Errorf("a download (GET /files): %d %q", code, body)
+	}
+	if code, _ := callAt(t, relay.URL, http.MethodDelete, "/files", "team-a-token", "team-a/sbx-1"); code != http.StatusForbidden {
+		t.Errorf("a DELETE of /files: %d", code)
 	}
 	if code, _ := callAt(t, relay.URL, http.MethodPost, "/admin", "team-a-token", "team-a/sbx-1"); code != http.StatusForbidden {
 		t.Errorf("another path: %d", code)

@@ -3,7 +3,8 @@
 # cover: the "argo" and pipelinesNamespace namespaces (the artifactRepository integration
 # and workflow pods respectively — see hack/kind/bootstrap.sh's Argo integration doc), and
 # the model pools' serving pods in any namespace, which sync their weights from this store
-# (pkg/backends/modelsync) or, for Ray Serve LLM, load them from it directly.
+# (pkg/backends/modelsync) or, for Ray Serve LLM, load them from it directly, and Harbor eval
+# runners in any namespace.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -27,6 +28,11 @@ spec:
       podSelector:
         matchExpressions:
         - {key: platform.agentidp.io/model-pool, operator: Exists}
+    # Harbor eval runners (docs/guides/harbor.md), which upload their results; they still need
+    # the store's credentials.
+    - namespaceSelector: {}
+      podSelector:
+        matchLabels: {platform.agentidp.io/eval-runner: "true"}
     ports:
     - {protocol: TCP, port: 9000}
 {{- end }}

@@ -558,3 +558,55 @@ func TestAReminderBeforeThePrompt(t *testing.T) {
 		t.Error("a message that is only a reminder is a reminder")
 	}
 }
+
+// Terminus asks for JSON keystrokes: the first answer runs the task's command, later ones complete.
+func TestTerminusReply(t *testing.T) {
+	prompt := "Format your response as JSON ... \"keystrokes\": \"ls\\n\" ... \"task_complete\": true\n" +
+		"Task Description:\nWrite it.\n" + shellMarker + ": echo hi > /app/x\n"
+	first, ok := terminusReply([]chatMessage{{Role: "user", Content: messageText(prompt)}})
+	var got struct {
+		Commands []struct {
+			Keystrokes string
+		}
+		TaskComplete bool `json:"task_complete"`
+	}
+	if err := json.Unmarshal([]byte(first), &got); !ok || err != nil || len(got.Commands) != 1 ||
+		got.Commands[0].Keystrokes != "echo hi > /app/x\n" || got.TaskComplete {
+		t.Fatalf("first = %q %v", first, ok)
+	}
+	later, _ := terminusReply([]chatMessage{{Role: "user", Content: messageText(prompt)}, {Role: "assistant", Content: messageText(first)},
+		{Role: "user", Content: "New Terminal Output:\n$"}})
+	if !strings.Contains(later, `"commands":[],"task_complete":true`) {
+		t.Errorf("later = %s", later)
+	}
+	if _, ok := terminusReply([]chatMessage{{Role: "user", Content: "hello"}}); ok {
+		t.Error("an ordinary prompt read as Terminus")
+	}
+}
+
+// A client without tools (Aider) gets the task's command in a fenced bash block.
+func TestShellBlockReply(t *testing.T) {
+	prompt := "Write it.\n" + shellMarker + ": echo hi > /app/x\n"
+	got, ok := shellBlockReply(nil, prompt)
+	if !ok || !strings.Contains(got, "```bash\necho hi > /app/x\n```") {
+		t.Fatalf("got %q %v", got, ok)
+	}
+	if _, ok := shellBlockReply([]string{"Bash"}, prompt); ok {
+		t.Error("a client with tools gets a tool call, not a block")
+	}
+	if _, ok := shellBlockReply(nil, "probe "+shellMarker); ok {
+		t.Error("the bare marker (conformance's shell probe) is unchanged")
+	}
+}
+
+// Aider's whole edit format gets the named file as a file listing.
+func TestFileListingReply(t *testing.T) {
+	prompt := "Write it.\n" + writeFileMarker + ": /app/greeting.txt: hello from a sandbox\n"
+	got, ok := fileListingReply("You MUST use this *file listing* format:", prompt)
+	if !ok || got != "/app/greeting.txt\n```\nhello from a sandbox\n```\n" {
+		t.Fatalf("got %q %v", got, ok)
+	}
+	if _, ok := fileListingReply("a system prompt", prompt); ok {
+		t.Error("only Aider's whole format gets a listing")
+	}
+}

@@ -14,12 +14,21 @@ VM="${OKD_VM:-agentidp-okd-crc}"
 ZONE="${OKD_ZONE:-us-central1-a}"
 MACHINE="${OKD_MACHINE:-n2-standard-8}"
 CRC_VERSION="${CRC_VERSION:-2.64.0}"   # OKD 4.22, the version lanes C and D checked
+REGION="${ZONE%-*}"
+ROUTER="${OKD_ROUTER:-agentidp-lane-router}"
+NAT="${OKD_NAT:-agentidp-lane-nat}"
 gc() { gcloud compute "$@" --zone "${ZONE}"; }
 ssh_vm() { gcloud compute ssh "${VM}" --zone "${ZONE}" --tunnel-through-iap -- "$@"; }
 
 case "${1:-}" in
 up)
   [ "${CONFIRM:-}" = "yes" ] || { echo "creates a billable GCE VM in $(gcloud config get-value project 2>/dev/null): rerun with CONFIRM=yes" >&2; exit 1; }
+  # The VM has no external IP: a Cloud NAT gives it egress (shared with hack/lanes/gce-kvm.sh).
+  gcloud compute routers describe "${ROUTER}" --region "${REGION}" >/dev/null 2>&1 ||
+    gcloud compute routers create "${ROUTER}" --region "${REGION}" --network default
+  gcloud compute routers nats describe "${NAT}" --router "${ROUTER}" --region "${REGION}" >/dev/null 2>&1 ||
+    gcloud compute routers nats create "${NAT}" --router "${ROUTER}" --region "${REGION}" \
+      --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
   if ! gc instances describe "${VM}" >/dev/null 2>&1; then
     # pd-standard: the project's SSD quota is spent (docs/lanes/live-gke-lanes.md). No external IP:
     # reached over IAP, as the lanes were.
@@ -45,7 +54,11 @@ tunnel)
   gcloud compute ssh "${VM}" --zone "${ZONE}" --tunnel-through-iap -- -N -L 6443:api.crc.testing:6443
   ;;
 down)
-  gc instances delete "${VM}" --quiet
+  gc instances delete "${VM}" --quiet || true
+  if [ -z "$(gcloud compute instances list --filter labels.purpose=agentidp-lane --format 'value(name)')" ]; then
+    gcloud compute routers nats delete "${NAT}" --router "${ROUTER}" --region "${REGION}" --quiet || true
+    gcloud compute routers delete "${ROUTER}" --region "${REGION}" --quiet || true
+  fi
   ;;
 *)
   echo "usage: $0 up|tunnel|down" >&2; exit 1 ;;

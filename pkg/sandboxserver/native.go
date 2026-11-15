@@ -26,6 +26,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/intutic/agent-idp/pkg/sandbox"
 	"github.com/intutic/agent-idp/pkg/sandboxexec"
+	"github.com/intutic/agent-idp/pkg/substrate/ateapipb"
 )
 
 // The Native flavor: the platform's own sandbox API. A caller creates a sandbox from an image it
@@ -54,6 +56,9 @@ import (
 
 // maxNativeTTL bounds a Native sandbox's TTL.
 const maxNativeTTL = 24 * time.Hour
+
+// digestRE matches an image pinned by digest, as Agent Substrate runs only those.
+var digestRE = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
 // annotationTTL is a Native sandbox's TTL in seconds, on its Sandbox.
 const annotationTTL = "platform.agentidp.io/ttl-seconds"
@@ -162,7 +167,16 @@ func (s *Server) nativeCreate(w http.ResponseWriter, r *http.Request) {
 		ttl = min(time.Duration(req.TTLSeconds)*time.Second, maxNativeTTL)
 	}
 	id := newUUID()
-	if err := s.nativeMake(r.Context(), id, req.Image, req.Env, ttl); err != nil {
+	create := s.nativeMake
+	if s.Actors != nil {
+		if !digestRE.MatchString(req.Image) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"reason": "DigestRequired", "error": "this sandbox service runs " +
+				"Agent Substrate actors, which run only images pinned by digest: name " + req.Image + " as image@sha256:<digest>"})
+			return
+		}
+		create = s.Actors.CreateNative
+	}
+	if err := create(r.Context(), id, req.Image, req.Env, ttl); err != nil {
 		nativeFailErr(w, err)
 		return
 	}
@@ -269,6 +283,22 @@ func (s *Server) nativeSandbox(ctx context.Context, id string) (*unstructured.Un
 
 func (s *Server) nativeGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.Actors != nil {
+		if _, err := nativeName(id); err != nil {
+			nativeFailErr(w, err)
+			return
+		}
+		act, err := s.Actors.NativeActor(r.Context(), id)
+		if err != nil {
+			nativeFailErr(w, err)
+			return
+		}
+		// A suspended actor resumes on its first call: it is as ready as a running one.
+		state := act.GetStatus().GetState()
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "image": s.Actors.TemplateImage(r.Context(), act.GetActorTemplate().GetName()),
+			"ready": state == ateapipb.ActorState_ACTOR_STATE_RUNNING || state == ateapipb.ActorState_ACTOR_STATE_SUSPENDED})
+		return
+	}
 	sb, err := s.nativeSandbox(r.Context(), id)
 	if err != nil {
 		nativeFailErr(w, err)
@@ -286,6 +316,21 @@ func (s *Server) nativeGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nativeDelete(w http.ResponseWriter, r *http.Request) {
+	if s.Actors != nil {
+		if _, err := nativeName(r.PathValue("id")); err != nil {
+			nativeFailErr(w, err)
+			return
+		}
+		act, err := s.Actors.NativeActor(r.Context(), r.PathValue("id"))
+		if err != nil {
+			nativeFailErr(w, err)
+			return
+		}
+		s.Actors.Delete(r.Context(), act.GetMetadata().GetName())
+		s.Log.Info("sandbox deleted", "sandbox", r.PathValue("id"))
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	sb, err := s.nativeSandbox(r.Context(), r.PathValue("id"))
 	if err != nil {
 		nativeFailErr(w, err)
@@ -301,8 +346,29 @@ func (s *Server) nativeDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // nativeAddr answers where sandbox id's daemon is reached, waiting for it to start, and moves its
-// shutdown time.
-func (s *Server) nativeAddr(ctx context.Context, id string) (string, string, error) {
+// shutdown time; release must follow the call.
+func (s *Server) nativeAddr(ctx context.Context, id string) (addr, name string, release func(), err error) {
+	if s.Actors != nil {
+		if _, err := nativeName(id); err != nil {
+			return "", "", nil, err
+		}
+		act, err := s.Actors.NativeActor(ctx, id)
+		if err != nil {
+			return "", "", nil, err
+		}
+		name := act.GetMetadata().GetName()
+		addr, err := s.Actors.Use(ctx, name)
+		if err != nil {
+			return "", "", nil, err
+		}
+		return addr, name, func() { s.Actors.Release(name) }, nil
+	}
+	addr, name, err = s.nativePodAddr(ctx, id)
+	return addr, name, func() {}, err
+}
+
+// nativePodAddr is nativeAddr for a Sandbox object.
+func (s *Server) nativePodAddr(ctx context.Context, id string) (string, string, error) {
 	sb, err := s.nativeSandbox(ctx, id)
 	if err != nil {
 		return "", "", err
@@ -396,11 +462,12 @@ func (s *Server) nativeExec(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutSeconds > 0 {
 		timeout = min(time.Duration(req.TimeoutSeconds)*time.Second, maxTimeout)
 	}
-	addr, name, err := s.nativeAddr(r.Context(), r.PathValue("id"))
+	addr, name, release, err := s.nativeAddr(r.Context(), r.PathValue("id"))
 	if err != nil {
 		nativeFailErr(w, err)
 		return
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), timeout+15*time.Second)
 	defer cancel()
 	res, err := s.Exec.Exec(ctx, addr, daemonRequest(execRequest{Command: req.Command, Cwd: req.Cwd, Env: req.Env}, timeout))
@@ -434,11 +501,12 @@ func (s *Server) nativePut(w http.ResponseWriter, r *http.Request) {
 		nativeFail(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("the file is larger than %d bytes", s.MaxUpload))
 		return
 	}
-	addr, name, err := s.nativeAddr(r.Context(), r.PathValue("id"))
+	addr, name, release, err := s.nativeAddr(r.Context(), r.PathValue("id"))
 	if err != nil {
 		nativeFailErr(w, err)
 		return
 	}
+	defer release()
 	body := &limited{r: r.Body, left: s.MaxUpload}
 	err = s.Exec.Upload(r.Context(), addr, p, body)
 	var refused *DaemonError
@@ -461,11 +529,12 @@ func (s *Server) nativeGetFile(w http.ResponseWriter, r *http.Request) {
 		nativeFailErr(w, err)
 		return
 	}
-	addr, name, err := s.nativeAddr(r.Context(), r.PathValue("id"))
+	addr, name, release, err := s.nativeAddr(r.Context(), r.PathValue("id"))
 	if err != nil {
 		nativeFailErr(w, err)
 		return
 	}
+	defer release()
 	body, err := s.Exec.Download(r.Context(), addr, p)
 	var refused *DaemonError
 	switch {

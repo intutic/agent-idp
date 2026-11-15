@@ -301,6 +301,18 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if model == "" {
 		model = "mockllm"
 	}
+	if reply, ok := terminusReply(req.Messages); ok {
+		writeChatText(w, model, reply, req.Stream)
+		return
+	}
+	if reply, ok := fileListingReply(systemText(req.Messages)+lastUser, lastUser); ok && len(tools) == 0 {
+		writeChatText(w, model, reply, req.Stream)
+		return
+	}
+	if reply, ok := shellBlockReply(tools, lastUser); ok {
+		writeChatText(w, model, reply, req.Stream)
+		return
+	}
 	if name := toolFor(tools, lastUser, schemas); name != "" && !hadToolResult {
 		noteCall(r, name)
 		writeChatToolCall(w, model, name, toolArguments(name, schemas, lastUser), req.Stream)
@@ -332,6 +344,11 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	writeChatText(w, model, echoPrefix+lastUser, req.Stream)
+}
+
+// writeChatText answers a chat completion with text.
+func writeChatText(w http.ResponseWriter, model, text string, stream bool) {
 	resp := chatCompletionResponse{
 		ID:      "mockllm-" + fmt.Sprint(time.Now().UnixNano()),
 		Object:  "chat.completion",
@@ -340,18 +357,18 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		Choices: []chatCompletionChoice{
 			{
 				Index:        0,
-				Message:      chatMessage{Role: "assistant", Content: messageText(echoPrefix + lastUser)},
+				Message:      chatMessage{Role: "assistant", Content: messageText(text)},
 				FinishReason: "stop",
 			},
 		},
 		Usage: usage{
-			PromptTokens:     len(lastUser) / 4,
-			CompletionTokens: (len(echoPrefix) + len(lastUser)) / 4,
-			TotalTokens:      (len(echoPrefix) + 2*len(lastUser)) / 4,
+			PromptTokens:     len(text) / 4,
+			CompletionTokens: len(text) / 4,
+			TotalTokens:      len(text) / 2,
 		},
 	}
 
-	if req.Stream {
+	if stream {
 		writeStream(w, resp)
 		return
 	}

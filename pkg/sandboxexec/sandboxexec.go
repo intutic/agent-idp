@@ -82,8 +82,14 @@ type Daemon struct {
 	Token string
 	// Workdir is the sandbox's root: relative paths and working directories are under it.
 	Workdir string
+	// Home is RunAs's home directory (default Workdir).
+	Home string
 	// MaxUpload bounds a file the server writes.
 	MaxUpload int64
+	// RunAs, when set, is the user commands run as and files are written for: a daemon started as
+	// root in a sandbox whose user cannot be set from outside (an Agent Substrate actor runs its
+	// image's user) drops to it.
+	RunAs *syscall.Credential
 }
 
 // Handler serves the daemon's API.
@@ -149,7 +155,14 @@ func (d *Daemon) Run(ctx context.Context, req ExecRequest) (ExecResult, error) {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	// Its own process group, so a timeout kills everything the command started.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: d.RunAs}
+	if d.RunAs != nil {
+		home := d.Home
+		if home == "" {
+			home = d.Workdir
+		}
+		cmd.Env = append(cmd.Env, "HOME="+home)
+	}
 	var stdout, stderr capped
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
@@ -212,7 +225,7 @@ func (d *Daemon) handleFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := d.resolve(p)
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	if err := d.mkdirAll(filepath.Dir(target)); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -233,6 +246,9 @@ func (d *Daemon) handleFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("the file is larger than %d bytes", d.MaxUpload), http.StatusRequestEntityTooLarge)
 	default:
 		err := os.Chmod(tmp.Name(), 0o644)
+		if err == nil && d.RunAs != nil {
+			err = os.Chown(tmp.Name(), int(d.RunAs.Uid), int(d.RunAs.Gid))
+		}
 		if err == nil {
 			err = os.Rename(tmp.Name(), target)
 		}
@@ -242,6 +258,29 @@ func (d *Daemon) handleFile(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// mkdirAll makes dir and its missing parents, owned by RunAs when set.
+func (d *Daemon) mkdirAll(dir string) error {
+	if d.RunAs == nil {
+		return os.MkdirAll(dir, 0o755)
+	}
+	var missing []string
+	for p := dir; ; p = filepath.Dir(p) {
+		if _, err := os.Stat(p); err == nil || p == filepath.Dir(p) {
+			break
+		}
+		missing = append(missing, p)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, p := range missing {
+		if err := os.Chown(p, int(d.RunAs.Uid), int(d.RunAs.Gid)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // handleRead streams the file at ?path= back, up to MaxUpload bytes (a larger file is refused,

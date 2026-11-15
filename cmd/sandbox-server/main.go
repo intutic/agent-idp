@@ -216,6 +216,15 @@ func run(log *slog.Logger) error {
 		if err := useActors(ctx, s, template, log); err != nil {
 			return err
 		}
+		if native {
+			var cfg sandboxserver.NativeActorsConfig
+			if err := json.Unmarshal([]byte(os.Getenv("SANDBOX_SUBSTRATE_NATIVE")), &cfg); err != nil {
+				return fmt.Errorf("SANDBOX_SUBSTRATE_NATIVE: %w", err)
+			}
+			if s.Actors.Native, err = cfg.Actors(ns, svc, strings.TrimSpace(string(token))); err != nil {
+				return fmt.Errorf("SANDBOX_SUBSTRATE_NATIVE: %w", err)
+			}
+		}
 	}
 	srv := &http.Server{Addr: ":8080", Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

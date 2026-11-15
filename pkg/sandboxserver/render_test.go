@@ -17,7 +17,10 @@ limitations under the License.
 package sandboxserver
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -114,6 +117,10 @@ func TestBuildNative(t *testing.T) {
 	if env["SANDBOX_FLAVOR"] != "Native" || env["SANDBOX_NATIVE_IMAGES"] != "docker.io/alexgshaw/" || env["SANDBOX_DEFAULT_IMAGE"] != ss.Spec.Image {
 		t.Errorf("server env = %v", env)
 	}
+	csc0 := pod["containers"].([]any)[0].(map[string]any)
+	if csc0["workingDir"] != nil || !strings.Contains(fmt.Sprint(csc0["env"]), "SANDBOX_EXEC_WORKDIR value:.]") {
+		t.Errorf("a Native sandbox runs in its image's WORKDIR: workingDir %v, env %v", csc0["workingDir"], csc0["env"])
+	}
 
 	ss.Spec.Native = &platformv1beta1.SandboxServiceNative{User: platformv1beta1.SandboxUserNonRoot}
 	objs, _ = Build(ss, Options{ServerImage: "server", ExecImage: "exec"})
@@ -121,7 +128,30 @@ func TestBuildNative(t *testing.T) {
 	if pod["securityContext"].(map[string]any)["runAsNonRoot"] != true {
 		t.Error("a NonRoot sandbox is not runAsNonRoot")
 	}
-	if _, err := Build(ss, Options{ServerImage: "server", ExecImage: "exec", Substrate: &SubstrateOptions{Template: "t"}}); err == nil {
-		t.Error("Native on a Substrate class rendered")
+}
+
+// On a Substrate class a Native server makes a template per image: it gets the inputs, with the
+// sandboxes' size, user and egress.
+func TestBuildNativeOnSubstrate(t *testing.T) {
+	ss := &platformv1beta1.SandboxService{
+		ObjectMeta: metav1.ObjectMeta{Name: "h", Namespace: "evals"},
+		Spec: platformv1beta1.SandboxServiceSpec{Flavor: platformv1beta1.SandboxServiceFlavorNative, Image: "python@sha256:aa",
+			MaxSandboxes: 4, IdleTTLSeconds: 600, Native: &platformv1beta1.SandboxServiceNative{User: platformv1beta1.SandboxUserNonRoot}},
+	}
+	ss.Spec.Native.Gateway = true
+	objs, err := Build(ss, Options{ServerImage: "server", ExecImage: "exec", GatewayName: "gw", GatewayNamespace: "sys",
+		Substrate: &SubstrateOptions{Template: "t", Native: &NativeActorsConfig{ExecImage: "exec@sha256:bb", WorkerPool: "pool"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg NativeActorsConfig
+	for _, e := range objs.Deployment.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "SANDBOX_SUBSTRATE_NATIVE" {
+			_ = json.Unmarshal([]byte(e.Value), &cfg)
+		}
+	}
+	if cfg != (NativeActorsConfig{ExecImage: "exec@sha256:bb", WorkerPool: "pool", CPU: "1", Memory: "1Gi", RunAs: "65532",
+		GatewayHost: "gw.sys.svc.cluster.local"}) {
+		t.Errorf("SANDBOX_SUBSTRATE_NATIVE = %+v", cfg)
 	}
 }

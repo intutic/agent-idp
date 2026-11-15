@@ -85,9 +85,18 @@ func serve() error {
 		}
 		port = p
 	}
-	workdir := os.Getenv("SANDBOX_EXEC_WORKDIR")
-	if workdir == "" {
-		workdir = "/workspace"
+	// "." is the container's own working directory, the image's WORKDIR (a Native sandbox, where
+	// tasks expect it, as Docker runs them); /workspace stays the sandbox's writable home.
+	home, workdir := "/workspace", os.Getenv("SANDBOX_EXEC_WORKDIR")
+	switch workdir {
+	case "":
+		workdir = home
+	case ".":
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		workdir = wd
 	}
 	maxUpload := int64(256 << 20)
 	if v := os.Getenv("SANDBOX_EXEC_MAX_UPLOAD"); v != "" {
@@ -96,7 +105,26 @@ func serve() error {
 			return fmt.Errorf("SANDBOX_EXEC_MAX_UPLOAD %q is not a positive integer", v)
 		}
 	}
-	d := &sandboxexec.Daemon{Token: strings.TrimSpace(string(token)), Workdir: workdir, MaxUpload: maxUpload}
+	d := &sandboxexec.Daemon{Token: strings.TrimSpace(string(token)), Workdir: workdir, Home: home, MaxUpload: maxUpload}
+	if v := os.Getenv("SANDBOX_EXEC_RUN_AS"); v != "" && os.Getuid() == 0 {
+		uid, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return fmt.Errorf("SANDBOX_EXEC_RUN_AS %q is not a user ID", v)
+		}
+		d.RunAs = &syscall.Credential{Uid: uint32(uid), Gid: uint32(uid)}
+		// The user gets its home and its working directory, never the root of the filesystem.
+		for _, dir := range []string{home, workdir} {
+			if dir == "/" {
+				continue
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+			if err := os.Chown(dir, int(uid), int(uid)); err != nil {
+				return fmt.Errorf("giving %s to user %d: %w", dir, uid, err)
+			}
+		}
+	}
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

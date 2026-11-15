@@ -35,11 +35,28 @@ hack/lanes/kvm-down.sh    # stop and delete the VM
   arm64, though their shims are amd64-only: a pod under one fails with
   `no runtime for "kata-clh-runtime-rs"`.
 
-## Not run here yet
+## The large KVM lane on GCE
 
-- **M53's microvm class** (Agent Substrate's microVMs) needs the whole platform on the lane:
-  kagent and Substrate (which need the API server's `PodCertificateRequest`,
-  `ClusterTrustBundle` and `ClusterTrustBundleProjection` gates), the gateway, mockllm and a
-  Workspace. That is about the 19 GiB the dev kind cluster uses, more than this lane's 12 GiB beside
-  it. It last passed on GKE's nested-virtualization lane (2026-11-12,
-  [live-gke-lanes.md](live-gke-lanes.md)). Running it here means a 20 GiB lane with kind stopped.
+M53's microvm class needs the whole platform: kagent and Substrate (which need the API server's
+`PodCertificateRequest`, `ClusterTrustBundle` and `ClusterTrustBundleProjection` gates), the
+gateway, mockllm and a Workspace, about the 19 GiB the dev kind cluster uses: more than the Lima
+VM's 12 GiB beside it. `hack/lanes/gce-kvm.sh` runs the dev kind lane itself
+(`hack/kind/bootstrap.sh`, unchanged) on a GCE VM with nested virtualisation, whose kind nodes then
+see `/dev/kvm`, and stages Substrate's microvm class (`hack/kind/install-substrate-microvm.sh`).
+
+```bash
+CONFIRM=yes hack/lanes/gce-kvm.sh up      # VM (n2-custom-6-49152, pd-standard) + Cloud NAT + kind + platform, ~1.5 h
+hack/lanes/gce-kvm.sh e2e 'M53:|M54:'     # specs inside the VM
+hack/lanes/gce-kvm.sh down                # VM, disk, and the NAT once no lane VM is left
+```
+
+Run on 2026-11-15 (x86_64, 6 vCPU, 48 GiB): the worker node advertised `ate.dev/kvm`; **M53 9/9**,
+including the microvm class (a Declarative agent in a Substrate microVM, Kata on Cloud Hypervisor,
+answering through the gateway), and **M54 5/5 with `E2E_LONG_EXEC=1`** (the 59-minute command in an
+actor). Found on the way: the Ubuntu image needs `bzip2` (gVisor's tarball) and `docker-buildx`
+(bootstrap resolves digests with `docker buildx`).
+
+## Not run on the Lima lane
+
+- **M53's microvm class** runs on the large lane above; on Apple silicon it would need a 20 GiB
+  Lima VM with the dev kind cluster stopped.
