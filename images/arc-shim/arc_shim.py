@@ -306,18 +306,22 @@ def _chat_completion(rt: Runtime, body: dict, session_id: str, timeout: Optional
     """One OpenAI-compatible chat completion; returns the first choice's message. It waits as long
     as the model takes (timeout None, the default for every caller): the turn's own timeout and its
     cancel are what end it. With a timeout, a call that times out while the guardian holds it for
-    approval is made again: the guardian puts it back on the same approval."""
+    approval is made again: the guardian puts it back on the same approval. It is made once more
+    when the hold is gone, as the approval may have landed between the timeout and the check."""
     if not rt.model_base_url:
         raise RuntimeError("AGENTIDP_MODEL_BASE_URL is not set")
     headers = {"Content-Type": "application/json", "Authorization": "Bearer " + rt.api_key}
     headers.update(rt.model_headers(session_id))
     data = json.dumps(body).encode()
+    held = False
     while True:
         try:
             status, raw = _post_model(rt.model_base_url + "/chat/completions", data, headers, timeout)
         except (OSError, http.client.HTTPException) as e:
-            if _timed_out(e) and holds(rt, session_id):
-                continue
+            if _timed_out(e):
+                was_held, held = held, bool(holds(rt, session_id))
+                if held or was_held:
+                    continue
             raise RuntimeError(f"model endpoint unreachable: {e}") from e
         if status >= 400:
             raise RuntimeError(f"model endpoint returned {status}: {raw.decode(errors='replace')[:300]}")
