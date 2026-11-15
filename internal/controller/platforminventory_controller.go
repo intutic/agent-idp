@@ -68,6 +68,8 @@ var inventoryComponents = []inventoryComponent{
 	// Installed by bootstrap only with WITH_AIBRIX=1 (hack/kind/install-aibrix.sh): its ModelAdapter
 	// controller; its PodAutoscaler controller runs beside it, aibrix-autoscaling-controller-manager.
 	{"aibrix", schema.GroupVersionKind{Group: "model.aibrix.ai", Version: "v1alpha1", Kind: "ModelAdapter"}, "aibrix-system", "aibrix-lora-controller-manager"},
+	// Installed by bootstrap only with WITH_KFP=1 (hack/kind/install-kfp.sh): its API server.
+	{"kubeflow-pipelines", schema.GroupVersionKind{Group: "kubeflow.org", Version: "v1beta1", Kind: "ScheduledWorkflow"}, "kubeflow", "ml-pipeline"},
 	// Not installed by bootstrap: reported so an Open Data Hub the platform runs beside is visible
 	// (its operator as OLM installs it, in openshift-operators).
 	{"open-data-hub", schema.GroupVersionKind{Group: "datasciencecluster.opendatahub.io", Version: "v3", Kind: "DataScienceCluster"},

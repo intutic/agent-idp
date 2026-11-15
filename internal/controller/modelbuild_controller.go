@@ -23,11 +23,13 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
@@ -58,6 +60,44 @@ type ModelBuildReconciler struct {
 	// Bucket is the object store bucket the export pipeline publishes to (the chart's
 	// objectStore.bucket); empty means "models".
 	Bucket string
+
+	// Kubeflow builds the runner for a build on a kubeflow-pipelines PipelineClass; nil uses
+	// KubeflowRunner.
+	Kubeflow func(*platformv1beta1.PipelineClassKubeflow) pipelinerunner.Runner
+}
+
+// runnerFor returns the runner for mb's pipeline class: Runner (the platform's Argo) when it
+// names none or an argo-workflows class. A nil runner with a reason means the build waits for its
+// class; with ready false, a class that is not Ready still gets a runner (deletion cancels anyway).
+func (r *ModelBuildReconciler) runnerFor(ctx context.Context, mb *platformv1beta1.ModelBuild, ready bool) (
+	pipelinerunner.Runner, string, string, error) {
+	name := mb.Spec.PipelineClassName
+	if name == "" {
+		return r.Runner, "", "", nil
+	}
+	class := &platformv1beta1.PipelineClass{}
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, "PipelineClassNotFound", fmt.Sprintf("PipelineClass %q does not exist", name), nil
+		}
+		return nil, "", "", err
+	}
+	if ready {
+		if c := meta.FindStatusCondition(class.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue {
+			msg := fmt.Sprintf("PipelineClass %q is not Ready", name)
+			if c != nil && c.Message != "" {
+				msg += ": " + c.Message
+			}
+			return nil, "PipelineClassNotReady", msg, nil
+		}
+	}
+	if class.Spec.Provider == platformv1beta1.PipelineProviderKubeflow && class.Spec.KubeflowPipelines != nil {
+		if r.Kubeflow != nil {
+			return r.Kubeflow(class.Spec.KubeflowPipelines), "", "", nil
+		}
+		return KubeflowRunner(class.Spec.KubeflowPipelines), "", "", nil
+	}
+	return r.Runner, "", "", nil
 }
 
 func (r *ModelBuildReconciler) bucket() string {
@@ -76,6 +116,7 @@ const ownerKindModelBuild = "ModelBuild"
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=workspaces,verbs=get;list;watch
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=pipelineclasses,verbs=get;list;watch
 
 // Reconcile drives mb toward TrainingComplete via the configured pipeline Runner.
 func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -99,24 +140,42 @@ func (r *ModelBuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	if r.Runner == nil {
-		return ctrl.Result{}, nil
-	}
 	if runFinished(mb.Status.Conditions, platformv1beta1.ConditionTrainingComplete, mb.Generation, "BuildSucceeded", "BuildFailed") {
 		return ctrl.Result{}, nil
 	}
+	runner, reason, msg, err := r.runnerFor(ctx, mb, true)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if runner == nil {
+		if reason == "" {
+			return ctrl.Result{}, nil
+		}
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
+			metav1.ConditionFalse, reason, msg)
+		if err := r.Status().Update(ctx, mb); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
+	}
+
+	// The build stopped waiting for its class: drop the condition that said so.
+	if c := meta.FindStatusCondition(mb.Status.Conditions, platformv1beta1.ConditionTrainingComplete); c != nil &&
+		(c.Reason == "PipelineClassNotFound" || c.Reason == "PipelineClassNotReady") {
+		meta.RemoveStatusCondition(&mb.Status.Conditions, platformv1beta1.ConditionTrainingComplete)
+	}
 
 	owner := r.owner(mb)
-	ref, found, err := r.Runner.FindByOwner(ctx, owner)
+	ref, found, err := runner.FindByOwner(ctx, owner)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !found {
-		return r.submit(ctx, mb, owner)
+		return r.submit(ctx, mb, runner, owner)
 	}
 	mb.Status.WorkflowRef = ref.Name
 
-	phase, message, err := r.Runner.Status(ctx, ref)
+	phase, message, err := runner.Status(ctx, ref)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -234,7 +293,7 @@ func (r *ModelBuildReconciler) submitQueueName(ctx context.Context, mb *platform
 }
 
 func (r *ModelBuildReconciler) submit(
-	ctx context.Context, mb *platformv1beta1.ModelBuild, owner pipelinerunner.OwnerRef,
+	ctx context.Context, mb *platformv1beta1.ModelBuild, runner pipelinerunner.Runner, owner pipelinerunner.OwnerRef,
 ) (ctrl.Result, error) {
 	base := &platformv1beta1.ModelArtifact{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: mb.Namespace, Name: mb.Spec.Base.ArtifactRef}, base); err != nil {
@@ -282,7 +341,7 @@ func (r *ModelBuildReconciler) submit(
 	}
 
 	opts := pipelinerunner.SubmitOptions{QueueName: r.submitQueueName(ctx, mb)}
-	ref, err := r.Runner.Submit(ctx, mb.Spec.PipelineRef, params, owner, opts)
+	ref, err := runner.Submit(ctx, mb.Spec.PipelineRef, params, owner, opts)
 	if err != nil {
 		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
 			metav1.ConditionFalse, "SubmitFailed", err.Error())
@@ -305,10 +364,26 @@ func (r *ModelBuildReconciler) reconcileDelete(
 		return ctrl.Result{}, nil
 	}
 
-	if r.Runner != nil {
-		if ref, found, err := r.Runner.FindByOwner(ctx, r.owner(mb)); err == nil && found {
-			_ = r.Runner.Cancel(ctx, ref)
+	// On a class's engine the run is not a Kubernetes object nothing else collects: keep the
+	// finalizer and retry until it is cancelled, while the class is Ready (its engine answers). A
+	// class that is not Ready, or gone, has no engine to reach; the class itself is kept while
+	// builds name it (PipelineClassReconciler).
+	runner, reason, _, err := r.runnerFor(ctx, mb, mb.Spec.PipelineClassName != "")
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if runner != nil {
+		ref, found, err := runner.FindByOwner(ctx, r.owner(mb))
+		if err == nil && found {
+			err = runner.Cancel(ctx, ref)
 		}
+		if err != nil && mb.Spec.PipelineClassName != "" {
+			logf.FromContext(ctx).Error(err, "Could not cancel ModelBuild run, retrying", "class", mb.Spec.PipelineClassName)
+			return ctrl.Result{RequeueAfter: modelArtifactRequeueInterval}, nil
+		}
+	} else if reason != "" {
+		logf.FromContext(ctx).Info("Removed ModelBuild without cancelling its run: its class has no engine to reach",
+			"class", mb.Spec.PipelineClassName, "reason", reason)
 	}
 
 	controllerutil.RemoveFinalizer(mb, platformv1beta1.Finalizer)

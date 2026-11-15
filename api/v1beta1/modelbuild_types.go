@@ -79,6 +79,7 @@ type ModelBuildRL struct {
 // ModelBuildSpec defines the desired state of ModelBuild — an Unsloth fine-tune, a conversion,
 // or an RL loop on OpenRL, executed as an Argo Workflow.
 // +kubebuilder:validation:XValidation:rule="self.method == 'openrl' ? has(self.rl) : !has(self.rl)",message="rl is set exactly when method is openrl"
+// +kubebuilder:validation:XValidation:rule="has(self.pipelineClassName) == has(oldSelf.pipelineClassName) && (!has(self.pipelineClassName) || self.pipelineClassName == oldSelf.pipelineClassName)",message="pipelineClassName is immutable"
 type ModelBuildSpec struct {
 	// method selects the build/fine-tune method. openrl runs spec.rl's loop on an OpenRL server
 	// (pipelineRef aidp-rl-openrl) and trains a LoRA adapter of a Hugging Face base.
@@ -104,14 +105,22 @@ type ModelBuildSpec struct {
 	// +required
 	Exports []ModelBuildExport `json:"exports"`
 
-	// pipelineRef names the Argo WorkflowTemplate implementing this build.
+	// pipelineRef names the pipeline implementing this build: an Argo WorkflowTemplate, or on a
+	// kubeflow-pipelines class a Kubeflow pipeline (its latest version runs).
 	// +required
 	PipelineRef string `json:"pipelineRef"`
+
+	// pipelineClassName names the PipelineClass that runs the build; unset runs it on the
+	// platform's Argo Workflows. Immutable.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	PipelineClassName string `json:"pipelineClassName,omitempty"`
 }
 
 // ModelBuildStatus defines the observed state of ModelBuild.
 type ModelBuildStatus struct {
-	// workflowRef names the Argo Workflow submitted for this build.
+	// workflowRef names the run submitted for this build: an Argo Workflow, or a Kubeflow
+	// Pipelines run id.
 	// +optional
 	WorkflowRef string `json:"workflowRef,omitempty"`
 

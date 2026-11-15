@@ -1,0 +1,166 @@
+# PIPELINE DEFINITION
+# Name: agentidp-finetune-stub
+# Description: Publishes one small adapter descriptor per export, without training: the structural lane M62 runs.
+# Inputs:
+#    base_artifact_ref: str [Default: '']
+#    bucket: str [Default: 'models']
+#    dataset_ref: str [Default: '']
+#    dataset_type: str [Default: '']
+#    export_count: int [Default: 1.0]
+#    export_prefix: str [Default: '']
+#    method: str [Default: '']
+#    object_store_endpoint: str [Default: '']
+#    object_store_provider: str [Default: 'Other']
+#    object_store_region: str [Default: 'us-east-1']
+components:
+  comp-publish-stub-exports:
+    executorLabel: exec-publish-stub-exports
+    inputDefinitions:
+      parameters:
+        base_artifact_ref:
+          parameterType: STRING
+        bucket:
+          parameterType: STRING
+        dataset_ref:
+          parameterType: STRING
+        dataset_type:
+          parameterType: STRING
+        export_count:
+          parameterType: NUMBER_INTEGER
+        export_prefix:
+          parameterType: STRING
+        method:
+          parameterType: STRING
+        object_store_endpoint:
+          parameterType: STRING
+        object_store_provider:
+          parameterType: STRING
+        object_store_region:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-publish-stub-exports:
+      container:
+        args:
+        - '{{$.inputs.parameters[''method'']}}'
+        - '{{$.inputs.parameters[''base_artifact_ref'']}}'
+        - '{{$.inputs.parameters[''dataset_type'']}}'
+        - '{{$.inputs.parameters[''dataset_ref'']}}'
+        - '{{$.inputs.parameters[''export_prefix'']}}'
+        - '{{$.inputs.parameters[''export_count'']}}'
+        - '{{$.inputs.parameters[''bucket'']}}'
+        - '{{$.inputs.parameters[''object_store_endpoint'']}}'
+        - '{{$.inputs.parameters[''object_store_provider'']}}'
+        - '{{$.inputs.parameters[''object_store_region'']}}'
+        command:
+        - /bin/sh
+        - -c
+        - "\nset -e\nmethod=\"$1\"; base=\"$2\"; dataset_type=\"$3\"; dataset_ref=\"\
+          $4\"; prefix=\"$5\"; count=\"$6\"; bucket=\"$7\"\nexport HOME=/tmp RCLONE_CONFIG_STORE_TYPE=s3\
+          \ RCLONE_CONFIG_STORE_PROVIDER=\"$9\" \\\n  RCLONE_CONFIG_STORE_REGION=\"\
+          ${10}\" RCLONE_CONFIG_STORE_NO_CHECK_BUCKET=true\nif [ -n \"$8\" ]; then\n\
+          \  export RCLONE_CONFIG_STORE_ENDPOINT=\"$8\" RCLONE_CONFIG_STORE_FORCE_PATH_STYLE=true\n\
+          fi\ni=0\nwhile [ \"$i\" -lt \"$count\" ]; do\n  printf '{\"stub\": true,\
+          \ \"engine\": \"kubeflow-pipelines\", \"method\": \"%s\", \"base\": \"%s\"\
+          , \"dataset\": \"%s:%s\", \"export\": %s}\\n' \\\n    \"$method\" \"$base\"\
+          \ \"$dataset_type\" \"$dataset_ref\" \"$i\" \\\n    | rclone rcat \"store:${bucket}/${prefix}/export-${i}/adapter_config.json\"\
+          \n  echo \"published stub export $i to s3://${bucket}/${prefix}/export-${i}/\"\
+          \n  i=$((i + 1))\ndone\n"
+        - stub
+        image: docker.io/rclone/rclone:1.75.2
+pipelineInfo:
+  description: 'Publishes one small adapter descriptor per export, without training:
+    the structural lane M62 runs.'
+  name: agentidp-finetune-stub
+root:
+  dag:
+    tasks:
+      publish-stub-exports:
+        cachingOptions: {}
+        componentRef:
+          name: comp-publish-stub-exports
+        inputs:
+          parameters:
+            base_artifact_ref:
+              componentInputParameter: base_artifact_ref
+            bucket:
+              componentInputParameter: bucket
+            dataset_ref:
+              componentInputParameter: dataset_ref
+            dataset_type:
+              componentInputParameter: dataset_type
+            export_count:
+              componentInputParameter: export_count
+            export_prefix:
+              componentInputParameter: export_prefix
+            method:
+              componentInputParameter: method
+            object_store_endpoint:
+              componentInputParameter: object_store_endpoint
+            object_store_provider:
+              componentInputParameter: object_store_provider
+            object_store_region:
+              componentInputParameter: object_store_region
+        taskInfo:
+          name: publish-stub-exports
+  inputDefinitions:
+    parameters:
+      base_artifact_ref:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      bucket:
+        defaultValue: models
+        isOptional: true
+        parameterType: STRING
+      dataset_ref:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      dataset_type:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      export_count:
+        defaultValue: 1.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      export_prefix:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      method:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      object_store_endpoint:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      object_store_provider:
+        defaultValue: Other
+        isOptional: true
+        parameterType: STRING
+      object_store_region:
+        defaultValue: us-east-1
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.0
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-publish-stub-exports:
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: RCLONE_CONFIG_STORE_ACCESS_KEY_ID
+              secretKey: accessKeyId
+            - envVar: RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY
+              secretKey: secretAccessKey
+            optional: false
+            secretName: agentidp-object-store
+            secretNameParameter:
+              runtimeValue:
+                constant: agentidp-object-store

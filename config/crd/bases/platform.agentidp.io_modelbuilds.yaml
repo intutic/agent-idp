@@ -119,9 +119,16 @@ spec:
                 - quantize
                 - openrl
                 type: string
+              pipelineClassName:
+                description: |-
+                  pipelineClassName names the PipelineClass that runs the build; unset runs it on the
+                  platform's Argo Workflows. Immutable.
+                maxLength: 253
+                type: string
               pipelineRef:
-                description: pipelineRef names the Argo WorkflowTemplate implementing
-                  this build.
+                description: |-
+                  pipelineRef names the pipeline implementing this build: an Argo WorkflowTemplate, or on a
+                  kubeflow-pipelines class a Kubeflow pipeline (its latest version runs).
                 type: string
               rl:
                 description: rl is an openrl build's RL loop.
@@ -157,6 +164,9 @@ spec:
             x-kubernetes-validations:
             - message: rl is set exactly when method is openrl
               rule: 'self.method == ''openrl'' ? has(self.rl) : !has(self.rl)'
+            - message: pipelineClassName is immutable
+              rule: has(self.pipelineClassName) == has(oldSelf.pipelineClassName)
+                && (!has(self.pipelineClassName) || self.pipelineClassName == oldSelf.pipelineClassName)
           status:
             description: status defines the observed state of ModelBuild
             properties:
@@ -234,8 +244,9 @@ spec:
                 description: phase is the coarse-grained build phase.
                 type: string
               workflowRef:
-                description: workflowRef names the Argo Workflow submitted for this
-                  build.
+                description: |-
+                  workflowRef names the run submitted for this build: an Argo Workflow, or a Kubeflow
+                  Pipelines run id.
                 type: string
             type: object
         required:

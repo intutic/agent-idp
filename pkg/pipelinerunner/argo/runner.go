@@ -48,6 +48,29 @@ type Runner struct {
 	// Namespace is where Workflow runs are submitted. Defaults to DefaultNamespace when
 	// empty.
 	Namespace string
+
+	// InstanceID, when set, is stamped on every Workflow this runner creates
+	// (InstanceIDLabel), so only the Argo controller configured with the same instanceID runs
+	// it: another Argo in the cluster (Kubeflow Pipelines', Data Science Pipelines') leaves it
+	// alone, and this one leaves theirs. Lookups do not filter on it: a run submitted before
+	// the ID was set must still be found.
+	InstanceID string
+}
+
+// InstanceIDLabel is Argo's controller-instance label.
+const InstanceIDLabel = "workflows.argoproj.io/controller-instanceid"
+
+// stampInstance labels wf with the runner's instance ID, when it has one.
+func (r *Runner) stampInstance(wf *unstructured.Unstructured) {
+	if r.InstanceID == "" {
+		return
+	}
+	labels := wf.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[InstanceIDLabel] = r.InstanceID
+	wf.SetLabels(labels)
 }
 
 var _ pipelinerunner.Runner = (*Runner)(nil)
@@ -65,6 +88,7 @@ func (r *Runner) Submit(
 	owner pipelinerunner.OwnerRef, opts pipelinerunner.SubmitOptions,
 ) (pipelinerunner.RunRef, error) {
 	wf := buildWorkflow(templateRef, r.namespace(), params, owner, opts.QueueName)
+	r.stampInstance(wf)
 	if err := r.Client.Create(ctx, wf); err != nil {
 		return pipelinerunner.RunRef{}, fmt.Errorf("creating Workflow from template %q: %w", templateRef, err)
 	}
@@ -82,6 +106,7 @@ func (r *Runner) Submit(
 // them to be present and correct for this run to ever be found again.
 func (r *Runner) SubmitInline(ctx context.Context, wf *unstructured.Unstructured, opts pipelinerunner.SubmitOptions) (pipelinerunner.RunRef, error) {
 	applySubmitOptions(wf, r.namespace(), opts)
+	r.stampInstance(wf)
 	if err := r.Client.Create(ctx, wf); err != nil {
 		return pipelinerunner.RunRef{}, fmt.Errorf("creating inline Workflow %q: %w", wf.GetGenerateName(), err)
 	}

@@ -4,7 +4,8 @@
 # and workflow pods respectively — see hack/kind/bootstrap.sh's Argo integration doc), and
 # the model pools' serving pods in any namespace, which sync their weights from this store
 # (pkg/backends/modelsync) or, for Ray Serve LLM, load them from it directly, and Harbor eval
-# runners in any namespace.
+# runners in any namespace, and the namespaces in objectStore.extraClientNamespaces (Kubeflow
+# Pipelines' kubeflow, where builds on a kubeflow-pipelines PipelineClass run).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -23,6 +24,10 @@ spec:
     {{- if .Values.workflowTemplates.enabled }}
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: argo}
+    {{- end }}
+    {{- range .Values.objectStore.extraClientNamespaces }}
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: {{ . }}}
     {{- end }}
     - namespaceSelector: {}
       podSelector:

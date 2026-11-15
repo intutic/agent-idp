@@ -94,10 +94,11 @@ func BuildClusterQueue(tenant *platformv1beta1.Tenant, flavorName string) *unstr
 
 // BuildLocalQueue renders the namespaced LocalQueue that lets Workloads submitted into
 // namespace actually admit against tenant's ClusterQueue — Kueue requires a LocalQueue
-// live in the same namespace as the Workload it admits, so this always targets the shared
+// live in the same namespace as the Workload it admits, so this targets the shared
 // pipelines namespace (every fine-tune Workflow this operator submits runs there
 // regardless of which tenant's ModelBuild triggered it — see
-// pkg/pipelinerunner/argo.DefaultNamespace), never a tenant's own namespace.
+// pkg/pipelinerunner/argo.DefaultNamespace) or a Kubeflow Pipelines namespace, never a
+// tenant's own namespace.
 func BuildLocalQueue(tenant *platformv1beta1.Tenant, namespace string) *unstructured.Unstructured {
 	name := QueueName(tenant.Name)
 	spec := map[string]any{"clusterQueue": name}

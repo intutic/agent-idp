@@ -607,11 +607,18 @@ kubectl create secret generic minio-artifact-cred -n agentidp-pipelines \
   --from-literal=accesskey=minioadmin --from-literal=secretkey=minioadmin123 \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl patch configmap workflow-controller-configmap -n argo --type merge -p "$(cat <<EOF
-{"data":{"artifactRepository":"archiveLogs: true\ns3:\n  bucket: models\n  endpoint: minio.${AGENTIDP_NAMESPACE}.svc.cluster.local:9000\n  insecure: true\n  accessKeySecret:\n    name: minio-artifact-cred\n    key: accesskey\n  secretKeySecret:\n    name: minio-artifact-cred\n    key: secretkey\n"}}
+{"data":{"instanceID":"agentidp","artifactRepository":"archiveLogs: true\ns3:\n  bucket: models\n  endpoint: minio.${AGENTIDP_NAMESPACE}.svc.cluster.local:9000\n  insecure: true\n  accessKeySecret:\n    name: minio-artifact-cred\n    key: accesskey\n  secretKeySecret:\n    name: minio-artifact-cred\n    key: secretkey\n"}}
 EOF
 )"
 kubectl -n argo rollout restart deployment/workflow-controller
 kubectl -n argo rollout status deployment/workflow-controller --timeout=60s
+
+if [[ "${WITH_KFP:-0}" == "1" ]]; then
+  # Kubeflow Pipelines beside the platform's Argo, for ModelBuilds on a kubeflow-pipelines
+  # PipelineClass; after the chart, whose model-store Secret it copies.
+  log "15b/15: Kubeflow Pipelines ${KFP_VERSION} (hack/kind/install-kfp.sh)"
+  "${ROOT_DIR}/hack/kind/install-kfp.sh"
+fi
 
 log "done. Try: kubectl apply -f ${ROOT_DIR}/config/samples/platform_v1alpha1_managedagent.yaml"
 log "NOTE: pick a model name that doesn't collide with a vendor pattern (e.g. \"mockllm\", not \"claude-*\"/\"gpt-*\") — see pkg/kagent/modelconfig_builder.go's GOTCHA note."

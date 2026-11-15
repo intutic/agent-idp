@@ -564,7 +564,8 @@ func main() {
 	// to gate on — a cluster missing Argo's CRDs simply fails the specific ModelArtifact/
 	// ModelBuild's own reconcile (surfaced on that object's conditions), not the manager's
 	// startup, matching this operator's "start degraded, not crashed" posture (M2).
-	pipelineRunner := &argopipeline.Runner{Client: mgr.GetClient(), Namespace: os.Getenv("PIPELINES_NAMESPACE")}
+	pipelineRunner := &argopipeline.Runner{Client: mgr.GetClient(), Namespace: os.Getenv("PIPELINES_NAMESPACE"),
+		InstanceID: os.Getenv("ARGO_INSTANCE_ID")}
 	if err := (&controller.ModelArtifactReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -883,6 +884,16 @@ func main() {
 		Mapper: mgr.GetRESTMapper(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "servingclass")
+		os.Exit(1)
+	}
+	if err := (&controller.PipelineClassReconciler{
+		Client:            mgr.GetClient(),
+		Mapper:            mgr.GetRESTMapper(),
+		Applier:           controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		KueueEnabled:      os.Getenv("KUEUE_ENABLED") == "true",
+		DefaultKueueQueue: os.Getenv("DEFAULT_KUEUE_QUEUE"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "pipelineclass")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

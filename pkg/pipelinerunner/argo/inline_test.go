@@ -253,3 +253,38 @@ func TestRunner_Nodes_NotYetReconciled(t *testing.T) {
 		t.Errorf("len(nodes) = %d, want 0 before Argo has reconciled the Workflow at all", len(nodes))
 	}
 }
+
+// With an instance ID every Workflow carries Argo's controller-instance label, by either path,
+// and lookups still find a run submitted before the ID was set.
+func TestRunner_InstanceID(t *testing.T) {
+	ctx := context.Background()
+	c := newFakeClient(t)
+	before := &Runner{Client: c, Namespace: DefaultNamespace}
+	old, err := before.SubmitInline(ctx, newInlineWorkflow("old-"), pipelinerunner.SubmitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Client: c, Namespace: DefaultNamespace, InstanceID: "agentidp"}
+	owner := pipelinerunner.OwnerRef{Kind: "AgentWorkflow", Namespace: testOwnerNamespace, Name: testOwnerName}
+	if found, ok, err := r.FindByOwner(ctx, owner); err != nil || !ok || found != old {
+		t.Fatalf("a run from before the ID: found=%+v ok=%v err=%v", found, ok, err)
+	}
+	inline, err := r.SubmitInline(ctx, newInlineWorkflow("new-"), pipelinerunner.SubmitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl, err := r.Submit(ctx, "finetune", nil, pipelinerunner.OwnerRef{Kind: "ModelBuild", Namespace: "ns", Name: "b"}, pipelinerunner.SubmitOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []pipelinerunner.RunRef{inline, tmpl} {
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(WorkflowGVK)
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, got); err != nil {
+			t.Fatal(err)
+		}
+		if got.GetLabels()[InstanceIDLabel] != "agentidp" {
+			t.Errorf("%s: labels %v", ref.Name, got.GetLabels())
+		}
+	}
+}

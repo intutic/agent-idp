@@ -227,6 +227,9 @@ spec:
         {{- if .Values.operator.env.endpointPickerImage }}
         - {name: ENDPOINT_PICKER_IMAGE, value: {{ .Values.operator.env.endpointPickerImage | quote }}}
         {{- end }}
+        {{- if .Values.argo.instanceID }}
+        - {name: ARGO_INSTANCE_ID, value: {{ .Values.argo.instanceID | quote }}}
+        {{- end }}
         {{- if .Values.operator.env.aibrixRuntimeImage }}
         - {name: AIBRIX_RUNTIME_IMAGE, value: {{ .Values.operator.env.aibrixRuntimeImage | quote }}}
         {{- end }}

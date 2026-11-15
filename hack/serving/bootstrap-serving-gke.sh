@@ -365,7 +365,7 @@ kc create secret generic minio-artifact-cred -n agentidp-pipelines \
   --from-literal=accesskey=minioadmin --from-literal=secretkey=minioadmin123 \
   --dry-run=client -o yaml | kc apply -f - >/dev/null
 kc patch configmap workflow-controller-configmap -n argo --type merge -p "$(cat <<EOF
-{"data":{"artifactRepository":"archiveLogs: true\ns3:\n  bucket: models\n  endpoint: minio.${NS}.svc.cluster.local:9000\n  insecure: true\n  accessKeySecret:\n    name: minio-artifact-cred\n    key: accesskey\n  secretKeySecret:\n    name: minio-artifact-cred\n    key: secretkey\n"}}
+{"data":{"instanceID":"agentidp","artifactRepository":"archiveLogs: true\ns3:\n  bucket: models\n  endpoint: minio.${NS}.svc.cluster.local:9000\n  insecure: true\n  accessKeySecret:\n    name: minio-artifact-cred\n    key: accesskey\n  secretKeySecret:\n    name: minio-artifact-cred\n    key: secretkey\n"}}
 EOF
 )" >/dev/null
 kc -n argo rollout restart deployment/workflow-controller

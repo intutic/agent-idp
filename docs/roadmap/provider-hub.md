@@ -114,7 +114,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 16 | M60b | Harbor evaluates a ManagedAgent by Replay (Decisions) | kind |
 | 16b | M60b | Harbor evaluates a ManagedAgent by Bridge: a clone per trial with the trial's environment as an MCP tool. Done 2026-11-15 | kind |
 | 17 | M61 | `ServingClass`; AIBrix (adapters through its runtime sidecar, PodAutoscaler); a pool's adapters and an agent's `loraAdapters` no longer ignored. Done 2026-11-15: envtest; M61 4/4 on kind with real vLLM | envtest; kind, nightly |
-| 18 | M62 | Argo instance ID; `PipelineClass`; Kubeflow Pipelines | kind |
+| 18 | M62 | Argo instance ID (Argo v4.1.6); `PipelineClass`; Kubeflow Pipelines 2.18.0 over REST, its executors on the tenant's Kueue queue. Done 2026-11-15: envtest; M62 2/2 on kind | kind |
 | 19 | M63 | The out-of-tree sandbox provider contract, the provider inventory, the conformance suite | kind |
 | 20 | M64 | KubeVirt, outside the core | Lane VM; kind by emulation |
 | 21 | M65 | Puter | kind, nightly |

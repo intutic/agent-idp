@@ -87,6 +87,14 @@ a pipeline pod, and the `DataScienceCluster` stayed Ready. Two things differ fro
 `PlatformInventory` finds Kueue's controller where Red Hat's operator runs it
 (`openshift-kueue-operator/kueue-controller-manager`) as well as where bootstrap installs it.
 
+**Data Science Pipelines beside the platform's Argo.** Open Data Hub's Data Science Pipelines run
+their own Argo controller and create Workflows the platform's cluster-wide Argo controller would
+also run. Set the chart's `argo.instanceID` and the same value in the platform's
+`workflow-controller-configmap` (`data.instanceID`): the operator stamps it on every Workflow it
+creates, and the platform's controller then runs only those. Checked on kind with standalone
+Kubeflow Pipelines 2.18.0 beside it (M62), not on Open Data Hub. Data Science Pipelines is not a
+`PipelineClass` provider ([pipeline classes](pipeline-classes.md)).
+
 ## Sandboxes under Kata
 
 OpenShift sandboxed containers serves Kata as the RuntimeClass `kata`, which is what

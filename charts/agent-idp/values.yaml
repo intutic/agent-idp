@@ -643,6 +643,9 @@ memory:
 #                     rejects rclone's generic signing. Empty: AWS without an endpoint, GCS for
 #                     storage.googleapis.com, Minio for the chart's MinIO, Other otherwise.
 #   clientImage       the S3 client the model sync and pipeline steps run: rclone (MIT).
+#   extraClientNamespaces  namespaces beside the pipelines namespace whose pods use the chart's
+#                     MinIO, admitted by its NetworkPolicy: kubeflow for Kubeflow Pipelines builds
+#                     (docs/guides/pipeline-classes.md). A bring-your-own store is yours to open.
 # With minio.enabled (dev-values.yaml) and endpoint and credentialsSecret left empty, the chart's
 # MinIO is the store and the chart writes its credentials Secret in both namespaces. With
 # neither, nothing that needs a store (model onboarding, fine-tuning, a ModelPool syncing an
@@ -654,6 +657,7 @@ objectStore:
   credentialsSecret: ""
   provider: ""
   clientImage: docker.io/rclone/rclone:1.75.2
+  extraClientNamespaces: []
 
 # minio: a development object store, off by default. MinIO is AGPL-3.0, so this chart does not
 # install it unless asked; dev-values.yaml turns it on for kind and CI. Use objectStore for
@@ -687,6 +691,16 @@ minio:
   # dev/e2e; a production install integrating with a pre-existing Argo needs the equivalent
   # one-time `kubectl patch`/Secret-create as a documented day-2 step (see this chart's
   # README).
+
+# argo: the platform's Argo Workflows. instanceID, when set, is stamped on every Workflow the
+# operator creates (workflows.argoproj.io/controller-instanceid), so only an Argo controller
+# configured with the same instanceID runs it, and the platform's controller runs no one else's:
+# set it, and the same value in workflow-controller-configmap's data.instanceID, when Kubeflow
+# Pipelines or Open Data Hub's Data Science Pipelines run their own Argo beside the platform's.
+# Once the controller has an instanceID, a Workflow without the label never runs: let the runs in
+# flight finish before turning it on. Empty (the default) changes nothing.
+argo:
+  instanceID: ""
 
 # argoEvents: event-driven pipeline runs (row 6, M19b). A PipelineBinding with trigger
 # argo-events gets an EventSource + Sensor in the pipelines namespace whose Kubernetes trigger
@@ -794,6 +808,18 @@ servingClasses: {}
 #  aibrix-lora:
 #    provider: aibrix
 #    aibrix: {adapters: true, autoscaler: None}
+
+# pipelineClasses: the PipelineClass objects this release installs, keyed by class name. A
+# ModelBuild names one in spec.pipelineClassName (none: the platform's Argo). Providers:
+# argo-workflows and kubeflow-pipelines (a standalone Kubeflow Pipelines over its REST API;
+# hack/kind/install-kfp.sh). A class is Ready where its engine answers
+# (docs/guides/pipeline-classes.md). None by default.
+pipelineClasses: {}
+#  kubeflow:
+#    provider: kubeflow-pipelines
+#    kubeflowPipelines:
+#      endpoint: http://ml-pipeline.kubeflow.svc.cluster.local:8888
+#      parameters: {bucket: models}
 
 # sandboxClasses: the SandboxClass objects this release installs, keyed by class name. An agent
 # names one in spec.sandbox.className, and its provider decides where the harness runs:

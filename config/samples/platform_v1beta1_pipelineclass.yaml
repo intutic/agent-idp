@@ -1,0 +1,18 @@
+# Runs ModelBuilds that name it (spec.pipelineClassName) on a standalone Kubeflow Pipelines; a
+# build's pipelineRef is then a Kubeflow pipeline. Ready where Kubeflow's API answers
+# (hack/kind/install-kfp.sh; docs/guides/pipeline-classes.md).
+apiVersion: platform.agentidp.io/v1beta1
+kind: PipelineClass
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: kubeflow
+spec:
+  provider: kubeflow-pipelines
+  kubeflowPipelines:
+    endpoint: http://ml-pipeline.kubeflow.svc.cluster.local:8888
+    parameters:
+      bucket: models
+      object_store_endpoint: http://minio.agentidp-system.svc.cluster.local:9000
+      object_store_provider: Minio

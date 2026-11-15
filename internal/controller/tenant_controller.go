@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,6 +31,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
@@ -87,10 +90,11 @@ type TenantReconciler struct {
 	KueueEnabled bool
 	// KueueFlavorName is the ResourceFlavor every per-tenant ClusterQueue references.
 	KueueFlavorName string
-	// PipelinesNamespace is where every per-tenant LocalQueue is created — always the
-	// shared Argo fine-tune pipelines namespace (every Workflow this operator submits
-	// runs there regardless of which tenant triggered it — see
-	// pkg/pipelinerunner/argo.DefaultNamespace), never a tenant's own namespace.
+	// PipelinesNamespace is where every per-tenant LocalQueue is created — the shared Argo
+	// fine-tune pipelines namespace (every Workflow this operator submits runs there
+	// regardless of which tenant triggered it — see pkg/pipelinerunner/argo.DefaultNamespace),
+	// never a tenant's own namespace — and, beside it, each kubeflow-pipelines PipelineClass's
+	// namespace (queueNamespaces).
 	PipelinesNamespace string
 	// SystemNamespace is where a cluster-isolated tenant's reservation Placement (and the
 	// ManagedClusterSetBinding it needs) lives: a Tenant is cluster-scoped, OCM Placements are
@@ -104,6 +108,7 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=clusterqueues;localqueues,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=pipelineclasses,verbs=get;list;watch
 
 // Reconcile converges tenant.Spec.Quotas.MaxUSDPerDay into a matching LiteLLM team and
 // tenant.Spec.Quotas.MaxGPUs into a per-tenant Kueue ClusterQueue/LocalQueue pair (M12e),
@@ -264,12 +269,53 @@ func (r *TenantReconciler) syncKueueQueues(ctx context.Context, tenant *platform
 	if err := r.Applier.Apply(ctx, cq, tenant); err != nil {
 		return fmt.Errorf("applying ClusterQueue %q: %w", cq.GetName(), err)
 	}
-	lq := pkgkueue.BuildLocalQueue(tenant, r.PipelinesNamespace)
-	if err := r.Applier.Apply(ctx, lq, tenant); err != nil {
-		return fmt.Errorf("applying LocalQueue %q: %w", lq.GetName(), err)
+	namespaces, err := r.queueNamespaces(ctx)
+	if err != nil {
+		return err
+	}
+	for _, ns := range namespaces {
+		lq := pkgkueue.BuildLocalQueue(tenant, ns)
+		if err := r.Applier.Apply(ctx, lq, tenant); err != nil {
+			return fmt.Errorf("applying LocalQueue %q in %s: %w", lq.GetName(), ns, err)
+		}
 	}
 	return nil
 }
+
+// queueNamespaces are where a tenant's LocalQueue goes: the pipelines namespace, where the
+// platform's Argo runs builds, and the namespace of each kubeflow-pipelines PipelineClass that
+// exists here, where Kubeflow runs them (a build's executor pods carry the tenant's queue).
+func (r *TenantReconciler) queueNamespaces(ctx context.Context) ([]string, error) {
+	out := []string{r.PipelinesNamespace}
+	var classes platformv1beta1.PipelineClassList
+	if err := r.List(ctx, &classes); err != nil {
+		return nil, fmt.Errorf("listing PipelineClasses: %w", err)
+	}
+	for _, c := range classes.Items {
+		k := c.Spec.KubeflowPipelines
+		if c.Spec.Provider != platformv1beta1.PipelineProviderKubeflow || k == nil {
+			continue
+		}
+		ns := k.Namespace
+		if ns == "" {
+			ns = defaultKubeflowNamespace
+		}
+		if slices.Contains(out, ns) {
+			continue
+		}
+		if err := r.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue // Kubeflow is not installed here yet; its class is not Ready either
+			}
+			return nil, err
+		}
+		out = append(out, ns)
+	}
+	return out, nil
+}
+
+// defaultKubeflowNamespace is where standalone Kubeflow Pipelines runs pods.
+const defaultKubeflowNamespace = "kubeflow"
 
 func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platformv1beta1.Tenant) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(tenant, platformv1beta1.Finalizer) {
@@ -296,6 +342,21 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platform
 func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.Tenant{}).
+		// A kubeflow-pipelines class added later needs every tenant's LocalQueue in its namespace.
+		Watches(&platformv1beta1.PipelineClass{}, handler.EnqueueRequestsFromMapFunc(r.allTenants)).
 		Named("tenant").
 		Complete(r)
+}
+
+// allTenants enqueues every Tenant.
+func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []reconcile.Request {
+	var tenants platformv1beta1.TenantList
+	if err := r.List(ctx, &tenants); err != nil {
+		return nil
+	}
+	reqs := make([]reconcile.Request, 0, len(tenants.Items))
+	for _, t := range tenants.Items {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKey{Name: t.Name}})
+	}
+	return reqs
 }

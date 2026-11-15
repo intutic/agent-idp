@@ -1,0 +1,136 @@
+# PIPELINE DEFINITION
+# Name: agentidp-finetune-unsloth
+# Description: Unsloth QLoRA fine-tune of a Hugging Face base on one GPU (the Kubeflow twin of the chart's aidp-finetune-unsloth-real); its adapter is export 0.
+# Inputs:
+#    adapter_name: str [Default: 'export-0']
+#    base_model: str [Default: '']
+#    bucket: str [Default: 'models']
+#    max_steps: int [Default: 30.0]
+#    object_store_endpoint: str [Default: '']
+#    object_store_region: str [Default: 'us-east-1']
+#    s3_prefix: str [Default: '']
+components:
+  comp-unsloth-finetune:
+    executorLabel: exec-unsloth-finetune
+    inputDefinitions:
+      parameters:
+        adapter_name:
+          parameterType: STRING
+        base_model:
+          parameterType: STRING
+        bucket:
+          parameterType: STRING
+        max_steps:
+          parameterType: NUMBER_INTEGER
+        object_store_endpoint:
+          parameterType: STRING
+        object_store_region:
+          parameterType: STRING
+        s3_prefix:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-unsloth-finetune:
+      container:
+        args:
+        - '{{$.inputs.parameters[''base_model'']}}'
+        - '{{$.inputs.parameters[''adapter_name'']}}'
+        - '{{$.inputs.parameters[''s3_prefix'']}}'
+        - '{{$.inputs.parameters[''max_steps'']}}'
+        - '{{$.inputs.parameters[''bucket'']}}'
+        - '{{$.inputs.parameters[''object_store_endpoint'']}}'
+        - '{{$.inputs.parameters[''object_store_region'']}}'
+        command:
+        - /bin/sh
+        - -c
+        - "\nset -e\nif [ -n \"$6\" ]; then export AWS_ENDPOINT_URL=\"$6\"; fi\nexport\
+          \ AWS_DEFAULT_REGION=\"$7\" AWS_REQUEST_CHECKSUM_CALCULATION=when_required\
+          \ \\\n  AWS_RESPONSE_CHECKSUM_VALIDATION=when_required\nexec python train.py\
+          \ --base-model=\"$1\" --adapter-name=\"$2\" --s3-prefix=\"$3\" --max-steps=\"\
+          $4\" \\\n  --s3-bucket=\"$5\"\n"
+        - unsloth
+        image: unsloth-finetune:dev
+        resources:
+          accelerator:
+            count: '1'
+            resourceCount: '1'
+            resourceType: nvidia.com/gpu
+            type: nvidia.com/gpu
+pipelineInfo:
+  description: Unsloth QLoRA fine-tune of a Hugging Face base on one GPU (the Kubeflow
+    twin of the chart's aidp-finetune-unsloth-real); its adapter is export 0.
+  name: agentidp-finetune-unsloth
+root:
+  dag:
+    tasks:
+      unsloth-finetune:
+        cachingOptions: {}
+        componentRef:
+          name: comp-unsloth-finetune
+        inputs:
+          parameters:
+            adapter_name:
+              componentInputParameter: adapter_name
+            base_model:
+              componentInputParameter: base_model
+            bucket:
+              componentInputParameter: bucket
+            max_steps:
+              componentInputParameter: max_steps
+            object_store_endpoint:
+              componentInputParameter: object_store_endpoint
+            object_store_region:
+              componentInputParameter: object_store_region
+            s3_prefix:
+              componentInputParameter: s3_prefix
+        taskInfo:
+          name: unsloth-finetune
+  inputDefinitions:
+    parameters:
+      adapter_name:
+        defaultValue: export-0
+        isOptional: true
+        parameterType: STRING
+      base_model:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      bucket:
+        defaultValue: models
+        isOptional: true
+        parameterType: STRING
+      max_steps:
+        defaultValue: 30.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+      object_store_endpoint:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+      object_store_region:
+        defaultValue: us-east-1
+        isOptional: true
+        parameterType: STRING
+      s3_prefix:
+        defaultValue: ''
+        isOptional: true
+        parameterType: STRING
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.0
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-unsloth-finetune:
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: AWS_ACCESS_KEY_ID
+              secretKey: accessKeyId
+            - envVar: AWS_SECRET_ACCESS_KEY
+              secretKey: secretAccessKey
+            optional: false
+            secretName: agentidp-object-store
+            secretNameParameter:
+              runtimeValue:
+                constant: agentidp-object-store

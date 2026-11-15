@@ -167,3 +167,10 @@ dex:
 kagent:
   substrateSandboxes:
     enabled: true
+# The kind and GKE lanes run the platform's Argo with this instanceID (bootstrap patches the
+# controller's ConfigMap), so a Kubeflow Pipelines Argo beside it stays separate (M62).
+argo:
+  instanceID: agentidp
+# Kubeflow Pipelines builds (WITH_KFP=1, hack/kind/install-kfp.sh) read and write the chart's MinIO.
+objectStore:
+  extraClientNamespaces: [kubeflow]

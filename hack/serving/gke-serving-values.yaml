@@ -10,6 +10,9 @@ memory: {enabled: false}
 # installs Argo Workflows and points its repository at this MinIO, as hack/kind/bootstrap.sh does.
 minio: {enabled: true}
 sandboxPool: {enabled: false}
+# The lane's Argo runs with instanceID agentidp (the script patches its ConfigMap), so the
+# operator must stamp it on its Workflows or none of them runs.
+argo: {instanceID: agentidp}
 testDoubles: {enabled: false}
 networkPolicy: {enabled: false}
 kueue: {enabled: false}

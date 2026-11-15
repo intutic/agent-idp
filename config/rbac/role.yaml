@@ -448,6 +448,7 @@ rules:
   - modelbuilds/status
   - modelpools/status
   - pipelinebindings/status
+  - pipelineclasses/status
   - platforminventories/status
   - providerpolicies/status
   - runtimeconnectors/status
@@ -473,6 +474,7 @@ rules:
   - modelbuilds/finalizers
   - modelpools/finalizers
   - pipelinebindings/finalizers
+  - pipelineclasses/finalizers
   - providerpolicies/finalizers
   - sandboxservices/finalizers
   - tenants/finalizers
@@ -510,6 +512,7 @@ rules:
   - platform.agentidp.io
   resources:
   - fleetclusters
+  - pipelineclasses
   - sandboxservices
   - workspaces
   verbs:

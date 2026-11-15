@@ -257,4 +257,12 @@ resources:
   kind: ServingClass
   path: github.com/intutic/agent-idp/api/v1beta1
   version: v1beta1
+- api:
+    crdVersion: v1
+  controller: true
+  domain: agentidp.io
+  group: platform
+  kind: PipelineClass
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 version: "3"
