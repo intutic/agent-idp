@@ -105,6 +105,36 @@ var _ = Describe("SandboxClassReconciler", func() {
 			To(Equal(metav1.ConditionTrue), "HostKernel over runc is an honest claim")
 	})
 
+	It("says when no node matches a RuntimeClass, staying Ready, and refuses gVisor on CRI-O nodes that cannot run it", func() {
+		sel := map[string]string{"e2e.agentidp.io/rt-" + suffix: "true"}
+		kata := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "sc-kata-" + suffix}, Handler: "kata-qemu-runtime-rs",
+			Scheduling: &nodev1.Scheduling{NodeSelector: sel}}
+		Expect(k8sClient.Create(ctx, kata)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, kata) })
+		c := ready(agentSandboxClass("kata-"+suffix, kata.Name, ""))
+		Expect(c.Status).To(Equal(metav1.ConditionTrue), "a pool that scales from zero must still get its first pod")
+		Expect(c.Message).To(ContainSubstring("no node matches its nodeSelector"))
+
+		By("gVisor on nodes whose CRI-O predates 1.37")
+		gv := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "sc-gv-" + suffix}, Handler: "runsc",
+			Scheduling: &nodev1.Scheduling{NodeSelector: sel}}
+		Expect(k8sClient.Create(ctx, gv)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, gv) })
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "okd-" + suffix, Labels: sel}}
+		Expect(k8sClient.Create(ctx, node)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, node) })
+		node.Status.NodeInfo.ContainerRuntimeVersion = "cri-o://1.35.1-2.rhaos4.22"
+		Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
+		c = ready(agentSandboxClass("gv-crio-"+suffix, gv.Name, ""))
+		Expect(c.Reason).To(Equal("RuntimeUnsupportedByNodeRuntime"))
+		Expect(c.Message).To(And(ContainSubstring("CRI-O 1.37"), ContainSubstring("Kata")))
+
+		By("the Kata class now has a node")
+		c = ready(agentSandboxClass("kata2-"+suffix, kata.Name, ""))
+		Expect(c.Status).To(Equal(metav1.ConditionTrue))
+		Expect(c.Message).NotTo(ContainSubstring("no node matches"))
+	})
+
 	It("is Ready for a Substrate class with a default SandboxConfig and kagent's pool of the same class", func() {
 		source := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "ate.dev/v1", "kind": "WorkerPool",

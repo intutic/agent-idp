@@ -798,6 +798,14 @@ sandboxClasses:
     isolation: Sandboxed
     substrate:
       sandboxClass: gvisor
+  # A Kata class, for a cluster running kata-deploy (RuntimeClass kata-qemu-runtime-rs, its
+  # default shim), OpenShift sandboxed containers (kata) or AKS (kata-vm-isolation). Its nodes
+  # need /dev/kvm. Off by default: the RuntimeClass exists only where Kata is installed.
+  # kata:
+  #   provider: agent-sandbox
+  #   isolation: Sandboxed
+  #   agentSandbox:
+  #     runtimeClassName: kata-qemu-runtime-rs
 
 # harnessClasses: the HarnessClass objects this release installs, one per built-in harness
 # framework, keyed by class name. A ManagedAgent's spec.harness.type names a class

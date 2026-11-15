@@ -1,0 +1,39 @@
+# The KVM lane VM (provider-hub part 2, slice 13): an Ubuntu VM on this Mac with nested
+# virtualization, so its guest has /dev/kvm for Kata Containers and Agent Substrate's microvm
+# class, which kind under Docker Desktop cannot offer (its kernel has no KVM).
+#
+# Needs Apple M3 or later and macOS 15 or later (Lima's vz driver). Start it with
+# hack/lanes/kvm-up.sh; it runs k3s, single node, pinned below.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/ubuntu-24.04
+vmType: vz
+nestedVirtualization: true
+cpus: 6
+memory: 12GiB
+disk: 60GiB
+mounts: []
+containerd:
+  system: false
+  user: false
+provision:
+- mode: system
+  script: |
+    #!/bin/sh
+    set -eu
+    # Kata needs these on the host; kata-deploy also loads them, but only after it starts.
+    modprobe vhost_vsock vhost_net || true
+    if [ ! -d /var/lib/rancher/k3s ]; then
+      curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="v1.36.6+k3s1" \
+        INSTALL_K3S_EXEC="server --write-kubeconfig-mode 644 --disable traefik" sh -
+    fi
+probes:
+- script: |
+    #!/bin/bash
+    set -eu
+    timeout 300 bash -c 'until test -f /etc/rancher/k3s/k3s.yaml; do sleep 3; done'
+  hint: k3s did not write its kubeconfig
+copyToHost:
+- guest: /etc/rancher/k3s/k3s.yaml
+  host: "{{.Dir}}/copied-from-guest/kubeconfig.yaml"
+  deleteOnStop: true

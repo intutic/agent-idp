@@ -383,6 +383,8 @@ rules:
   - runtimeclasses
   verbs:
   - get
+  - list
+  - watch
 - apiGroups:
   - platform.agentidp.io
   resources:

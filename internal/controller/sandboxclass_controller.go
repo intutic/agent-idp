@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -141,7 +142,76 @@ func (r *SandboxClassReconciler) checkAgentSandbox(ctx context.Context, spec *pl
 	if hostKernelHandlers[rc.Handler] && isolation != platformv1beta1.SandboxIsolationHostKernel {
 		return "IsolationMismatch", fmt.Sprintf("RuntimeClass %s runs handler %s, which shares the host kernel: set isolation: HostKernel, or name a sandboxing RuntimeClass", rc.Name, rc.Handler), nil
 	}
-	return "BackendInstalled", fmt.Sprintf("agent-sandbox under RuntimeClass %s (handler %s)", rc.Name, rc.Handler), nil
+	matching, err := r.nodesFor(ctx, rc)
+	if err != nil {
+		return "", "", err
+	}
+	if rc.Handler == gvisorHandler {
+		if v, unsupported := crioWithoutGVisor(matching); unsupported {
+			return "RuntimeUnsupportedByNodeRuntime", fmt.Sprintf("RuntimeClass %s runs gVisor (handler runsc), and the nodes it selects run %s: gVisor under CRI-O needs CRI-O %s or later. "+
+				"Use a Kata RuntimeClass, or an Agent Substrate gVisor class, which runs gVisor itself", rc.Name, v, minCRIOForGVisor), nil
+		}
+	}
+	msg := fmt.Sprintf("agent-sandbox under RuntimeClass %s (handler %s)", rc.Name, rc.Handler)
+	if len(matching) == 0 && rc.Scheduling != nil && len(rc.Scheduling.NodeSelector) > 0 {
+		// Still Ready: a class that is not Ready creates no pod, and a node pool scaling from zero
+		// would then never get its first node.
+		msg += fmt.Sprintf("; no node matches its nodeSelector %v now", rc.Scheduling.NodeSelector)
+	}
+	return "BackendInstalled", msg, nil
+}
+
+// gvisorHandler is gVisor's CRI handler; minCRIOForGVisor the first CRI-O that runs it
+// (runtime_type "vm" with containerd-shim-runsc-v1, cri-o#9974).
+const (
+	gvisorHandler    = "runsc"
+	minCRIOForGVisor = "1.37"
+)
+
+// nodesFor lists the nodes rc's pods may run on (all nodes when it selects none).
+func (r *SandboxClassReconciler) nodesFor(ctx context.Context, rc *nodev1.RuntimeClass) ([]corev1.Node, error) {
+	nodes := &corev1.NodeList{}
+	opts := []client.ListOption{}
+	if rc.Scheduling != nil && len(rc.Scheduling.NodeSelector) > 0 {
+		opts = append(opts, client.MatchingLabels(rc.Scheduling.NodeSelector))
+	}
+	if err := r.Reader.List(ctx, nodes, opts...); err != nil {
+		return nil, fmt.Errorf("listing nodes: %w", err)
+	}
+	return nodes.Items, nil
+}
+
+// crioWithoutGVisor reports whether every one of nodes (at least one) runs a CRI-O older than
+// minCRIOForGVisor, and the first such runtime version.
+func crioWithoutGVisor(nodes []corev1.Node) (string, bool) {
+	if len(nodes) == 0 {
+		return "", false
+	}
+	for i := range nodes {
+		v := nodes[i].Status.NodeInfo.ContainerRuntimeVersion
+		ver, ok := strings.CutPrefix(v, "cri-o://")
+		if !ok || !versionBelow(ver, minCRIOForGVisor) {
+			return "", false
+		}
+	}
+	return nodes[0].Status.NodeInfo.ContainerRuntimeVersion, true
+}
+
+// versionBelow reports whether the major.minor of a dotted version is below want's ("1.37"). A
+// version it cannot read is not below: the class is then not refused on a guess.
+func versionBelow(v, want string) bool {
+	parse := func(s string) (int, int, bool) {
+		parts := strings.SplitN(s, ".", 3)
+		if len(parts) < 2 {
+			return 0, 0, false
+		}
+		maj, err1 := strconv.Atoi(parts[0])
+		minor, err2 := strconv.Atoi(parts[1])
+		return maj, minor, err1 == nil && err2 == nil
+	}
+	vm, vn, ok := parse(v)
+	wm, wn, _ := parse(want)
+	return ok && (vm < wm || (vm == wm && vn < wn))
 }
 
 // hostKernelHandlers are the CRI handlers known to run containers on the host kernel. A class

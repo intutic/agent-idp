@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,9 +55,12 @@ var _ = Describe("SandboxReconciler hibernation=Snapshot", func() {
 		sandbox string
 		created time.Time
 	}
-	ready := func(storageConfig string) harnessState {
+	ready := func(storageConfig string, runtime ...string) harnessState {
 		ma := newSandboxTestAgent("snap-" + randSuffix())
 		ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), TTLSeconds: 60, Hibernation: platformv1beta1.SandboxHibernationSnapshot}
+		if len(runtime) > 0 {
+			ma.Spec.Sandbox.Runtime = runtime[0]
+		}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, ma) })
 		clock := time.Now()
@@ -305,6 +309,20 @@ var _ = Describe("SandboxReconciler hibernation=Snapshot", func() {
 			ps.SetGroupVersionKind(sandbox.PodSnapshotGVK)
 			return apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: h.ma.Namespace, Name: "old-" + h.ma.Name}, ps))
 		}).Should(BeTrue(), "the stale snapshot is deleted")
+	})
+
+	It("suspends a Kata sandbox like hibernation=Suspend, and says so: Pod Snapshots checkpoint gVisor only", func() {
+		rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata"}, Handler: "kata-qemu-runtime-rs"}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, rc))).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, rc) })
+		h := ready("gs://snapshots", "kata")
+		*h.clock = h.created.Add(2 * time.Minute)
+		outcome, err := h.r.Reconcile(ctx, h.ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome.Reason).To(Equal(reasonSandboxSuspended))
+		Expect(memory(h).Reason).To(Equal(reasonMemoryUnavailable))
+		Expect(memory(h).Message).To(ContainSubstring("runs under Kata (RuntimeClass kata)"))
+		Expect(trigger(h)).To(BeNil(), "no checkpoint is asked of a Kata pod")
 	})
 
 	It("suspends like hibernation=Suspend, and says so, where there are no Pod Snapshots", func() {

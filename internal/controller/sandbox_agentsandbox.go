@@ -22,9 +22,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -88,6 +90,7 @@ const defaultSandboxTTL = 30 * time.Minute
 
 // +kubebuilder:rbac:groups=extensions.agents.x-k8s.io,resources=sandboxtemplates;sandboxwarmpools;sandboxclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get;list;watch
 // Read uncached, as unstructured (no informers): a Sandbox's pod, and GKE's snapshot objects.
 // +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshotpolicies,verbs=get;create;patch
 // +kubebuilder:rbac:groups=podsnapshot.gke.io,resources=podsnapshotmanualtriggers,verbs=get;list;create
@@ -624,6 +627,13 @@ func (r *SandboxReconciler) snapshotBeforeSuspend(ctx context.Context, ma *platf
 			"this cluster serves no GKE Pod Snapshots (or the chart's sandboxSnapshots are off): the sandbox suspends like hibernation=Suspend, keeping its workspace but not its memory")
 		return true, nil
 	}
+	if rc, kata, err := r.runsUnderKata(ctx, ma); err != nil {
+		return false, err
+	} else if kata {
+		setCondition(&ma.Status.Conditions, ma.Generation, platformv1beta1.ConditionSandboxMemory, metav1.ConditionFalse, reasonMemoryUnavailable,
+			"the sandbox runs under Kata (RuntimeClass "+rc+"), and GKE Pod Snapshots checkpoint gVisor sandboxes only: it suspends like hibernation=Suspend, keeping its workspace but not its memory")
+		return true, nil
+	}
 	if err := r.Client.Patch(ctx, sandbox.BuildPodSnapshotPolicy(ma.Namespace, r.SnapshotStorageConfig), client.Apply, //nolint:staticcheck // see Applier.Apply
 		client.FieldOwner(hibernationFieldManager), client.ForceOwnership); err != nil {
 		return false, fmt.Errorf("applying PodSnapshotPolicy: %w", err)
@@ -715,6 +725,33 @@ func (r *SandboxReconciler) reportRestore(ctx context.Context, ma *platformv1bet
 			"the sandbox resumed without its memory: no Ready snapshot matched the new pod, so GKE started it fresh (the template changed, which drops the agent's snapshots so the new configuration takes effect; or a snapshot expired or was deleted; or the node series or GKE Sandbox version changed); the workspace volume is intact")
 	}
 	return nil
+}
+
+// runsUnderKata reports whether ma's sandbox pod runs under a Kata RuntimeClass (a handler named
+// kata*, the definition pkg/harness/conformance uses), and that RuntimeClass's name.
+func (r *SandboxReconciler) runsUnderKata(ctx context.Context, ma *platformv1beta1.ManagedAgent) (string, bool, error) {
+	name := ma.Spec.Sandbox.Runtime
+	if mapped := r.RuntimeClassNames[name]; mapped != "" {
+		name = mapped
+	}
+	if ma.Spec.Sandbox.ClassName != "" {
+		class := &platformv1beta1.SandboxClass{}
+		if err := r.Client.Get(ctx, client.ObjectKey{Name: ma.Spec.Sandbox.ClassName}, class); err != nil {
+			return "", false, client.IgnoreNotFound(err)
+		}
+		if class.Spec.AgentSandbox == nil {
+			return "", false, nil
+		}
+		name = class.Spec.AgentSandbox.RuntimeClassName
+	}
+	if name == "" {
+		return "", false, nil
+	}
+	rc := &nodev1.RuntimeClass{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: name}, rc); err != nil {
+		return "", false, client.IgnoreNotFound(err)
+	}
+	return name, strings.HasPrefix(rc.Handler, "kata"), nil
 }
 
 func (r *SandboxReconciler) snapshotsAvailable() bool {

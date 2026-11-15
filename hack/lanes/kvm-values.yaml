@@ -1,0 +1,11 @@
+# Chart values for the KVM lane (hack/lanes/kvm-up.sh): the operator, its webhooks and
+# agent-sandbox classes, nothing the Kata and microVM specs do not use. The lane VM has 12 GiB;
+# the platform's full dev stack needs more than that.
+litellm: {enabled: false}
+metering: {enabled: false}
+memory: {enabled: false}
+apiServer: {enabled: false}
+workflowTemplates: {enabled: false}
+sandboxPool: {enabled: false}
+operator:
+  leaderElection: false

@@ -177,4 +177,44 @@ Substrate classes need Agent Substrate installed with the extra steps in
 [openshift.md](openshift.md#agent-substrate-and-kagent); the chart then renders the
 `agent-substrate` SCC and the operator grants it to each Workspace namespace's workers. An
 `agent-sandbox` class over gVisor does not run there (CRI-O 1.35); name a Kata RuntimeClass
-instead.
+instead. Such a class says so itself: on nodes that all run CRI-O older than 1.37 a class whose
+RuntimeClass uses gVisor's `runsc` is not Ready (`RuntimeUnsupportedByNodeRuntime`).
+
+## Kata Containers
+
+Kata runs each sandbox in its own lightweight VM, so its nodes need `/dev/kvm` (bare metal, or
+nested virtualisation). An `agent-sandbox` class names the RuntimeClass the cluster's Kata install
+serves:
+
+| Where | How Kata is installed | RuntimeClass |
+|---|---|---|
+| Any cluster with KVM nodes | `kata-deploy` Helm chart (`oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy`) | `kata-qemu-runtime-rs` (its default shim) and `kata-<shim>` for each shim enabled |
+| OpenShift | OpenShift sandboxed containers operator | `kata` |
+| AKS | `--workload-runtime KataVmIsolation` (Azure Linux, Gen2 sizes with nested virtualisation) | `kata-vm-isolation` |
+| GKE | `kata-deploy` on Ubuntu node pools created with `--enable-nested-virtualization` (N2 Intel; COS blocks its installer) | as kata-deploy |
+| EKS | `kata-deploy` on bare-metal instances, or C8i/M8i/R8i with nested virtualisation | as kata-deploy |
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: SandboxClass
+metadata: {name: kata}
+spec:
+  provider: agent-sandbox
+  isolation: Sandboxed
+  agentSandbox: {runtimeClassName: kata-qemu-runtime-rs}
+```
+
+The chart's `sandboxClasses` carries this as a commented example. Agents and sandbox services that
+use `sandbox.runtime: kata` instead map it with `operator.env.runtimeClassNames`
+([openshift.md](openshift.md#sandboxes-under-kata)).
+
+- kata-deploy labels the nodes it installs on, and its RuntimeClasses select them. A class whose
+  RuntimeClass matches no node now stays Ready and says so in its message, so a node pool that
+  scales from zero still gets its first pod.
+- `sandbox.hibernation: Snapshot` keeps a sandbox's memory with GKE Pod Snapshots, which
+  checkpoint gVisor sandboxes only. Under Kata the sandbox suspends like `Suspend`, keeping its
+  workspace, and its `SandboxMemory` condition says why.
+- On arm64, kata-deploy enables only its QEMU shims. Firecracker (`kata-fc`) is amd64-only and
+  needs containerd's devmapper snapshotter; Kata's GPU and confidential-computing classes need
+  their own hardware. A class can name any of their RuntimeClasses, and the platform does not
+  test them.
