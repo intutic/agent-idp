@@ -825,6 +825,9 @@ type ModelAccessStatus struct {
 	// virtual key, sent as Authorization: Bearer <key>. Its budget is
 	// spec.guardrails.costCeilingUSD.
 	APIKeySecret string `json:"apiKeySecret"`
+	// model is the model name the key may call on the router.
+	// +optional
+	Model string `json:"model,omitempty"`
 }
 
 // +kubebuilder:object:root=true

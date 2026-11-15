@@ -513,6 +513,18 @@ func TestShellMarkerCallsTheShellToolWithItsSchemasArguments(t *testing.T) {
 	}
 }
 
+// A prompt line "mockllm-call-shell: <command>" names the command (a Harbor task for a replayed CLI).
+func TestShellMarkerLineNamesTheCommand(t *testing.T) {
+	prompt := "Write the greeting.\n" + shellMarker + ": echo hi > /app/greeting.txt\n"
+	schema := map[string]json.RawMessage{"Bash": json.RawMessage(`{"properties":{"command":{"type":"string"}}}`)}
+	if got := toolFor([]string{"Read", "Bash"}, prompt, schema); got != "Bash" {
+		t.Fatalf("called %q, want Bash", got)
+	}
+	if args := toolArguments("Bash", schema, prompt); args != `{"command":"echo hi \u003e /app/greeting.txt"}` {
+		t.Errorf("args %s", args)
+	}
+}
+
 // Antigravity's lazy MCP tools, listed in its system message once the platform's guardian has
 // translated its Gemini call to Chat Completions: the reverse tool is called through call_mcp_tool.
 func TestALazyMCPToolOverChatCompletions(t *testing.T) {

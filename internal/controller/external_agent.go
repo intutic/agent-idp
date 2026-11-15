@@ -231,7 +231,7 @@ func (r *KagentModelReconciler) reconcileExternal(ctx context.Context, ma *platf
 	if err != nil {
 		return subreconcilers.Outcome{}, err
 	}
-	ma.Status.ModelAccess = &platformv1beta1.ModelAccessStatus{BaseURL: baseURL, APIKeySecret: secret}
+	ma.Status.ModelAccess = &platformv1beta1.ModelAccessStatus{BaseURL: baseURL, APIKeySecret: secret, Model: target.RouterModelName}
 	return subreconcilers.Reconciled("VirtualKeyIssued"), nil
 }
 

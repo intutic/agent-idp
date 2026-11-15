@@ -302,6 +302,7 @@ spec:
 		Expect(condition("ModelReady")).To(Equal("True/VirtualKeyIssued"))
 		Expect(field(testNamespace, "managedagent", agentName, "{.status.endpoint}")).To(Equal(agentURL))
 		Expect(field(testNamespace, "managedagent", agentName, "{.status.modelAccess.baseURL}")).To(Equal(gatewayEndpoint + "/llm/v1"))
+		Expect(field(testNamespace, "managedagent", agentName, "{.status.modelAccess.model}")).To(Equal("mockllm"), "the model the key may call")
 		pods, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get", "pods", "-o", "name"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.Fields(pods)).To(ConsistOf("pod/"+curlPodNameM15), "no harness, sandbox or guardian of the agent's runs here")

@@ -76,7 +76,7 @@ async def test_a_trial_end_to_end(env, tmp_path):
 
     res = await e.exec("echo hi", cwd="/app", env={"A": "1"}, timeout_sec=30)
     assert (res.return_code, res.stdout) == (0, "out")
-    assert service.execs[-1] == {"command": "echo hi", "cwd": "/app", "env": {"A": "1"}, "timeoutSeconds": 30}
+    assert service.execs[-1] == {"command": "bash -c 'echo hi'", "cwd": "/app", "env": {"A": "1"}, "timeoutSeconds": 30}
     assert (await e.exec("fail")).return_code == 3
 
     src = tmp_path / "solve.sh"
@@ -89,11 +89,33 @@ async def test_a_trial_end_to_end(env, tmp_path):
     assert service.sandboxes == {}
 
 
+async def test_a_directory_mounted_from_a_configmap_uploads_its_files(env, tmp_path):
+    import io
+    import tarfile
+    e, service = env
+    await e.start(force_build=False)
+    # A ConfigMap volume: each file is a link into ..data, itself a link to a timestamped dir.
+    mount = tmp_path / "tests"
+    (mount / "..2026_11_15").mkdir(parents=True)
+    (mount / "..2026_11_15" / "test.sh").write_text("exit 0\n")
+    (mount / "..data").symlink_to("..2026_11_15")
+    (mount / "test.sh").symlink_to("..data/test.sh")
+    await e.upload_dir(mount, "/tests")
+    (staged,) = [v for k, v in service.files.items() if k.startswith("/tmp/agentidp-upload-")]
+    with tarfile.open(fileobj=io.BytesIO(staged)) as tar:
+        members = {m.name: m for m in tar.getmembers()}
+        assert sorted(members) == [".", "./test.sh"]
+        assert members["./test.sh"].isfile() and tar.extractfile("./test.sh").read() == b"exit 0\n"
+
+
 async def test_a_user_other_than_root_runs_through_su(env):
     e, service = env
     await e.start(force_build=False)
     await e.exec("whoami", user="agent")
-    assert service.execs[-1]["command"] == "su agent -s /bin/bash -c whoami"
+    assert service.execs[-1]["command"] == "su agent -s /bin/bash -c 'bash -c whoami'"
+    await e.exec("set -o pipefail; true")
+    assert service.execs[-1]["command"] == "bash -c 'set -o pipefail; true'"
+    assert service.execs[-1]["timeoutSeconds"] == 3600, "no timeout from Harbor means the server's maximum"
 
 
 async def test_refusals(env, tmp_path):

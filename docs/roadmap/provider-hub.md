@@ -111,7 +111,8 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 13 | M58 | A KVM lane VM; Kata; the microVM spec runs; gVisor under CRI-O reported by the class | Lane VM |
 | 14 | M59 | A MicroShift lane for the OpenShift API surface; the OKD lanes scripted | Lane VM |
 | 15 | M60 | Harbor: a sandbox service on any class, a per-image sandbox API, the environment plug-in, eval runs | kind |
-| 16 | M60b | Harbor evaluates a ManagedAgent | kind |
+| 16 | M60b | Harbor evaluates a ManagedAgent by Replay (Decisions) | kind |
+| 16b | M60b | Harbor evaluates a ManagedAgent by Bridge: a clone per trial with the trial's environment as an MCP tool | kind |
 | 17 | M61 | `ServingClass`; AIBrix | envtest; kind, nightly |
 | 18 | M62 | Argo instance ID; `PipelineClass`; Kubeflow Pipelines | kind |
 | 19 | M63 | The out-of-tree sandbox provider contract, the provider inventory, the conformance suite | kind |
@@ -323,6 +324,25 @@ Each slice has a live gate and waits for a go-ahead before the next.
 - Rationale: the user asked for every held-back item to be addressed. Upstream changed for four
   of them since 2026-11-11 (KubeVirt's emulation fix, Substrate's per-template location,
   kagent's mutable pool reference, KAI joining the CNCF).
+
+### Part 2: Harbor evaluates a ManagedAgent, Replay first — 2026-11-15
+
+- Decision: Replay ships in slice 16; Bridge follows as slice 16b.
+  - Replay runs the agent's CLI as a Harbor installed agent in each trial's sandbox, on a key
+    minted for the run: an External ManagedAgent with the agent's model and the run's budget,
+    deleted at the end. `ModelAccessStatus` gains `model`, the router model the key allows.
+  - Native services gain `native.gateway`: on Cilium, `egressCIDRs` cannot open the gateway,
+    because CIDR rules there match external addresses only.
+  - The plug-in runs commands under `bash`, creates Harbor's artifacts directory, sends the
+    server's maximum exec timeout when Harbor sends none (the 60-second default killed installs),
+    and follows symlinks when uploading a directory (tasks mounted from a ConfigMap).
+- Rationale (spike on kind, 2026-11-15):
+  - Replay: Claude Code installed and answered through the gateway on the run's key, in about
+    80 seconds a trial with mockllm.
+  - Bridge: a framework agent bound to an MCP Service answered from its tool 64 seconds after
+    creation (M31's AutoGen spec), so a clone per trial is affordable. It needs its own pieces:
+    an MCP server in the runner backed by Harbor's environment calls, the clone lifecycle, and
+    an A2A client. They make a slice of their own.
 
 ## Not building
 

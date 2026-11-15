@@ -93,6 +93,7 @@ then prints the summary. The trials' directories (trajectories, verifier output)
 | `images` | Image prefixes a caller may start a sandbox from, matched on the full name (`python:3.12` is `docker.io/library/python:3.12`). `spec.image` is always allowed and is the default. |
 | `user` | `NonRoot` (default) or `Root`: user 0 with the runtime's default capabilities, never privileged. Refused on a runtime that shares the host kernel (`runc`, a `HostKernel` class) and where the cluster assigns user IDs (OpenShift). |
 | `egress` | `None` (default: DNS and `egressCIDRs` only) or `Internet` (everything but private and link-local addresses). |
+| `gateway` | `true` admits the sandboxes to the platform's gateway, where an agent running inside one calls the model router with a key. `egressCIDRs` cannot do this on CNIs that apply CIDR rules to external addresses only (Cilium). |
 
 `auth` is required. The API, under the service's URL:
 
@@ -113,6 +114,46 @@ to the service's tenant, as a TrueForge service's are.
 Not yet: Native on an Agent Substrate class (its actors come from one immutable template per image,
 and the relay carries only the daemon's two POST calls); the service reports `Invalid` there.
 Harbor's compose tasks (several containers per task) need a Docker daemon and are not supported.
+
+## Evaluate a ManagedAgent (Replay)
+
+Set `AGENTIDP_REPLAY_AGENT` to a ManagedAgent's name in the runner's namespace, and leave out
+`-a`/`-m`: the runner evaluates that agent. It works for agents whose harness wraps a coding CLI
+that Harbor installs:
+
+| Harness type | Harbor agent | API on the gateway |
+|---|---|---|
+| ClaudeCode | `claude-code` | Anthropic Messages |
+| Codex, Aider, Goose, OpenCode, OpenHands, QwenCode, Pi | `codex`, `aider`, `goose`, `opencode`, `openhands`, `qwen-coder`, `pi` | OpenAI |
+
+Only `claude-code` is checked end to end (M60b); the others are mapped by name and rely on
+Harbor's handling of `OPENAI_BASE_URL`. Any other harness type is refused by name.
+
+What runs in each trial's sandbox:
+
+- **The CLI**, installed by Harbor (`apt-get`, then the vendor's installer): the service needs
+  `native.user: Root`, `native.egress: Internet`, and memory for the install (M60b gives each
+  sandbox 3 GiB; Claude Code installs in about a minute under gVisor).
+- **The agent's model**, through the gateway (`native.gateway: true`) on a key minted for the run:
+  the runner creates a run identity, an External ManagedAgent named `<agent>-replay-<hex>` with
+  the agent's `spec.model` and `guardrails.costCeilingUSD` set to `AGENTIDP_REPLAY_BUDGET_USD`
+  (default 5), reads its key from `status.modelAccess`, and deletes it when the run ends, which
+  revokes the key. Spend is metered to that identity, under the agent's tenant.
+- **The agent's `harness.systemMessage`**, put before each task's instruction (Harbor's
+  `prompt_template_path`).
+- **Its tools that have an MCP URL**, with the bound Secret's token as `Authorization`. The
+  sandbox must reach them: a URL on the internet does with `egress: Internet`; a Service in the
+  cluster needs a NetworkPolicy of yours. UTCP tools and tools without a URL are left out and
+  listed in the summary's `replay.notes`.
+
+What does not run: the agent's harness container, its guardian, guardrails, approvals and memory.
+A Replay score measures the CLI, the model and the instructions, not what the platform wraps
+around them; the summary says so (`replay.notExercised`).
+
+The runner's ServiceAccount needs, in its namespace: `agentidp-editor` (it reads the agent and its
+ToolBindings and creates and deletes the run identity) and `get` on Secrets (the run key and tool
+credentials). M60b (`test/e2e/m60b_harbor_replay_test.go`) is a complete example, with the task
+mounted from a ConfigMap.
 
 ## Harbor without the plug-in
 

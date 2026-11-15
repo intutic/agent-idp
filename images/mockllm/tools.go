@@ -67,7 +67,7 @@ func takesCommand(schema json.RawMessage) bool {
 // the schema names one (command, cmd, script), as a string or an argv array, or as the one entry of
 // a commands list, and a description
 // where it has one.
-func shellArguments(schema json.RawMessage) string {
+func shellArguments(schema json.RawMessage, text string) string {
 	var s struct {
 		Properties map[string]struct {
 			Type any `json:"type"`
@@ -78,6 +78,9 @@ func shellArguments(schema json.RawMessage) string {
 	// The empty quotes keep shellRan out of the command's own text, which a CLI may quote when its
 	// hook refuses the call: only its output carries the marker.
 	cmd := "echo " + strings.Replace(shellRan, "-ran", "-''ran", 1)
+	if c := shellCommand(text); c != "" {
+		cmd = c
+	}
 	args := map[string]any{}
 	if _, ok := s.Properties["commands"]; ok {
 		args["commands"] = []string{cmd} // a list of whole commands (Cline's run_commands)
@@ -118,11 +121,22 @@ func shellArguments(schema json.RawMessage) string {
 	return string(b)
 }
 
+// shellCommand is the command a prompt names on a line "mockllm-call-shell: <command>" (a Harbor
+// task's instruction, so a replayed CLI does the task's work in its sandbox), or "".
+func shellCommand(text string) string {
+	for line := range strings.Lines(text) {
+		if _, cmd, ok := strings.Cut(line, shellMarker+": "); ok {
+			return strings.TrimSpace(cmd)
+		}
+	}
+	return ""
+}
+
 // toolArguments are the arguments of the model's call to name for a prompt: the shell command for
 // a shell tool under shellMarker, else the prompt's text.
 func toolArguments(name string, schemas map[string]json.RawMessage, text string) string {
 	if strings.Contains(text, shellMarker) && isShellTool(name) {
-		return shellArguments(schemas[name])
+		return shellArguments(schemas[name], text)
 	}
 	return echoArguments(text)
 }

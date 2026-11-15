@@ -1024,6 +1024,9 @@ spec:
                       (…/llm/agents/<namespace>/<name>/v1), its guardian and the Intutic proxy in front of the
                       router.
                     type: string
+                  model:
+                    description: model is the model name the key may call on the router.
+                    type: string
                 required:
                 - apiKeySecret
                 - baseURL

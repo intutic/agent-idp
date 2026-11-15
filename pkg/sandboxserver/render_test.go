@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/gateway"
 )
 
 func TestIDs(t *testing.T) {
@@ -64,9 +65,9 @@ func TestBuildNative(t *testing.T) {
 		Spec: platformv1beta1.SandboxServiceSpec{Flavor: platformv1beta1.SandboxServiceFlavorNative, Image: "python:3.12-slim-bookworm",
 			Runtime: "gvisor", MaxSandboxes: 4, IdleTTLSeconds: 600,
 			Native: &platformv1beta1.SandboxServiceNative{Images: []string{"docker.io/alexgshaw/"}, User: platformv1beta1.SandboxUserRoot,
-				Egress: platformv1beta1.SandboxEgressInternet}},
+				Egress: platformv1beta1.SandboxEgressInternet, Gateway: true}},
 	}
-	objs, err := Build(ss, Options{ServerImage: "server", ExecImage: "exec"})
+	objs, err := Build(ss, Options{ServerImage: "server", ExecImage: "exec", GatewayName: "gw", GatewayNamespace: "sys"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +80,20 @@ func TestBuildNative(t *testing.T) {
 	if csc["allowPrivilegeEscalation"] != false || csc["capabilities"] != nil || csc["privileged"] != nil {
 		t.Errorf("a Root sandbox keeps the runtime's default capabilities, never privileged: %v", csc)
 	}
-	var internet bool
+	var internet, gw bool
 	for _, rule := range objs.SandboxesNetworkPolicy.Spec.Egress {
 		for _, to := range rule.To {
 			if to.IPBlock != nil && to.IPBlock.CIDR == "0.0.0.0/0" && len(to.IPBlock.Except) == 4 {
 				internet = true
 			}
+			if to.PodSelector != nil && to.PodSelector.MatchLabels[gateway.PodLabelGatewayName] == "gw" &&
+				to.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "sys" {
+				gw = true
+			}
 		}
+	}
+	if !gw {
+		t.Errorf("native.gateway: no egress to the gateway's pods: %v", objs.SandboxesNetworkPolicy.Spec.Egress)
 	}
 	if !internet {
 		t.Errorf("egress Internet = %v", objs.SandboxesNetworkPolicy.Spec.Egress)

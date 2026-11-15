@@ -249,15 +249,30 @@ func sandboxEgress(cidrs []string) ([]networkingv1.NetworkPolicyEgressRule, erro
 var errNativeOnSubstrate = errors.New("the Native flavor runs on pod sandboxes (no class, or an agent-sandbox class); " +
 	"on an Agent Substrate class it is not available yet")
 
-// nativeEgress adds a Native service's internet egress to the sandboxes' egress rules.
-func nativeEgress(native *platformv1beta1.SandboxServiceNative, egress []networkingv1.NetworkPolicyEgressRule) []networkingv1.NetworkPolicyEgressRule {
-	if native == nil || native.Egress != platformv1beta1.SandboxEgressInternet {
+// nativeEgress adds a Native service's internet and gateway egress to the sandboxes' egress rules.
+func (o Options) nativeEgress(native *platformv1beta1.SandboxServiceNative,
+	egress []networkingv1.NetworkPolicyEgressRule) []networkingv1.NetworkPolicyEgressRule {
+	if native == nil || (native.Egress != platformv1beta1.SandboxEgressInternet && !native.Gateway) {
 		return egress
 	}
 	if len(egress) == 0 {
 		egress = append(egress, netpolicy.DNSEgress())
 	}
-	return append(egress, netpolicy.InternetEgress())
+	if native.Egress == platformv1beta1.SandboxEgressInternet {
+		egress = append(egress, netpolicy.InternetEgress())
+	}
+	if native.Gateway {
+		egress = append(egress, networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{o.gatewayPeer()}})
+	}
+	return egress
+}
+
+// gatewayPeer selects the shared Gateway's proxy pods.
+func (o Options) gatewayPeer() networkingv1.NetworkPolicyPeer {
+	return networkingv1.NetworkPolicyPeer{
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": o.GatewayNamespace}},
+		PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{gateway.PodLabelGatewayName: o.GatewayName}},
+	}
 }
 
 // sandboxSecurity is a sandbox pod's security context and its container's: the platform's sandbox
@@ -311,7 +326,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 		return Objects{}, err
 	}
 	native := ss.Spec.Native
-	egress = nativeEgress(native, egress)
+	egress = o.nativeEgress(native, egress)
 	if native != nil && o.Substrate != nil {
 		return Objects{}, errNativeOnSubstrate
 	}
@@ -536,10 +551,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 			MatchLabels: map[string]string{"kubernetes.io/metadata.name": c}}})
 	}
 	if ss.Spec.Expose {
-		from = append(from, networkingv1.NetworkPolicyPeer{
-			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": o.GatewayNamespace}},
-			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{gateway.PodLabelGatewayName: o.GatewayName}},
-		})
+		from = append(from, o.gatewayPeer())
 	}
 	serverNP := &networkingv1.NetworkPolicy{
 		TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"}, ObjectMeta: meta(),

@@ -33,6 +33,7 @@ from harbor.models.trial.paths import EnvironmentPaths
 
 # A sandbox may take a while to start: an image pull, a VM boot under Kata.
 _CREATE_TIMEOUT = 600.0
+_MAX_EXEC_SECONDS = 3600  # the sandbox server's ceiling (maxTimeout)
 
 
 class SandboxError(RuntimeError):
@@ -109,7 +110,7 @@ class AgentIDPEnvironment(BaseEnvironment):
         # The first command waits for the sandbox to start. Harbor expects its log directories,
         # writable by whichever user the agent and verifier run as (as its Kubernetes environment
         # makes them).
-        dirs = f"{EnvironmentPaths.agent_dir} {EnvironmentPaths.verifier_dir}"
+        dirs = f"{EnvironmentPaths.agent_dir} {EnvironmentPaths.verifier_dir} {EnvironmentPaths.artifacts_dir}"
         res = await self.exec(f"mkdir -p {dirs} && chmod 777 {dirs}", timeout_sec=int(_CREATE_TIMEOUT))
         if res.return_code != 0:
             raise SandboxError(f"creating Harbor's log directories in sandbox {self._id}: {res.stderr or res.stdout}")
@@ -130,16 +131,19 @@ class AgentIDPEnvironment(BaseEnvironment):
                    timeout_sec: int | None = None, user: str | int | None = None) -> ExecResult:
         user = self._resolve_user(user)
         env = self._merge_env(env)
+        # Harbor's commands are bash (`set -o pipefail`, `source`), as its Kubernetes environment runs them.
+        command = f"bash -c {shlex.quote(command)}"
         if user is not None and user not in (0, "root"):
             # The daemon runs as the sandbox's user; a root sandbox (native.user Root) can drop to
             # another, as Harbor's Kubernetes environment does.
             name = f"$(getent passwd {user} | cut -d: -f1)" if isinstance(user, int) else shlex.quote(user)
             command = f"su {name} -s /bin/bash -c {shlex.quote(command)}"
         body: dict[str, Any] = {"command": command, "cwd": cwd or self.task_env_config.workdir or "", "env": env or {}}
-        if timeout_sec:
-            body["timeoutSeconds"] = int(timeout_sec)
+        # No timeout from Harbor means none (its own deadlines cancel the call): send the server's
+        # maximum, not its 60-second default, which kills an agent's install part-way.
+        body["timeoutSeconds"] = int(timeout_sec) if timeout_sec else _MAX_EXEC_SECONDS
         resp = await self._call("POST", f"{self._sandbox()}/exec", json=body,
-                                timeout=(timeout_sec or 3600) + 60)
+                                timeout=body["timeoutSeconds"] + 60)
         out = resp.json()
         return ExecResult(stdout=out.get("stdout"), stderr=out.get("stderr"), return_code=int(out.get("exitCode", 1)))
 
@@ -157,8 +161,11 @@ class AgentIDPEnvironment(BaseEnvironment):
 
     async def upload_dir(self, source_dir: Path | str, target_dir: str) -> None:
         buf = io.BytesIO()
-        with tarfile.open(fileobj=buf, mode="w") as tar:
-            tar.add(str(source_dir), arcname=".")
+        # Links followed, and a ConfigMap or Secret mount's own ..data entries left out: mounted
+        # task files are symlinks into them.
+        with tarfile.open(fileobj=buf, mode="w", dereference=True) as tar:
+            tar.add(str(source_dir), arcname=".",
+                    filter=lambda ti: None if any(p.startswith("..") for p in Path(ti.name).parts) else ti)
         staged = f"/tmp/agentidp-upload-{os.urandom(6).hex()}.tar"
         await self._call("PUT", f"{self._sandbox()}/files", ok=(204,), params={"path": staged}, content=buf.getvalue())
         res = await self.exec(f"mkdir -p {shlex.quote(target_dir)} && tar -xf {staged} -C {shlex.quote(target_dir)}; "
