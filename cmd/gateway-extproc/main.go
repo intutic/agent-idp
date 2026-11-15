@@ -308,17 +308,35 @@ func leadPushDelivery(ctx context.Context, cfg *rest.Config) func() bool {
 	var leading atomic.Bool
 	lock := &resourcelock.LeaseLock{LeaseMeta: metav1.ObjectMeta{Name: "agentidp-gateway-push", Namespace: ns},
 		Client: cs.CoordinationV1(), LockConfig: resourcelock.ResourceLockConfig{Identity: id}}
-	go leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
-		Lock: lock, LeaseDuration: 30 * time.Second, RenewDeadline: 20 * time.Second, RetryPeriod: 5 * time.Second, ReleaseOnCancel: true,
-		Callbacks: leaderelection.LeaderCallbacks{
-			OnStartedLeading: func(context.Context) {
-				leading.Store(true)
-				log.Print("gateway-extproc: delivering push notifications")
+	// RunOrDie returns once the lease is lost (an API server too slow to renew it, say): stand for it
+	// again, or this replica would never deliver again, and with one replica no one would.
+	go campaign(ctx, time.Second, func(ctx context.Context) {
+		leaderelection.RunOrDie(ctx, leaderelection.LeaderElectionConfig{
+			Lock: lock, LeaseDuration: 30 * time.Second, RenewDeadline: 20 * time.Second, RetryPeriod: 5 * time.Second, ReleaseOnCancel: true,
+			Callbacks: leaderelection.LeaderCallbacks{
+				OnStartedLeading: func(context.Context) {
+					leading.Store(true)
+					log.Print("gateway-extproc: delivering push notifications")
+				},
+				OnStoppedLeading: func() {
+					leading.Store(false)
+					log.Print("gateway-extproc: lost the push lease; standing for it again")
+				},
 			},
-			OnStoppedLeading: func() { leading.Store(false) },
-		},
+		})
 	})
 	return leading.Load
+}
+
+// campaign runs run again, pause after each return, until ctx ends.
+func campaign(ctx context.Context, pause time.Duration, run func(context.Context)) {
+	for ctx.Err() == nil {
+		run(ctx)
+		select {
+		case <-ctx.Done():
+		case <-time.After(pause):
+		}
+	}
 }
 
 // splitList reads a comma-separated environment value, dropping blanks.
