@@ -10,14 +10,19 @@ runtimes: a small core, **Class objects** that name a provider, a `Ready` status
 provider exists on this cluster, and clusters that advertise their classes for placement.
 
 This file records what each surveyed project is for this platform, the Class contract, and the
-order of work. [deferred.md](deferred.md) holds the trigger rows.
+order of work. [deferred.md](deferred.md) holds the trigger rows. Part 1 (slices 0 to 10) was
+decided on 2026-11-11 and finished on 2026-11-13; part 2 (slices 11 to 24) was decided on
+2026-11-14 and adds serving and pipeline classes, five more upstreams, an out-of-tree provider
+contract, and test lanes for what kind cannot run.
 
 ## The Class contract
 
 A Class is a cluster-scoped object a platform admin writes, the way `MemoryClass` and
 `HarnessClass` already are, and the way a StorageClass or GatewayClass is in Kubernetes.
 
-- `spec.provider` names an in-tree provider, and is immutable.
+- `spec.provider` names a provider, and is immutable. Providers are in-tree, except a
+  `SandboxClass`'s `external` provider (part 2), which names a controller this repository does
+  not contain.
 - One block per provider carries its parameters; exactly the block matching `provider` is set.
 - `status.conditions[Ready]` is true only when the provider's backend exists on this cluster.
   A class that is declared and not Ready is visible as such; it is never silently a no-op.
@@ -28,12 +33,16 @@ A Class is a cluster-scoped object a platform admin writes, the way `MemoryClass
   assert the class an agent names.
 
 The first Class is `SandboxClass`, with two providers: `agent-sandbox` (a RuntimeClass) and
-`substrate` (an Agent Substrate sandbox class in its own worker pool).
+`substrate` (an Agent Substrate sandbox class in its own worker pool). Part 2 adds
+`ServingClass` (for `ModelPool`) and `PipelineClass` (for `ModelBuild`); an object that names
+no class behaves as it did before.
 
-Out-of-tree providers are not built yet. When someone else writes a provider, the precedent is
-Cluster API's, which vm-api also uses: a versionless reference to a provider-owned object
-(`apiGroup`, `kind`, `name`), a contract label on the provider's CRD, and a small status
-contract the core reads without importing the provider.
+Out-of-tree providers follow Cluster API's precedent, which vm-api also uses: a versionless
+reference to a provider-owned object (`apiGroup`, `kind`, `name`), a contract label on the
+provider's CRD, and a small status contract the core reads without importing the provider.
+Part 2 builds it for sandbox services (slice 19), with KubeVirt as its first provider (slice
+20). Until 2026-11-14 it waited for someone else to write a provider; that wait was reversed
+(Decisions).
 
 ## Survey, 2026-11-11
 
@@ -73,6 +82,44 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 8 | | Coexist with a `DataScienceCluster`: the inventory reports Open Data Hub; the platform creates and reads no ODH objects; with ODH's Kueue `Unmanaged` (Red Hat's Kueue operator) the platform's queues run on that Kueue ([openshift.md](../guides/openshift.md)) | No: ODH's non-OpenShift mode targets AWS, Azure and CoreWeave. Checked on OKD 4.22 with ODH 3.6 (2026-11-13) |
 | 9 | | Run on OpenShift through the Helm chart: SCC-assigned IDs, a Route to the API, the API-server egress policy in `cidr` mode, OpenShift's DNS in every policy, webhooks, Kata through `runtimeClassNames`, and Agent Substrate with the `agent-substrate` SCC the operator grants per namespace ([openshift.md](../guides/openshift.md)) | No: checked on OKD 4.22 (OpenShift Local, and single-node OKD for Kata and Substrate) on GCE VMs (2026-11-13). gVisor does not run under CRI-O 1.35 |
 | 10 | | vCluster as a fleet spoke. Spiked 2026-11-12: joins over OCM, runs gVisor, no Substrate (Decisions) | Yes |
+
+## Part 2: survey, 2026-11-14
+
+| Project | State upstream | Agent-IDP before part 2 | Part 2 |
+|---|---|---|---|
+| AIBrix v0.8.0 | Apache-2.0, every API `v1alpha1`. `ModelAdapter` (LoRA on vLLM), `PodAutoscaler` (HPA, KPA, APA), StormService, KVCache. Its controllers install alone (`config/standalone/*`). Its dependency bundle would replace this cluster's Gateway API CRDs (v1.6.3 with v1.2.1) and Ray CRDs (1.7.2 with 1.2.1). Its gateway needs Envoy Gateway, has no InferencePool support (#1233), and keys models by name across namespaces (#3121) | vLLM, SGLang and Ollama as Deployments or RayService; LoRA only on RayService | Slice 17: `ServingClass` provider `aibrix` for LoRA and autoscaling; its gateway is a trigger row |
+| Kubeflow Pipelines 2.18.0 | Apache-2.0, no Helm chart. Bundles Argo Workflows v4.1.6 and would replace the shared `argoproj.io` CRDs with minimal ones; no Argo instance-ID support. Standalone has no authentication and runs every run in `kubeflow`. `POST /apis/v2beta1/runs` takes an inline pipeline spec. Its MLMD image is amd64-only until 3.0 | Argo Workflows cluster-wide; one `pipelinerunner.Runner` | Slice 18: an Argo instance ID, `PipelineClass` provider `kubeflow-pipelines` over REST |
+| Harbor v0.26.0 | Apache-2.0, the Terminal-Bench team's agent-evaluation framework. Sandbox back-ends and agents plug in by import path; tasks name prebuilt images; a release about every three weeks | `SandboxService` serves one image, TrueForge's contract | Slices 15 and 16: a per-image sandbox API, a Harbor environment plug-in, eval runs, then evaluating a ManagedAgent |
+| Kata Containers 4.3.1 | Apache-2.0. `kata-deploy` chart, default shim `qemu-runtime-rs`; on arm64 only the QEMU shims. Needs `/dev/kvm` | A RuntimeClass the API names; checked once by hand on OKD | Slice 13: a lane that runs it, Ready rules, the limits in the guide |
+| Puter 26.11 | Server AGPL-3.0-only; `puter.js` Apache-2.0. Needs MariaDB, Valkey in cluster mode, a DynamoDB endpoint, S3 and wildcard DNS. No base-URL setting for its OpenAI and Anthropic providers; finds an Ollama on localhost; OIDC sign-in with a custom issuer | Nothing | Slice 21: run by the adopter beside the platform; its AI through the gateway; a tool server for its files |
+| KubeVirt v1.9.1 | arm64 supported; since v1.9.0 runs VMs on kind without `/dev/kvm` by emulation | Nothing | Slice 20: the first provider outside the core |
+| NIM Operator v3.1.3 | Operator Apache-2.0; NIM images proprietary and GPU-only | Nothing | Slice 24, with one GPU run on GKE |
+| KAI Scheduler v0.19.0 | Apache-2.0, CNCF sandbox. A queue label and `schedulerName`; works without GPUs | Volcano gang-schedules Ray workers | Slice 22 |
+| Kueue v0.20.6, MultiKueue | MultiKueue still beta; dispatches Jobs and Ray kinds, not Argo Workflows. OCM's `kueue-addon` wires hub and spokes | Kueue v0.20.1 | Slice 23, for one-container builds as Jobs |
+| Agent Substrate 1.0.x | A snapshot location per ActorTemplate behind the `PerTemplateSnapshotLocation` preview gate (on in this install); device passthrough removed | One snapshot location for every agent | Slice 12 |
+| kagent 1.0.1 | `workerPoolRef` is mutable: a change makes a new revision; live sessions stay on the old pool | `className` immutable | Slice 12, after a spike |
+| gVisor under CRI-O | Documented since August 2026, best effort, needs CRI-O 1.37; releases from 20261026.0 reject every CRI-O pod (#16675) | A caveat in the OpenShift guide | Slice 13: a class reports it; working gVisor is a trigger row |
+| MicroShift 4.22 (microshift-io) | A privileged container for x86_64 and aarch64 serving SCCs, Routes, openshift-dns and CRI-O | OpenShift checked by hand on OKD | Slice 14 |
+
+## Part 2: slices
+
+| # | Milestone | Slice | Gate |
+|---|---|---|---|
+| 11 | | This section, the trigger rows, the upstream watch | None: documents |
+| 11b | | A finished run is never submitted again (a defect in the ModelArtifact, ModelBuild and AgentWorkflow reconcilers) | envtest; kind |
+| 12 | M57 | A snapshot location per Substrate class; changing an agent's class within one provider | kind |
+| 13 | M58 | A KVM lane VM; Kata; the microVM spec runs; gVisor under CRI-O reported by the class | Lane VM |
+| 14 | M59 | A MicroShift lane for the OpenShift API surface; the OKD lanes scripted | Lane VM |
+| 15 | M60 | Harbor: a sandbox service on any class, a per-image sandbox API, the environment plug-in, eval runs | kind |
+| 16 | M60b | Harbor evaluates a ManagedAgent | kind |
+| 17 | M61 | `ServingClass`; AIBrix | envtest; kind, nightly |
+| 18 | M62 | Argo instance ID; `PipelineClass`; Kubeflow Pipelines | kind |
+| 19 | M63 | The out-of-tree sandbox provider contract, the provider inventory, the conformance suite | kind |
+| 20 | M64 | KubeVirt, outside the core | Lane VM; kind by emulation |
+| 21 | M65 | Puter | kind, nightly |
+| 22 | M66 | KAI Scheduler | kind |
+| 23 | M23j | MultiKueue on the OCM fleet | OCM fleet lane |
+| 24 | M67 | NIM, and one GPU run | envtest; GKE |
 
 ## Decisions
 
@@ -211,12 +258,84 @@ Each slice has a live gate and waits for a go-ahead before the next.
   chart stays the one install path. A bundle returns when the prerequisites can be OLM
   dependencies.
 
+### Part 2: out-of-tree providers are built now — 2026-11-14
+
+- Decision: supersedes "No out-of-tree provider contract yet" (2026-11-11) and the first row of
+  part 1's "Not building". A `SandboxClass` provider `external` names a controller and a
+  provider-owned template; a provider inventory goes into `PlatformInventory`; a conformance
+  suite runs against any sandbox class. KubeVirt VM sandboxes are the first provider, in their
+  own Go module that the core does not import.
+- Rationale: the user chose to build it ahead of a second party. A provider that lives outside
+  the core from its first day is what proves the contract; one written inside it would not.
+
+### Part 2: a VM provider without vm-api — 2026-11-14
+
+- Decision: supersedes "no virtualization provider until vm-api ships" (2026-11-11) for VMs as
+  sandboxes: KubeVirt is reached directly through the external contract. The vm-api row stays
+  in deferred.md; a vm-api provider would be a sibling of the KubeVirt one.
+- Rationale: KubeVirt v1.9 runs on kind by emulation and on KVM in the lane VM; vm-api still has
+  no release, image or provider (checked 2026-11-14).
+
+### Part 2: serving and pipeline providers are Classes — 2026-11-14
+
+- Decision: `ServingClass` (providers `aibrix`, then `nim`) on `ModelPool.spec.serving.className`,
+  and `PipelineClass` (providers `argo-workflows`, `kubeflow-pipelines`, then `kueue-job`) on
+  `ModelBuild.spec.pipelineClassName`. Unset keeps today's behaviour.
+- Rationale: the Class contract already covers "which backend, and does it exist here"; a
+  second mechanism for serving and pipelines would be two ways to say one thing.
+
+### Part 2: AIBrix's controllers, not its gateway — 2026-11-14
+
+- Decision: AIBrix supplies LoRA loading and autoscaling on the platform's own vLLM pools.
+  Routing stays on agentgateway with llm-d's endpoint picker. Its dependency bundle is never
+  installed.
+- Rationale: its gateway needs Envoy Gateway and a gateway hard-coded in `aibrix-system`, has no
+  InferencePool support, and groups models by name across namespaces, which crosses tenants. Its
+  bundle would replace this cluster's Gateway API and Ray CRDs with older versions.
+
+### Part 2: Kubeflow Pipelines beside the platform's Argo — 2026-11-14
+
+- Decision: the platform's Argo controller gets an instance ID, so it runs only its own
+  Workflows; Kubeflow Pipelines keeps its own controller and is called over its REST API. Its
+  `argoproj.io` CRDs are filtered out of its install.
+- Rationale: KFP bundles its own Argo and minimal CRDs and has no instance-ID support; without
+  one, the platform's cluster-wide controller would also run KFP's (and Data Science Pipelines')
+  Workflows. KFP's Go client would move this module to Go 1.27 and client-go 0.37.
+
+### Part 2: Harbor and Puter are clients; Puter is never shipped — 2026-11-14
+
+- Decision: Harbor's trials run in platform sandboxes through a plug-in kept in this repository
+  (`sdk/python/agentidp-harbor`); no Harbor code is vendored. Puter is run by the adopter from
+  upstream's image; this repository holds an example install, a model adapter and a tool server,
+  and never builds, publishes or vendors Puter.
+- Rationale: Harbor's plug-in points are import paths, so no fork is needed. Puter's server is
+  AGPL-3.0-only, outside the CNCF licence allowlist.
+
+### Part 2: what the held-back items became — 2026-11-14
+
+- Decision: supersedes part 1's "Not building" list (below).
+  - KubeVirt: slice 20. NIM: slice 24, with one GPU run. KAI Scheduler: slice 22. MultiKueue:
+    slice 23, for one-container builds; Argo builds cannot be dispatched upstream.
+  - A snapshot location per class: slice 12, through Substrate's per-template location (one
+    storage back-end per install remains Substrate's limit).
+  - Changing an agent's class: slice 12, within one provider and for agents that are not
+    placed, if a spike shows kagent moves new sessions and leaves live ones.
+- Rationale: the user asked for every held-back item to be addressed. Upstream changed for four
+  of them since 2026-11-11 (KubeVirt's emulation fix, Substrate's per-template location,
+  kagent's mutable pool reference, KAI joining the CNCF).
+
 ## Not building
 
-- An out-of-tree provider contract, a provider inventory object, a sandbox-provider conformance
-  suite: when a provider exists that this repository does not own.
-- KubeVirt directly, NIM as a serving engine, KAI Scheduler, MultiKueue: no workload asks for
-  them. Slice 6 looks at the last three again.
-- A snapshot location per class: Substrate has one object store per install.
-- Changing an agent's class in place: `className` is immutable until kagent's behaviour on a
-  changed pool is known.
+Part 1's list (an out-of-tree contract, KubeVirt, NIM, KAI Scheduler, MultiKueue, a snapshot
+location per class, changing an agent's class) was superseded on 2026-11-14 (Decisions). What
+part 2 leaves out is recorded in [deferred.md](deferred.md), as a trigger row where a condition
+can be checked and under "Not building" otherwise:
+
+- AIBrix's gateway, StormService, KVCache and RayClusterFleet.
+- Kubeflow Pipelines' multi-user mode; Data Science Pipelines as a pipeline provider.
+- Kata's Firecracker, GPU and confidential classes.
+- Harbor's compose tasks and an in-cluster image builder; an eval submit path on
+  `PipelineBinding`.
+- A Puter per tenant from a custom resource.
+- An operator that installs any of these upstreams: bootstrap and the adopter do (D7).
+- External classes for ManagedAgent harnesses; per-sandbox images on Substrate and KubeVirt.
