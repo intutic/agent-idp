@@ -112,8 +112,8 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 14 | M59 | A MicroShift lane for the OpenShift API surface; the OKD lanes scripted | Lane VM |
 | 15 | M60 | Harbor: a sandbox service on any class, a per-image sandbox API, the environment plug-in, eval runs | kind |
 | 16 | M60b | Harbor evaluates a ManagedAgent by Replay (Decisions) | kind |
-| 16b | M60b | Harbor evaluates a ManagedAgent by Bridge: a clone per trial with the trial's environment as an MCP tool | kind |
-| 17 | M61 | `ServingClass`; AIBrix | envtest; kind, nightly |
+| 16b | M60b | Harbor evaluates a ManagedAgent by Bridge: a clone per trial with the trial's environment as an MCP tool. Done 2026-11-15 | kind |
+| 17 | M61 | `ServingClass`; AIBrix (adapters through its runtime sidecar, PodAutoscaler); a pool's adapters and an agent's `loraAdapters` no longer ignored. Done 2026-11-15: envtest; M61 4/4 on kind with real vLLM | envtest; kind, nightly |
 | 18 | M62 | Argo instance ID; `PipelineClass`; Kubeflow Pipelines | kind |
 | 19 | M63 | The out-of-tree sandbox provider contract, the provider inventory, the conformance suite | kind |
 | 20 | M64 | KubeVirt, outside the core | Lane VM; kind by emulation |
@@ -360,6 +360,17 @@ Each slice has a live gate and waits for a go-ahead before the next.
   - **harbor-runner** is in the licence scan.
 - Rationale: Substrate's limits are real (digests only; user by capabilities; egress by
   hostname); each is met inside its model rather than refused.
+
+### Part 2: AIBrix's standalone controllers, as shipped, do not run — 2026-11-15
+
+- Decision: `hack/kind/install-aibrix.sh` runs AIBrix v0.8.0's ModelAdapter controller with
+  `--enable-runtime-sidecar` and `--disable-webhook`, and installs no AIBrix webhook.
+- Rationale: as published, the adapter bundle's `aibrix-lora-` name prefix renames the cert Secret,
+  Service and webhook configurations its cert rotator hard-codes, and with webhooks on the
+  controller registers one per AIBrix kind and fails on KVCache, whose type it never registered.
+  The operator writes complete ModelAdapters, so their defaulting webhook adds nothing, and the
+  sidecar is the only path for `s3://` adapters (AIBrix's direct path takes only `huggingface://`).
+  Worth an upstream issue; drafted only on the user's word.
 
 ## Not building
 

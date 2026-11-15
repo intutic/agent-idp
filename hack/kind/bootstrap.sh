@@ -506,6 +506,11 @@ fi
 image a2acaller "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.a2acaller"
 image memory-mcp "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.memory-mcp"
 
+if [[ "${WITH_AIBRIX:-0}" == "1" ]]; then
+  # AIBrix's ModelAdapter and PodAutoscaler controllers, for ModelPools on an aibrix ServingClass.
+  log "14b/15: AIBrix ${AIBRIX_VERSION} (hack/kind/install-aibrix.sh)"
+  "${ROOT_DIR}/hack/kind/install-aibrix.sh"
+fi
 log "15/15: deploy charts/agent-idp (operator, webhooks, CRDs, LiteLLM, metering, memory/pgvector, MinIO, workflow templates, sandbox pool, test doubles)"
 # CRDs applied explicitly first: Helm's crds/ directory installs once on a release's first
 # `helm install` and is deliberately never touched again by `helm upgrade` (a real Helm

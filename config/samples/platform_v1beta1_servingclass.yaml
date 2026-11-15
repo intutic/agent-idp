@@ -1,0 +1,13 @@
+# AIBrix serves a ModelPool's LoRA adapters (spec.adapters) and keeps its own autoscaling. A pool
+# names it in spec.serving.className (mode Standalone, engine vllm). Ready where AIBrix's
+# controllers run (hack/kind/install-aibrix.sh).
+apiVersion: platform.agentidp.io/v1beta1
+kind: ServingClass
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: aibrix-lora
+spec:
+  provider: aibrix
+  aibrix: {adapters: true, autoscaler: None}

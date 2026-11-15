@@ -1,0 +1,14 @@
+{{- range $name, $class := .Values.servingClasses }}
+{{- if or (not (hasKey $class "enabled")) $class.enabled }}
+---
+# A serving provider ModelPools name in spec.serving.className (values servingClasses).
+apiVersion: platform.agentidp.io/v1beta1
+kind: ServingClass
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agent-idp.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml (omit $class "enabled") | nindent 2 }}
+{{- end }}
+{{- end }}

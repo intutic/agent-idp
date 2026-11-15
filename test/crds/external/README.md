@@ -33,3 +33,4 @@ Bump-by-PR: when a pin in `hack/versions.env` changes, re-fetch and replace the
 corresponding file(s) here in the same PR — for kagent, run `hack/vendor-kagent-crds.sh`; for
 agentgateway and the Inference Extension, `hack/vendor-agentgateway-crds.sh`; for agent-sandbox,
 `hack/vendor-agent-sandbox-crds.sh`.
+| M61 (ServingClass aibrix) | AIBrix (`model.aibrix.ai/v1alpha1`: ModelAdapter; `autoscaling.aibrix.ai/v1alpha1`: PodAutoscaler) — vendored as `aibrix-modeladapters.yaml` and `aibrix-podautoscalers.yaml`, verbatim from the release's `config/crd/{model,autoscaling}`, for the ModelPool reconciler's class-served pools | v0.8.0 (AIBRIX_VERSION) |

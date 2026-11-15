@@ -1,0 +1,15 @@
+# Chart values for the OpenShift Local lane (hack/lanes/okd-crc.sh), following
+# docs/guides/openshift.md: as the MicroShift lane's (microshift-values.yaml), on OKD's
+# OVN-Kubernetes. The API-server CIDRs differ per cluster: pass them with --set-string.
+litellm: {enabled: false}
+metering: {enabled: false}
+memory: {enabled: false}
+workflowTemplates: {enabled: false}
+sandboxPool: {enabled: false}
+apiServer:
+  route: {enabled: true}
+networkPolicy:
+  enabled: true
+  apiServerEgress: {mode: cidr, port: 6443}
+operator:
+  leaderElection: false

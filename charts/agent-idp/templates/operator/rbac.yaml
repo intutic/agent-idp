@@ -240,6 +240,18 @@ rules:
   - update
   - watch
 - apiGroups:
+  - autoscaling.aibrix.ai
+  resources:
+  - podautoscalers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - cilium.io
   resources:
   - ciliumnetworkpolicies
@@ -381,6 +393,18 @@ rules:
   - update
   - watch
 - apiGroups:
+  - model.aibrix.ai
+  resources:
+  - modeladapters
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - networking.k8s.io
   resources:
   - networkpolicies
@@ -442,6 +466,7 @@ rules:
   - runtimeconnectors/status
   - sandboxclasses/status
   - sandboxservices/status
+  - servingclasses/status
   - telemetrypolicies/status
   - tenants/status
   - toolbindings/status
@@ -479,6 +504,7 @@ rules:
   - platforminventories
   - runtimeconnectors
   - sandboxclasses
+  - servingclasses
   - telemetrypolicies
   verbs:
   - get

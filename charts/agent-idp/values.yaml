@@ -93,6 +93,12 @@ operator:
     # runs (empty = the operator's pinned llm-d-router release, hack/versions.env
     # LLM_D_ROUTER_VERSION).
     endpointPickerImage: ""
+    # aibrixRuntimeImage: AIBrix's runtime sidecar a ModelPool on an aibrix ServingClass with
+    # adapters runs beside vLLM (empty = the operator's pin, hack/versions.env AIBRIX_RUNTIME_IMAGE).
+    # aibrixNamespace: where AIBrix's controllers run (empty = aibrix-system); a class-served pool
+    # admits them to its runtime sidecar and metrics.
+    aibrixRuntimeImage: ""
+    aibrixNamespace: ""
     # pdSidecarImage: llm-d's routing sidecar a ModelPool with serving.disaggregation runs on its
     # decode replicas (empty = the pinned llm-d-router release's, PD_SIDECAR_IMAGE).
     pdSidecarImage: ""
@@ -777,6 +783,17 @@ sandboxSnapshots:
   path: agentidp
   # tokenSource: podKSA reads and writes with the snapshotted pod's own KSA (Workload Identity).
   tokenSource: podKSA
+
+# servingClasses: the ServingClass objects this release installs, keyed by class name. A ModelPool
+# names one in spec.serving.className (mode Standalone, engine vllm) to be served beyond its
+# engine: provider aibrix gives the pool's spec.adapters to AIBrix's ModelAdapter controller
+# (aibrix.adapters) and scales it with an AIBrix PodAutoscaler (aibrix.autoscaler HPA, KPA or APA;
+# None keeps the pool's own). A class is Ready only where AIBrix's controllers run
+# (hack/kind/install-aibrix.sh; docs/guides/serving-classes.md). None by default.
+servingClasses: {}
+#  aibrix-lora:
+#    provider: aibrix
+#    aibrix: {adapters: true, autoscaler: None}
 
 # sandboxClasses: the SandboxClass objects this release installs, keyed by class name. An agent
 # names one in spec.sandbox.className, and its provider decides where the harness runs:

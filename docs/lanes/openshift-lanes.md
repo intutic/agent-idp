@@ -44,9 +44,29 @@ hack/lanes/okd-crc.sh tunnel             # the API on localhost:6443, until inte
 hack/lanes/okd-crc.sh down
 ```
 
-The script follows lane C ([live-gke-lanes.md](live-gke-lanes.md)); it has not been run end to end
-since it was written. Its traps are in that lane's notes: the user must linger for `crc` to
-outlive the SSH session, and a restarted VM needs `crc stop` then `crc start`.
+```bash
+hack/lanes/okd-crc.sh images             # builds the platform images on the VM, loads them into the node
+hack/lanes/okd-crc.sh platform           # cert-manager, agent-sandbox and the chart (okd-values.yaml), through the tunnel
+KUBECONFIG=/tmp/agentidp-okd-kubeconfig.yaml go test -tags=e2e ./test/e2e/ -ginkgo.focus='M59:'
+```
+
+Run end to end on 2026-11-15 (OKD 4.22 through crc 2.64.0, CRI-O 1.35.5, n2-standard-8): **M59
+4/4**, the same specs the MicroShift lane runs, on a full OKD with OVN-Kubernetes: the operator
+under `restricted-v2` with an ID from its namespace's range, the API through its passthrough Route,
+a runc sandbox resolving a name through openshift-dns, and a gVisor class reported unrunnable on
+CRI-O 1.35. What the run found, now in the script:
+
+- `platform` refuses to run unless its kubeconfig names the tunnel (`https://127.0.0.1:6443`) and
+  the cluster serves SecurityContextConstraints: the ambient context may be a real cluster.
+- `images` builds detached on the VM and polls: IAP drops a long silent SSH session.
+- podman reads the repository's re-include `.dockerignore` differently from Docker (it left
+  `cmd/` out of the build context); the VM's checkout is a `git archive`, so `images` drops it there.
+- crc's user-mode networking puts the node on `127.0.0.1:2222`, not `crc ip`'s port 22.
+- The VM has no external IP: `up` creates the Cloud NAT it needs (shared with `gce-kvm.sh`), and
+  `down` removes it once no lane VM is left.
+
+The traps of lane C ([live-gke-lanes.md](live-gke-lanes.md)) still apply: the user must linger for
+`crc` to outlive the SSH session, and a restarted VM needs `crc stop` then `crc start`.
 
 ## Single-node OKD on GCE (runbook)
 

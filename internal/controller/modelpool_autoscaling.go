@@ -124,8 +124,10 @@ func buildPoolScaledObject(pool *platformv1beta1.ModelPool, deployment, promethe
 
 // reconcilePoolHPA applies a Standalone pool's autoscaler when it scales (an HPA on CPU, or a KEDA
 // ScaledObject on the engine's queue) and removes whichever is left from before.
-func (r *ModelPoolReconciler) reconcilePoolHPA(ctx context.Context, pool *platformv1beta1.ModelPool, deployment string) error {
-	scales := pool.Spec.Autoscaling.StandaloneHPA()
+func (r *ModelPoolReconciler) reconcilePoolHPA(ctx context.Context, pool *platformv1beta1.ModelPool, deployment string, external bool) error {
+	// external: the pool's ServingClass scales it with its own autoscaler, so the pool's HPA and
+	// ScaledObject go (two autoscalers on one Deployment fight).
+	scales := pool.Spec.Autoscaling.StandaloneHPA() && !external
 	queue := scales && pool.Spec.Autoscaling.ScalesOnQueueDepth()
 	if scales && !queue {
 		if err := r.Applier.Apply(ctx, buildPoolHPA(pool, deployment), pool); err != nil {

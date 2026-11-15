@@ -32,6 +32,7 @@
   (dict "singular" "runtimeconnector" "plural" "runtimeconnectors" "status" true)
   (dict "singular" "sandboxclass" "plural" "sandboxclasses" "status" true)
   (dict "singular" "sandboxservice" "plural" "sandboxservices" "status" true)
+  (dict "singular" "servingclass" "plural" "servingclasses" "status" true)
   (dict "singular" "telemetrypolicy" "plural" "telemetrypolicies" "status" true)
   (dict "singular" "tenant" "plural" "tenants" "status" true)
   (dict "singular" "toolbinding" "plural" "toolbindings" "status" true)

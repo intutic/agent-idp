@@ -350,6 +350,13 @@ spec:
                   serving selects the serving implementation (RayService in production; Standalone
                   for CPU-testable local/kind development).
                 properties:
+                  className:
+                    description: |-
+                      className names the ServingClass that serves this pool beyond its engine (AIBrix's LoRA
+                      adapters and autoscaling, say). Unset, the pool is served as without a class. Needs mode
+                      Standalone and engine vllm; fixed for the pool's lifetime.
+                    maxLength: 253
+                    type: string
                   disaggregation:
                     description: |-
                       disaggregation splits the pool into prefill and decode replicas (llm-d's P/D): prefill
@@ -474,6 +481,16 @@ spec:
                 != ''QueueDepth'' || (has(self.serving) && has(self.serving.mode)
                 && self.serving.mode == ''Standalone'' && (!has(self.serving.engine)
                 || self.serving.engine in [''vllm'', ''sglang'']))'
+            - message: 'serving.className cannot be added, removed or changed: recreate
+                the pool'
+              rule: 'has(self.serving) && has(self.serving.className) ? (has(oldSelf.serving)
+                && has(oldSelf.serving.className) && self.serving.className == oldSelf.serving.className)
+                : !(has(oldSelf.serving) && has(oldSelf.serving.className))'
+            - message: 'serving.className needs serving.mode Standalone with engine
+                vllm: a serving class''s provider manages a vLLM Deployment'
+              rule: '!has(self.serving) || !has(self.serving.className) || (has(self.serving.mode)
+                && self.serving.mode == ''Standalone'' && (!has(self.serving.engine)
+                || self.serving.engine == ''vllm''))'
           status:
             description: status defines the observed state of ModelPool
             properties:

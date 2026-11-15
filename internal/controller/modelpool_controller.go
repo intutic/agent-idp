@@ -178,6 +178,10 @@ type ModelPoolReconciler struct {
 	// APIServerEgress lets a pool's endpoint picker reach the API server through its namespace's
 	// default-deny (the chart's networkPolicy.apiServerEgress).
 	APIServerEgress netpolicy.APIServerEgress
+	// AIBrixRuntimeImage is AIBrix's runtime sidecar for pools on an aibrix class that serve
+	// adapters; empty is defaultAIBrixRuntimeImage. AIBrixNamespace is where AIBrix's controllers
+	// run (they call a pool's runtime sidecar and scrape its metrics); empty is aibrix-system.
+	AIBrixRuntimeImage, AIBrixNamespace string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools,verbs=get;list;watch;create;update;patch;delete
@@ -302,7 +306,7 @@ func (r *ModelPoolReconciler) ensureCachePVC(ctx context.Context, pool *platform
 
 // applyPoolNetworkPolicy gives pool's serving pods the one NetworkPolicy they need to work
 // under the platform's default deny: the router in, the model pull out (pkg/netpolicy).
-func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *platformv1beta1.ModelPool, servingPort int32) error {
+func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *platformv1beta1.ModelPool, servingPort int32, aibrix bool) error {
 	var gatewayProxy map[string]string
 	if usesInferencePool(pool) && r.GatewayName != "" {
 		gatewayProxy = r.gatewayPodLabels()
@@ -312,6 +316,14 @@ func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *
 		scraper = r.prometheusNamespace()
 	}
 	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort, gatewayProxy, scraper)
+	if aibrix {
+		// AIBrix's controllers load adapters through the runtime sidecar and read vLLM's metrics.
+		ns := r.AIBrixNamespace
+		if ns == "" {
+			ns = "aibrix-system"
+		}
+		netpolicy.AdmitNamespace(np, ns, servingPort, 8080)
+	}
 	if err := r.Applier.Apply(ctx, np, pool); err != nil {
 		return fmt.Errorf("applying ModelPool NetworkPolicy: %w", err)
 	}
@@ -469,16 +481,80 @@ func (r *ModelPoolReconciler) checkArtifact(
 
 // reconcileStandalone applies the engine's Deployment+Service (spec.serving.engine, M8b: vllm
 // or sglang — two builders with one shape, so this function never learns engine flags) and
+// applyEngine applies a Standalone pool's engine (its GPU claim, prefill replicas, Deployment,
+// Service, autoscaling and NetworkPolicy) and its class's objects, and answers the adapters loaded.
+// A disaggregated pool's prefill step replaces *dep with the decode Deployment, which the caller
+// then reads.
+func (r *ModelPoolReconciler) applyEngine(ctx context.Context, pool *platformv1beta1.ModelPool, load modelsync.Load, pc poolClass,
+	depp **appsv1.Deployment, svc *corev1.Service, port int32) ([]string, error) {
+	claim, err := r.gpuClaim(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.reconcilePrefill(ctx, pool, load, claim, depp); err != nil {
+		return nil, err
+	}
+	dep := *depp
+	if claim != "" {
+		hardware.UseClaim(&dep.Spec.Template.Spec, claim)
+	}
+	if pool.Spec.Autoscaling.StandaloneHPA() || pc.autoscaler != "" {
+		if err := r.handOffReplicas(ctx, dep.Namespace, dep.Name); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.Applier.Apply(ctx, dep, pool); err != nil {
+		return nil, fmt.Errorf("applying Standalone Deployment: %w", err)
+	}
+	if err := r.Applier.Apply(ctx, svc, pool); err != nil {
+		return nil, fmt.Errorf("applying Standalone Service: %w", err)
+	}
+	if err := r.reconcilePoolHPA(ctx, pool, dep.Name, pc.autoscaler != ""); err != nil {
+		return nil, err
+	}
+	if err := r.applyPoolNetworkPolicy(ctx, pool, port, pc.class != nil); err != nil {
+		return nil, err
+	}
+	if pc.class == nil {
+		return nil, nil
+	}
+	return r.reconcileClassObjects(ctx, pool, pc, dep.Name)
+}
+
+// buildEngine is a Standalone pool's engine Deployment and Service, its endpoint and port, with
+// its serving class's wiring (vLLM only).
+func (r *ModelPoolReconciler) buildEngine(ctx context.Context, pool *platformv1beta1.ModelPool, load modelsync.Load,
+	pc poolClass) (*appsv1.Deployment, *corev1.Service, string, int32, error) {
+	switch pool.Spec.Serving.Engine {
+	case platformv1beta1.ServingEngineSGLang:
+		return sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), load), sglangstandalone.BuildService(pool),
+			sglangstandalone.Endpoint(pool), sglangstandalone.ServingPort, nil
+	case platformv1beta1.ServingEngineOllama:
+		return ollamastandalone.BuildDeployment(pool, r.ollamaStandaloneImage(), load), ollamastandalone.BuildService(pool),
+			ollamastandalone.Endpoint(pool), ollamastandalone.ServingPort, nil
+	}
+	// "" (pre-M8b objects) and vllm
+	aliases, err := r.canaryAliases(ctx, pool)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	dep := vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load, aliases...)
+	if pc.class != nil {
+		r.wireClass(pool, pc, dep)
+		if pc.adapters && len(pool.Spec.Adapters) > 0 {
+			// The pool's runtime sidecar reads the store with the pool's own copy of its credentials.
+			if err := r.ensureModelStoreSecret(ctx, pool); err != nil {
+				return nil, nil, "", 0, err
+			}
+		}
+	}
+	return dep, vllmstandalone.BuildService(pool), vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort, nil
+}
+
 // polls the Deployment for readiness.
 func (r *ModelPoolReconciler) reconcileStandalone(
 	ctx context.Context, pool *platformv1beta1.ModelPool, artifact *platformv1beta1.ModelArtifact,
 ) (ctrl.Result, error) {
-	var (
-		dep      *appsv1.Deployment
-		svc      *corev1.Service
-		endpoint string
-		port     int32
-	)
 	source := artifact.Spec.Source
 	sourceRef := source.Ref
 	if pool.Spec.Serving.Engine == platformv1beta1.ServingEngineOllama {
@@ -493,49 +569,20 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	if err := r.ensureCachePVC(ctx, pool); err != nil {
 		return ctrl.Result{}, err
 	}
-	switch pool.Spec.Serving.Engine {
-	case platformv1beta1.ServingEngineSGLang:
-		dep = sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), load)
-		svc = sglangstandalone.BuildService(pool)
-		endpoint, port = sglangstandalone.Endpoint(pool), sglangstandalone.ServingPort
-	case platformv1beta1.ServingEngineOllama:
-		dep = ollamastandalone.BuildDeployment(pool, r.ollamaStandaloneImage(), load)
-		svc = ollamastandalone.BuildService(pool)
-		endpoint, port = ollamastandalone.Endpoint(pool), ollamastandalone.ServingPort
-	default: // "" (pre-M8b objects) and vllm
-		aliases, err := r.canaryAliases(ctx, pool)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		dep = vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load, aliases...)
-		svc = vllmstandalone.BuildService(pool)
-		endpoint, port = vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort
-	}
-	claim, err := r.gpuClaim(ctx, pool)
+	pc, served, err := r.servingClass(ctx, pool)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.reconcilePrefill(ctx, pool, load, claim, &dep); err != nil {
+	if !served {
+		// The pool waits for its class: serving without it would drop what the class is for.
+		return ctrl.Result{RequeueAfter: modelPoolRequeueInterval}, r.Status().Update(ctx, pool)
+	}
+	dep, svc, endpoint, port, err := r.buildEngine(ctx, pool, load, pc)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if claim != "" {
-		hardware.UseClaim(&dep.Spec.Template.Spec, claim)
-	}
-	if pool.Spec.Autoscaling.StandaloneHPA() {
-		if err := r.handOffReplicas(ctx, dep.Namespace, dep.Name); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	if err := r.Applier.Apply(ctx, dep, pool); err != nil {
-		return ctrl.Result{}, fmt.Errorf("applying Standalone Deployment: %w", err)
-	}
-	if err := r.Applier.Apply(ctx, svc, pool); err != nil {
-		return ctrl.Result{}, fmt.Errorf("applying Standalone Service: %w", err)
-	}
-	if err := r.reconcilePoolHPA(ctx, pool, dep.Name); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.applyPoolNetworkPolicy(ctx, pool, port); err != nil {
+	loaded, err := r.applyEngine(ctx, pool, load, pc, &dep, svc, port)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 	// InferencePool mode: once the Gateway path is whole (picker Ready, pool, route and key
@@ -598,8 +645,14 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		metav1.ConditionTrue, "DeploymentReady", "")
 	pool.Status.ServingEndpoint = endpoint
 	registerErr := r.registerRouter(ctx, pool, endpoint, routeKey)
+	if registerErr == nil {
+		registerErr = r.registerAdapters(ctx, pool, loaded)
+	}
 	if err := r.Status().Update(ctx, pool); err != nil {
 		return ctrl.Result{}, err
+	}
+	if pc.adapters && len(loaded) < len(pool.Spec.Adapters) && requeue == 0 {
+		requeue = modelPoolRequeueInterval // nothing watches a ModelAdapter's status
 	}
 	return ctrl.Result{RequeueAfter: requeue}, registerErr
 }
@@ -639,7 +692,7 @@ func (r *ModelPoolReconciler) reconcileRayService(
 	if err := r.Get(ctx, client.ObjectKey{Namespace: rs.GetNamespace(), Name: rs.GetName()}, live); err != nil {
 		return ctrl.Result{}, fmt.Errorf("getting RayService: %w", err)
 	}
-	if err := r.applyPoolNetworkPolicy(ctx, pool, ray.ServingPort); err != nil {
+	if err := r.applyPoolNetworkPolicy(ctx, pool, ray.ServingPort, false); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -744,6 +797,9 @@ func (r *ModelPoolReconciler) reconcileDelete(
 				return ctrl.Result{}, fmt.Errorf("deregistering objective %q from the model router: %w", o, err)
 			}
 		}
+		if err := r.deregisterAdapters(ctx, pool, nil); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	controllerutil.RemoveFinalizer(pool, platformv1beta1.Finalizer)
 	if err := r.Update(ctx, pool); err != nil {
@@ -778,5 +834,7 @@ func (r *ModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("modelpool").
 		// A canary's changes (created, Serving, weight) re-render its primary's weighted route.
 		Watches(&platformv1beta1.ModelPool{}, handler.EnqueueRequestsFromMapFunc(primaryOfCanary())).
+		// A serving class's changes (Ready, its adapters or autoscaler) re-render its pools.
+		Watches(&platformv1beta1.ServingClass{}, handler.EnqueueRequestsFromMapFunc(r.poolsOfClass)).
 		Complete(r)
 }

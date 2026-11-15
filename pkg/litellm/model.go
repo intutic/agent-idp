@@ -36,6 +36,12 @@ func PoolObjectiveModelName(namespace, pool, objective string) string {
 	return PoolModelName(namespace, pool) + "-" + objective
 }
 
+// PoolAdapterModelName is the router model of a pool's LoRA adapter, namespaced like the pool's
+// own so two tenants' adapters of one name never share a route.
+func PoolAdapterModelName(namespace, pool, adapter string) string {
+	return fmt.Sprintf("pool-%s-%s-lora-%s", namespace, pool, adapter)
+}
+
 // ModelSpec is one model-router deployment: a public name agents request, routed to an
 // OpenAI-compatible upstream. Shapes verified against LiteLLM v1.97.0 (kind, 2026-09-25):
 // POST /model/new honours a client-chosen model_info.id, GET /model/info?litellm_model_id=<id>

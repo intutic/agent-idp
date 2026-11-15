@@ -29,6 +29,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/internal/controller/subreconcilers"
+	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
@@ -109,6 +110,10 @@ func resolveModelTarget(
 	ctx context.Context, c client.Reader, routed bool, ma *platformv1beta1.ManagedAgent, directBaseURL string,
 ) (modelTarget, error) {
 	if !isSelfHosted(ma.Spec.Model.Backend) {
+		if len(ma.Spec.Model.LoraAdapters) > 0 {
+			return modelTarget{}, &modelTargetError{Reason: "LoraAdaptersUnsupported",
+				Message: "spec.model.loraAdapters picks an adapter its ModelPool serves; a " + ma.Spec.Model.Backend + " model has none"}
+		}
 		return modelTarget{RouterModelName: ma.Spec.Model.Model, DirectModelName: ma.Spec.Model.Model, DirectBaseURL: directBaseURL}, nil
 	}
 	if ma.Spec.Model.ModelPoolRef == "" {
@@ -154,10 +159,48 @@ func resolveModelTarget(
 		}
 		routerModel = litellm.PoolObjectiveModelName(pool.Namespace, pool.Name, objective)
 	}
+	if refs := ma.Spec.Model.LoraAdapters; len(refs) > 0 {
+		return adapterTarget(pool, refs, ma.Spec.Model.Objective, routed)
+	}
 	return modelTarget{
 		RouterModelName: routerModel,
 		DirectModelName: pool.Spec.BaseModel,
 		DirectBaseURL:   pool.Status.ServingEndpoint,
+		Pool:            pool,
+	}, nil
+}
+
+// adapterTarget is an agent's model target on one of its pool's LoRA adapters: that adapter's own
+// router model (an agent's key allows one model, so one adapter), served by the replicas that
+// loaded it.
+func adapterTarget(pool *platformv1beta1.ModelPool, refs []platformv1beta1.LoraAdapterRef, objective string, routed bool) (modelTarget, error) {
+	fail := func(msg string) (modelTarget, error) {
+		return modelTarget{}, &modelTargetError{Reason: "LoraAdapterUnavailable", Message: msg}
+	}
+	if len(refs) > 1 {
+		return fail("spec.model.loraAdapters names more than one adapter; an agent's key allows one model, so name one")
+	}
+	if objective != "" {
+		return fail("spec.model.objective and spec.model.loraAdapters cannot both be set: an objective routes the base model")
+	}
+	ref := refs[0]
+	i := slices.IndexFunc(pool.Spec.Adapters, func(a platformv1beta1.ModelPoolAdapter) bool { return a.Name == ref.Name })
+	if i < 0 {
+		return fail(fmt.Sprintf("ModelPool %s serves no adapter %q (its spec.adapters)", pool.Name, ref.Name))
+	}
+	if ref.URI != "" || (ref.ArtifactRef != "" && ref.ArtifactRef != pool.Spec.Adapters[i].ArtifactRef) {
+		return fail(fmt.Sprintf("ModelPool %s's adapter %q loads ModelArtifact %s; leave the agent's uri and artifactRef unset or matching",
+			pool.Name, ref.Name, pool.Spec.Adapters[i].ArtifactRef))
+	}
+	if routed && !slices.Contains(pool.Status.LoadedAdapters, ref.Name) {
+		return modelTarget{}, &modelTargetError{Reason: "ModelPoolNotRegistered",
+			Message: fmt.Sprintf("ModelPool %s's adapter %q is not loaded and registered in the model router yet", pool.Name, ref.Name)}
+	}
+	served := adapterName(pool, ref.Name)
+	return modelTarget{
+		RouterModelName: litellm.PoolAdapterModelName(pool.Namespace, pool.Name, ref.Name),
+		DirectModelName: served,
+		DirectBaseURL:   fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/v1", served, pool.Namespace, vllmstandalone.ServingPort),
 		Pool:            pool,
 	}, nil
 }

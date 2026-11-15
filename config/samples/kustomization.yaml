@@ -15,4 +15,5 @@ resources:
 - platform_v1beta1_harnessclass.yaml
 - platform_v1beta1_sandboxclass.yaml
 - platform_v1beta1_platforminventory.yaml
+- platform_v1beta1_servingclass.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

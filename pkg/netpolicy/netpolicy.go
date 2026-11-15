@@ -241,3 +241,14 @@ func InternetEgress() networkingv1.NetworkPolicyEgressRule {
 		Except: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
 	}}}}
 }
+
+// AdmitNamespace adds an ingress rule to np from every pod in namespace on ports.
+func AdmitNamespace(np *networkingv1.NetworkPolicy, namespace string, ports ...int32) {
+	tcp := corev1.ProtocolTCP
+	rule := networkingv1.NetworkPolicyIngressRule{From: []networkingv1.NetworkPolicyPeer{namespacePeer(namespace)}}
+	for _, p := range ports {
+		port := intstr.FromInt32(p)
+		rule.Ports = append(rule.Ports, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &port})
+	}
+	np.Spec.Ingress = append(np.Spec.Ingress, rule)
+}

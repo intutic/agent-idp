@@ -11,7 +11,7 @@ range, the API answered through its Route, the admission webhooks served, and Tr
 
 | What | Lane | Last run |
 |---|---|---|
-| `restricted-v2` with the namespace's IDs, the Route to the API, DNS through `openshift-dns`, gVisor reported on CRI-O 1.35 | MicroShift on this Mac (M59) | 2026-11-15 |
+| `restricted-v2` with the namespace's IDs, the Route to the API, DNS through `openshift-dns`, gVisor reported on CRI-O 1.35 | MicroShift on this Mac, and OKD 4.22 through OpenShift Local on GCE (M59, `hack/lanes/okd-crc.sh`) | 2026-11-15 |
 | OVN-Kubernetes and the API-server egress policy, MinIO and Dex, Open Data Hub 3.6 and its Kueue `Unmanaged` | OpenShift Local on GCE (lane C) | 2026-11-13 |
 | Webhooks, Kata through `runtimeClassNames`, kagent and Agent Substrate | Single-node OKD on GCE (lane D) | 2026-11-13 |
 

@@ -140,4 +140,32 @@ var _ = Describe("ModelPool Webhook", func() {
 			DeferCleanup(func() { deleteAndWait(pool) })
 		})
 	})
+
+	Context("serving classes (M61)", func() {
+		It("refuses adapters on a Standalone pool without a class, an unknown class, and adapters on a class that does not load them", func() {
+			pool := newPool(uniqueName("pool-lora"), "")
+			pool.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "Standalone"}
+			pool.Spec.Adapters = []platformv1beta1.ModelPoolAdapter{{Name: "sql", ArtifactRef: "sql-lora"}}
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("need serving.className")))
+
+			pool.Spec.Serving.ClassName = uniqueName("missing")
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("names no ServingClass")))
+
+			noLoRA := &platformv1beta1.ServingClass{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("aibrix-kpa")},
+				Spec: platformv1beta1.ServingClassSpec{Provider: platformv1beta1.ServingProviderAIBrix,
+					AIBrix: &platformv1beta1.ServingClassAIBrix{Autoscaler: platformv1beta1.AIBrixAutoscalerKPA}}}
+			Expect(k8sClient.Create(ctx, noLoRA)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, noLoRA) })
+			pool.Spec.Serving.ClassName = noLoRA.Name
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("does not load adapters")))
+
+			pool.Spec.Adapters = nil
+			pool.Spec.Autoscaling = platformv1beta1.ModelPoolAutoscaling{MinReplicas: 1, MaxReplicas: 3, Metric: "QueueDepth", TargetQueueDepth: 4}
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("would fight it")))
+
+			pool.Spec.Autoscaling = platformv1beta1.ModelPoolAutoscaling{MinReplicas: 1, MaxReplicas: 3}
+			Expect(k8sClient.Create(ctx, pool)).To(Succeed(), "warned (not Ready here), admitted")
+			DeferCleanup(func() { deleteAndWait(pool) })
+		})
+	})
 })

@@ -145,6 +145,13 @@ type ModelPoolServing struct {
 	// docs/guides/inference-pool-routing.md.
 	// +optional
 	Disaggregation *ModelPoolDisaggregation `json:"disaggregation,omitempty"`
+
+	// className names the ServingClass that serves this pool beyond its engine (AIBrix's LoRA
+	// adapters and autoscaling, say). Unset, the pool is served as without a class. Needs mode
+	// Standalone and engine vllm; fixed for the pool's lifetime.
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ClassName string `json:"className,omitempty"`
 }
 
 // ModelPoolDisaggregation sizes a prefill/decode pool. Each replica gets spec.hardware.
@@ -292,6 +299,8 @@ type ModelPoolStorage struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.serving) || !has(self.serving.disaggregation) || ((!has(self.serving.engine) || self.serving.engine == 'vllm') && has(self.serving.mode) && self.serving.mode == 'Standalone' && has(self.routing) && has(self.routing.mode) && self.routing.mode == 'InferencePool' && has(self.hardware) && has(self.hardware.accelerator) && self.hardware.accelerator.startsWith('gpu-'))",message="serving.disaggregation needs serving.mode Standalone, engine vllm, routing.mode InferencePool and a GPU spec.hardware: prefill and decode replicas hand KV caches over NIXL, and the endpoint picker pairs them"
 // +kubebuilder:validation:XValidation:rule="!has(self.serving) || !has(self.serving.disaggregation) || !has(self.autoscaling) || !has(self.autoscaling.maxReplicas) || self.autoscaling.maxReplicas <= 1",message="serving.disaggregation sizes its replicas itself (prefillReplicas, decodeReplicas); leave autoscaling.maxReplicas unset"
 // +kubebuilder:validation:XValidation:rule="!has(self.autoscaling) || !has(self.autoscaling.metric) || self.autoscaling.metric != 'QueueDepth' || (has(self.serving) && has(self.serving.mode) && self.serving.mode == 'Standalone' && (!has(self.serving.engine) || self.serving.engine in ['vllm', 'sglang']))",message="autoscaling.metric QueueDepth needs serving.mode Standalone with engine vllm or sglang: Ray Serve scales on its own queue already, and Ollama exports no queue metric"
+// +kubebuilder:validation:XValidation:rule="has(self.serving) && has(self.serving.className) ? (has(oldSelf.serving) && has(oldSelf.serving.className) && self.serving.className == oldSelf.serving.className) : !(has(oldSelf.serving) && has(oldSelf.serving.className))",message="serving.className cannot be added, removed or changed: recreate the pool"
+// +kubebuilder:validation:XValidation:rule="!has(self.serving) || !has(self.serving.className) || (has(self.serving.mode) && self.serving.mode == 'Standalone' && (!has(self.serving.engine) || self.serving.engine == 'vllm'))",message="serving.className needs serving.mode Standalone with engine vllm: a serving class's provider manages a vLLM Deployment"
 type ModelPoolSpec struct {
 	// baseModel is the public model identifier agents/router use to address this pool.
 	// +required

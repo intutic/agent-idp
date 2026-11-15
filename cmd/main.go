@@ -548,6 +548,8 @@ func main() {
 		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		EndpointPickerImage:   os.Getenv("ENDPOINT_PICKER_IMAGE"),
+		AIBrixRuntimeImage:    os.Getenv("AIBRIX_RUNTIME_IMAGE"),
+		AIBrixNamespace:       os.Getenv("AIBRIX_NAMESPACE"),
 		PDSidecarImage:        os.Getenv("PD_SIDECAR_IMAGE"),
 		PrometheusAddress:     os.Getenv("PROMETHEUS_ADDRESS"),
 		PrometheusNamespace:   os.Getenv("PROMETHEUS_NAMESPACE"),
@@ -874,6 +876,13 @@ func main() {
 		Mapper: mgr.GetRESTMapper(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "platforminventory")
+		os.Exit(1)
+	}
+	if err := (&controller.ServingClassReconciler{
+		Client: mgr.GetClient(),
+		Mapper: mgr.GetRESTMapper(),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "servingclass")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

@@ -22,6 +22,9 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the agent-idp itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
+- servingclass_admin_role.yaml
+- servingclass_editor_role.yaml
+- servingclass_viewer_role.yaml
 - platforminventory_admin_role.yaml
 - platforminventory_editor_role.yaml
 - platforminventory_viewer_role.yaml

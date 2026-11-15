@@ -65,6 +65,9 @@ var inventoryComponents = []inventoryComponent{
 	{"external-secrets", schema.GroupVersionKind{Group: "external-secrets.io", Version: "v1", Kind: "ExternalSecret"}, "external-secrets", "external-secrets"},
 	{"open-cluster-management", schema.GroupVersionKind{Group: "cluster.open-cluster-management.io", Version: "v1", Kind: "ManagedCluster"},
 		"open-cluster-management", "cluster-manager"},
+	// Installed by bootstrap only with WITH_AIBRIX=1 (hack/kind/install-aibrix.sh): its ModelAdapter
+	// controller; its PodAutoscaler controller runs beside it, aibrix-autoscaling-controller-manager.
+	{"aibrix", schema.GroupVersionKind{Group: "model.aibrix.ai", Version: "v1alpha1", Kind: "ModelAdapter"}, "aibrix-system", "aibrix-lora-controller-manager"},
 	// Not installed by bootstrap: reported so an Open Data Hub the platform runs beside is visible
 	// (its operator as OLM installs it, in openshift-operators).
 	{"open-data-hub", schema.GroupVersionKind{Group: "datasciencecluster.opendatahub.io", Version: "v3", Kind: "DataScienceCluster"},

@@ -18,7 +18,11 @@ package v1beta1
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -63,15 +67,63 @@ type ModelPoolCustomValidator struct {
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ModelPool.
-func (v *ModelPoolCustomValidator) ValidateCreate(_ context.Context, obj *platformv1beta1.ModelPool) (admission.Warnings, error) {
+func (v *ModelPoolCustomValidator) ValidateCreate(ctx context.Context, obj *platformv1beta1.ModelPool) (admission.Warnings, error) {
 	modelpoollog.Info("Validation for ModelPool upon creation", "name", obj.GetName())
-	return nil, validateModelPool(obj)
+	if err := validateModelPool(obj); err != nil {
+		return nil, err
+	}
+	return v.validateClass(ctx, nil, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ModelPool.
-func (v *ModelPoolCustomValidator) ValidateUpdate(_ context.Context, _, newObj *platformv1beta1.ModelPool) (admission.Warnings, error) {
+func (v *ModelPoolCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *platformv1beta1.ModelPool) (admission.Warnings, error) {
 	modelpoollog.Info("Validation for ModelPool upon update", "name", newObj.GetName())
-	return nil, validateModelPool(newObj)
+	if err := validateModelPool(newObj); err != nil {
+		return nil, err
+	}
+	return v.validateClass(ctx, oldObj, newObj)
+}
+
+// validateClass checks what a pool's serving class decides and CEL cannot read (the class is
+// another object). Only what the change touches is checked, and never for an object being deleted:
+// removing a finalizer is an update, and a pool admitted before a rule existed must still be able
+// to go (the ManagedAgent webhook's deadlock, managedagent_webhook.go).
+func (v *ModelPoolCustomValidator) validateClass(ctx context.Context, oldPool, pool *platformv1beta1.ModelPool) (admission.Warnings, error) {
+	if pool.DeletionTimestamp != nil {
+		return nil, nil
+	}
+	adaptersChanged := oldPool == nil || !slices.Equal(oldPool.Spec.Adapters, pool.Spec.Adapters) ||
+		oldPool.Spec.Serving.ClassName != pool.Spec.Serving.ClassName
+	name := pool.Spec.Serving.ClassName
+	if name == "" {
+		if adaptersChanged && len(pool.Spec.Adapters) > 0 && pool.Spec.Serving.Mode == "Standalone" {
+			return nil, denyf("spec.adapters on a Standalone pool need serving.className naming a ServingClass that loads them " +
+				"(provider aibrix, aibrix.adapters: true); vLLM alone would serve only the base model")
+		}
+		return nil, nil
+	}
+	class := &platformv1beta1.ServingClass{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Name: name}, class); err != nil {
+		if apierrors.IsNotFound(err) {
+			if oldPool == nil {
+				return nil, denyf("serving.className %q names no ServingClass", name)
+			}
+			return admission.Warnings{fmt.Sprintf("ServingClass %s does not exist: the pool waits for it", name)}, nil
+		}
+		return nil, err
+	}
+	a := class.Spec.AIBrix
+	switch {
+	case a == nil:
+	case adaptersChanged && len(pool.Spec.Adapters) > 0 && !a.Adapters:
+		return nil, denyf("ServingClass %s does not load adapters (aibrix.adapters): drop spec.adapters or use a class that does", name)
+	case a.Autoscaler != "" && a.Autoscaler != platformv1beta1.AIBrixAutoscalerNone && pool.Spec.Autoscaling.ScalesOnQueueDepth():
+		return nil, denyf("ServingClass %s scales its pools with AIBrix's %s: autoscaling.metric QueueDepth (KEDA) would fight it on the same Deployment", name, a.Autoscaler)
+	}
+	if !apimeta.IsStatusConditionTrue(class.Status.Conditions, "Ready") {
+		return admission.Warnings{fmt.Sprintf("ServingClass %s is not Ready: the pool waits for it", name)}, nil
+	}
+	return nil, nil
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ModelPool.
