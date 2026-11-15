@@ -23,26 +23,44 @@ import (
 )
 
 // SandboxServiceFlavor names the sandbox protocol a SandboxService serves.
-// +kubebuilder:validation:Enum=TrueForge
+// +kubebuilder:validation:Enum=TrueForge;Native
 type SandboxServiceFlavor string
 
 const (
 	// SandboxServiceFlavorTrueForge serves TrueForge's "truefoundry" sandbox provider contract (POST
 	// /exec, POST /files/upload): see docs/guides/trueforge.md.
 	SandboxServiceFlavorTrueForge SandboxServiceFlavor = "TrueForge"
+	// SandboxServiceFlavorNative serves the platform's own sandbox API (/v1/sandboxes): a caller
+	// creates a sandbox from an image it names, runs commands, moves files both ways and deletes
+	// it. See docs/guides/sandbox-services.md.
+	SandboxServiceFlavorNative SandboxServiceFlavor = "Native"
+)
+
+// Native sandbox users (SandboxServiceNative.User).
+const (
+	SandboxUserNonRoot = "NonRoot"
+	SandboxUserRoot    = "Root"
+)
+
+// Native sandbox egress (SandboxServiceNative.Egress).
+const (
+	SandboxEgressNone     = "None"
+	SandboxEgressInternet = "Internet"
 )
 
 // SandboxServiceSpec defines the desired state of SandboxService.
+// +kubebuilder:validation:XValidation:rule="self.flavor == 'TrueForge' ? (has(self.trueForge) && !has(self.native)) : (has(self.native) && !has(self.trueForge))",message="set exactly the block matching flavor: trueForge or native"
+// +kubebuilder:validation:XValidation:rule="self.flavor != 'Native' || (has(self.auth) && ((has(self.auth.apiKeySecretRef) && size(self.auth.apiKeySecretRef) > 0) || (has(self.auth.serviceAccounts) && size(self.auth.serviceAccounts) > 0)))",message="the Native flavor needs auth: name the callers' service accounts or an API key Secret"
 // +kubebuilder:validation:XValidation:rule="!has(self.expose) || !self.expose || (has(self.auth) && ((has(self.auth.apiKeySecretRef) && size(self.auth.apiKeySecretRef) > 0) || (has(self.auth.serviceAccounts) && size(self.auth.serviceAccounts) > 0)))",message="expose needs auth: a service reachable from outside the cluster must require a credential"
 // +kubebuilder:validation:XValidation:rule="has(self.className) ? (has(oldSelf.className) && self.className == oldSelf.className) : !has(oldSelf.className)",message="className is fixed for the service's lifetime: recreate the service"
-// +kubebuilder:validation:XValidation:rule="!has(self.className) || ((!has(self.codeMode) || !self.codeMode) && (!has(self.egressCIDRs) || size(self.egressCIDRs) == 0))",message="on a sandbox class (Agent Substrate actors) codeMode and egressCIDRs are not available: an actor opens no raw TCP, and its egress is by hostname"
-// +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.runtime) || self.runtime == 'gvisor'",message="className picks the sandboxes' runtime: leave runtime at its default (gvisor)"
-// +kubebuilder:validation:XValidation:rule="!has(self.className) || (has(self.image) && self.image.matches('@sha256:[a-f0-9]{64}$'))",message="on a sandbox class the image must be pinned by digest (image@sha256:...): Agent Substrate runs only pinned images"
 type SandboxServiceSpec struct {
-	// className names a SandboxClass of the substrate provider: each sandbox is then an Agent
-	// Substrate actor, suspended while idle with its memory, processes and files kept, and deleted
-	// after idleTTLSeconds. Unset keeps each sandbox an agent-sandbox SandboxClaim. The namespace
-	// needs a Workspace (the class's WorkerPool is the Workspace's). Fixed for the service's lifetime.
+	// className names the SandboxClass the sandboxes run in. On an agent-sandbox class each sandbox
+	// is a pod under the class's RuntimeClass (in place of runtime). On a substrate class each is an
+	// Agent Substrate actor, suspended while idle with its memory, processes and files kept, and
+	// deleted after idleTTLSeconds; the image must then be pinned by digest, runtime left at its
+	// default, and codeMode and egressCIDRs unset, and the namespace needs a Workspace (the class's
+	// WorkerPool is the Workspace's). Unset keeps each sandbox an agent-sandbox SandboxClaim under
+	// runtime. Fixed for the service's lifetime.
 	// +kubebuilder:validation:MaxLength=40
 	// +optional
 	ClassName string `json:"className,omitempty"`
@@ -52,8 +70,12 @@ type SandboxServiceSpec struct {
 	Flavor SandboxServiceFlavor `json:"flavor"`
 
 	// trueForge configures the TrueForge flavor.
-	// +required
-	TrueForge SandboxServiceTrueForge `json:"trueForge"`
+	// +optional
+	TrueForge SandboxServiceTrueForge `json:"trueForge,omitzero"`
+
+	// native configures the Native flavor.
+	// +optional
+	Native *SandboxServiceNative `json:"native,omitempty"`
 
 	// callers are the namespaces whose pods may reach the service in the cluster (its
 	// NetworkPolicy). Without auth, this is what keeps everyone else out: TrueForge 0.180.0's
@@ -162,6 +184,34 @@ type SandboxServiceTrueForge struct {
 	// +kubebuilder:validation:Pattern=`^[^.\s]+$`
 	// +required
 	TenantName string `json:"tenantName"`
+}
+
+// SandboxServiceNative configures the Native flavor.
+type SandboxServiceNative struct {
+	// images are the image prefixes a caller may start a sandbox from, matched against the image's
+	// full name (docker.io/library/ added to a short one). Empty allows only spec.image.
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=512
+	// +listType=atomic
+	// +optional
+	Images []string `json:"images,omitempty"`
+
+	// user is who a sandbox's commands run as: NonRoot (the default, the platform's sandbox user)
+	// or Root (user 0 with the runtime's default capabilities, never privileged, for task images
+	// that install packages). Root runs only on a Sandboxed runtime, and not where the cluster
+	// assigns user IDs (OpenShift).
+	// +kubebuilder:validation:Enum=NonRoot;Root
+	// +kubebuilder:default=NonRoot
+	// +optional
+	User string `json:"user,omitempty"`
+
+	// egress is what a sandbox may reach: None (DNS and egressCIDRs only, as without native) or
+	// Internet (everything but private and link-local addresses).
+	// +kubebuilder:validation:Enum=None;Internet
+	// +kubebuilder:default=None
+	// +optional
+	Egress string `json:"egress,omitempty"`
 }
 
 // SandboxServiceStatus defines the observed state of SandboxService.

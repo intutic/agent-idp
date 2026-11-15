@@ -17,6 +17,7 @@ limitations under the License.
 package sandboxserver
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -110,10 +111,17 @@ type Options struct {
 	// RuntimeClassNames maps spec.runtime to the RuntimeClass this cluster serves it under
 	// (SANDBOX_RUNTIME_CLASS_NAMES, as for agents); an unmapped runtime names its RuntimeClass.
 	RuntimeClassNames map[string]string
+	// RuntimeClassName, when set, is the RuntimeClass of the service's agent-sandbox SandboxClass,
+	// used as written in place of spec.runtime.
+	RuntimeClassName string
 }
 
-// runtimeClass is the sandboxes' RuntimeClass for rt: none for runc, the cluster's default.
+// runtimeClass is the sandboxes' RuntimeClass for rt: the class's when the service names one,
+// else none for runc, else the cluster's name for rt.
 func (o Options) runtimeClass(rt string) *string {
+	if o.RuntimeClassName != "" {
+		return ptr.To(o.RuntimeClassName)
+	}
 	if rt == "" || rt == "runc" {
 		return nil
 	}
@@ -237,6 +245,56 @@ func sandboxEgress(cidrs []string) ([]networkingv1.NetworkPolicyEgressRule, erro
 	return []networkingv1.NetworkPolicyEgressRule{netpolicy.DNSEgress(), {To: peers}}, nil
 }
 
+// errNativeOnSubstrate: the Native flavor's per-sandbox images need a pod per sandbox.
+var errNativeOnSubstrate = errors.New("the Native flavor runs on pod sandboxes (no class, or an agent-sandbox class); " +
+	"on an Agent Substrate class it is not available yet")
+
+// nativeEgress adds a Native service's internet egress to the sandboxes' egress rules.
+func nativeEgress(native *platformv1beta1.SandboxServiceNative, egress []networkingv1.NetworkPolicyEgressRule) []networkingv1.NetworkPolicyEgressRule {
+	if native == nil || native.Egress != platformv1beta1.SandboxEgressInternet {
+		return egress
+	}
+	if len(egress) == 0 {
+		egress = append(egress, netpolicy.DNSEgress())
+	}
+	return append(egress, netpolicy.InternetEgress())
+}
+
+// sandboxSecurity is a sandbox pod's security context and its container's: the platform's sandbox
+// user without privileges, or, for a Native service's Root sandboxes, user 0 with the runtime's
+// default capabilities and never privileged (task images that install packages need it; the
+// reconciler allows it only on a Sandboxed runtime).
+func (o Options) sandboxSecurity(native *platformv1beta1.SandboxServiceNative,
+	nonRoot *corev1.SecurityContext) (*corev1.PodSecurityContext, *corev1.SecurityContext) {
+	seccomp := &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
+	if native != nil && native.User == platformv1beta1.SandboxUserRoot {
+		return &corev1.PodSecurityContext{RunAsUser: ptr.To(int64(0)), RunAsGroup: ptr.To(int64(0)), SeccompProfile: seccomp},
+			&corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false)}
+	}
+	return o.ids(&corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), SeccompProfile: seccomp}, true), nonRoot
+}
+
+// nativeRules are a Native server's extra Role rules: each sandbox is a Sandbox of its own, made
+// from the template with the caller's image (a claim on the one-image warm pool cannot vary it).
+func nativeRules(native *platformv1beta1.SandboxServiceNative) []rbacv1.PolicyRule {
+	if native == nil {
+		return nil
+	}
+	return []rbacv1.PolicyRule{
+		{APIGroups: []string{sandbox.SandboxGVK.Group}, Resources: []string{"sandboxes"}, Verbs: []string{"get", "list", "create", "patch", "delete"}},
+		{APIGroups: []string{sandbox.SandboxTemplateGVK.Group}, Resources: []string{"sandboxtemplates"}, Verbs: []string{"get"}},
+	}
+}
+
+// nativeEnv is a Native server's extra settings: the service's image and the allowed prefixes.
+func nativeEnv(ss *platformv1beta1.SandboxService) []corev1.EnvVar {
+	if ss.Spec.Native == nil {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "SANDBOX_DEFAULT_IMAGE", Value: ss.Spec.Image},
+		{Name: "SANDBOX_NATIVE_IMAGES", Value: strings.Join(ss.Spec.Native.Images, ",")}}
+}
+
 // Build renders ss: the sandboxes' SandboxTemplate and zero-replica warm pool (each sandbox a
 // claim on it, its main process the exec daemon), the server (its identity, its namespaced RBAC,
 // its Deployment and Service), the two NetworkPolicies (callers, and when exposed the Gateway, to
@@ -251,6 +309,11 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 	egress, err := sandboxEgress(ss.Spec.EgressCIDRs)
 	if err != nil {
 		return Objects{}, err
+	}
+	native := ss.Spec.Native
+	egress = nativeEgress(native, egress)
+	if native != nil && o.Substrate != nil {
+		return Objects{}, errNativeOnSubstrate
 	}
 	natsLabels := func() map[string]string { return map[string]string{LabelNATS: ss.Name} }
 	natsPort, natsWSPort := intstr.FromInt32(NATSPort), intstr.FromInt32(NATSWebSocketPort)
@@ -278,10 +341,11 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 		return &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}}
 	}
 
+	podSecurity, sandboxSecurity := o.sandboxSecurity(native, noPrivileges())
+
 	pod := corev1.PodSpec{
 		AutomountServiceAccountToken: ptr.To(false),
-		SecurityContext: o.ids(&corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true),
-			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}, true),
+		SecurityContext:              podSecurity,
 		// The daemon is copied in, so the sandbox's own image needs nothing of it.
 		InitContainers: []corev1.Container{{
 			Name: "agentidp-exec", Image: o.ExecImage, Args: []string{"install", execBinDir + "/sandbox-exec"},
@@ -297,7 +361,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 			VolumeMounts: []corev1.VolumeMount{{Name: "workspace", MountPath: Workdir}, {Name: "tmp", MountPath: "/tmp"},
 				{Name: "agentidp-bin", MountPath: execBinDir, ReadOnly: true}, {Name: "agentidp-token", MountPath: execTokenDir, ReadOnly: true}},
 			Resources:       ss.Spec.Resources,
-			SecurityContext: noPrivileges(),
+			SecurityContext: sandboxSecurity,
 		}},
 		Volumes: []corev1.Volume{
 			{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
@@ -365,18 +429,21 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 			{APIGroups: []string{sandbox.SandboxClaimGVK.Group}, Resources: []string{"sandboxclaims"}, Verbs: []string{"get", "list", "create", "patch"}},
 			{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list"}},
 		}}
+	role.Rules = append(role.Rules, nativeRules(native)...)
 	binding := &rbacv1.RoleBinding{TypeMeta: metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "RoleBinding"}, ObjectMeta: meta(),
 		RoleRef:  rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: name},
 		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: name, Namespace: ns}}}
 
 	env := []corev1.EnvVar{
 		{Name: "SANDBOX_NAMESPACE", Value: ns}, {Name: "SANDBOX_SERVICE", Value: ss.Name}, {Name: "SANDBOX_WARM_POOL", Value: pool},
+		{Name: "SANDBOX_FLAVOR", Value: string(ss.Spec.Flavor)},
 		{Name: "SANDBOX_TENANT", Value: ss.Spec.TrueForge.TenantName},
 		{Name: "SANDBOX_MAX", Value: strconv.Itoa(int(ss.Spec.MaxSandboxes))},
 		{Name: "SANDBOX_IDLE_TTL", Value: strconv.Itoa(int(ss.Spec.IdleTTLSeconds))},
 		{Name: "SANDBOX_MAX_UPLOAD", Value: strconv.Itoa(DefaultMaxUpload)},
 		{Name: "SANDBOX_EXEC_TOKEN_FILE", Value: execTokenDir + "/" + TokenKey},
 	}
+	env = append(env, nativeEnv(ss)...)
 	mounts := []corev1.VolumeMount{{Name: "exec-token", MountPath: execTokenDir, ReadOnly: true}}
 	volumes := []corev1.Volume{{Name: "exec-token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 		SecretName: TokenSecretName(ss.Name)}}}}

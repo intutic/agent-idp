@@ -47,6 +47,8 @@ func TestSubstrateRelay(t *testing.T) {
 	services := []client.Object{
 		&platformv1beta1.SandboxService{ObjectMeta: metav1.ObjectMeta{Name: "tf", Namespace: "team-a"},
 			Spec: platformv1beta1.SandboxServiceSpec{ClassName: "substrate-gvisor"}},
+		&platformv1beta1.SandboxClass{ObjectMeta: metav1.ObjectMeta{Name: "substrate-gvisor"},
+			Spec: platformv1beta1.SandboxClassSpec{Provider: platformv1beta1.SandboxProviderSubstrate}},
 	}
 	scheme := runtime.NewScheme()
 	_ = platformv1beta1.AddToScheme(scheme)

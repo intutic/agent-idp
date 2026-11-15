@@ -100,10 +100,13 @@ spec:
                 x-kubernetes-list-type: set
               className:
                 description: |-
-                  className names a SandboxClass of the substrate provider: each sandbox is then an Agent
-                  Substrate actor, suspended while idle with its memory, processes and files kept, and deleted
-                  after idleTTLSeconds. Unset keeps each sandbox an agent-sandbox SandboxClaim. The namespace
-                  needs a Workspace (the class's WorkerPool is the Workspace's). Fixed for the service's lifetime.
+                  className names the SandboxClass the sandboxes run in. On an agent-sandbox class each sandbox
+                  is a pod under the class's RuntimeClass (in place of runtime). On a substrate class each is an
+                  Agent Substrate actor, suspended while idle with its memory, processes and files kept, and
+                  deleted after idleTTLSeconds; the image must then be pinned by digest, runtime left at its
+                  default, and codeMode and egressCIDRs unset, and the namespace needs a Workspace (the class's
+                  WorkerPool is the Workspace's). Unset keeps each sandbox an agent-sandbox SandboxClaim under
+                  runtime. Fixed for the service's lifetime.
                 maxLength: 40
                 type: string
               codeMode:
@@ -132,6 +135,7 @@ spec:
                 description: flavor is the sandbox protocol served.
                 enum:
                 - TrueForge
+                - Native
                 type: string
               idleTTLSeconds:
                 default: 1800
@@ -158,6 +162,41 @@ spec:
                 maximum: 500
                 minimum: 1
                 type: integer
+              native:
+                description: native configures the Native flavor.
+                properties:
+                  egress:
+                    default: None
+                    description: |-
+                      egress is what a sandbox may reach: None (DNS and egressCIDRs only, as without native) or
+                      Internet (everything but private and link-local addresses).
+                    enum:
+                    - None
+                    - Internet
+                    type: string
+                  images:
+                    description: |-
+                      images are the image prefixes a caller may start a sandbox from, matched against the image's
+                      full name (docker.io/library/ added to a short one). Empty allows only spec.image.
+                    items:
+                      maxLength: 512
+                      minLength: 1
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  user:
+                    default: NonRoot
+                    description: |-
+                      user is who a sandbox's commands run as: NonRoot (the default, the platform's sandbox user)
+                      or Root (user 0 with the runtime's default capabilities, never privileged, for task images
+                      that install packages). Root runs only on a Sandboxed runtime, and not where the cluster
+                      assigns user IDs (OpenShift).
+                    enum:
+                    - NonRoot
+                    - Root
+                    type: string
+                type: object
               resources:
                 description: resources are each sandbox's.
                 properties:
@@ -246,9 +285,16 @@ spec:
             required:
             - callers
             - flavor
-            - trueForge
             type: object
             x-kubernetes-validations:
+            - message: 'set exactly the block matching flavor: trueForge or native'
+              rule: 'self.flavor == ''TrueForge'' ? (has(self.trueForge) && !has(self.native))
+                : (has(self.native) && !has(self.trueForge))'
+            - message: 'the Native flavor needs auth: name the callers'' service accounts
+                or an API key Secret'
+              rule: self.flavor != 'Native' || (has(self.auth) && ((has(self.auth.apiKeySecretRef)
+                && size(self.auth.apiKeySecretRef) > 0) || (has(self.auth.serviceAccounts)
+                && size(self.auth.serviceAccounts) > 0)))
             - message: 'expose needs auth: a service reachable from outside the cluster
                 must require a credential'
               rule: '!has(self.expose) || !self.expose || (has(self.auth) && ((has(self.auth.apiKeySecretRef)
@@ -258,18 +304,6 @@ spec:
                 service'
               rule: 'has(self.className) ? (has(oldSelf.className) && self.className
                 == oldSelf.className) : !has(oldSelf.className)'
-            - message: 'on a sandbox class (Agent Substrate actors) codeMode and egressCIDRs
-                are not available: an actor opens no raw TCP, and its egress is by
-                hostname'
-              rule: '!has(self.className) || ((!has(self.codeMode) || !self.codeMode)
-                && (!has(self.egressCIDRs) || size(self.egressCIDRs) == 0))'
-            - message: 'className picks the sandboxes'' runtime: leave runtime at
-                its default (gvisor)'
-              rule: '!has(self.className) || !has(self.runtime) || self.runtime ==
-                ''gvisor'''
-            - message: 'on a sandbox class the image must be pinned by digest (image@sha256:...):
-                Agent Substrate runs only pinned images'
-              rule: '!has(self.className) || (has(self.image) && self.image.matches(''@sha256:[a-f0-9]{64}$''))'
           status:
             description: status defines the observed state of SandboxService
             properties:

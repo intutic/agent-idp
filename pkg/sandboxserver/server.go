@@ -59,6 +59,11 @@ import (
 // LabelSandboxService names the SandboxService a claim (and its pod) belongs to.
 const LabelSandboxService = "platform.agentidp.io/sandbox-service"
 
+// LabelNativeSandbox names the SandboxService a Native flavor's Sandbox belongs to. Kept apart from
+// LabelSandboxService, which the Sandboxes a claim makes may carry too, so neither is counted
+// twice.
+const LabelNativeSandbox = "platform.agentidp.io/native-sandbox"
+
 // AnnotationSandboxID is the product's own id for a sandbox, on its claim.
 const AnnotationSandboxID = "platform.agentidp.io/sandbox-id"
 
@@ -92,6 +97,8 @@ type Executor interface {
 	Exec(ctx context.Context, addr string, req sandboxexec.ExecRequest) (sandboxexec.ExecResult, error)
 	// Upload writes body to path in the sandbox; a refusal is a *DaemonError with its status.
 	Upload(ctx context.Context, addr, path string, body io.Reader) error
+	// Download opens the file at path in the sandbox; a refusal is a *DaemonError.
+	Download(ctx context.Context, addr, path string) (io.ReadCloser, error)
 }
 
 // Server serves one SandboxService.
@@ -111,7 +118,12 @@ type Server struct {
 	MaxUpload int64
 	// Actors, when set, keeps the sandboxes as Agent Substrate actors instead of SandboxClaims.
 	Actors *ActorSandboxes
-	Clock  func() time.Time
+	// Native serves the Native flavor (native.go) in place of TrueForge's contract: DefaultImage is
+	// the service's own image, Images the prefixes a caller may start a sandbox from.
+	Native       bool
+	DefaultImage string
+	Images       []string
+	Clock        func() time.Time
 
 	mu     sync.Mutex
 	pods   map[string]string    // claim → its daemon's address
@@ -129,8 +141,12 @@ func (s *Server) now() time.Time {
 // Handler serves the contract.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /exec", s.Auth.Wrap(s.handleExec))
-	mux.HandleFunc("POST /files/upload", s.Auth.Wrap(s.handleUpload))
+	if s.Native {
+		s.nativeRoutes(mux)
+	} else {
+		mux.HandleFunc("POST /exec", s.Auth.Wrap(s.handleExec))
+		mux.HandleFunc("POST /files/upload", s.Auth.Wrap(s.handleUpload))
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return mux
 }

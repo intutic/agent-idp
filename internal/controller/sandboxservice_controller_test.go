@@ -219,6 +219,66 @@ var _ = Describe("SandboxServiceReconciler", func() {
 		Expect(live().Status.URL).To(Equal("http://tf-sandbox-server." + ns + ".svc.cluster.local"))
 	})
 
+	It("runs its sandboxes under an agent-sandbox class's RuntimeClass, with egress networks allowed", func() {
+		class := &platformv1beta1.SandboxClass{ObjectMeta: metav1.ObjectMeta{Name: "as-" + randSuffix()}, Spec: platformv1beta1.SandboxClassSpec{
+			Provider: platformv1beta1.SandboxProviderAgentSandbox, AgentSandbox: &platformv1beta1.SandboxClassAgentSandbox{RuntimeClassName: "kata-qemu"}}}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+		svc := ss.DeepCopy()
+		svc.ObjectMeta = metav1.ObjectMeta{Name: "onclass", Namespace: ns}
+		svc.Spec.ClassName = class.Name
+		Expect(k8sClient.Create(ctx, svc)).To(Succeed(), "egressCIDRs and an undigested image are fine on an agent-sandbox class")
+		ss = svc
+
+		By("not Ready yet: the class has not been checked")
+		reconcileOnce()
+		Expect(ready().Reason).To(Equal("SandboxClassNotReady"))
+
+		class.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "BackendInstalled",
+			ObservedGeneration: class.Generation, LastTransitionTime: metav1.Now()}}
+		Expect(k8sClient.Status().Update(ctx, class)).To(Succeed())
+		reconcileOnce()
+		tmpl := &unstructured.Unstructured{}
+		tmpl.SetGroupVersionKind(sandbox.SandboxTemplateGVK)
+		get(tmpl, "onclass-sandboxes")
+		pod, _, _ := unstructured.NestedMap(tmpl.Object, "spec", "podTemplate", "spec")
+		Expect(pod["runtimeClassName"]).To(Equal("kata-qemu"), "the class's RuntimeClass, not spec.runtime's gvisor")
+	})
+
+	It("serves the Native flavor only with auth and its own block, and runs Root only on a sandboxed runtime", func() {
+		native := func(name string) *platformv1beta1.SandboxService {
+			return &platformv1beta1.SandboxService{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec: platformv1beta1.SandboxServiceSpec{Flavor: platformv1beta1.SandboxServiceFlavorNative, Callers: []string{ns},
+					Native: &platformv1beta1.SandboxServiceNative{Images: []string{"docker.io/alexgshaw/"}},
+					Auth:   &platformv1beta1.SandboxServiceAuth{ServiceAccounts: []platformv1beta1.SandboxServiceAccount{{Namespace: ns, Name: "harbor"}}}}}
+		}
+		noAuth := native("noauth")
+		noAuth.Spec.Auth = nil
+		Expect(k8sClient.Create(ctx, noAuth)).To(MatchError(ContainSubstring("the Native flavor needs auth")))
+		both := native("both")
+		both.Spec.TrueForge = platformv1beta1.SandboxServiceTrueForge{TenantName: "acme"}
+		Expect(k8sClient.Create(ctx, both)).To(MatchError(ContainSubstring("set exactly the block matching flavor")))
+		tf := native("tf-without-block")
+		tf.Spec.Flavor, tf.Spec.Native = platformv1beta1.SandboxServiceFlavorTrueForge, nil
+		Expect(k8sClient.Create(ctx, tf)).To(MatchError(ContainSubstring("set exactly the block matching flavor")))
+
+		root := native("root")
+		root.Spec.Native.User = platformv1beta1.SandboxUserRoot
+		root.Spec.Runtime = "runc"
+		Expect(k8sClient.Create(ctx, root)).To(Succeed())
+		ss = root
+		reconcileOnce()
+		Expect(ready().Reason).To(Equal(reasonSandboxServiceInvalid))
+		Expect(ready().Message).To(ContainSubstring("runc shares the host kernel"))
+
+		ok := native("ok")
+		ok.Spec.Native.User = platformv1beta1.SandboxUserRoot
+		Expect(k8sClient.Create(ctx, ok)).To(Succeed(), "Root on the default gVisor runtime")
+		ss = ok
+		reconcileOnce()
+		Expect(ready().Reason).To(Equal(reasonSandboxServiceStarting), ready().Message)
+	})
+
 	It("refuses an egress network that is not a CIDR", func() {
 		ss.Spec.EgressCIDRs = []string{"example.com"}
 		Expect(k8sClient.Update(ctx, ss)).To(Succeed())

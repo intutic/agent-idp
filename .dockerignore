@@ -29,3 +29,8 @@ console/node_modules
 !sdk/ts/arc/package-lock.json
 !sdk/ts/arc/tsconfig.json
 !sdk/ts/arc/src/**
+
+# The Harbor runner (images/harbor-runner): its plug-in package, script and example tasks.
+!sdk/python/agentidp-harbor/**
+sdk/python/agentidp-harbor/tests
+!images/harbor-runner/**

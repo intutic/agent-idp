@@ -142,12 +142,24 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 		return false, "", "", err
 	}
 	o := r.options()
-	if ss.Spec.ClassName != "" {
-		sub, reason, msg, err := r.substrateOptions(ctx, ss)
+	class, problem, err := serviceClass(ctx, r.Client, ss)
+	switch {
+	case err != nil:
+		return false, "", "", err
+	case problem != nil:
+		return false, problem.Reason, problem.Message, nil
+	case class != nil && class.Spec.Provider == platformv1beta1.SandboxProviderSubstrate:
+		sub, reason, msg, err := r.substrateOptions(ctx, ss, class)
 		if sub == nil || err != nil {
 			return false, reason, msg, err
 		}
 		o.Substrate = sub
+	case class != nil:
+		// An agent-sandbox class: its RuntimeClass, as written, in place of spec.runtime.
+		o.RuntimeClassName = class.Spec.AgentSandbox.RuntimeClassName
+	}
+	if msg := r.refuseRoot(ss, class); msg != "" {
+		return false, reasonSandboxServiceInvalid, msg, nil
 	}
 	objs, err := sandboxserver.Build(ss, o)
 	if err != nil {
@@ -285,13 +297,42 @@ func (r *SandboxServiceReconciler) reconcileRoute(ctx context.Context, ss *platf
 	return nil
 }
 
+// refuseRoot says why a Native service's Root sandboxes cannot run here ("" when they can): only
+// on a Sandboxed runtime (root on the host's kernel is root on the node's), and not where the
+// cluster assigns user IDs (OpenShift's restricted SCCs refuse user 0).
+func (r *SandboxServiceReconciler) refuseRoot(ss *platformv1beta1.SandboxService, class *platformv1beta1.SandboxClass) string {
+	if ss.Spec.Native == nil || ss.Spec.Native.User != platformv1beta1.SandboxUserRoot {
+		return ""
+	}
+	switch {
+	case r.AssignedIDs:
+		return "native.user Root: this cluster assigns pods' user IDs (OpenShift), and its restricted SCCs refuse user 0"
+	case class != nil && class.Spec.Isolation == platformv1beta1.SandboxIsolationHostKernel:
+		return fmt.Sprintf("native.user Root: SandboxClass %s shares the host kernel, where root in the sandbox is root on the node", class.Name)
+	case class == nil && (ss.Spec.Runtime == "" || ss.Spec.Runtime == "runc"):
+		return "native.user Root: runtime runc shares the host kernel, where root in the sandbox is root on the node"
+	}
+	return ""
+}
+
 // active counts the service's sandboxes.
 func (r *SandboxServiceReconciler) active(ctx context.Context, ss *platformv1beta1.SandboxService) (int32, error) {
-	if ss.Spec.ClassName != "" {
+	if sub, err := onSubstrate(ctx, r.Client, ss); err != nil {
+		return 0, err
+	} else if sub {
 		if r.Substrate == nil {
 			return 0, nil
 		}
 		return r.substrateActive(ctx, ss)
+	}
+	if ss.Spec.Flavor == platformv1beta1.SandboxServiceFlavorNative {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(sandbox.SandboxGVK.GroupVersion().WithKind("SandboxList"))
+		if err := r.Client.List(ctx, list, client.InNamespace(ss.Namespace),
+			client.MatchingLabels{sandboxserver.LabelNativeSandbox: ss.Name}); err != nil {
+			return 0, client.IgnoreNotFound(err)
+		}
+		return int32(len(list.Items)), nil
 	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind("SandboxClaimList"))

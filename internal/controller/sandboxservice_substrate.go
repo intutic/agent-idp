@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"regexp"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -59,6 +60,45 @@ type SubstrateRelayOptions struct {
 	Port           int32
 }
 
+// digestPinned matches an image reference pinned by digest.
+var digestPinned = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
+
+// serviceClass is the SandboxClass ss names, Ready here, or why the service cannot use it (nil,
+// nil for a service naming none).
+func serviceClass(ctx context.Context, c client.Reader, ss *platformv1beta1.SandboxService) (*platformv1beta1.SandboxClass, *sandboxclass.Problem, error) {
+	if ss.Spec.ClassName == "" {
+		return nil, nil, nil
+	}
+	class := &platformv1beta1.SandboxClass{}
+	if err := c.Get(ctx, client.ObjectKey{Name: ss.Spec.ClassName}, class); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, &sandboxclass.Problem{Reason: sandboxclass.ReasonNotFound, Message: "SandboxClass " + ss.Spec.ClassName + " does not exist"}, nil
+		}
+		return nil, nil, err
+	}
+	if class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate && class.Spec.Provider != platformv1beta1.SandboxProviderAgentSandbox {
+		return nil, &sandboxclass.Problem{Reason: sandboxclass.ReasonProviderMismatch,
+			Message: fmt.Sprintf("SandboxClass %s names provider %q, which sandbox services do not run on", class.Name, class.Spec.Provider)}, nil
+	}
+	if p := sandboxclass.Ready(class); p != nil {
+		return nil, p, nil
+	}
+	return class, nil, nil
+}
+
+// onSubstrate reports whether ss's sandboxes are Agent Substrate actors: it names a class whose
+// provider is substrate. A class that is gone counts as not.
+func onSubstrate(ctx context.Context, c client.Reader, ss *platformv1beta1.SandboxService) (bool, error) {
+	if ss.Spec.ClassName == "" {
+		return false, nil
+	}
+	class := &platformv1beta1.SandboxClass{}
+	if err := c.Get(ctx, client.ObjectKey{Name: ss.Spec.ClassName}, class); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return class.Spec.Provider == platformv1beta1.SandboxProviderSubstrate, nil
+}
+
 // serverPrincipal is ate-api's principal for a service's server (its service-account token).
 func serverPrincipal(ss *platformv1beta1.SandboxService) string {
 	return "user:system:serviceaccount:" + ss.Namespace + ":" + sandboxserver.ServerName(ss.Name)
@@ -67,25 +107,23 @@ func serverPrincipal(ss *platformv1beta1.SandboxService) string {
 // substrateOptions readies ss's sandbox class: the class's WorkerPool from the Workspace, the
 // atespace and the server's role in it, and the service's ActorTemplate. It answers the server's
 // render options, or why the service cannot serve yet.
-func (r *SandboxServiceReconciler) substrateOptions(ctx context.Context, ss *platformv1beta1.SandboxService) (*sandboxserver.SubstrateOptions, string, string, error) {
+func (r *SandboxServiceReconciler) substrateOptions(ctx context.Context, ss *platformv1beta1.SandboxService,
+	class *platformv1beta1.SandboxClass) (*sandboxserver.SubstrateOptions, string, string, error) {
 	if r.Substrate == nil || r.Relay.URL == "" {
 		return nil, reasonSandboxServiceNotConfigured, "this operator runs without Agent Substrate's API or its relay (chart value kagent.substrateSandboxes)", nil
 	}
 	if r.SubstrateExecImage == "" {
 		return nil, reasonSandboxServiceNotConfigured, "this operator runs without a digest-pinned exec image for actors (chart value sandboxService.substrateExecImage)", nil
 	}
-	class := &platformv1beta1.SandboxClass{}
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: ss.Spec.ClassName}, class); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, sandboxclass.ReasonNotFound, "SandboxClass " + ss.Spec.ClassName + " does not exist", nil
-		}
-		return nil, "", "", err
-	}
-	if class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate {
-		return nil, sandboxclass.ReasonProviderMismatch, fmt.Sprintf("SandboxClass %s is an %s class: a sandbox service runs only on a substrate class", class.Name, class.Spec.Provider), nil
-	}
-	if p := sandboxclass.Ready(class); p != nil {
-		return nil, p.Reason, p.Message, nil
+	// What an actor cannot honour. These were CEL rules on any className until a service could
+	// name an agent-sandbox class too; CEL cannot read the class's provider.
+	switch {
+	case ss.Spec.CodeMode || len(ss.Spec.EgressCIDRs) > 0:
+		return nil, reasonSandboxServiceInvalid, fmt.Sprintf("SandboxClass %s runs Agent Substrate actors: codeMode and egressCIDRs are not available (an actor opens no raw TCP, and its egress is by hostname)", class.Name), nil
+	case ss.Spec.Runtime != "" && ss.Spec.Runtime != "gvisor":
+		return nil, reasonSandboxServiceInvalid, fmt.Sprintf("SandboxClass %s picks the sandboxes' runtime: leave runtime at its default (gvisor)", class.Name), nil
+	case !digestPinned.MatchString(ss.Spec.Image):
+		return nil, reasonSandboxServiceInvalid, fmt.Sprintf("SandboxClass %s runs Agent Substrate, which runs only images pinned by digest (image@sha256:...)", class.Name), nil
 	}
 	pool := substrate.ClassPoolName(r.Kagent.workerPool(), class.Name)
 	live := &unstructured.Unstructured{}
@@ -239,10 +277,14 @@ func (r *SandboxServiceReconciler) releaseSubstrate(ctx context.Context, ss *pla
 func (r *SandboxServiceReconciler) finalizeSubstrate(ctx context.Context, ss *platformv1beta1.SandboxService) (bool, error) {
 	if ss.DeletionTimestamp.IsZero() {
 		// Without Substrate's API the service never got actors, and nothing could release them.
-		if ss.Spec.ClassName != "" && r.Substrate != nil && controllerutil.AddFinalizer(ss, substrateActorsFinalizer) {
-			return false, r.Client.Update(ctx, ss)
+		if r.Substrate == nil || controllerutil.ContainsFinalizer(ss, substrateActorsFinalizer) {
+			return false, nil
 		}
-		return false, nil
+		if sub, err := onSubstrate(ctx, r.Client, ss); err != nil || !sub {
+			return false, err
+		}
+		controllerutil.AddFinalizer(ss, substrateActorsFinalizer)
+		return false, r.Client.Update(ctx, ss)
 	}
 	if !controllerutil.ContainsFinalizer(ss, substrateActorsFinalizer) {
 		return true, nil

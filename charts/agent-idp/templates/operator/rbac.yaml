@@ -123,6 +123,8 @@ rules:
   resources:
   - sandboxes
   verbs:
+  - create
+  - delete
   - get
   - list
   - patch

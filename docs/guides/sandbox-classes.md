@@ -100,8 +100,13 @@ the member does not report Ready are not placed there. See [fleet.md](fleet.md#p
 ## Sandbox services on a class
 
 A `SandboxService` ([trueforge.md](trueforge.md#the-platform-as-trueforges-sandbox)) may name a
-`substrate` class in `spec.className`. Each sandbox is then an Agent Substrate actor in the
-class's pool in the service's namespace, which needs a Workspace, as agents on the class do:
+class in `spec.className`:
+
+- On an `agent-sandbox` class each sandbox is a pod under the class's RuntimeClass, as written, in
+  place of `runtime` (a Kata class, say). Everything else is as without a class, `egressCIDRs` and
+  any image included.
+- On a `substrate` class each sandbox is an Agent Substrate actor in the class's pool in the
+  service's namespace, which needs a Workspace, as agents on the class do:
 
 - An idle sandbox is suspended after a quarter of `idleTTLSeconds` (at most five minutes). Its
   memory, running processes and files are kept, and the next command resumes it, in well under a
@@ -110,9 +115,10 @@ class's pool in the service's namespace, which needs a Workspace, as agents on t
 - `maxSandboxes` counts suspended sandboxes too. `sandbox_seconds` is billed only while one runs.
 - `image` must be pinned by digest (`image@sha256:...`): Substrate runs only pinned images. On kind,
   push it to `localhost:5001` first, as [M54's spec](../../test/e2e/m54_sandbox_service_substrate_test.go) does.
-- Not available on a class: `egressCIDRs` (an actor's egress is by hostname, through Substrate's
-  gateway; none is the default, as without `egressCIDRs`), `codeMode` (an actor opens no raw TCP to
-  the NATS), a `runtime` other than the default. The API refuses them.
+- Not available on a `substrate` class: `egressCIDRs` (an actor's egress is by hostname, through
+  Substrate's gateway; none is the default, as without `egressCIDRs`), `codeMode` (an actor opens no
+  raw TCP to the NATS), a `runtime` other than the default, an image not pinned by digest. The
+  service reports `Invalid` and says which.
 - `className` is fixed for the service's lifetime.
 
 How it is wired:

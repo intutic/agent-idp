@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -126,6 +127,36 @@ func TestFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(d.Workdir, "big")); err == nil {
 		t.Error("an oversized upload left a file")
+	}
+}
+
+func TestReadFiles(t *testing.T) {
+	d, srv := newDaemon(t)
+	get := func(path, token string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/files?path="+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	_ = os.WriteFile(filepath.Join(d.Workdir, "out.txt"), []byte("result"), 0o644)
+	_ = os.WriteFile(filepath.Join(d.Workdir, "big"), bytes.Repeat([]byte("x"), 2048), 0o644)
+	if code, body := get("out.txt", "tok"); code != http.StatusOK || body != "result" {
+		t.Errorf("read = %d %q", code, body)
+	}
+	for path, want := range map[string]int{"missing": http.StatusNotFound, "../etc/passwd": http.StatusBadRequest,
+		"big": http.StatusRequestEntityTooLarge, ".": http.StatusBadRequest} {
+		if code, _ := get(path, "tok"); code != want {
+			t.Errorf("read %s = %d, want %d", path, code, want)
+		}
+	}
+	if code, _ := get("out.txt", "wrong"); code != http.StatusUnauthorized {
+		t.Errorf("a wrong token read = %d", code)
 	}
 }
 

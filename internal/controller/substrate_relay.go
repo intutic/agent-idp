@@ -128,7 +128,11 @@ func (r *SubstrateRelay) Handler() http.Handler {
 		}
 		svc, ok := strings.CutSuffix(sa, sandboxserver.ServerName(""))
 		ss := &platformv1beta1.SandboxService{}
-		if !ok || r.Client.Get(req.Context(), client.ObjectKey{Namespace: ns, Name: svc}, ss) != nil || ss.Spec.ClassName == "" {
+		sub := false
+		if ok && r.Client.Get(req.Context(), client.ObjectKey{Namespace: ns, Name: svc}, ss) == nil {
+			sub, _ = onSubstrate(req.Context(), r.Client, ss)
+		}
+		if !sub {
 			http.Error(w, "only a sandbox class's SandboxService server may use the relay", http.StatusForbidden)
 			return
 		}

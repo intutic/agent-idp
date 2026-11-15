@@ -64,6 +64,7 @@ type fakeExec struct {
 	stderr    string
 	code      int
 	uploadErr error
+	files     map[string]string // path -> content, what Download answers
 }
 
 func (f *fakeExec) Exec(_ context.Context, addr string, req sandboxexec.ExecRequest) (sandboxexec.ExecResult, error) {
@@ -71,6 +72,16 @@ func (f *fakeExec) Exec(_ context.Context, addr string, req sandboxexec.ExecRequ
 	f.calls = append(f.calls, call{addr: addr, req: req})
 	f.mu.Unlock()
 	return sandboxexec.ExecResult{ExitCode: f.code, Stdout: f.stdout, Stderr: f.stderr}, nil
+}
+
+func (f *fakeExec) Download(_ context.Context, addr, path string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	content, ok := f.files[path]
+	if !ok {
+		return nil, &DaemonError{Status: http.StatusNotFound, Msg: "no such file"}
+	}
+	return io.NopCloser(strings.NewReader(content)), nil
 }
 
 func (f *fakeExec) Upload(_ context.Context, addr, path string, body io.Reader) error {

@@ -17,9 +17,14 @@ limitations under the License.
 package sandboxserver
 
 import (
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
 
 func TestIDs(t *testing.T) {
@@ -43,5 +48,72 @@ func TestRuntimeClass(t *testing.T) {
 		if (got == nil) != (want == "") || (got != nil && *got != want) {
 			t.Errorf("runtime %q: RuntimeClass %v, want %q", runtime, got, want)
 		}
+	}
+	// An agent-sandbox SandboxClass's RuntimeClass is used as written, whatever runtime says.
+	o.RuntimeClassName = "kata-clh"
+	for _, runtime := range []string{"", "runc", "gvisor", "kata"} {
+		if got := o.runtimeClass(runtime); got == nil || *got != "kata-clh" {
+			t.Errorf("with a class, runtime %q: RuntimeClass %v, want kata-clh", runtime, got)
+		}
+	}
+}
+
+func TestBuildNative(t *testing.T) {
+	ss := &platformv1beta1.SandboxService{
+		ObjectMeta: metav1.ObjectMeta{Name: "h", Namespace: "evals"},
+		Spec: platformv1beta1.SandboxServiceSpec{Flavor: platformv1beta1.SandboxServiceFlavorNative, Image: "python:3.12-slim-bookworm",
+			Runtime: "gvisor", MaxSandboxes: 4, IdleTTLSeconds: 600,
+			Native: &platformv1beta1.SandboxServiceNative{Images: []string{"docker.io/alexgshaw/"}, User: platformv1beta1.SandboxUserRoot,
+				Egress: platformv1beta1.SandboxEgressInternet}},
+	}
+	objs, err := Build(ss, Options{ServerImage: "server", ExecImage: "exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, _, _ := unstructured.NestedMap(objs.Template.Object, "spec", "podTemplate", "spec")
+	sc := pod["securityContext"].(map[string]any)
+	if sc["runAsUser"] != int64(0) || sc["runAsNonRoot"] != nil {
+		t.Errorf("a Root sandbox's pod security = %v", sc)
+	}
+	csc := pod["containers"].([]any)[0].(map[string]any)["securityContext"].(map[string]any)
+	if csc["allowPrivilegeEscalation"] != false || csc["capabilities"] != nil || csc["privileged"] != nil {
+		t.Errorf("a Root sandbox keeps the runtime's default capabilities, never privileged: %v", csc)
+	}
+	var internet bool
+	for _, rule := range objs.SandboxesNetworkPolicy.Spec.Egress {
+		for _, to := range rule.To {
+			if to.IPBlock != nil && to.IPBlock.CIDR == "0.0.0.0/0" && len(to.IPBlock.Except) == 4 {
+				internet = true
+			}
+		}
+	}
+	if !internet {
+		t.Errorf("egress Internet = %v", objs.SandboxesNetworkPolicy.Spec.Egress)
+	}
+	var sandboxes bool
+	for _, r := range objs.Role.Rules {
+		if slices.Contains(r.Resources, "sandboxes") && slices.Contains(r.Verbs, "create") && slices.Contains(r.Verbs, "delete") {
+			sandboxes = true
+		}
+	}
+	if !sandboxes {
+		t.Errorf("a Native server's Role = %v", objs.Role.Rules)
+	}
+	env := map[string]string{}
+	for _, e := range objs.Deployment.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["SANDBOX_FLAVOR"] != "Native" || env["SANDBOX_NATIVE_IMAGES"] != "docker.io/alexgshaw/" || env["SANDBOX_DEFAULT_IMAGE"] != ss.Spec.Image {
+		t.Errorf("server env = %v", env)
+	}
+
+	ss.Spec.Native = &platformv1beta1.SandboxServiceNative{User: platformv1beta1.SandboxUserNonRoot}
+	objs, _ = Build(ss, Options{ServerImage: "server", ExecImage: "exec"})
+	pod, _, _ = unstructured.NestedMap(objs.Template.Object, "spec", "podTemplate", "spec")
+	if pod["securityContext"].(map[string]any)["runAsNonRoot"] != true {
+		t.Error("a NonRoot sandbox is not runAsNonRoot")
+	}
+	if _, err := Build(ss, Options{ServerImage: "server", ExecImage: "exec", Substrate: &SubstrateOptions{Template: "t"}}); err == nil {
+		t.Error("Native on a Substrate class rendered")
 	}
 }

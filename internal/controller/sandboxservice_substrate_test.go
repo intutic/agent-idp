@@ -193,14 +193,23 @@ var _ = Describe("SandboxServiceReconciler on a sandbox class", func() {
 		}
 	})
 
-	It("refuses what an actor cannot honour, and a changed class", func() {
-		bad := ss.DeepCopy()
-		bad.Spec.EgressCIDRs = []string{"10.0.0.0/8"}
-		Expect(k8sClient.Create(ctx, bad)).To(MatchError(ContainSubstring("codeMode and egressCIDRs are not available")))
-		bad = ss.DeepCopy()
-		bad.Spec.Image = "python:3.12"
-		Expect(k8sClient.Create(ctx, bad)).To(MatchError(ContainSubstring("pinned by digest")))
+	It("refuses what an actor cannot honour at reconcile, and a changed class at admission", func() {
+		// CEL cannot read the class's provider, so these are reconcile's (an agent-sandbox class
+		// takes egressCIDRs and any image).
+		ss.Spec.EgressCIDRs = []string{"10.0.0.0/8"}
 		Expect(k8sClient.Create(ctx, ss)).To(Succeed())
+		reconcileOnce()
+		reconcileOnce()
+		Expect(readyCond().Reason).To(Equal(reasonSandboxServiceInvalid))
+		Expect(readyCond().Message).To(ContainSubstring("codeMode and egressCIDRs are not available"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ss), ss)).To(Succeed())
+		ss.Spec.EgressCIDRs, ss.Spec.Image = nil, "python:3.12"
+		Expect(k8sClient.Update(ctx, ss)).To(Succeed())
+		reconcileOnce()
+		Expect(readyCond().Message).To(ContainSubstring("pinned by digest"))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ss), ss)).To(Succeed())
 		ss.Spec.ClassName = "other"
 		Expect(k8sClient.Update(ctx, ss)).To(MatchError(ContainSubstring("fixed for the service's lifetime")))
 	})

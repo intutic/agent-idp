@@ -32,11 +32,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -89,6 +91,7 @@ func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /exec", d.auth(d.handleExec))
 	mux.HandleFunc("POST /files", d.auth(d.handleFile))
+	mux.HandleFunc("GET /files", d.auth(d.handleRead))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return mux
 }
@@ -239,4 +242,39 @@ func (d *Daemon) handleFile(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// handleRead streams the file at ?path= back, up to MaxUpload bytes (a larger file is refused,
+// not cut short).
+func (d *Daemon) handleRead(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	if p == "" || strings.ContainsRune(p, 0) || pathTraversal.MatchString(p) {
+		http.Error(w, fmt.Sprintf("path %q is empty or has '..' segments", p), http.StatusBadRequest)
+		return
+	}
+	f, err := os.Open(d.resolve(p))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, fs.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	case info.IsDir():
+		http.Error(w, p+" is a directory", http.StatusBadRequest)
+		return
+	case info.Size() > d.MaxUpload:
+		http.Error(w, fmt.Sprintf("the file is larger than %d bytes", d.MaxUpload), http.StatusRequestEntityTooLarge)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	_, _ = io.Copy(w, f)
 }

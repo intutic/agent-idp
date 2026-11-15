@@ -51,11 +51,15 @@ type DaemonClient struct {
 }
 
 func (d *DaemonClient) do(ctx context.Context, addr, path, contentType string, body io.Reader) (*http.Response, error) {
+	return d.call(ctx, http.MethodPost, addr, path, contentType, body)
+}
+
+func (d *DaemonClient) call(ctx context.Context, method, addr, path, contentType string, body io.Reader) (*http.Response, error) {
 	target := "http://" + addr + path
 	if d.Router != "" {
 		target = strings.TrimRight(d.Router, "/") + path
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +72,9 @@ func (d *DaemonClient) do(ctx context.Context, addr, path, contentType string, b
 		req.Header.Set(substrate.RelayTokenHeader, strings.TrimSpace(string(token)))
 	}
 	req.Header.Set("Authorization", "Bearer "+d.Token)
-	req.Header.Set("Content-Type", contentType)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	resp, err := d.HTTP.Do(req)
 	if err != nil {
 		return nil, err
@@ -106,4 +112,14 @@ func (d *DaemonClient) Upload(ctx context.Context, addr, path string, body io.Re
 		return err
 	}
 	return resp.Body.Close()
+}
+
+// Download opens the file at path in the sandbox; the caller closes it. A refusal (no such file,
+// too large) is a *DaemonError with its status.
+func (d *DaemonClient) Download(ctx context.Context, addr, path string) (io.ReadCloser, error) {
+	resp, err := d.call(ctx, http.MethodGet, addr, "/files?path="+url.QueryEscape(path), "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
 }

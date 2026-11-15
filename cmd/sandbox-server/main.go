@@ -159,8 +159,9 @@ func main() {
 func run(log *slog.Logger) error {
 	ns, svc, pool, tenant := os.Getenv("SANDBOX_NAMESPACE"), os.Getenv("SANDBOX_SERVICE"), os.Getenv("SANDBOX_WARM_POOL"), os.Getenv("SANDBOX_TENANT")
 	template := os.Getenv("SANDBOX_SUBSTRATE_TEMPLATE")
-	if ns == "" || svc == "" || (pool == "" && template == "") || tenant == "" {
-		return errors.New("SANDBOX_NAMESPACE, SANDBOX_SERVICE, SANDBOX_TENANT and SANDBOX_WARM_POOL (or SANDBOX_SUBSTRATE_TEMPLATE) must be set")
+	native := os.Getenv("SANDBOX_FLAVOR") == "Native"
+	if ns == "" || svc == "" || (pool == "" && template == "") || (tenant == "" && !native) {
+		return errors.New("SANDBOX_NAMESPACE, SANDBOX_SERVICE, SANDBOX_TENANT (TrueForge) and SANDBOX_WARM_POOL (or SANDBOX_SUBSTRATE_TEMPLATE) must be set")
 	}
 	maxSandboxes, err := intEnv("SANDBOX_MAX")
 	if err != nil {
@@ -200,6 +201,14 @@ func run(log *slog.Logger) error {
 		Exec:      &sandboxserver.DaemonClient{HTTP: &http.Client{}, Token: strings.TrimSpace(string(token))},
 		Namespace: ns, Service: svc, WarmPool: pool, Tenant: tenant, MaxSandboxes: maxSandboxes,
 		IdleTTL: time.Duration(ttl) * time.Second, MaxUpload: int64(maxUpload),
+	}
+	if native {
+		s.Native, s.DefaultImage = true, os.Getenv("SANDBOX_DEFAULT_IMAGE")
+		for p := range strings.SplitSeq(os.Getenv("SANDBOX_NATIVE_IMAGES"), ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				s.Images = append(s.Images, p)
+			}
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

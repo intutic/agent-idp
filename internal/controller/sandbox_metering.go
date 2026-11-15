@@ -148,7 +148,9 @@ func (m *SandboxMeter) emitServices(ctx context.Context, bucket time.Time, minut
 	count := 0
 	for i := range services.Items {
 		ss := &services.Items[i]
-		if ss.Spec.ClassName != "" {
+		if sub, err := onSubstrate(ctx, m.Client, ss); err != nil {
+			return count, err
+		} else if sub {
 			// One service's Substrate trouble must not cost the services after it their minute.
 			n, err := m.emitActors(ctx, ss, bucket, minute)
 			count += n
@@ -157,10 +159,16 @@ func (m *SandboxMeter) emitServices(ctx context.Context, bucket time.Time, minut
 			}
 			continue
 		}
+		// A TrueForge service's sandboxes are claims; a Native service's are Sandboxes of its own.
 		claims := &unstructured.UnstructuredList{}
 		claims.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind("SandboxClaimList"))
+		label := sandboxserver.LabelSandboxService
+		if ss.Spec.Flavor == platformv1beta1.SandboxServiceFlavorNative {
+			claims.SetGroupVersionKind(sandbox.SandboxGVK.GroupVersion().WithKind("SandboxList"))
+			label = sandboxserver.LabelNativeSandbox
+		}
 		if err := m.Client.List(ctx, claims, client.InNamespace(ss.Namespace),
-			client.MatchingLabels{sandboxserver.LabelSandboxService: ss.Name}); err != nil {
+			client.MatchingLabels{label: ss.Name}); err != nil {
 			return count, err
 		}
 		for j := range claims.Items {

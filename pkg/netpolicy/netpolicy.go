@@ -101,12 +101,7 @@ func BuildGuardianNetworkPolicy(namespace, agent, systemNamespace string, intern
 		{To: []networkingv1.NetworkPolicyPeer{namespacePeer(systemNamespace)}},
 	}
 	if internet {
-		egressRules = append(egressRules, networkingv1.NetworkPolicyEgressRule{
-			To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{
-				CIDR:   "0.0.0.0/0",
-				Except: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
-			}}},
-		})
+		egressRules = append(egressRules, InternetEgress())
 	}
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{Kind: "NetworkPolicy", APIVersion: "networking.k8s.io/v1"},
@@ -236,4 +231,13 @@ func namespacePeer(namespace string) networkingv1.NetworkPolicyPeer {
 	return networkingv1.NetworkPolicyPeer{
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{namespaceMetadataNameLabel: namespace}},
 	}
+}
+
+// InternetEgress admits everything but private and link-local addresses: the internet, without
+// the cluster's pods, nodes or the cloud's metadata server.
+func InternetEgress() networkingv1.NetworkPolicyEgressRule {
+	return networkingv1.NetworkPolicyEgressRule{To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{
+		CIDR:   "0.0.0.0/0",
+		Except: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
+	}}}}
 }

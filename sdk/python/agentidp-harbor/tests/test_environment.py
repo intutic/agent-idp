@@ -1,0 +1,114 @@
+"""AgentIDPEnvironment against an in-memory stand-in for a Native SandboxService."""
+
+import json
+import logging
+import uuid
+from pathlib import Path
+
+import httpx
+import pytest
+from harbor.models.task.config import EnvironmentConfig
+from harbor.models.trial.paths import TrialPaths
+
+from agentidp_harbor import AgentIDPEnvironment
+from agentidp_harbor.environment import SandboxError
+
+
+class FakeService:
+    """Serves the Native flavor's /v1/sandboxes API from memory."""
+
+    def __init__(self):
+        self.sandboxes: dict[str, dict] = {}
+        self.files: dict[str, bytes] = {}
+        self.execs: list[dict] = []
+        self.auth: list[str | None] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.auth.append(request.headers.get("authorization"))
+        parts = request.url.path.strip("/").split("/")
+        if request.method == "POST" and parts == ["v1", "sandboxes"]:
+            body = json.loads(request.content)
+            sid = str(uuid.uuid4())
+            self.sandboxes[sid] = body
+            return httpx.Response(201, json={"id": sid})
+        sid = parts[2]
+        if sid not in self.sandboxes:
+            return httpx.Response(404, json={"error": f"no sandbox {sid}"})
+        if request.method == "DELETE":
+            del self.sandboxes[sid]
+            return httpx.Response(204)
+        if parts[3:] == ["exec"]:
+            body = json.loads(request.content)
+            self.execs.append(body)
+            return httpx.Response(200, json={"exitCode": 3 if "fail" in body["command"] else 0, "stdout": "out", "stderr": ""})
+        if parts[3:] == ["files"]:
+            path = request.url.params["path"]
+            if request.method == "PUT":
+                self.files[path] = request.content
+                return httpx.Response(204)
+            if path not in self.files:
+                return httpx.Response(404, json={"error": "no such file"})
+            return httpx.Response(200, content=self.files[path])
+        return httpx.Response(405)
+
+
+@pytest.fixture
+def env(tmp_path: Path):
+    service = FakeService()
+    token = tmp_path / "token"
+    token.write_text("sa-token\n")
+    (tmp_path / "environment").mkdir()
+    e = AgentIDPEnvironment(
+        environment_dir=tmp_path / "environment", environment_name="task", session_id="task__abc__env",
+        trial_paths=TrialPaths(tmp_path / "trial"), task_env_config=EnvironmentConfig(docker_image="alexgshaw/task:1"),
+        logger=logging.getLogger("test"), url="http://sandboxes.example", token_file=str(token), ttl_seconds=600)
+    e._client = httpx.AsyncClient(base_url="http://sandboxes.example", transport=httpx.MockTransport(service.handler))
+    return e, service
+
+
+async def test_a_trial_end_to_end(env, tmp_path):
+    e, service = env
+    await e.start(force_build=False)
+    (created,) = service.sandboxes.values()
+    assert created["image"] == "alexgshaw/task:1"
+    assert created["ttlSeconds"] == 600
+    assert service.auth[0] == "Bearer sa-token"
+
+    res = await e.exec("echo hi", cwd="/app", env={"A": "1"}, timeout_sec=30)
+    assert (res.return_code, res.stdout) == (0, "out")
+    assert service.execs[-1] == {"command": "echo hi", "cwd": "/app", "env": {"A": "1"}, "timeoutSeconds": 30}
+    assert (await e.exec("fail")).return_code == 3
+
+    src = tmp_path / "solve.sh"
+    src.write_text("#!/bin/sh\n")
+    await e.upload_file(src, "/solution/solve.sh")
+    await e.download_file("/solution/solve.sh", tmp_path / "back" / "solve.sh")
+    assert (tmp_path / "back" / "solve.sh").read_text() == "#!/bin/sh\n"
+
+    await e.stop(delete=True)
+    assert service.sandboxes == {}
+
+
+async def test_a_user_other_than_root_runs_through_su(env):
+    e, service = env
+    await e.start(force_build=False)
+    await e.exec("whoami", user="agent")
+    assert service.execs[-1]["command"] == "su agent -s /bin/bash -c whoami"
+
+
+async def test_refusals(env, tmp_path):
+    e, _ = env
+    with pytest.raises(SandboxError, match="not started"):
+        await e.exec("true")
+    await e.start(force_build=False)
+    with pytest.raises(SandboxError, match="404"):
+        await e.download_file("/missing", tmp_path / "x")
+
+
+def test_a_task_without_a_prebuilt_image_is_refused(tmp_path):
+    (tmp_path / "environment").mkdir()
+    with pytest.raises(ValueError, match="docker_image"):
+        AgentIDPEnvironment(
+            environment_dir=tmp_path / "environment", environment_name="task", session_id="s",
+            trial_paths=TrialPaths(tmp_path / "trial"), task_env_config=EnvironmentConfig(),
+            logger=logging.getLogger("test"), url="http://x")
