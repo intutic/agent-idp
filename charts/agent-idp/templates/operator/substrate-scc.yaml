@@ -29,7 +29,11 @@ seccompProfiles: ["*"]
 volumes: [configMap, downwardAPI, emptyDir, hostPath, persistentVolumeClaim, projected, secret, ephemeral]
 users: []
 groups: []
-priority: 5
+# No priority: SCC admission tries higher priorities first, so any user allowed every SCC (a
+# cluster-admin) would get this one, SELinux type spc_t included, for unrelated pods (found on
+# the MicroShift lane, 2026-11-15). The workers need no priority to reach it: as root with added
+# capabilities they fail restricted-v2, and admission falls through to this SCC.
+priority: null
 ---
 {{- end }}
 # What the operator binds each Workspace namespace's Substrate workers to (SUBSTRATE_WORKER_SCC_ROLE).

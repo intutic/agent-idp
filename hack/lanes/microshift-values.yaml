@@ -1,0 +1,16 @@
+# Chart values for the MicroShift lane (hack/lanes/microshift-up.sh), following
+# docs/guides/openshift.md: the API behind a passthrough Route, NetworkPolicies on with the API
+# server reached by CIDR (microshift-up.sh adds the CIDRs, which differ per cluster). Only what
+# M59 checks is on.
+litellm: {enabled: false}
+metering: {enabled: false}
+memory: {enabled: false}
+workflowTemplates: {enabled: false}
+sandboxPool: {enabled: false}
+apiServer:
+  route: {enabled: true}
+networkPolicy:
+  enabled: true
+  apiServerEgress: {mode: cidr, port: 6443}
+operator:
+  leaderElection: false

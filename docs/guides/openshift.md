@@ -7,6 +7,16 @@ cluster: the operator, MinIO, Dex and cert-manager ran with user IDs from their 
 range, the API answered through its Route, the admission webhooks served, and TrueForge
 `SandboxService`s ran commands in sandboxes under `runc`, Kata and Agent Substrate.
 
+## How this is tested
+
+| What | Lane | Last run |
+|---|---|---|
+| `restricted-v2` with the namespace's IDs, the Route to the API, DNS through `openshift-dns`, gVisor reported on CRI-O 1.35 | MicroShift on this Mac (M59) | 2026-11-15 |
+| OVN-Kubernetes and the API-server egress policy, MinIO and Dex, Open Data Hub 3.6 and its Kueue `Unmanaged` | OpenShift Local on GCE (lane C) | 2026-11-13 |
+| Webhooks, Kata through `runtimeClassNames`, kagent and Agent Substrate | Single-node OKD on GCE (lane D) | 2026-11-13 |
+
+The lanes and their scripts are in [openshift-lanes.md](../lanes/openshift-lanes.md).
+
 ## What the platform does on its own
 
 - **User and group IDs.** On a cluster that serves `security.openshift.io/v1`, the operator
@@ -19,7 +29,9 @@ range, the API answered through its Route, the admission webhooks served, and Tr
   `openshift-dns`, port 5353 behind the `dns-default` Service) beside CoreDNS in `kube-system`.
 - **Agent Substrate's workers.** The chart renders the `agent-substrate` SCC
   (`kagent.openshiftWorkerSCC`), and the operator lets each Workspace namespace's Substrate
-  workers (ServiceAccount `ateworker`) use it. See [Agent Substrate and kagent](#agent-substrate-and-kagent).
+  workers (ServiceAccount `ateworker`) use it. The SCC has no priority, so it is never chosen
+  over `restricted-v2` for a pod that `restricted-v2` admits (before 2026-11-15 it had priority 5,
+  and a cluster-admin's unrelated pods could get its `spc_t` SELinux type). See [Agent Substrate and kagent](#agent-substrate-and-kagent).
 - **Webhooks.** With cert-manager installed (its release manifests run under `restricted-v2`), the
   admission webhooks serve as on any cluster.
 

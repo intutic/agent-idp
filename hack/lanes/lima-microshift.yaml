@@ -1,0 +1,14 @@
+# The MicroShift lane VM (provider-hub part 2, slice 14): OpenShift's API surface (Security
+# Context Constraints, Routes, openshift-dns, CRI-O) in a small VM, from the community MicroShift
+# build (microshift-io/microshift), Ubuntu packages. Start it with hack/lanes/microshift-up.sh.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/ubuntu-24.04
+vmType: vz
+cpus: 4
+memory: 8GiB
+disk: 40GiB
+mounts: []
+containerd:
+  system: false
+  user: false
