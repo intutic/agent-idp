@@ -16,9 +16,9 @@
 # - standalone Kubeflow Pipelines has no authentication, and neither have its MySQL and ML Metadata:
 #   a NetworkPolicy admits to them only Kubeflow's own pods and the operator;
 # - the model store's Secret is copied into kubeflow, where the build's steps read it;
-# - on arm64 nodes, the images Kubeflow publishes for amd64 only (at 2.18.0: the metadata writer)
-#   are pinned to their amd64 manifest, which runs under emulation (Docker Desktop's, on kind), as
-#   ML Metadata's single amd64 manifest already does. That needs docker beside kubectl.
+# - the Deployments a v2 run through the API never uses are left out: the UI, its visualization
+#   server, viewer controller and gRPC-web proxy, and the v1 metadata writer (kfp-filter.py). ML
+#   Metadata's image is amd64-only at 2.18.0; on arm64 nodes it runs under emulation.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=/dev/null
@@ -43,19 +43,7 @@ render() {
 }
 render cluster-scoped-resources cluster
 render env/platform-agnostic agnostic
-swaps=()
-if kubectl get nodes -o jsonpath='{.items[*].status.nodeInfo.architecture}' | grep -qw arm64; then
-  for img in "ghcr.io/kubeflow/kfp-metadata-writer:${KFP_VERSION}"; do
-    digest="$(docker buildx imagetools inspect "${img}" --raw | python3 -c '
-import json, sys
-m = json.load(sys.stdin).get("manifests", [])
-arm = [x for x in m if x["platform"].get("architecture") == "arm64"]
-amd = [x["digest"] for x in m if x["platform"].get("architecture") == "amd64"]
-print("" if arm or not amd else amd[0])')"
-    [[ -n "${digest}" ]] && swaps+=("${img}=${img%:*}@${digest}")
-  done
-fi
-python3 "${ROOT_DIR}/hack/kind/kfp-filter.py" "${WORK}" ${swaps[@]+"${swaps[@]}"}
+python3 "${ROOT_DIR}/hack/kind/kfp-filter.py" "${WORK}"
 
 kubectl apply --server-side --force-conflicts -f "${WORK}/kfp-cluster.yaml" >/dev/null
 kubectl wait --for=condition=Established --timeout=120s \

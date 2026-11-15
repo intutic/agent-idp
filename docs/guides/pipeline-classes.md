@@ -108,9 +108,11 @@ standalone Kubeflow Pipelines at `KFP_VERSION` from its `cluster-scoped-resource
   namespace (`objectStore.extraClientNamespaces: [kubeflow]`, set in `dev-values.yaml`).
 - **Kueue.** The `kubeflow` namespace is labelled to be managed (upstream Kueue manages it
   anyway; Red Hat's needs the label).
-- **arm64.** At 2.18.0 two images are amd64-only: ML Metadata's (one manifest, which runs under
-  emulation) and the metadata writer's (a manifest list without arm64, which the installer pins to
-  its amd64 manifest on arm64 nodes).
+- **Only what a run needs.** The UI, its visualization server, viewer controller and gRPC-web
+  proxy, and the v1 metadata writer are left out: builds go through the API, and on a busy kind
+  node the visualization server's Jupyter kernel and the emulated writer cost real CPU.
+- **arm64.** ML Metadata's image is amd64-only at 2.18.0 (one manifest); on arm64 nodes it runs
+  under emulation.
 
 `PlatformInventory` lists `kubeflow-pipelines` (the `ml-pipeline` API server in `kubeflow`).
 Kubeflow Pipelines' multi-user mode and Open Data Hub's Data Science Pipelines are not providers

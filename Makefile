@@ -437,7 +437,7 @@ helm-sync: manifests ## Copy generated CRDs into the Helm chart.
 
 .PHONY: e2e-fast
 e2e-fast: ## Fast kind e2e lane (mockllm-backed, no heavy GPU/vLLM images). Run hack/kind/bootstrap.sh first.
-e2e-fast: ## Budget 165m: go test's own 10m default killed the lane mid-M14 once Substrate joined it; every onboarded namespace then added a Substrate pool start and a ~100s teardown, and 75m cut off M18 (2026-09-24). 100m held 151 specs in 96m (2026-10-24); the task, approval, connector and sandbox-service specs (M38, M39, M42, M44) add about 20m, and the write API, posture and push specs (M41, M45, M46) with M38's unattended task about 25m more (2026-10-25).
+e2e-fast: ## Budget 170m (165m for ginkgo): M62's Kubeflow builds add about 2m where Kubeflow Pipelines is installed (2026-11-15). Before that, 165m: go test's own 10m default killed the lane mid-M14 once Substrate joined it; every onboarded namespace then added a Substrate pool start and a ~100s teardown, and 75m cut off M18 (2026-09-24). 100m held 151 specs in 96m (2026-10-24); the task, approval, connector and sandbox-service specs (M38, M39, M42, M44) add about 20m, and the write API, posture and push specs (M41, M45, M46) with M38's unattended task about 25m more (2026-10-25).
 	# -ginkgo.skip is what actually keeps the "[nightly]" specs out of this lane: -focus matches
 	# the whole spec text, and every nightly spec's text also contains its "M8:" prefix, so
 	# without the skip the fast lane ran the ~16m real-vLLM round-trip too (found 2026-09-22
@@ -446,7 +446,7 @@ e2e-fast: ## Budget 165m: go test's own 10m default killed the lane mid-M14 once
 	# lane, but with one up they add ~50 specs and overran the budget (2026-10-23). Run them with
 	# make e2e-fleet. M23a, single-cluster residency, stays in.
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
-		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]|$(E2E_FLEET_SPECS)' -ginkgo.timeout=160m -timeout 165m
+		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]|$(E2E_FLEET_SPECS)' -ginkgo.timeout=165m -timeout 170m
 
 .PHONY: e2e-full
 e2e-full: ## Full nightly/local kind e2e lane: e2e-fast's scenarios plus the "[nightly]"-tagged
