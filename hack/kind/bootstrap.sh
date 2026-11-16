@@ -620,5 +620,12 @@ if [[ "${WITH_KFP:-0}" == "1" ]]; then
   "${ROOT_DIR}/hack/kind/install-kfp.sh"
 fi
 
+if [[ "${WITH_KUBEVIRT:-0}" == "1" ]]; then
+  # KubeVirt and the KubeVirt sandbox provider, for an external SandboxClass (M64): by emulation on
+  # x86_64 nodes without /dev/kvm; on arm64 it needs KVM and refuses otherwise.
+  log "15c/15: KubeVirt ${KUBEVIRT_VERSION} and the KubeVirt sandbox provider (hack/kind/install-kubevirt.sh)"
+  "${ROOT_DIR}/hack/kind/install-kubevirt.sh"
+fi
+
 log "done. Try: kubectl apply -f ${ROOT_DIR}/config/samples/platform_v1alpha1_managedagent.yaml"
 log "NOTE: pick a model name that doesn't collide with a vendor pattern (e.g. \"mockllm\", not \"claude-*\"/\"gpt-*\") — see pkg/kagent/modelconfig_builder.go's GOTCHA note."

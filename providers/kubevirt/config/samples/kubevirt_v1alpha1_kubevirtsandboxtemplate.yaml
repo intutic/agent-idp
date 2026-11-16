@@ -1,0 +1,13 @@
+# A platform admin's machine for an external SandboxClass (templateRef: {apiGroup:
+# kubevirt.sandbox.agentidp.io, kind: KubeVirtSandboxTemplate, name: ubuntu}). The guest needs
+# cloud-init and systemd.
+apiVersion: kubevirt.sandbox.agentidp.io/v1alpha1
+kind: KubeVirtSandboxTemplate
+metadata:
+  labels:
+    app.kubernetes.io/name: kubevirt-sandbox-provider
+    app.kubernetes.io/managed-by: kustomize
+  name: ubuntu
+spec:
+  template:
+    spec: {containerDisk: quay.io/containerdisks/ubuntu:24.04, cpu: 1, memory: 1Gi}

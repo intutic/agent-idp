@@ -849,6 +849,15 @@ sandboxClasses:
   #   isolation: Sandboxed
   #   agentSandbox:
   #     runtimeClassName: kata-qemu-runtime-rs
+  # An external class: a provider outside the core on the Sandbox Provider Contract
+  # (docs/spec/sandbox-provider-contract.md), for Native sandbox services only. KubeVirt VMs, for one
+  # (providers/kubevirt): Ready once the provider's CRDs, template and controller are installed.
+  # kubevirt-ubuntu:
+  #   provider: external
+  #   isolation: Sandboxed
+  #   external:
+  #     controllerName: kubevirt.sandbox.agentidp.io
+  #     templateRef: {apiGroup: kubevirt.sandbox.agentidp.io, kind: KubeVirtSandboxTemplate, name: ubuntu}
 
 # harnessClasses: the HarnessClass objects this release installs, one per built-in harness
 # framework, keyed by class name. A ManagedAgent's spec.harness.type names a class

@@ -1,0 +1,18 @@
+# What the Agent-IDP operator needs of this provider (docs/spec/sandbox-provider-contract.md): it
+# reads a class's template and grants each sandbox service's server a Role on KubeVirtSandboxes.
+# The label aggregates it into the platform's agentidp-sandbox-providers ClusterRole.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-operator-role
+  labels:
+    app.kubernetes.io/name: kubevirt-sandbox-provider
+    app.kubernetes.io/managed-by: kustomize
+    sandbox.agentidp.io/aggregate-to-operator: "true"
+rules:
+- apiGroups: [kubevirt.sandbox.agentidp.io]
+  resources: [kubevirtsandboxtemplates]
+  verbs: [get, list, watch]
+- apiGroups: [kubevirt.sandbox.agentidp.io]
+  resources: [kubevirtsandboxes]
+  verbs: [get, list, watch, create, patch, delete]

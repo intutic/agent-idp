@@ -8,6 +8,8 @@
 # Usage:
 #   CONFIRM=yes hack/lanes/gce-kvm.sh up      # VM + kind + platform + microvm class (~1.5 h)
 #   hack/lanes/gce-kvm.sh e2e '<focus>'       # runs e2e specs in the VM, e.g. 'M53:|M54:'
+#   hack/lanes/gce-kvm.sh kubevirt             # KubeVirt + the KubeVirt sandbox provider, with KVM (M64)
+#   hack/lanes/gce-kvm.sh fetch <path>         # copies a file the VM wrote back here, e.g. a conformance report
 #   hack/lanes/gce-kvm.sh down                # deletes the VM, its disk and the NAT
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -55,6 +57,12 @@ up)
   ssh_vm "cd ~/idp && sg docker -c 'kind get kubeconfig --name agentidp > ~/kind.yaml' && KUBECONFIG=~/kind.yaml hack/kind/install-substrate-microvm.sh"
   echo "KVM lane up on ${VM}. Next: hack/lanes/gce-kvm.sh e2e 'M53:'"
   ;;
+kubevirt)
+  ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin KUBECONFIG=~/kind.yaml && sg docker -c 'hack/kind/install-kubevirt.sh'"
+  ;;
+fetch)
+  ssh_vm "cat ~/idp/${2:?path}" > "${2}"
+  ;;
 e2e)
   ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin KUBECONFIG=~/kind.yaml && sg docker -c \"E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus='${2:?focus}' -ginkgo.timeout=90m -timeout 95m\""
   ;;
@@ -68,5 +76,5 @@ down)
   gcloud compute routers delete "${ROUTER}" --region "${REGION}" --quiet || true
   ;;
 *)
-  echo "usage: $0 up|e2e <focus>|down" >&2; exit 1 ;;
+  echo "usage: $0 up|e2e <focus>|kubevirt|fetch <path>|down" >&2; exit 1 ;;
 esac

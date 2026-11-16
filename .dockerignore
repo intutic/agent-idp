@@ -16,6 +16,9 @@
 !images/harness-echo/go.sum
 !sdk/go/arc/cmd/arc-kagent-bridge/go.mod
 !sdk/go/arc/cmd/arc-kagent-bridge/go.sum
+# Out-of-tree sandbox providers build from their own directories, with their own .dockerignore:
+# nothing of them goes into the root's images.
+providers/
 
 # Re-include the console sources and the embedded placeholder (row 5); the container build
 # compiles the console itself, so node_modules and a local build stay out.

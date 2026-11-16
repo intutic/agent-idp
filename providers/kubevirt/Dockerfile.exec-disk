@@ -1,0 +1,16 @@
+# The exec disk: a KubeVirt container disk holding an ISO labelled AGENTIDP with the platform's exec
+# daemon at /sandbox-exec, which each sandbox's cloud-init installs and starts. Built per target
+# platform from the platform's sandbox-exec image of the same release (EXEC_IMAGE):
+#
+#   docker build -f providers/kubevirt/Dockerfile.exec-disk --build-arg EXEC_IMAGE=<ref> -t <disk> providers/kubevirt
+ARG EXEC_IMAGE=ghcr.io/intutic/sandbox-exec:dev
+FROM ${EXEC_IMAGE} AS exec
+
+FROM --platform=$BUILDPLATFORM alpine:3.23 AS iso
+RUN apk add --no-cache xorriso
+COPY --from=exec /sandbox-exec /iso/sandbox-exec
+RUN xorriso -as mkisofs -V AGENTIDP -J -R -o /exec.iso /iso
+
+# KubeVirt reads a container disk's image file from /disk, owned by 107 (qemu).
+FROM scratch
+COPY --from=iso --chown=107:107 /exec.iso /disk/exec.iso

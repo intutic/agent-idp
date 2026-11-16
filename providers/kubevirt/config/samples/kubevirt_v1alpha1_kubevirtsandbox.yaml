@@ -1,0 +1,17 @@
+# What the platform's sandbox server creates per sandbox; written by hand only to try the provider.
+# The token Secret (key "token") must exist in the namespace.
+apiVersion: kubevirt.sandbox.agentidp.io/v1alpha1
+kind: KubeVirtSandbox
+metadata:
+  labels:
+    app.kubernetes.io/name: kubevirt-sandbox-provider
+    app.kubernetes.io/managed-by: kustomize
+  name: nsbx-sample
+spec:
+  containerDisk: quay.io/containerdisks/ubuntu:24.04
+  cpu: 1
+  memory: 1Gi
+  sandbox:
+    tokenSecretName: sample-sandbox-token
+    user: NonRoot
+    podLabels: {platform.agentidp.io/sandbox-service: sample}

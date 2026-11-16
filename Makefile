@@ -68,9 +68,12 @@ test: manifests generate fmt vet setup-envtest test-images ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
 .PHONY: test-images
-test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-bridge under sdk/, harness-echo and the test doubles under images/), which ./... does not reach, of images/arc-shim, of the TypeScript SDK (sdk/ts/arc) and of the Harbor plug-in (sdk/python/agentidp-harbor).
+test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-bridge under sdk/, harness-echo and the test doubles under images/, the sandbox providers under providers/), which ./... does not reach, of images/arc-shim, of the TypeScript SDK (sdk/ts/arc) and of the Harbor plug-in (sdk/python/agentidp-harbor).
 	@# GOTOOLCHAIN=auto: arc-kagent-bridge imports kagent's module, which needs a newer Go than the root's.
 	@for mod in $$(dirname $$(ls sdk/go/*/go.mod sdk/go/*/cmd/*/go.mod images/*/go.mod)); do (cd $$mod && GOTOOLCHAIN=auto go vet ./... && GOTOOLCHAIN=auto go test ./...) || exit 1; done
+	@# Out-of-tree sandbox providers (providers/*): each its own kubebuilder project, whose make test
+	@# fetches its own envtest assets.
+	@for p in providers/*/Makefile; do $(MAKE) -C "$${p%/Makefile}" test || exit 1; done
 	@# The arc-shim every Python catalog harness is built on: standard library only, so no venv.
 	cd images/arc-shim && python3 -W ignore::ResourceWarning -m unittest -q test_arc_shim test_families
 	@# A harness image's own adapter tests, beside its main.py.
@@ -115,8 +118,9 @@ cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
 	@$(KIND) delete cluster --name $(KIND_CLUSTER)
 
 .PHONY: lint
-lint: golangci-lint ## Run golangci-lint linter
+lint: golangci-lint ## Run golangci-lint linter, at the root and in each out-of-tree provider (providers/*)
 	"$(GOLANGCI_LINT)" run
+	@for p in providers/*/go.mod; do (cd "$${p%/go.mod}" && "$(GOLANGCI_LINT)" run) || exit 1; done
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes

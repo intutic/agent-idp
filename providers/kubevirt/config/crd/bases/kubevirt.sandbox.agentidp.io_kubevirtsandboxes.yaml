@@ -1,0 +1,209 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+    sandbox.agentidp.io/controller: kubevirt-sandbox-provider-system/kubevirt-sandbox-provider-controller-manager
+  labels:
+    sandbox.agentidp.io/v1alpha1: v1alpha1
+  name: kubevirtsandboxes.kubevirt.sandbox.agentidp.io
+spec:
+  group: kubevirt.sandbox.agentidp.io
+  names:
+    kind: KubeVirtSandbox
+    listKind: KubeVirtSandboxList
+    plural: kubevirtsandboxes
+    shortNames:
+    - kvsbx
+    singular: kubevirtsandbox
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.ready
+      name: Ready
+      type: boolean
+    - jsonPath: .status.address
+      name: Address
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          KubeVirtSandbox is one sandbox: a KubeVirt VirtualMachineInstance running the platform's exec
+          daemon. The platform's sandbox server creates it; this provider runs it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: KubeVirtSandboxSpec is the template's machine and the platform's
+              request.
+            properties:
+              containerDisk:
+                description: |-
+                  containerDisk is the guest's boot disk, a KubeVirt container disk
+                  (quay.io/containerdisks/ubuntu:24.04). The guest needs cloud-init and systemd; the platform's
+                  conformance suite also needs sh and python3.
+                maxLength: 512
+                minLength: 1
+                type: string
+              cpu:
+                default: 1
+                description: cpu is the guest's cores.
+                format: int32
+                maximum: 64
+                minimum: 1
+                type: integer
+              memory:
+                anyOf:
+                - type: integer
+                - type: string
+                default: 1Gi
+                description: memory is the guest's memory.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+              sandbox:
+                description: sandbox is the platform's part.
+                properties:
+                  env:
+                    additionalProperties:
+                      type: string
+                    description: env is set for every command.
+                    type: object
+                  execImage:
+                    description: |-
+                      execImage is the platform's exec daemon image. This provider runs the daemon from its own
+                      exec disk, built from that image, and does not pull it.
+                    type: string
+                  image:
+                    description: 'image is a caller''s image. A KubeVirt sandbox boots
+                      its template''s disk: one is refused.'
+                    type: string
+                  podLabels:
+                    additionalProperties:
+                      type: string
+                    description: podLabels go on the virt-launcher pod, which the
+                      service's NetworkPolicies select.
+                    type: object
+                  resources:
+                    description: resources' limits, when set, size the guest in place
+                      of the template's cpu and memory.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                  tokenSecretName:
+                    description: tokenSecretName is the Secret (key "token") the exec
+                      daemon accepts as its bearer.
+                    type: string
+                  user:
+                    description: user is NonRoot (commands run as the guest's uid
+                      1000) or Root.
+                    enum:
+                    - NonRoot
+                    - Root
+                    type: string
+                required:
+                - tokenSecretName
+                type: object
+            required:
+            - containerDisk
+            - sandbox
+            type: object
+          status:
+            description: KubeVirtSandboxStatus is the contract's status.
+            properties:
+              address:
+                description: address is the daemon's host:port.
+                type: string
+              failureMessage:
+                description: failureMessage says why the sandbox cannot run.
+                type: string
+              phase:
+                description: phase is the VirtualMachineInstance's.
+                type: string
+              ready:
+                description: ready is true once the exec daemon accepts connections.
+                type: boolean
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

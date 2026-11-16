@@ -1,0 +1,5 @@
+## Append samples of your project ##
+resources:
+- kubevirt_v1alpha1_kubevirtsandbox.yaml
+- kubevirt_v1alpha1_kubevirtsandboxtemplate.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples
