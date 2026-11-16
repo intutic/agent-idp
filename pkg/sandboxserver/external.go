@@ -215,17 +215,33 @@ func (s *Server) deadlinePatch(at time.Time) client.Patch {
 	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"shutdownTime":%q}}`, ts))
 }
 
-// externalBootAllowance is how long an external sandbox may take to become ready before the reaper
-// counts it as failed: an emulated VM boots in minutes.
+// externalBootAllowance is how long an external sandbox may take to boot before the reaper counts
+// it as failed: an emulated VM boots in minutes.
 const externalBootAllowance = 30 * time.Minute
 
-// annotationReady marks an external sandbox the reaper has seen ready; its expiry was reset then.
+// annotationReady marks an external sandbox whose daemon the server has reached; its expiry was
+// reset then.
 const annotationReady = "platform.agentidp.io/ready-at"
 
-// ReapExternal deletes the external sandboxes whose idle TTL has passed. The TTL counts from when a
-// sandbox is first ready, not from its creation: a VM that boots slower than its TTL is not deleted
-// mid-boot. One that is never ready goes after its TTL plus externalBootAllowance. A no-op off an
-// external class.
+// markReachable records that sb's daemon answered: its idle TTL counts from now. Until then the
+// sandbox is booting (a provider reports a machine ready once it runs, before its daemon starts).
+func (s *Server) markReachable(ctx context.Context, sb *unstructured.Unstructured) {
+	if sb.GetAnnotations()[annotationReady] != "" {
+		return
+	}
+	secs, _ := strconv.Atoi(sb.GetAnnotations()[annotationTTL])
+	now := s.now()
+	patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q,%q:%q}}}`, annotationReady, now.UTC().Format(time.RFC3339),
+		annotationExpires, now.Add(time.Duration(secs)*time.Second).UTC().Format(time.RFC3339))
+	if err := s.Kube.Patch(ctx, sb, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		s.Log.Warn("marking the sandbox reachable", "sandbox", sb.GetName(), "err", err)
+	}
+}
+
+// ReapExternal deletes the external sandboxes whose idle TTL has passed. The TTL counts from when the
+// server first reaches a sandbox's daemon, not from its creation or from the provider's ready: a VM
+// still booting its daemon is not deleted under its caller. One never reached goes after its TTL
+// plus externalBootAllowance. A no-op off an external class.
 func (s *Server) ReapExternal(ctx context.Context) error {
 	if s.External == nil {
 		return nil
@@ -245,21 +261,13 @@ func (s *Server) ReapExternal(ctx context.Context) error {
 		ann := sb.GetAnnotations()
 		secs, _ := strconv.Atoi(ann[annotationTTL])
 		ttl := time.Duration(secs) * time.Second
-		ready, _, _ := unstructured.NestedBool(sb.Object, "status", "ready")
+		reached := ann[annotationReady] != ""
 		var expired bool
-		switch {
-		case !ready:
-			expired = now.After(sb.GetCreationTimestamp().Add(ttl + externalBootAllowance))
-		case ann[annotationReady] == "":
-			patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q,%q:%q}}}`, annotationReady, now.UTC().Format(time.RFC3339),
-				annotationExpires, now.Add(ttl).UTC().Format(time.RFC3339))
-			if err := s.Kube.Patch(ctx, sb, client.RawPatch(types.MergePatchType, patch)); err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-			continue
-		default:
+		if reached {
 			at, err := time.Parse(time.RFC3339, ann[annotationExpires])
 			expired = err == nil && !now.Before(at)
+		} else {
+			expired = now.After(sb.GetCreationTimestamp().Add(ttl + externalBootAllowance))
 		}
 		if !expired {
 			continue
@@ -268,7 +276,7 @@ func (s *Server) ReapExternal(ctx context.Context) error {
 			return err
 		}
 		s.forget(sb.GetName())
-		s.Log.Info("sandbox expired", "sandbox", ann[AnnotationSandboxID], "ready", ready)
+		s.Log.Info("sandbox expired", "sandbox", ann[AnnotationSandboxID], "reached", reached)
 	}
 	return nil
 }

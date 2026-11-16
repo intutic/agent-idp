@@ -81,9 +81,9 @@ The provider:
 
 It may refuse what it cannot do through `status.failureMessage`: a VM provider refuses `image`.
 
-The platform deletes the object after the service's idle TTL with no use, counted from when the
-sandbox is first ready (one that is never ready goes 30 minutes after its TTL); the provider does
-not time sandboxes out.
+The platform deletes the object after the service's idle TTL with no use, counted from when its
+server first reaches the sandbox's daemon (a sandbox still booting its daemon is kept; one never
+reached goes 30 minutes after its TTL); the provider does not time sandboxes out.
 
 `env` never holds the exec daemon's own settings (`SANDBOX_EXEC_*`) or control characters: the
 platform refuses them. A provider still sets its own daemon settings after the caller's variables,

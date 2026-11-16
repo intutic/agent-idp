@@ -130,18 +130,21 @@ func TestExternalLifecycle(t *testing.T) {
 		t.Errorf("third create = %d %s", code, out)
 	}
 
-	// The reaper counts the TTL (120s here) from when it first sees the sandbox ready.
-	*now = now.Add(5 * time.Minute)
+	// The exec above reached the daemon: the TTL (120s) counts from then, not from creation.
+	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj.GetAnnotations()[annotationReady] == "" {
+		t.Fatal("reaching the daemon did not mark the sandbox")
+	}
+	*now = now.Add(time.Minute)
 	if err := s.ReapExternal(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
-		t.Fatalf("reaped on the pass that first saw it ready: %v", err)
+		t.Fatalf("reaped within its TTL: %v", err)
 	}
-	if obj.GetAnnotations()[annotationReady] == "" {
-		t.Error("the first ready pass did not mark it and reset its expiry")
-	}
-	*now = now.Add(3 * time.Minute)
+	*now = now.Add(2 * time.Minute)
 	if err := s.ReapExternal(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +202,9 @@ func TestExternalReapSparesBootingSandboxes(t *testing.T) {
 	obj.SetLabels(map[string]string{LabelNativeSandbox: "vm"})
 	obj.SetCreationTimestamp(metav1.NewTime(*now))
 	obj.SetAnnotations(map[string]string{annotationTTL: "60", annotationExpires: now.Add(time.Minute).UTC().Format(time.RFC3339)})
-	// A status the harness's fake provider leaves alone: still booting.
-	_ = unstructured.SetNestedField(obj.Object, false, "status", "ready")
+	// Ready as the provider reports it, its daemon not reached yet: still booting for the reaper.
+	_ = unstructured.SetNestedField(obj.Object, true, "status", "ready")
+	_ = unstructured.SetNestedField(obj.Object, "10.1.0.6:2222", "status", "address")
 	if err := kube.Create(context.Background(), obj); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +213,7 @@ func TestExternalReapSparesBootingSandboxes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := kube.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
-		t.Fatalf("a sandbox still booting was reaped: %v", err)
+		t.Fatalf("a sandbox whose daemon was never reached was reaped within its boot allowance: %v", err)
 	}
 	*now = now.Add(externalBootAllowance)
 	if err := s.ReapExternal(context.Background()); err != nil {

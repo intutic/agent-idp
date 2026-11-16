@@ -416,6 +416,7 @@ func (s *Server) nativePodAddr(ctx context.Context, id string) (string, string, 
 			if err := s.awaitListening(wait, addr); err != nil {
 				return "", "", err
 			}
+			s.markReachable(ctx, sb)
 		}
 		s.mu.Lock()
 		if s.pods == nil {
