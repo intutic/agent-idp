@@ -254,6 +254,8 @@ image needs `sh` and `python3`.
 |---|---|---|
 | `gvisor` (agent-sandbox) | [gvisor.yaml](../conformance/sandbox/gvisor.yaml) | all 13 checks and the images profile, kind, 2026-11-16 |
 | `substrate-gvisor` | [substrate-gvisor.yaml](../conformance/sandbox/substrate-gvisor.yaml) | all 13 checks and the images profile, kind, 2026-11-16 |
+| `substrate-microvm` | [substrate-microvm.yaml](../conformance/sandbox/substrate-microvm.yaml) | all 13 checks with KVM (GCE KVM lane), 2026-11-16 |
+| `kubevirt-ubuntu` (external, [KubeVirt](../../providers/kubevirt/README.md)) | [kubevirt-ubuntu.yaml](../conformance/sandbox/kubevirt-ubuntu.yaml) | all 13 checks with KVM (GCE KVM lane, M64), 2026-11-16; the images profile does not apply (a VM boots its template's disk) |
 
 The first Substrate run found two defects, both fixed: a NonRoot sandbox's daemon could not write
 an upload into a directory it had handed to the sandbox user (it now keeps DAC_OVERRIDE and

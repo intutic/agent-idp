@@ -116,7 +116,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 17 | M61 | `ServingClass`; AIBrix (adapters through its runtime sidecar, PodAutoscaler); a pool's adapters and an agent's `loraAdapters` no longer ignored. Done 2026-11-15: envtest; M61 4/4 on kind with real vLLM | envtest; kind, nightly |
 | 18 | M62 | Argo instance ID (Argo v4.1.6); `PipelineClass`; Kubeflow Pipelines 2.18.0 over REST, its executors on the tenant's Kueue queue. Done 2026-11-15: envtest; M62 2/2 on kind | kind |
 | 19 | M63 | The out-of-tree sandbox provider contract (`external` classes, Native services; docs/spec/sandbox-provider-contract.md), the provider inventory (`PlatformInventory.status.providers`), the conformance suite (`make sandbox-conformance`). Done 2026-11-16: envtest; conformance on kind, `gvisor` and `substrate-gvisor` pass every check (docs/conformance/sandbox) | kind |
-| 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there): gated on the GCE KVM lane | GCE KVM lane; x86_64 kind by emulation |
+| 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there). Done 2026-11-16: envtest on KubeVirt's real VMI CRD; M64 on the GCE KVM lane, every conformance check | GCE KVM lane; x86_64 kind by emulation |
 | 21 | M65 | Puter | kind, nightly |
 | 22 | M66 | KAI Scheduler | kind |
 | 23 | M23j | MultiKueue on the OCM fleet | OCM fleet lane |
