@@ -1,0 +1,62 @@
+class: gvisor
+date: "2026-11-16"
+isolation: Sandboxed
+provider: agent-sandbox
+results:
+- id: start
+  passed: true
+  seconds: 4
+  title: a sandbox is ready within the timeout
+- id: exec
+  passed: true
+  seconds: 4
+  title: a command's exit code, stdout and stderr come back
+- id: workdir-env
+  passed: true
+  seconds: 2
+  title: the working directory and the request's environment apply
+- id: timeout
+  passed: true
+  seconds: 4
+  title: a command over its timeout is stopped and says so
+- id: files
+  passed: true
+  seconds: 1
+  title: a 1 MiB file goes in and comes back byte for byte
+- id: output-cap
+  passed: true
+  seconds: 4
+  title: output past the cap is cut and marked truncated
+- id: kernel
+  passed: true
+  seconds: 1
+  title: a Sandboxed class's kernel release differs from its nodes'
+- id: egress
+  passed: true
+  seconds: 24
+  title: with egress None nothing outside answers; with Internet a public address
+    does
+- id: isolation
+  passed: true
+  seconds: 18
+  title: two sandboxes cannot reach each other
+- id: concurrency
+  passed: true
+  seconds: 2
+  title: five sandboxes start and run at once
+- id: max-sandboxes
+  passed: true
+  seconds: 0
+  title: one sandbox over maxSandboxes is refused with 429
+- id: delete
+  passed: true
+  seconds: 1
+  title: a deleted sandbox is gone
+- id: ttl
+  passed: true
+  seconds: 62
+  title: an idle sandbox is gone after its TTL
+- id: profile:images
+  passed: true
+  seconds: 1
+  title: a sandbox from a caller's image runs (optional)

@@ -87,6 +87,8 @@ type SandboxServiceReconciler struct {
 	AssignedIDs bool
 	// RuntimeClassNames maps spec.runtime to this cluster's RuntimeClass (SANDBOX_RUNTIME_CLASS_NAMES).
 	RuntimeClassNames map[string]string
+	// Mapper resolves an external class's provider kinds (nil: no external classes).
+	Mapper meta.RESTMapper
 }
 
 func (r *SandboxServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -142,21 +144,9 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 		return false, "", "", err
 	}
 	o := r.options()
-	class, problem, err := serviceClass(ctx, r.Client, ss)
-	switch {
-	case err != nil:
-		return false, "", "", err
-	case problem != nil:
-		return false, problem.Reason, problem.Message, nil
-	case class != nil && class.Spec.Provider == platformv1beta1.SandboxProviderSubstrate:
-		sub, reason, msg, err := r.substrateOptions(ctx, ss, class)
-		if sub == nil || err != nil {
-			return false, reason, msg, err
-		}
-		o.Substrate = sub
-	case class != nil:
-		// An agent-sandbox class: its RuntimeClass, as written, in place of spec.runtime.
-		o.RuntimeClassName = class.Spec.AgentSandbox.RuntimeClassName
+	class, reason, msg, err := r.classOptions(ctx, ss, &o)
+	if err != nil || reason != "" {
+		return false, reason, msg, err
 	}
 	if msg := r.refuseRoot(ss, class); msg != "" {
 		return false, reasonSandboxServiceInvalid, msg, nil
@@ -208,6 +198,36 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 		}
 	}
 	return true, reasonSandboxServiceServing, "", nil
+}
+
+// classOptions fills o from ss's class, if it names one: a Substrate class's actors, an external
+// class's provider kinds, or an agent-sandbox class's RuntimeClass. A reason says why ss cannot
+// serve on it.
+func (r *SandboxServiceReconciler) classOptions(ctx context.Context, ss *platformv1beta1.SandboxService, o *sandboxserver.Options) (
+	*platformv1beta1.SandboxClass, string, string, error) {
+	class, problem, err := serviceClass(ctx, r.Client, ss)
+	switch {
+	case err != nil:
+		return nil, "", "", err
+	case problem != nil:
+		return nil, problem.Reason, problem.Message, nil
+	case class != nil && class.Spec.Provider == platformv1beta1.SandboxProviderSubstrate:
+		sub, reason, msg, err := r.substrateOptions(ctx, ss, class)
+		if sub == nil || err != nil {
+			return nil, reason, msg, err
+		}
+		o.Substrate = sub
+	case class != nil && class.Spec.Provider == platformv1beta1.SandboxProviderExternal:
+		ext, reason, msg, err := r.externalOptions(ctx, ss, class)
+		if ext == nil || err != nil {
+			return nil, reason, msg, err
+		}
+		o.External = ext
+	case class != nil:
+		// An agent-sandbox class: its RuntimeClass, as written, in place of spec.runtime.
+		o.RuntimeClassName = class.Spec.AgentSandbox.RuntimeClassName
+	}
+	return class, "", "", nil
 }
 
 func (r *SandboxServiceReconciler) options() sandboxserver.Options {
@@ -324,6 +344,12 @@ func (r *SandboxServiceReconciler) active(ctx context.Context, ss *platformv1bet
 			return 0, nil
 		}
 		return r.substrateActive(ctx, ss)
+	}
+	if gvk, ok, err := externalSandboxKind(ctx, r.Client, r.Mapper, ss); err != nil {
+		return 0, err
+	} else if ok {
+		items, err := externalSandboxes(ctx, r.Client, gvk, ss)
+		return int32(len(items)), client.IgnoreNotFound(err)
 	}
 	if ss.Spec.Flavor == platformv1beta1.SandboxServiceFlavorNative {
 		list := &unstructured.UnstructuredList{}

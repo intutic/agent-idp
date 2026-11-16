@@ -631,7 +631,8 @@ func main() {
 		platformAPI.Store = usageStore
 	}
 	if usageStore != nil {
-		if err := mgr.Add(&controller.SandboxMeter{Client: mgr.GetClient(), Store: usageStore, Substrate: substrateAPI}); err != nil {
+		if err := mgr.Add(&controller.SandboxMeter{Client: mgr.GetClient(), Store: usageStore, Substrate: substrateAPI,
+			Mapper: mgr.GetRESTMapper()}); err != nil {
 			setupLog.Error(err, "Failed to add the sandbox meter")
 			os.Exit(1)
 		}
@@ -796,6 +797,7 @@ func main() {
 		SubstrateExecImage: os.Getenv("SANDBOX_EXEC_SUBSTRATE_IMAGE"),
 		AssignedIDs:        assignedIDs,
 		RuntimeClassNames:  parseRuntimeClassNames(os.Getenv("SANDBOX_RUNTIME_CLASS_NAMES")),
+		Mapper:             mgr.GetRESTMapper(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "sandboxservice")
 		os.Exit(1)

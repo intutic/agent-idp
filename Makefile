@@ -430,6 +430,11 @@ else
 	CHECK=1 hack/build-harness-images.sh $(HARNESS_IMAGES)
 endif
 
+.PHONY: sandbox-conformance
+sandbox-conformance: ## M63: check a SandboxClass against the Sandbox Provider Contract in the current kubeconfig's cluster: CLASS=<name> [NAMESPACE=<onboarded ns, for a Substrate class>] [IMAGE=<sh+python3, by digest on Substrate>] [CALLER_IMAGE=] [START_TIMEOUT=15m]. Writes docs/conformance/sandbox/<class>.yaml.
+	@test -n "$(CLASS)" || { echo "CLASS=<SandboxClass> is required"; exit 2; }
+	go run ./cmd/sandbox-conformance --class $(CLASS) $(if $(NAMESPACE),--namespace $(NAMESPACE)) $(if $(IMAGE),--image $(IMAGE)) $(if $(CALLER_IMAGE),--caller-image $(CALLER_IMAGE)) $(if $(START_TIMEOUT),--start-timeout $(START_TIMEOUT))
+
 .PHONY: helm-sync
 helm-sync: manifests ## Copy generated CRDs into the Helm chart.
 	@mkdir -p charts/agent-idp/crds

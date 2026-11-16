@@ -1,0 +1,31 @@
+# Out-of-tree sandbox providers (docs/spec/sandbox-provider-contract.md). Each provider ships a
+# ClusterRole labelled sandbox.agentidp.io/aggregate-to-operator on its template and sandbox kinds;
+# this role collects them (the API server fills its rules in) and the operator holds it, so it can
+# read a class's template and grant each SandboxService's server a Role on the sandbox kind. Kept
+# apart from the generated manager role, which hack/check-rbac-sync.py mirrors from the markers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agentidp-sandbox-providers
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+aggregationRule:
+  clusterRoleSelectors:
+  - matchLabels:
+      sandbox.agentidp.io/aggregate-to-operator: "true"
+rules: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: agentidp-sandbox-providers
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: agentidp-sandbox-providers
+subjects:
+- kind: ServiceAccount
+  name: agentidp-controller-manager
+  namespace: {{ .Release.Namespace }}

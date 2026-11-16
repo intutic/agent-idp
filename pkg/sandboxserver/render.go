@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
@@ -114,6 +115,18 @@ type Options struct {
 	// RuntimeClassName, when set, is the RuntimeClass of the service's agent-sandbox SandboxClass,
 	// used as written in place of spec.runtime.
 	RuntimeClassName string
+	// External, when set, keeps the sandboxes as an external provider's objects (the Sandbox
+	// Provider Contract): no SandboxTemplate or warm pool is rendered; the sandboxes'
+	// NetworkPolicy still is, selecting the pods the provider labels.
+	External *ExternalOptions
+}
+
+// ExternalOptions are a service's on an external SandboxClass.
+type ExternalOptions struct {
+	// Config is what the server creates each sandbox object from; Build adds user and resources.
+	Config ExternalConfig
+	// Resource is the sandbox kind's plural resource, for the server's Role.
+	Resource string
 }
 
 // runtimeClass is the sandboxes' RuntimeClass for rt: the class's when the service names one,
@@ -334,6 +347,95 @@ func nativeEnv(ss *platformv1beta1.SandboxService) []corev1.EnvVar {
 		{Name: "SANDBOX_NATIVE_IMAGES", Value: strings.Join(ss.Spec.Native.Images, ",")}}
 }
 
+// substrateServer is a server's settings on a Substrate class: the actors' template, Substrate's
+// API and the relay, the credentials for both, and egress to them alone.
+func substrateServer(ss *platformv1beta1.SandboxService, o Options, env []corev1.EnvVar, mounts []corev1.VolumeMount,
+	volumes []corev1.Volume) ([]corev1.EnvVar, []corev1.VolumeMount, []corev1.Volume, []networkingv1.NetworkPolicyEgressRule, error) {
+	s, native, tcp := o.Substrate, ss.Spec.Native, corev1.ProtocolTCP
+	env = slices.DeleteFunc(env, func(e corev1.EnvVar) bool { return e.Name == "SANDBOX_WARM_POOL" })
+	env = append(env, corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_TEMPLATE", Value: s.Template},
+		corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_CA_FILE", Value: substrateCAPath},
+		corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_API_TOKEN_FILE", Value: apiTokenPath},
+		corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_URL", Value: s.RelayURL},
+		corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_TOKEN_FILE", Value: relayTokenPath})
+	if native != nil && s.Native != nil {
+		raw, err := json.Marshal(o.nativeActors(ss, *s.Native))
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		env = append(env, corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_NATIVE", Value: string(raw)})
+	}
+	mounts = append(mounts, corev1.VolumeMount{Name: "substrate", MountPath: substrateCredsDir, ReadOnly: true})
+	token := func(audience, path string) corev1.VolumeProjection {
+		return corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+			Audience: audience, ExpirationSeconds: ptr.To(int64(3600)), Path: path}}
+	}
+	volumes = append(volumes, corev1.Volume{Name: "substrate", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+		Sources: []corev1.VolumeProjection{
+			token(substrate.APIAudience, "api-token"),
+			token(substrate.RelayAudience, "relay-token"),
+			{ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{SignerName: ptr.To(substrate.ServiceDNSSigner), Path: "ca.pem",
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{substrate.TrustBundleSelector: "live"}}}},
+		}}}})
+	https, relayPort := intstr.FromInt32(443), intstr.FromInt32(s.RelayPort)
+	namespaced := func(ns string, pods map[string]string) networkingv1.NetworkPolicyPeer {
+		return networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: pods}}
+	}
+	serverEgress := []networkingv1.NetworkPolicyEgressRule{netpolicy.DNSEgress(),
+		{To: []networkingv1.NetworkPolicyPeer{namespaced(substrate.Namespace, map[string]string{"app": "ate-api-server"})},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &https}}},
+		{To: []networkingv1.NetworkPolicyPeer{relayPeer(s.RelayNamespace)},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &relayPort}}},
+	}
+	return env, mounts, volumes, serverEgress, nil
+}
+
+// externalize turns objs into an external class's: the provider makes the machines, so no
+// SandboxTemplate or warm pool; the server gets a Role on the provider's sandbox kind alone and its
+// setting (SANDBOX_EXTERNAL) in place of the warm pool's.
+func externalize(ss *platformv1beta1.SandboxService, e *ExternalOptions, objs *Objects, podLabels map[string]string) error {
+	if ss.Spec.CodeMode {
+		return fmt.Errorf("codeMode is not part of the Sandbox Provider Contract: an external class's sandboxes run no NATS relay")
+	}
+	setting, err := externalEnv(ss, e, podLabels)
+	if err != nil {
+		return err
+	}
+	objs.Template, objs.WarmPool = nil, nil
+	gv, _ := schema.ParseGroupVersion(e.Config.APIVersion)
+	objs.Role.Rules = []rbacv1.PolicyRule{
+		{APIGroups: []string{gv.Group}, Resources: []string{e.Resource}, Verbs: []string{"get", "list", "create", "patch", "delete"}},
+	}
+	c := &objs.Deployment.Spec.Template.Spec.Containers[0]
+	c.Env = append(slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "SANDBOX_WARM_POOL" }), setting)
+	return nil
+}
+
+// externalEnv is an external class's server setting (SANDBOX_EXTERNAL): the provider's kind and
+// template, and what each sandbox object carries for the service.
+func externalEnv(ss *platformv1beta1.SandboxService, e *ExternalOptions, podLabels map[string]string) (corev1.EnvVar, error) {
+	cfg := e.Config
+	cfg.TokenSecretName = TokenSecretName(ss.Name)
+	cfg.PodLabels = podLabels
+	if ss.Spec.Native != nil {
+		cfg.User = ss.Spec.Native.User
+	}
+	if r := ss.Spec.Resources; r.Limits != nil || r.Requests != nil {
+		m, err := toMap(&r)
+		if err != nil {
+			return corev1.EnvVar{}, err
+		}
+		cfg.Resources = m
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return corev1.EnvVar{}, err
+	}
+	return corev1.EnvVar{Name: "SANDBOX_EXTERNAL", Value: string(raw)}, nil
+}
+
 // Build renders ss: the sandboxes' SandboxTemplate and zero-replica warm pool (each sandbox a
 // claim on it, its main process the exec daemon), the server (its identity, its namespaced RBAC,
 // its Deployment and Service), the two NetworkPolicies (callers, and when exposed the Gateway, to
@@ -490,43 +592,10 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 		To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: sandboxLabels()}}},
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &daemonPort}},
 	}}
-	if s := o.Substrate; s != nil {
-		env = slices.DeleteFunc(env, func(e corev1.EnvVar) bool { return e.Name == "SANDBOX_WARM_POOL" })
-		env = append(env, corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_TEMPLATE", Value: s.Template},
-			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_CA_FILE", Value: substrateCAPath},
-			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_API_TOKEN_FILE", Value: apiTokenPath},
-			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_URL", Value: s.RelayURL},
-			corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_RELAY_TOKEN_FILE", Value: relayTokenPath})
-		if native != nil && s.Native != nil {
-			raw, err := json.Marshal(o.nativeActors(ss, *s.Native))
-			if err != nil {
-				return Objects{}, err
-			}
-			env = append(env, corev1.EnvVar{Name: "SANDBOX_SUBSTRATE_NATIVE", Value: string(raw)})
-		}
-		mounts = append(mounts, corev1.VolumeMount{Name: "substrate", MountPath: substrateCredsDir, ReadOnly: true})
-		token := func(audience, path string) corev1.VolumeProjection {
-			return corev1.VolumeProjection{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-				Audience: audience, ExpirationSeconds: ptr.To(int64(3600)), Path: path}}
-		}
-		volumes = append(volumes, corev1.Volume{Name: "substrate", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
-			Sources: []corev1.VolumeProjection{
-				token(substrate.APIAudience, "api-token"),
-				token(substrate.RelayAudience, "relay-token"),
-				{ClusterTrustBundle: &corev1.ClusterTrustBundleProjection{SignerName: ptr.To(substrate.ServiceDNSSigner), Path: "ca.pem",
-					LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{substrate.TrustBundleSelector: "live"}}}},
-			}}}})
-		https, relayPort := intstr.FromInt32(443), intstr.FromInt32(s.RelayPort)
-		namespaced := func(ns string, pods map[string]string) networkingv1.NetworkPolicyPeer {
-			return networkingv1.NetworkPolicyPeer{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": ns}},
-				PodSelector:       &metav1.LabelSelector{MatchLabels: pods}}
-		}
-		serverEgress = []networkingv1.NetworkPolicyEgressRule{netpolicy.DNSEgress(),
-			{To: []networkingv1.NetworkPolicyPeer{namespaced(substrate.Namespace, map[string]string{"app": "ate-api-server"})},
-				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &https}}},
-			{To: []networkingv1.NetworkPolicyPeer{relayPeer(s.RelayNamespace)},
-				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &relayPort}}},
+	if o.Substrate != nil {
+		var err error
+		if env, mounts, volumes, serverEgress, err = substrateServer(ss, o, env, mounts, volumes); err != nil {
+			return Objects{}, err
 		}
 	}
 	if a := ss.Spec.Auth; a != nil {
@@ -605,6 +674,11 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 		Service: svc, ServerNetworkPolicy: serverNP, SandboxesNetworkPolicy: sandboxesNP}
 	if o.Substrate != nil {
 		objs.Template, objs.WarmPool, objs.SandboxesNetworkPolicy = nil, nil, nil
+	}
+	if o.External != nil {
+		if err := externalize(ss, o.External, &objs, sandboxLabels()); err != nil {
+			return Objects{}, err
+		}
 	}
 	if ss.Spec.CodeMode {
 		objs.NATS = buildNATS(ss, o, natsLabels, sandboxLabels, natsPort, natsWSPort)

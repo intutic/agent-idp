@@ -68,6 +68,8 @@ type SandboxClassReconciler struct {
 // +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
 // +kubebuilder:rbac:groups=ate.dev,resources=sandboxconfigs,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=list
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get
 
 // Reconcile sets Ready from what is installed.
 func (r *SandboxClassReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -114,8 +116,48 @@ func (r *SandboxClassReconciler) check(ctx context.Context, class *platformv1bet
 		return r.checkAgentSandbox(ctx, class.Spec.AgentSandbox, class.Spec.Isolation)
 	case platformv1beta1.SandboxProviderSubstrate:
 		return r.checkSubstrate(ctx, class)
+	case platformv1beta1.SandboxProviderExternal:
+		return r.checkExternal(ctx, class)
 	}
 	return "UnknownProvider", fmt.Sprintf("provider %q is not one this operator runs", class.Spec.Provider), nil
+}
+
+// checkExternal: the provider's kinds are served and carry the contract, the template exists, and
+// the provider's controller is Available.
+func (r *SandboxClassReconciler) checkExternal(ctx context.Context, class *platformv1beta1.SandboxClass) (string, string, error) {
+	ext := class.Spec.External
+	if ext == nil {
+		return "Invalid", "provider external needs spec.external", nil
+	}
+	kinds, problem, err := sandboxclass.ResolveExternal(ctx, r.Reader, r.Mapper, ext)
+	if err != nil || problem != nil {
+		return reasonOf(problem), messageOf(problem), err
+	}
+	if _, problem, err := sandboxclass.ExternalTemplate(ctx, r.Reader, kinds, ext.TemplateRef); err != nil || problem != nil {
+		return reasonOf(problem), messageOf(problem), err
+	}
+	ok, err := sandboxclass.ControllerAvailable(ctx, r.Reader, kinds.Controller)
+	if err != nil {
+		return "", "", err
+	}
+	if !ok {
+		return sandboxclass.ReasonControllerUnavailable, fmt.Sprintf("provider %s's controller %s is not Available", ext.ControllerName, kinds.Controller), nil
+	}
+	return "BackendInstalled", "", nil
+}
+
+func reasonOf(p *sandboxclass.Problem) string {
+	if p == nil {
+		return ""
+	}
+	return p.Reason
+}
+
+func messageOf(p *sandboxclass.Problem) string {
+	if p == nil {
+		return ""
+	}
+	return p.Message
 }
 
 func (r *SandboxClassReconciler) served(gvk schema.GroupVersionKind) (bool, error) {

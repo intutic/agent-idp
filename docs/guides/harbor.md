@@ -130,9 +130,12 @@ Substrate actor. What differs from pod sandboxes:
   actor uses.
 - **User.** An actor runs its image's user. `native.user: Root` keeps it; `NonRoot` (the default)
   has the exec daemon run every command, and own every uploaded file, as user 65532.
-- **Egress** is by hostname, Substrate's model: `egress: Internet` allows every name over HTTP and
-  TLS (a connection to a bare IP address matches no rule), and `native.gateway` allows the
-  gateway's name. `egressCIDRs` and `codeMode` remain refused on Substrate classes.
+- **Egress** is by hostname, Substrate's model: `egress: Internet` allows every name over HTTP on
+  any port, and over TLS on 443, passed through and not intercepted, and `native.gateway` allows
+  the gateway's name. HTTPS to a bare IP address, or on a port other than 443, is not let out:
+  Substrate matches TLS by its SNI, and refuses an HTTP and a TLS rule for every name that both
+  cover all ports, which the platform sent until the conformance suite found it (Substrate 1.0.0,
+  2026-11-15). `egressCIDRs` and `codeMode` remain refused on Substrate classes.
 - **TTL.** Each sandbox's TTL is kept in its actor's name, so a restarted server keeps it. An idle
   actor is suspended after a quarter of it (at most five minutes) and resumed by its next call.
 - Downloads go through the operator's relay, which carries the daemon's `GET /files` too.

@@ -158,10 +158,11 @@ func main() {
 
 func run(log *slog.Logger) error {
 	ns, svc, pool, tenant := os.Getenv("SANDBOX_NAMESPACE"), os.Getenv("SANDBOX_SERVICE"), os.Getenv("SANDBOX_WARM_POOL"), os.Getenv("SANDBOX_TENANT")
-	template := os.Getenv("SANDBOX_SUBSTRATE_TEMPLATE")
+	template, external := os.Getenv("SANDBOX_SUBSTRATE_TEMPLATE"), os.Getenv("SANDBOX_EXTERNAL")
 	native := os.Getenv("SANDBOX_FLAVOR") == "Native"
-	if ns == "" || svc == "" || (pool == "" && template == "") || (tenant == "" && !native) {
-		return errors.New("SANDBOX_NAMESPACE, SANDBOX_SERVICE, SANDBOX_TENANT (TrueForge) and SANDBOX_WARM_POOL (or SANDBOX_SUBSTRATE_TEMPLATE) must be set")
+	if ns == "" || svc == "" || (pool == "" && template == "" && external == "") || (tenant == "" && !native) {
+		return errors.New("SANDBOX_NAMESPACE, SANDBOX_SERVICE, SANDBOX_TENANT (TrueForge) and SANDBOX_WARM_POOL " +
+			"(or SANDBOX_SUBSTRATE_TEMPLATE, or SANDBOX_EXTERNAL) must be set")
 	}
 	maxSandboxes, err := intEnv("SANDBOX_MAX")
 	if err != nil {
@@ -210,8 +211,20 @@ func run(log *slog.Logger) error {
 			}
 		}
 	}
+	if external != "" {
+		if !native {
+			return errors.New("SANDBOX_EXTERNAL needs the Native flavor")
+		}
+		s.External = &sandboxserver.ExternalConfig{}
+		if err := json.Unmarshal([]byte(external), s.External); err != nil {
+			return fmt.Errorf("SANDBOX_EXTERNAL: %w", err)
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	if s.External != nil {
+		go reapExternal(ctx, s, log)
+	}
 	if template != "" {
 		if err := useActors(ctx, s, template, log); err != nil {
 			return err
@@ -238,4 +251,20 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	return nil
+}
+
+// reapExternal deletes the external sandboxes whose idle TTL has passed, every 30 seconds.
+func reapExternal(ctx context.Context, s *sandboxserver.Server, log *slog.Logger) {
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for {
+		if err := s.ReapExternal(ctx); err != nil {
+			log.Warn("reaping expired sandboxes", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }

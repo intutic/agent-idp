@@ -118,6 +118,11 @@ type Server struct {
 	MaxUpload int64
 	// Actors, when set, keeps the sandboxes as Agent Substrate actors instead of SandboxClaims.
 	Actors *ActorSandboxes
+	// External, when set, keeps a Native service's sandboxes as an external provider's objects
+	// (external.go) instead of Sandboxes.
+	External *ExternalConfig
+	// Dial checks that an external sandbox's daemon accepts a connection; nil dials TCP.
+	Dial func(ctx context.Context, addr string) error
 	// Native serves the Native flavor (native.go) in place of TrueForge's contract: DefaultImage is
 	// the service's own image, Images the prefixes a caller may start a sandbox from.
 	Native       bool

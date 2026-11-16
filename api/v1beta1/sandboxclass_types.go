@@ -28,6 +28,17 @@ const (
 	// SandboxProviderSubstrate runs the harness as an Agent Substrate actor in a WorkerPool of one
 	// Substrate sandbox class (gvisor or microvm), reached through kagent 1.0.
 	SandboxProviderSubstrate = "substrate"
+	// SandboxProviderExternal runs a SandboxService's sandboxes with a provider outside the core,
+	// on the Sandbox Provider Contract (docs/spec/sandbox-provider-contract.md).
+	SandboxProviderExternal = "external"
+)
+
+// The Sandbox Provider Contract's marks on a provider's CRDs.
+const (
+	// SandboxContractLabel lists, joined by "_", the CRD's versions that implement contract v1alpha1.
+	SandboxContractLabel = "sandbox.agentidp.io/v1alpha1"
+	// SandboxControllerAnnotation names the provider's controller Deployment, <namespace>/<name>.
+	SandboxControllerAnnotation = "sandbox.agentidp.io/controller"
 )
 
 // Isolation levels a SandboxClass asserts (SandboxClassSpec.Isolation).
@@ -97,13 +108,49 @@ type SandboxClassAgentSandbox struct {
 	RuntimeClassName string `json:"runtimeClassName"`
 }
 
+// SandboxTemplateRef names an external provider's template object: a cluster-scoped object of a
+// kind ending in "Template". No version: it is read from the kind's CRD, as Cluster API does.
+type SandboxTemplateRef struct {
+	// apiGroup is the provider's API group.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	APIGroup string `json:"apiGroup"`
+
+	// kind is the template kind; the sandbox kind is the same without "Template".
+	// +kubebuilder:validation:Pattern=`^[A-Z][A-Za-z0-9]*Template$`
+	// +kubebuilder:validation:MaxLength=63
+	// +required
+	Kind string `json:"kind"`
+
+	// name is the template object's.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+}
+
+// SandboxClassExternal is an external class's provider and template.
+type SandboxClassExternal struct {
+	// controllerName names the provider, as it calls itself (kubevirt.sandbox.agentidp.io).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	ControllerName string `json:"controllerName"`
+
+	// templateRef is the template each sandbox of the class is made from.
+	// +required
+	TemplateRef SandboxTemplateRef `json:"templateRef"`
+}
+
 // SandboxClassSpec names a sandbox provider and its parameters.
 // +kubebuilder:validation:XValidation:rule="self.provider == oldSelf.provider",message="provider is immutable"
-// +kubebuilder:validation:XValidation:rule="(self.provider == 'substrate') == has(self.substrate) && (self.provider == 'agent-sandbox') == has(self.agentSandbox)",message="set exactly the block matching provider: substrate or agentSandbox"
+// +kubebuilder:validation:XValidation:rule="(self.provider == 'substrate') == has(self.substrate) && (self.provider == 'agent-sandbox') == has(self.agentSandbox) && (self.provider == 'external') == has(self.external)",message="set exactly the block matching provider: substrate, agentSandbox or external"
 type SandboxClassSpec struct {
-	// provider runs this class's sandboxes: agent-sandbox (a Sandbox pod under a RuntimeClass)
-	// or substrate (an Agent Substrate actor, through kagent 1.0). Immutable.
-	// +kubebuilder:validation:Enum=agent-sandbox;substrate
+	// provider runs this class's sandboxes: agent-sandbox (a Sandbox pod under a RuntimeClass),
+	// substrate (an Agent Substrate actor, through kagent 1.0) or external (a provider outside the
+	// core, on the Sandbox Provider Contract; Native SandboxServices only). Immutable.
+	// +kubebuilder:validation:Enum=agent-sandbox;substrate;external
 	// +required
 	Provider string `json:"provider"`
 
@@ -122,13 +169,18 @@ type SandboxClassSpec struct {
 	// agentSandbox configures an agent-sandbox class.
 	// +optional
 	AgentSandbox *SandboxClassAgentSandbox `json:"agentSandbox,omitempty"`
+
+	// external configures an external class.
+	// +optional
+	External *SandboxClassExternal `json:"external,omitempty"`
 }
 
 // SandboxClassStatus says whether the class's backend exists on this cluster.
 type SandboxClassStatus struct {
 	// conditions: Ready is True when the provider's backend is installed here (agent-sandbox: the
 	// RuntimeClass and the SandboxClaim API; substrate: the WorkerPool API, the SandboxConfig and,
-	// for microvm, a node offering ate.dev/kvm).
+	// for microvm, a node offering ate.dev/kvm; external: the template, both CRDs carrying the
+	// contract label, and the provider's controller Available).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

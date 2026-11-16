@@ -20,6 +20,9 @@ import (
 	"context"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -57,6 +60,8 @@ type SandboxMeter struct {
 	Now func() time.Time
 	// Substrate is Agent Substrate's API, for services on a sandbox class (nil without Substrate).
 	Substrate ateapipb.ControlClient
+	// Mapper resolves an external class's sandbox kind (nil: external services are not metered).
+	Mapper meta.RESTMapper
 }
 
 // NeedLeaderElection keeps the meter on the leading replica only.
@@ -159,6 +164,17 @@ func (m *SandboxMeter) emitServices(ctx context.Context, bucket time.Time, minut
 			}
 			continue
 		}
+		// An external class's sandboxes are its provider's objects, ready by status.ready.
+		if gvk, ok, err := externalSandboxKind(ctx, m.Client, m.Mapper, ss); err != nil {
+			return count, err
+		} else if ok {
+			n, err := m.emitExternal(ctx, ss, gvk, bucket, minute)
+			count += n
+			if err != nil {
+				logf.FromContext(ctx).Error(err, "Could not meter SandboxService on an external class", "namespace", ss.Namespace, "name", ss.Name)
+			}
+			continue
+		}
 		// A TrueForge service's sandboxes are claims; a Native service's are Sandboxes of its own.
 		claims := &unstructured.UnstructuredList{}
 		claims.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind("SandboxClaimList"))
@@ -226,4 +242,29 @@ func (m *SandboxMeter) tenantOf(ctx context.Context, namespace, agent string) st
 		return ""
 	}
 	return ma.Spec.TenantRef
+}
+
+// emitExternal meters a service on an external class: each of its sandboxes the provider reports ready.
+func (m *SandboxMeter) emitExternal(ctx context.Context, ss *platformv1beta1.SandboxService, gvk schema.GroupVersionKind,
+	bucket time.Time, minute string) (int, error) {
+	items, err := externalSandboxes(ctx, m.Client, gvk, ss)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for i := range items {
+		sb := &items[i]
+		if ready, _, _ := unstructured.NestedBool(sb.Object, "status", "ready"); !ready || sb.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if err := m.Store.Insert(ctx, metering.UsageEvent{
+			IdempotencyKey: metering.BuildSessionMinuteIdempotencyKey(string(sb.GetUID()), metering.MeterSandboxSeconds, minute),
+			Timestamp:      bucket, Tenant: ss.Spec.TenantRef, Agent: SandboxServiceMeterAgent(ss.Namespace, ss.Name), Session: sb.GetName(),
+			Meter: metering.MeterSandboxSeconds, Value: sandboxMeteringInterval.Seconds(), Source: metering.SourceOperator,
+		}); err != nil {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
 }

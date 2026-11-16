@@ -76,7 +76,8 @@ func serviceClass(ctx context.Context, c client.Reader, ss *platformv1beta1.Sand
 		}
 		return nil, nil, err
 	}
-	if class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate && class.Spec.Provider != platformv1beta1.SandboxProviderAgentSandbox {
+	if class.Spec.Provider != platformv1beta1.SandboxProviderSubstrate && class.Spec.Provider != platformv1beta1.SandboxProviderAgentSandbox &&
+		class.Spec.Provider != platformv1beta1.SandboxProviderExternal {
 		return nil, &sandboxclass.Problem{Reason: sandboxclass.ReasonProviderMismatch,
 			Message: fmt.Sprintf("SandboxClass %s names provider %q, which sandbox services do not run on", class.Name, class.Spec.Provider)}, nil
 	}

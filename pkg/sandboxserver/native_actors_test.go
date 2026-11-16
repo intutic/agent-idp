@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,39 @@ type fakeNativeControl struct {
 	*fakeControl
 	templates map[string]*ateapipb.ActorTemplate
 	egress    map[string][]*ateapipb.EgressRule
+}
+
+// egressTie is Substrate's admission rule for an egress policy: two rules on the same hostname
+// pattern tie when they name the same port, or both take all ports, whatever their protocols.
+func egressTie(rules []*ateapipb.EgressRule) error {
+	type key struct {
+		host string
+		port int32 // -1: all ports
+	}
+	seen := map[key]bool{}
+	for _, r := range rules {
+		var hosts []string
+		var ports *ateapipb.Ports
+		switch {
+		case r.GetHttp() != nil:
+			hosts, ports = r.GetHttp().GetHostnames(), r.GetHttp().GetPorts()
+		case r.GetTlsPassthrough() != nil:
+			hosts, ports = r.GetTlsPassthrough().GetHostnames(), r.GetTlsPassthrough().GetPorts()
+		}
+		nums := ports.GetNumbers()
+		if ports.GetAll() != nil {
+			nums = []int32{-1}
+		}
+		for _, h := range hosts {
+			for _, n := range nums {
+				if seen[key{h, n}] {
+					return status.Errorf(codes.InvalidArgument, "%q ties with another rule on port %d", h, n)
+				}
+				seen[key{h, n}] = true
+			}
+		}
+	}
+	return nil
 }
 
 func (f *fakeNativeControl) CreateActorTemplate(_ context.Context, in *ateapipb.CreateActorTemplateRequest,
@@ -64,6 +98,9 @@ func (f *fakeNativeControl) GetActorTemplate(_ context.Context, in *ateapipb.Get
 
 func (f *fakeNativeControl) CreateActorEgressPolicy(_ context.Context, in *ateapipb.CreateActorEgressPolicyRequest,
 	_ ...grpc.CallOption) (*ateapipb.EgressPolicy, error) {
+	if err := egressTie(in.GetEgressPolicy().GetRules()); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.egress[in.GetActor().GetName()] = in.GetEgressPolicy().GetRules()
@@ -121,8 +158,9 @@ func TestNativeOnSubstrate(t *testing.T) {
 	if c.GetImage() != pinnedTask || env["TASK"] != "one" || env["SANDBOX_EXEC_RUN_AS"] != "65532" || env["SANDBOX_EXEC_TOKEN"] != "t0k" {
 		t.Errorf("template container: image %s env %v", c.GetImage(), env)
 	}
-	if caps := c.GetSecurityContext().GetCapabilities().GetAdd(); len(caps) != 3 || caps[0] != "CHOWN" {
-		t.Errorf("a NonRoot actor's capabilities = %v, want CHOWN, SETGID, SETUID to drop to the sandbox user", caps)
+	if caps := c.GetSecurityContext().GetCapabilities().GetAdd(); !slices.Equal(caps, []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}) {
+		t.Errorf("a NonRoot actor's capabilities = %v, want CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID: to hand over the workspace, "+
+			"write uploads into it and drop to the sandbox user", caps)
 	}
 	if lim := tmpl.GetResources().GetLimits(); lim.GetCpuMillicores() != 2000 || lim.GetMemoryBytes() != 3<<30 {
 		t.Errorf("template limits = %v", lim)
@@ -154,5 +192,46 @@ func TestNativeOnSubstrate(t *testing.T) {
 	}
 	if code, _ = do(t, http.MethodPost, srv.URL+"/v1/sandboxes/"+created.ID+"/exec", []byte(`{"command":"echo hi"}`)); code != http.StatusNotFound {
 		t.Errorf("exec after delete: %d", code)
+	}
+}
+
+// Substrate refusing a sandbox's egress fails the create at once, and the actor goes: the call
+// marked it in use, which Delete would otherwise wait on forever.
+func TestNativeEgressRefusedFailsFast(t *testing.T) {
+	api := &fakeNativeControl{fakeControl: &fakeControl{actors: map[string]*ateapipb.Actor{}},
+		templates: map[string]*ateapipb.ActorTemplate{}, egress: map[string][]*ateapipb.EgressRule{}}
+	cfg := NativeActorsConfig{ExecImage: "exec@sha256:bb", WorkerPool: "pool", CPU: "1", Memory: "1Gi", Internet: true}
+	native, err := cfg.Actors("ns", "h", "t0k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A rule set Substrate refuses: two "*" rules on all ports.
+	all := &ateapipb.Ports{All: &ateapipb.AllPorts{}}
+	native.Egress = []*ateapipb.EgressRule{{Http: &ateapipb.HttpRule{Hostnames: []string{"*"}, Ports: all}},
+		{TlsPassthrough: &ateapipb.TlsPassthroughRule{Hostnames: []string{"*"}, Ports: all}}}
+	a := &ActorSandboxes{API: api, Atespace: "ns", Service: "h", MaxSandboxes: 2, IdleTTL: time.Minute,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Native: native}
+	done := make(chan error, 1)
+	go func() {
+		done <- a.CreateNative(context.Background(), "00000000-0000-4000-8000-000000000001", pinnedTask, nil, time.Minute)
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "refused the sandbox's egress policy") {
+			t.Errorf("err = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("CreateNative hung after Substrate refused the egress policy")
+	}
+	if len(api.actors) != 0 {
+		t.Errorf("the actor without its egress was kept: %v", api.actors)
+	}
+}
+
+func TestNativeEgressRulesAdmitted(t *testing.T) {
+	for _, gw := range []string{"", "gw.sys.svc.cluster.local"} {
+		if err := egressTie(NativeEgress(true, gw)); err != nil {
+			t.Errorf("gateway %q: %v", gw, err)
+		}
 	}
 }

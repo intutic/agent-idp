@@ -21,6 +21,11 @@ import (
 	"strings"
 	"time"
 
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	"github.com/intutic/agent-idp/pkg/sandboxclass"
+
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -104,14 +109,50 @@ func (r *PlatformInventoryReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		}
 		components = append(components, got)
 	}
-	if !equality.Semantic.DeepEqual(inv.Status.Components, components) {
-		inv.Status.Components = components
+	providers, err := r.providers(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !equality.Semantic.DeepEqual(inv.Status.Components, components) || !equality.Semantic.DeepEqual(inv.Status.Providers, providers) {
+		inv.Status.Components, inv.Status.Providers = components, providers
 		inv.Status.ObservedTime = &metav1.Time{Time: time.Now()}
 		if err := r.Client.Status().Update(ctx, inv); err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
 	}
 	return ctrl.Result{RequeueAfter: inventoryEvery}, nil
+}
+
+// providers are the out-of-tree sandbox providers: one per external SandboxClass, named for the
+// class, with its sandbox kind and the controller its CRD names.
+func (r *PlatformInventoryReconciler) providers(ctx context.Context) ([]platformv1beta1.InventoryComponent, error) {
+	var classes platformv1beta1.SandboxClassList
+	if err := r.Client.List(ctx, &classes); err != nil {
+		return nil, err
+	}
+	var out []platformv1beta1.InventoryComponent
+	for _, class := range classes.Items {
+		ext := class.Spec.External
+		if class.Spec.Provider != platformv1beta1.SandboxProviderExternal || ext == nil {
+			continue
+		}
+		kinds, problem, err := sandboxclass.ResolveExternal(ctx, r.Client, r.Mapper, ext)
+		if err != nil {
+			return nil, err
+		}
+		if problem != nil {
+			out = append(out, platformv1beta1.InventoryComponent{Name: class.Name,
+				API: ext.TemplateRef.APIGroup + ", " + strings.TrimSuffix(ext.TemplateRef.Kind, "Template")})
+			continue
+		}
+		got, err := r.observe(ctx, inventoryComponent{name: class.Name, gvk: kinds.Sandbox,
+			namespace: kinds.Controller.Namespace, workload: kinds.Controller.Name})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, got)
+	}
+	return out, nil
 }
 
 func (r *PlatformInventoryReconciler) observe(ctx context.Context, c inventoryComponent) (platformv1beta1.InventoryComponent, error) {
@@ -157,8 +198,14 @@ func imageTag(image string) string {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *PlatformInventoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// status.providers lists the external SandboxClasses: a class added or removed shows at once,
+	// not at the next resync.
+	toCluster := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+		return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: "cluster"}}}
+	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.PlatformInventory{}).
+		Watches(&platformv1beta1.SandboxClass{}, toCluster).
 		Named("platforminventory").
 		Complete(r)
 }

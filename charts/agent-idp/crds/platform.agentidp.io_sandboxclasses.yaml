@@ -68,6 +68,44 @@ spec:
                 required:
                 - runtimeClassName
                 type: object
+              external:
+                description: external configures an external class.
+                properties:
+                  controllerName:
+                    description: controllerName names the provider, as it calls itself
+                      (kubevirt.sandbox.agentidp.io).
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  templateRef:
+                    description: templateRef is the template each sandbox of the class
+                      is made from.
+                    properties:
+                      apiGroup:
+                        description: apiGroup is the provider's API group.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      kind:
+                        description: kind is the template kind; the sandbox kind is
+                          the same without "Template".
+                        maxLength: 63
+                        pattern: ^[A-Z][A-Za-z0-9]*Template$
+                        type: string
+                      name:
+                        description: name is the template object's.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - apiGroup
+                    - kind
+                    - name
+                    type: object
+                required:
+                - controllerName
+                - templateRef
+                type: object
               isolation:
                 default: Sandboxed
                 description: |-
@@ -80,11 +118,13 @@ spec:
                 type: string
               provider:
                 description: |-
-                  provider runs this class's sandboxes: agent-sandbox (a Sandbox pod under a RuntimeClass)
-                  or substrate (an Agent Substrate actor, through kagent 1.0). Immutable.
+                  provider runs this class's sandboxes: agent-sandbox (a Sandbox pod under a RuntimeClass),
+                  substrate (an Agent Substrate actor, through kagent 1.0) or external (a provider outside the
+                  core, on the Sandbox Provider Contract; Native SandboxServices only). Immutable.
                 enum:
                 - agent-sandbox
                 - substrate
+                - external
                 type: string
               substrate:
                 description: substrate configures a substrate class.
@@ -145,9 +185,11 @@ spec:
             x-kubernetes-validations:
             - message: provider is immutable
               rule: self.provider == oldSelf.provider
-            - message: 'set exactly the block matching provider: substrate or agentSandbox'
+            - message: 'set exactly the block matching provider: substrate, agentSandbox
+                or external'
               rule: (self.provider == 'substrate') == has(self.substrate) && (self.provider
-                == 'agent-sandbox') == has(self.agentSandbox)
+                == 'agent-sandbox') == has(self.agentSandbox) && (self.provider ==
+                'external') == has(self.external)
           status:
             description: status says whether the provider's backend exists on this
               cluster.
@@ -156,7 +198,8 @@ spec:
                 description: |-
                   conditions: Ready is True when the provider's backend is installed here (agent-sandbox: the
                   RuntimeClass and the SandboxClaim API; substrate: the WorkerPool API, the SandboxConfig and,
-                  for microvm, a node offering ate.dev/kvm).
+                  for microvm, a node offering ate.dev/kvm; external: the template, both CRDs carrying the
+                  contract label, and the provider's controller Available).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

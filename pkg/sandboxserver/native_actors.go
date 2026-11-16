@@ -79,13 +79,16 @@ func (c NativeActorsConfig) Actors(ns, svc, token string) (*NativeActors, error)
 	}
 	// An actor runs its image's user without the runtime's default capabilities. NonRoot: the
 	// daemon (root in most task images) needs CHOWN, SETUID and SETGID to hand the workspace to the
-	// sandbox user and drop to it. Root: the runtime's default set, as a Root pod sandbox has, which
-	// package managers need (Substrate accepts all of it but MKNOD and NET_RAW).
+	// sandbox user and drop to it, and DAC_OVERRIDE and FOWNER to write uploads into directories it
+	// has handed over (without them a file uploaded under $HOME is "permission denied"; found by the
+	// conformance suite, 2026-11-15). Commands run as the sandbox user, whose exec clears all of them.
+	// Root: the runtime's default set, as a Root pod sandbox has, which package managers need
+	// (Substrate accepts all of it but MKNOD and NET_RAW).
 	var env map[string]string
 	caps := rootCapabilities
 	if c.RunAs != "" {
 		env = map[string]string{"SANDBOX_EXEC_RUN_AS": c.RunAs}
-		caps = []string{"CHOWN", "SETGID", "SETUID"}
+		caps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
 	}
 	return &NativeActors{
 		Inputs: ActorTemplateInputs{Namespace: ns, Service: svc, ExecImage: c.ExecImage, Token: token, WorkerPool: c.WorkerPool,
@@ -135,7 +138,14 @@ func (a *ActorSandboxes) CreateNative(ctx context.Context, id, image string, env
 	if err := a.mark(ctx, name, 1); err != nil {
 		return err
 	}
-	defer a.Release(name)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			a.Release(name)
+		}
+	}
+	defer release()
 	var err error
 	for range 2 {
 		if _, err = a.API.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: tmpl}); err != nil && status.Code(err) != codes.AlreadyExists {
@@ -161,7 +171,16 @@ func (a *ActorSandboxes) CreateNative(ctx context.Context, id, image string, env
 			Rules: a.Native.Egress},
 	})
 	if err != nil && status.Code(err) != codes.AlreadyExists {
-		a.Delete(context.WithoutCancel(ctx), name) // a sandbox without its egress is not the one asked for
+		// A sandbox without its egress is not the one asked for. Delete waits until no call uses the
+		// actor, and this one does until released: release it first, or Delete waits on itself. It
+		// runs past the request's cancel, but not forever.
+		release()
+		del, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*CallTimeout)
+		a.Delete(del, name)
+		cancel()
+		if status.Code(err) == codes.InvalidArgument {
+			return fmt.Errorf("agent Substrate refused the sandbox's egress policy: %s", status.Convert(err).Message())
+		}
 		return fmt.Errorf("setting the sandbox's egress: %w", err)
 	}
 	return nil
@@ -255,9 +274,15 @@ func NativeEgress(internet bool, gatewayHost string) []*ateapipb.EgressRule {
 	var rules []*ateapipb.EgressRule
 	all := &ateapipb.Ports{All: &ateapipb.AllPorts{}}
 	if internet {
+		// HTTP to any host on any port, and TLS passed through untouched on 443, so the sandbox's own
+		// certificate checks hold (an http rule would have Substrate's egress terminate TLS). Not both
+		// on all ports: Substrate refuses two "*" rules that tie on every port. A rule naming its port
+		// wins over one on all ports, so 443 is TLS. Substrate decides by hostname (the SNI): HTTPS to a
+		// bare IP address, or on a port other than 443, is not let out.
 		rules = append(rules,
 			&ateapipb.EgressRule{Http: &ateapipb.HttpRule{Hostnames: []string{"*"}, Ports: all}},
-			&ateapipb.EgressRule{TlsPassthrough: &ateapipb.TlsPassthroughRule{Hostnames: []string{"*"}, Ports: all}})
+			&ateapipb.EgressRule{TlsPassthrough: &ateapipb.TlsPassthroughRule{Hostnames: []string{"*"},
+				Ports: &ateapipb.Ports{Numbers: []int32{443}}}})
 	}
 	if gatewayHost != "" {
 		rules = append(rules, &ateapipb.EgressRule{Http: &ateapipb.HttpRule{Hostnames: []string{gatewayHost},

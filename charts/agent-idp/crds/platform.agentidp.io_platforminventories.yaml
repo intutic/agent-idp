@@ -92,6 +92,44 @@ spec:
                 description: observedTime is when the inventory last changed.
                 format: date-time
                 type: string
+              providers:
+                description: |-
+                  providers are the out-of-tree sandbox providers, one per external SandboxClass, by class
+                  name: its sandbox kind, whether that is served, and its controller.
+                items:
+                  description: InventoryComponent is one upstream the platform integrates
+                    with, as this cluster runs it.
+                  properties:
+                    api:
+                      description: |-
+                        api is the API the platform uses from it (group/version, Kind), and apiServed whether this
+                        cluster serves it.
+                      type: string
+                    apiServed:
+                      type: boolean
+                    controller:
+                      description: |-
+                        controller is where its controller is looked for (<namespace>/<Deployment>), ready whether
+                        that Deployment is Available, and version its first container's image tag.
+                      type: string
+                    name:
+                      description: name is the upstream's (e.g. kagent, kueue).
+                      type: string
+                    ready:
+                      type: boolean
+                    version:
+                      type: string
+                  required:
+                  - api
+                  - apiServed
+                  - controller
+                  - name
+                  - ready
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
             type: object
         type: object
         x-kubernetes-validations:

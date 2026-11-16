@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -33,11 +32,9 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/intutic/agent-idp/pkg/sandbox"
-	"github.com/intutic/agent-idp/pkg/sandboxexec"
 	"github.com/intutic/agent-idp/pkg/substrate/ateapipb"
 )
 
@@ -156,11 +153,9 @@ func (s *Server) nativeCreate(w http.ResponseWriter, r *http.Request) {
 		nativeFail(w, http.StatusForbidden, fmt.Sprintf("image %s is not under an allowed prefix of this sandbox service (native.images)", req.Image))
 		return
 	}
-	for k := range req.Env {
-		if !envNameRE.MatchString(k) {
-			nativeFail(w, http.StatusBadRequest, fmt.Sprintf("env name %q is not a variable name", k))
-			return
-		}
+	if msg := sandboxEnvProblem(req.Env); msg != "" {
+		nativeFail(w, http.StatusBadRequest, msg)
+		return
 	}
 	ttl := s.IdleTTL
 	if req.TTLSeconds > 0 {
@@ -168,6 +163,9 @@ func (s *Server) nativeCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	id := newUUID()
 	create := s.nativeMake
+	if s.External != nil {
+		create = s.externalMake
+	}
 	if s.Actors != nil {
 		if !digestRE.MatchString(req.Image) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"reason": "DigestRequired", "error": "this sandbox service runs " +
@@ -182,6 +180,28 @@ func (s *Server) nativeCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Log.Info("sandbox created", "sandbox", id, "image", req.Image)
 	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
+}
+
+// sandboxEnvProblem says why a sandbox's environment is refused ("" when it is not): a name that
+// is not a variable name; one of the exec daemon's own settings (SANDBOX_EXEC_*), which would
+// otherwise reach the daemon and could turn off its drop to the sandbox user or its token; a value
+// with a control character or a Unicode line break, which no command needs and which a provider
+// writing the environment into a file would have to escape.
+func sandboxEnvProblem(env map[string]string) string {
+	for k, v := range env {
+		if !envNameRE.MatchString(k) {
+			return fmt.Sprintf("env name %q is not a variable name", k)
+		}
+		if strings.HasPrefix(k, "SANDBOX_EXEC_") {
+			return fmt.Sprintf("env name %s is the exec daemon's own setting", k)
+		}
+		for _, r := range v {
+			if (r < 0x20 && r != '\t') || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 {
+				return fmt.Sprintf("env %s holds a control character or line break", k)
+			}
+		}
+	}
+	return ""
 }
 
 // nativeMake creates sandbox id's Sandbox from the service's template, with image and env.
@@ -268,7 +288,7 @@ func (s *Server) nativeSandbox(ctx context.Context, id string) (*unstructured.Un
 		return nil, err
 	}
 	sb := &unstructured.Unstructured{}
-	sb.SetGroupVersionKind(sandbox.SandboxGVK)
+	sb.SetGroupVersionKind(s.nativeKind())
 	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: name}, sb); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, &httpError{http.StatusNotFound, "no sandbox " + id}
@@ -304,14 +324,7 @@ func (s *Server) nativeGet(w http.ResponseWriter, r *http.Request) {
 		nativeFailErr(w, err)
 		return
 	}
-	ready, _ := sandbox.ClaimReady(sb)
-	image := ""
-	containers, _, _ := unstructured.NestedSlice(sb.Object, "spec", "podTemplate", "spec", "containers")
-	for _, c := range containers {
-		if cm, ok := c.(map[string]any); ok && cm["name"] == ContainerName {
-			image, _ = cm["image"].(string)
-		}
-	}
+	ready, image := s.sandboxReady(sb)
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "image": image, "ready": ready})
 }
 
@@ -381,12 +394,12 @@ func (s *Server) nativePodAddr(ctx context.Context, id string) (string, string, 
 		wait, cancel := context.WithTimeout(ctx, readyWait)
 		defer cancel()
 		for {
-			if ready, _ := sandbox.ClaimReady(sb); ready {
-				ips, _, _ := unstructured.NestedStringSlice(sb.Object, "status", "podIPs")
-				if len(ips) > 0 && ips[0] != "" {
-					addr = net.JoinHostPort(ips[0], strconv.Itoa(sandboxexec.Port))
-					break
-				}
+			var failure string
+			if addr, failure = s.sandboxAddress(sb); addr != "" {
+				break
+			}
+			if failure != "" {
+				return "", "", &httpError{http.StatusServiceUnavailable, "the sandbox cannot run: " + failure}
 			}
 			select {
 			case <-wait.Done():
@@ -394,6 +407,13 @@ func (s *Server) nativePodAddr(ctx context.Context, id string) (string, string, 
 			case <-time.After(500 * time.Millisecond):
 			}
 			if sb, err = s.nativeSandbox(wait, id); err != nil {
+				return "", "", err
+			}
+		}
+		// An external provider reports its machine ready once it runs at its address; the daemon
+		// may still be starting there. The server, which the sandbox's policy admits, waits for it.
+		if s.External != nil {
+			if err := s.awaitListening(wait, addr); err != nil {
 				return "", "", err
 			}
 		}
@@ -429,8 +449,7 @@ func (s *Server) nativeBump(ctx context.Context, sb *unstructured.Unstructured) 
 	if !due {
 		return
 	}
-	patch := fmt.Appendf(nil, `{"spec":{"shutdownTime":%q}}`, now.Add(ttl).UTC().Format(time.RFC3339))
-	if err := s.Kube.Patch(ctx, sb, client.RawPatch(types.MergePatchType, patch)); err != nil {
+	if err := s.Kube.Patch(ctx, sb, s.deadlinePatch(now.Add(ttl))); err != nil {
 		s.Log.Warn("moving the sandbox's shutdown time", "sandbox", sb.GetName(), "err", err)
 	}
 }

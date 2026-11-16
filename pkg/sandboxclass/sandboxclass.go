@@ -89,6 +89,9 @@ func Fits(class *platformv1beta1.SandboxClass, ma *platformv1beta1.ManagedAgent)
 			return &Problem{ReasonProviderMismatch, fmt.Sprintf("SandboxClass %s is an Agent Substrate class, which runs the harness through kagent 1.0: "+
 				"set sandbox.enabled: false (a Custom or class harness must also qualify as a kagent byo Harness)", class.Name)}
 		}
+	case platformv1beta1.SandboxProviderExternal:
+		return &Problem{ReasonProviderMismatch, fmt.Sprintf("SandboxClass %s is an external class, which runs a SandboxService's sandboxes, "+
+			"not an agent's harness (Sandbox Provider Contract v1alpha1)", class.Name)}
 	default:
 		return &Problem{ReasonProviderMismatch, fmt.Sprintf("SandboxClass %s names provider %q, which this operator does not run", class.Name, class.Spec.Provider)}
 	}

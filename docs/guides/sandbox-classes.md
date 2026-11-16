@@ -25,6 +25,7 @@ Without a `className`, nothing changes: `sandbox.enabled` and `sandbox.runtime` 
 |---|---|---|
 | `agent-sandbox` | A Sandbox pod under `agentSandbox.runtimeClassName` | Custom and HarnessClass harnesses (`sandbox.enabled: true`) |
 | `substrate` | An Agent Substrate actor, through kagent 1.0, in a WorkerPool of `substrate.sandboxClass` (`gvisor` or `microvm`) | Declarative harnesses, and Custom or HarnessClass harnesses that run as kagent byo Harnesses (`sandbox.enabled: false`, a digest-pinned image, see [byo-harness.md](byo-harness.md)) |
+| `external` | A provider outside the core, on the [Sandbox Provider Contract](../spec/sandbox-provider-contract.md) (KubeVirt VMs, say) | None: Native sandbox services only (below) |
 
 Admission sets `sandbox.enabled` from the class when the agent leaves it unset, and refuses an
 agent the class cannot run, saying what to change. A Declarative agent cannot use an
@@ -65,6 +66,11 @@ A class is `Ready` only on a cluster where its backend is installed:
   Ready: say `HostKernel`, or name a sandboxing RuntimeClass.
 - `substrate`: the WorkerPool API is served, the SandboxConfig resolves, the worker image fits,
   and for `microvm` at least one node offers `ate.dev/kvm`.
+- `external`: the provider's template and sandbox kinds are served and their CRDs carry the
+  contract label (`sandbox.agentidp.io/v1alpha1`), the template exists, and the controller its CRD
+  names is Available (`ProviderNotInstalled`, `ContractMissing`, `TemplateMissing`,
+  `ProviderControllerUnavailable`). `PlatformInventory` lists each external class under
+  `status.providers`.
 
 The check runs on every change to the class and every few minutes after.
 
@@ -123,6 +129,13 @@ class in `spec.className`:
   class too: each sandbox is an actor from a template per image the server makes, images by
   digest, `native.user` and `native.egress` as Substrate can express them (the daemon drops to the
   sandbox user; egress by hostname).
+- On an `external` class ([the contract](../spec/sandbox-provider-contract.md)), a Native
+  service's sandboxes are objects of the provider's sandbox kind, made from the class's template;
+  the provider runs a machine serving the exec daemon for each. The server deletes one after its
+  TTL of no use. The service's NetworkPolicies apply to the pods the provider labels, and
+  `native.user`, `native.egress` and `resources` pass to the provider. A TrueForge service and
+  `codeMode` are refused (`Invalid`); a caller's `image` reaches the provider, which may refuse it
+  (a VM boots a disk): the sandbox then answers 503 with the provider's reason.
 - `className` is fixed for the service's lifetime.
 
 How it is wired:
@@ -228,3 +241,23 @@ use `sandbox.runtime: kata` instead map it with `operator.env.runtimeClassNames`
   needs containerd's devmapper snapshotter; Kata's GPU and confidential-computing classes need
   their own hardware. A class can name any of their RuntimeClasses, and the platform does not
   test them.
+
+## Conformance
+
+`make sandbox-conformance CLASS=<name>` checks any class against the
+[contract's table](../spec/sandbox-provider-contract.md#conformance) through two Native services
+on it, in the cluster your kubeconfig names, and writes `docs/conformance/sandbox/<class>.yaml`.
+A Substrate class needs `NAMESPACE=<an onboarded namespace>` and `IMAGE=<image@sha256:...>`; the
+image needs `sh` and `python3`.
+
+| Class | Report | Result |
+|---|---|---|
+| `gvisor` (agent-sandbox) | [gvisor.yaml](../conformance/sandbox/gvisor.yaml) | all 13 checks and the images profile, kind, 2026-11-16 |
+| `substrate-gvisor` | [substrate-gvisor.yaml](../conformance/sandbox/substrate-gvisor.yaml) | all 13 checks and the images profile, kind, 2026-11-16 |
+
+The first Substrate run found two defects, both fixed: a NonRoot sandbox's daemon could not write
+an upload into a directory it had handed to the sandbox user (it now keeps DAC_OVERRIDE and
+FOWNER; commands still run without them), and `native.egress: Internet` sent Substrate an egress
+policy it refuses (HTTP and TLS rules for every name on all ports), after which the create hung
+on the cleanup of its own actor. Internet egress on Substrate is now HTTP on any port and TLS on
+443 ([harbor.md](harbor.md#on-an-agent-substrate-class)).

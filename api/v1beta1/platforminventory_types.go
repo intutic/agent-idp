@@ -55,6 +55,13 @@ type PlatformInventoryStatus struct {
 	// +optional
 	Components []InventoryComponent `json:"components,omitempty"`
 
+	// providers are the out-of-tree sandbox providers, one per external SandboxClass, by class
+	// name: its sandbox kind, whether that is served, and its controller.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Providers []InventoryComponent `json:"providers,omitempty"`
+
 	// observedTime is when the inventory last changed.
 	// +optional
 	ObservedTime *metav1.Time `json:"observedTime,omitempty"`

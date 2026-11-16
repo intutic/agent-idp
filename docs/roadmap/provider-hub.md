@@ -115,8 +115,8 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 16b | M60b | Harbor evaluates a ManagedAgent by Bridge: a clone per trial with the trial's environment as an MCP tool. Done 2026-11-15 | kind |
 | 17 | M61 | `ServingClass`; AIBrix (adapters through its runtime sidecar, PodAutoscaler); a pool's adapters and an agent's `loraAdapters` no longer ignored. Done 2026-11-15: envtest; M61 4/4 on kind with real vLLM | envtest; kind, nightly |
 | 18 | M62 | Argo instance ID (Argo v4.1.6); `PipelineClass`; Kubeflow Pipelines 2.18.0 over REST, its executors on the tenant's Kueue queue. Done 2026-11-15: envtest; M62 2/2 on kind | kind |
-| 19 | M63 | The out-of-tree sandbox provider contract, the provider inventory, the conformance suite | kind |
-| 20 | M64 | KubeVirt, outside the core | Lane VM; kind by emulation |
+| 19 | M63 | The out-of-tree sandbox provider contract (`external` classes, Native services; docs/spec/sandbox-provider-contract.md), the provider inventory (`PlatformInventory.status.providers`), the conformance suite (`make sandbox-conformance`). Done 2026-11-16: envtest; conformance on kind, `gvisor` and `substrate-gvisor` pass every check (docs/conformance/sandbox) | kind |
+| 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there): gated on the GCE KVM lane | GCE KVM lane; x86_64 kind by emulation |
 | 21 | M65 | Puter | kind, nightly |
 | 22 | M66 | KAI Scheduler | kind |
 | 23 | M23j | MultiKueue on the OCM fleet | OCM fleet lane |
@@ -371,6 +371,36 @@ Each slice has a live gate and waits for a go-ahead before the next.
   The operator writes complete ModelAdapters, so their defaulting webhook adds nothing, and the
   sidecar is the only path for `s3://` adapters (AIBrix's direct path takes only `huggingface://`).
   Worth an upstream issue; drafted only on the user's word.
+
+### Part 2: the Sandbox Provider Contract's shape — 2026-11-15
+
+- Decision: contract v1alpha1 (docs/spec/sandbox-provider-contract.md). A class names a
+  cluster-scoped template by `{apiGroup, kind, name}`; the sandbox kind is the template kind
+  without `Template`; both CRDs carry the label `sandbox.agentidp.io/v1alpha1` (versions joined by
+  `_`) and the sandbox CRD names its controller in `sandbox.agentidp.io/controller`. A sandbox is
+  the template's `spec.template.spec` plus `spec.sandbox` (token Secret, exec image, image, env,
+  user, resources, pod labels); the provider reports `status.ready`, `status.address` or
+  `status.failureMessage`. The server, not the provider, times sandboxes out.
+- Rationale: Cluster API's shape, which vm-api also uses, so a vm-api provider is a sibling. The
+  operator reads the template into the server's settings, so the server needs a Role on the
+  sandbox kind alone. The service's NetworkPolicies select the pod labels the provider applies, so
+  egress and daemon access stay the platform's. Native services only: TrueForge's claims and Code
+  Mode's NATS relay are agent-sandbox mechanisms.
+
+### Part 2: the provider ClusterRole is aggregated, not generated — 2026-11-15
+
+- Decision: providers ship a ClusterRole labelled `sandbox.agentidp.io/aggregate-to-operator`; the
+  chart's `agentidp-sandbox-providers` aggregates them and is bound to the operator, beside the
+  generated manager role.
+- Rationale: the operator grants each server a Role on a kind it cannot know at build time, and
+  may grant only what it holds. Aggregation adds a provider without a chart change; a marker could
+  not name the kind.
+
+### Part 2: sandbox conformance shells out to kubectl — 2026-11-15
+
+- Decision: `cmd/sandbox-conformance` reaches the services through `kubectl port-forward`.
+- Rationale: client-go's port-forward pulls `moby/spdystream` and `gorilla/websocket` into the
+  module; the e2e suite already drives kubectl.
 
 ## Not building
 
