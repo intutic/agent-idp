@@ -61,7 +61,9 @@ kubevirt)
   ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin KUBECONFIG=~/kind.yaml && sg docker -c 'hack/kind/install-kubevirt.sh'"
   ;;
 fetch)
-  ssh_vm "cat ~/idp/${2:?path}" > "${2}"
+  # Into a temporary file first: a failed copy must not leave an empty file in the tree.
+  tmp="$(mktemp)"
+  ssh_vm "cat ~/idp/${2:?path}" > "${tmp}" && [ -s "${tmp}" ] && mv "${tmp}" "${2}" || { rm -f "${tmp}"; echo "could not fetch ${2}" >&2; exit 1; }
   ;;
 e2e)
   ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin KUBECONFIG=~/kind.yaml && sg docker -c \"E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.focus='${2:?focus}' -ginkgo.timeout=90m -timeout 95m\""

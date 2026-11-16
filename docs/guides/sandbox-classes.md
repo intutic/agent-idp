@@ -237,6 +237,11 @@ use `sandbox.runtime: kata` instead map it with `operator.env.runtimeClassNames`
 - `sandbox.hibernation: Snapshot` keeps a sandbox's memory with GKE Pod Snapshots, which
   checkpoint gVisor sandboxes only. Under Kata the sandbox suspends like `Suspend`, keeping its
   workspace, and its `SandboxMemory` condition says why.
+- In kind, whose nodes are containers (the GCE KVM lane, kata-deploy 4.3.1, 2026-11-16), only
+  `kata-clh` (Cloud Hypervisor) runs a pod: `kata-qemu-runtime-rs` puts the VM in a systemd
+  cgroup over D-Bus, which a kind node does not run ("systemd dbus error ... No such file or
+  directory"), and `kata-qemu` times out on vsock. On real nodes the default shim is the one to
+  use; a kind lane names `kata-clh`.
 - On arm64, kata-deploy enables only its QEMU shims. Firecracker (`kata-fc`) is amd64-only and
   needs containerd's devmapper snapshotter; Kata's GPU and confidential-computing classes need
   their own hardware. A class can name any of their RuntimeClasses, and the platform does not
@@ -255,6 +260,7 @@ image needs `sh` and `python3`.
 | `gvisor` (agent-sandbox) | [gvisor.yaml](../conformance/sandbox/gvisor.yaml) | all 13 checks and the images profile, kind, 2026-11-16 |
 | `substrate-gvisor` | [substrate-gvisor.yaml](../conformance/sandbox/substrate-gvisor.yaml) | all 13 checks and the images profile, kind, 2026-11-16 |
 | `substrate-microvm` | [substrate-microvm.yaml](../conformance/sandbox/substrate-microvm.yaml) | all 13 checks with KVM (GCE KVM lane), 2026-11-16 |
+| `kata` (agent-sandbox, `kata-clh`) | [kata.yaml](../conformance/sandbox/kata.yaml) | all 13 checks and the images profile with KVM (GCE KVM lane, kata-deploy 4.3.1), 2026-11-16 |
 | `kubevirt-ubuntu` (external, [KubeVirt](../../providers/kubevirt/README.md)) | [kubevirt-ubuntu.yaml](../conformance/sandbox/kubevirt-ubuntu.yaml) | all 13 checks with KVM (GCE KVM lane, M64), 2026-11-16; the images profile does not apply (a VM boots its template's disk) |
 
 The first Substrate run found two defects, both fixed: a NonRoot sandbox's daemon could not write
