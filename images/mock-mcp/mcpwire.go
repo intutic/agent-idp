@@ -2,8 +2,8 @@
 // (initialize; 2025-11-25 back to 2025-03-26) were served alongside until 2026-10-23, while kagent
 // 0.10's go-sdk v1.6.1 still needed them.
 //
-// This file is kept byte-identical in cmd/memory-mcp and images/mock-mcp, two Go modules that
-// share no code; hack/check-mcp-wire-sync.sh (make verify-generate) fails when they differ.
+// This file is kept byte-identical in cmd/memory-mcp, images/mock-mcp and images/puter-mcp, Go
+// modules that share no code; hack/check-mcp-wire-sync.sh (make verify-generate) fails when they differ.
 //
 // A request's params._meta must carry io.modelcontextprotocol/protocolVersion. It is served
 // statelessly; its MCP-Protocol-Version, Mcp-Method and (tools/call) Mcp-Name headers must match

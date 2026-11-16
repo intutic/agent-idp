@@ -330,6 +330,20 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("reached only through the gateway"))
 		})
 
+		It("refuses an External agent with no url and no model: a model client needs a model", func() {
+			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, GatewayEnabled: true}
+			ma := external(uniqueName("external-model-client"))
+			ma.Spec.Harness.External.URL = ""
+			_, err := v.validate(ctx, ma)
+			Expect(err).To(MatchError(ContainSubstring("a client of the platform's models only, and needs spec.model")))
+			ma.Spec.Model = platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "mockllm"}
+			warnings, err := v.validate(ctx, ma)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(ContainElement(ContainSubstring("guardrails (dlp, promptInjection) do not apply to its model calls")),
+				"a model client has no requests or replies at the gateway: the warning says what guardrails do not cover")
+			Expect(warnings).NotTo(ContainElement(ContainSubstring("to the agent's requests and replies")))
+		})
+
 		It("admits one with a gateway, says what the platform does not do for it, and holds it to its tenant's residency", func() {
 			v := &ManagedAgentCustomValidator{Client: k8sClient, Cache: k8sClient, GatewayEnabled: true}
 			ma := external(uniqueName("external"))

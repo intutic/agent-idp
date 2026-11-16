@@ -119,7 +119,7 @@ func (r *AgentCardReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 	status.Conditions = card.Status.Conditions
-	if isExternal(ma) {
+	if isExternal(ma) && !isModelClient(ma) {
 		remote, fetched, err := r.refreshRemote(ctx, ma, card.Status.Remote, now)
 		status.Remote = remote
 		switch {

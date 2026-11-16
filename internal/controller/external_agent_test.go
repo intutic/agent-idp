@@ -159,6 +159,50 @@ var _ = Describe("External agents", func() {
 		Expect(allSubConditionsReady(platformRun)).To(BeTrue())
 	})
 
+	It("with no url is a client of the platform's models only: a key, no route, no card, and Ready without the gateway", func() {
+		ns := newNamespace()
+		model := platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "mockllm"}
+		noModel := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: "nothing", Namespace: ns},
+			Spec: platformv1beta1.ManagedAgentSpec{Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeExternal,
+				External: &platformv1beta1.ExternalHarness{}}}}
+		Expect(k8sClient.Create(ctx, noModel)).To(Succeed(), "the CRD admits it; the webhook (its own tests) refuses one without a model")
+
+		ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: "puter", Namespace: ns},
+			Spec: platformv1beta1.ManagedAgentSpec{Model: model,
+				Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeExternal, External: &platformv1beta1.ExternalHarness{}}}}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		Expect(isModelClient(ma)).To(BeTrue())
+
+		o, err := gatewayFacet().Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(o.Reason).To(Equal(reasonModelClient), "no route to front")
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(gateway.HTTPRouteGVK)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "puter"}, route)).NotTo(Succeed())
+
+		ma.Spec.Guardrails.PolicyRef = "default-guardrails" // the default, which this namespace lacks
+		o, err = (&GuardrailReconciler{Client: k8sClient}).Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(o.Reason).To(Equal(reasonModelClient), "no requests or replies at the gateway for a policy to apply to")
+		Expect(o.Status).To(Equal(metav1.ConditionTrue))
+
+		harnessOutcome, err := (&KagentHarnessReconciler{Client: k8sClient, Kagent: KagentOptions{API: kagent.V1alpha3}}).Reconcile(ctx, ma)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(harnessOutcome.Reason).To(Equal(reasonExternalHarness))
+		Expect(ma.Status.Endpoint).To(BeEmpty())
+
+		ready := []metav1.Condition{}
+		for _, t := range subConditionTypes {
+			meta.SetStatusCondition(&ready, metav1.Condition{Type: t, Status: metav1.ConditionTrue, Reason: "Ok"})
+		}
+		ma.Status.Conditions = ready
+		Expect(allSubConditionsReady(ma)).To(BeTrue(), "Ready does not wait for a route it does not have")
+
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "puter"}, ma)).To(Succeed())
+		ma.Spec.Harness.External.URL = "https://puter.example/a2a"
+		Expect(k8sClient.Update(ctx, ma)).To(MatchError(ContainSubstring("url can be neither added nor removed")))
+	})
+
 	It("fronts the agent's URL with its TLS and credential, and forwards nothing while its residency forbids it", func() {
 		ns := newNamespace()
 		r := gatewayFacet()

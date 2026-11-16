@@ -7,7 +7,8 @@ package main
 // message>}; once the request carries the tool's result, the reply is "mockllm-echo: <result>".
 // So a turn that ends in "mockllm-echo: mock-mcp-echo: hi" went model → tool → model. A prompt
 // carrying "mockllm-call-reverse" is answered the same way with a call to the offered tool whose
-// name contains "reverse" (mock-mcp's second tool), for a policy to refuse. Every
+// name contains "reverse" (mock-mcp's second tool), for a policy to refuse; one carrying a line
+// "mockllm-call-tool: <name> <JSON>" is answered with a call to the named tool with that JSON. Every
 // model request is also logged with the model it named, the x-agentidp-session header it
 // carried and the tools it offered (GET /debug/requests), so a conformance check can see what a
 // harness sent.
@@ -36,6 +37,27 @@ const (
 	shellMarker = "mockllm-call-shell"
 	shellRan    = "mockllm-shell-ran"
 )
+
+// callMarker in a prompt, on a line "mockllm-call-tool: <name> <JSON arguments>", makes the model
+// call the first offered tool whose name contains <name> with those arguments: any tool, with the
+// arguments a test needs (M65 writes a file through puter-mcp's write_file).
+const callMarker = "mockllm-call-tool"
+
+// namedCall is the tool name and JSON arguments a prompt's callMarker line asks for, or ok false.
+func namedCall(text string) (name, args string, ok bool) {
+	for line := range strings.Lines(text) {
+		_, rest, found := strings.Cut(line, callMarker+": ")
+		if !found {
+			continue
+		}
+		name, args, _ = strings.Cut(strings.TrimSpace(rest), " ")
+		if name == "" || !json.Valid([]byte(args)) {
+			return "", "", false
+		}
+		return name, args, true
+	}
+	return "", "", false
+}
 
 // isShellTool reports whether a tool's name says it runs shell commands.
 func isShellTool(name string) bool {
@@ -132,9 +154,13 @@ func shellCommand(text string) string {
 	return ""
 }
 
-// toolArguments are the arguments of the model's call to name for a prompt: the shell command for
-// a shell tool under shellMarker, else the prompt's text.
+// toolArguments are the arguments of the model's call to name for a prompt: callMarker's arguments
+// for the tool it names, the shell command for a shell tool under shellMarker, else the prompt's
+// text.
 func toolArguments(name string, schemas map[string]json.RawMessage, text string) string {
+	if want, args, ok := namedCall(text); ok && strings.Contains(strings.ToLower(name), strings.ToLower(want)) {
+		return args
+	}
 	if strings.Contains(text, shellMarker) && isShellTool(name) {
 		return shellArguments(schemas[name], text)
 	}
@@ -151,8 +177,16 @@ func toolWord(text string) string {
 }
 
 // toolFor returns the first offered tool whose name contains the prompt's toolWord (or, under
-// shellMarker, the first shell tool), or "".
+// callMarker, the name it gives; under shellMarker, the first shell tool), or "".
 func toolFor(names []string, text string, schemas map[string]json.RawMessage) string {
+	if want, _, ok := namedCall(text); ok {
+		for _, n := range names {
+			if strings.Contains(strings.ToLower(n), strings.ToLower(want)) {
+				return n
+			}
+		}
+		return ""
+	}
 	if strings.Contains(text, shellMarker) {
 		// A shell tool that takes a command, before one that does not (OpenClaw's terminal takes
 		// actions; its exec, a command).

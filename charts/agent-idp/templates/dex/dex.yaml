@@ -53,6 +53,20 @@ stringData:
       name: Agent-IDP gateway
       public: true
     {{- end }}
+    {{- range .Values.dex.extraClients }}
+    # An application that signs its users in through this Dex (dex.extraClients), Puter's say.
+    - id: {{ .id | quote }}
+      name: {{ .name | default .id | quote }}
+      {{- if .public }}
+      public: true
+      {{- else }}
+      secretEnv: {{ printf "DEX_CLIENT_%s" (regexReplaceAll "[^A-Z0-9_]" (.id | upper) "_") }}
+      {{- end }}
+      redirectURIs:
+      {{- range .redirectURIs }}
+      - {{ . | quote }}
+      {{- end }}
+    {{- end }}
     {{- with .Values.dex.connectors }}
     connectors:
       {{- toYaml . | nindent 6 }}
@@ -140,6 +154,16 @@ spec:
       - name: dex
         image: "{{ .Values.dex.image.repository }}:{{ .Values.dex.image.tag }}"
         args: [dex, serve, /etc/dex/config.yaml]
+        {{- $confidential := list }}
+        {{- range .Values.dex.extraClients }}{{ if not .public }}{{ $confidential = append $confidential . }}{{ end }}{{ end }}
+        {{- with $confidential }}
+        env:
+        {{- range . }}
+        - name: {{ printf "DEX_CLIENT_%s" (regexReplaceAll "[^A-Z0-9_]" (.id | upper) "_") }}
+          {{- $ref := required (printf "dex.extraClients: client %q is confidential (public is not true) and needs secretRef.name, the Secret holding its client secret" .id) .secretRef }}
+          valueFrom: {secretKeyRef: {name: {{ required (printf "dex.extraClients: client %q needs secretRef.name" .id) $ref.name | quote }}, key: {{ $ref.key | default "client-secret" | quote }}}}
+        {{- end }}
+        {{- end }}
         ports:
         - {name: http, containerPort: 5556}
         - {name: telemetry, containerPort: 5558}
@@ -193,6 +217,31 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: agentgateway-system}
+    ports: [{protocol: TCP, port: 5556}]
+{{- end }}
+{{- $fromNamespaces := list }}
+{{- range .Values.dex.extraClients }}{{ range .fromNamespaces }}{{ $fromNamespaces = append $fromNamespaces . }}{{ end }}{{ end }}
+{{- if and .Values.networkPolicy.enabled $fromNamespaces }}
+---
+# dex.extraClients: an application's own server calls Dex's token and userinfo endpoints (Puter
+# does), from the namespaces each client lists in fromNamespaces.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-dex-clients-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: dex}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    {{- range $fromNamespaces | uniq }}
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: {{ . }}}
+    {{- end }}
     ports: [{protocol: TCP, port: 5556}]
 {{- end }}
 {{- if .Values.dex.devRoleBindings }}

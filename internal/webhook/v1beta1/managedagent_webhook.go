@@ -693,6 +693,11 @@ func (v *ManagedAgentCustomValidator) validateHarness(ma *platformv1beta1.Manage
 		if !v.GatewayEnabled {
 			return denyf("harness.type External: an External agent is reached only through the gateway, and this installation runs without one (agentgateway.enabled)")
 		}
+		// With no A2A endpoint, the agent is a client of the platform's models: one without a
+		// model would be nothing at all.
+		if (h.External == nil || h.External.URL == "") && ma.Spec.Model.Backend == "" {
+			return denyf("harness.external: an External agent with no url is a client of the platform's models only, and needs spec.model")
+		}
 	default:
 		if h.Image != "" {
 			return denyf("harness.image does not apply to type %s, whose HarnessClass supplies the image; use type Custom to run your own image", h.Type)
@@ -769,6 +774,10 @@ func (v *ManagedAgentCustomValidator) externalWarnings(ma *platformv1beta1.Manag
 		return nil
 	}
 	warnings := admission.Warnings{"harness.type External: guardrails apply at the gateway only, to the agent's requests and replies; its own model and tool calls run off the platform"}
+	if ma.Spec.Harness.External != nil && ma.Spec.Harness.External.URL == "" {
+		// A model client has no requests or replies at the gateway.
+		warnings = admission.Warnings{"harness.type External with no url: a client of the platform's models only; guardrails (dlp, promptInjection) do not apply to its model calls unless its GuardrailPolicy's provider is intutic-proxy, and its budget is guardrails.costCeilingUSD"}
+	}
 	if ma.Spec.Guardrails.CostCeilingUSD != nil && ma.Spec.Model.Backend == "" {
 		warnings = append(warnings, "guardrails.costCeilingUSD: an External agent without spec.model calls its own model, whose spend the platform cannot see or cap; the ceiling applies only to a key the platform issues")
 	}

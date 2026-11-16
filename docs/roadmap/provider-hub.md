@@ -117,7 +117,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 18 | M62 | Argo instance ID (Argo v4.1.6); `PipelineClass`; Kubeflow Pipelines 2.18.0 over REST, its executors on the tenant's Kueue queue. Done 2026-11-15: envtest; M62 2/2 on kind | kind |
 | 19 | M63 | The out-of-tree sandbox provider contract (`external` classes, Native services; docs/spec/sandbox-provider-contract.md), the provider inventory (`PlatformInventory.status.providers`), the conformance suite (`make sandbox-conformance`). Done 2026-11-16: envtest; conformance on kind, `gvisor` and `substrate-gvisor` pass every check (docs/conformance/sandbox) | kind |
 | 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there). Done 2026-11-16: envtest on KubeVirt's real VMI CRD; M64 on the GCE KVM lane, every conformance check | GCE KVM lane; x86_64 kind by emulation |
-| 21 | M65 | Puter | kind, nightly |
+| 21 | M65 | Puter beside the platform (hack/puter): upstream's image, its AI on the platform's models through a model-client External agent and puter-model-adapter, sign-in through a Dex client (`dex.extraClients`), a user's files for agents through puter-mcp on a folder-scoped Puter token. Done 2026-11-16: envtest; M65 2/2 on kind | kind, nightly |
 | 22 | M66 | KAI Scheduler | kind |
 | 23 | M23j | MultiKueue on the OCM fleet | OCM fleet lane |
 | 24 | M67 | NIM, and one GPU run | envtest; GKE |
@@ -401,6 +401,22 @@ Each slice has a live gate and waits for a go-ahead before the next.
 - Decision: `cmd/sandbox-conformance` reaches the services through `kubectl port-forward`.
 - Rationale: client-go's port-forward pulls `moby/spdystream` and `gorilla/websocket` into the
   module; the e2e suite already drives kubectl.
+
+### Part 2: how Puter runs beside the platform — 2026-11-16
+
+- Decision: Puter is an External ManagedAgent with no `url`, a client of the platform's models
+  only; its budgeted key sits in an adapter that Puter's Ollama provider calls, reachable from
+  Puter's pods alone. Puter runs as one replica on SQLite and its local object store, behind a
+  Gateway of its own, and signs users in through a Dex client (`dex.extraClients`). Agents reach a
+  user's files through puter-mcp in their own namespace, on a Puter token that Puter limits to one
+  folder (`fs:<folder uid>:write`), which puter-mcp limits again.
+- Rationale: a key belongs to one agent, and a model client needs no gateway route, card or A2A
+  endpoint. The platform's Gateway runs every request body through the agents' guardrail hook,
+  buffered, which Puter's uploads and live connections must not go through. The full stack
+  (MariaDB, Valkey, DynamoDB, a bucket) is what a second replica needs and the guide names it. A
+  ToolBinding names a Service in the agent's own namespace, and a token per namespace keeps one
+  team's agents out of another's folder. With signup off (the default), Dex users need an account
+  first; `PUTER_ALLOW_SIGNUP=1` lets them make one, and opens Puter's own signup too.
 
 ## Not building
 

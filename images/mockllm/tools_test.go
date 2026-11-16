@@ -525,6 +525,26 @@ func TestShellMarkerLineNamesTheCommand(t *testing.T) {
 	}
 }
 
+// A prompt line "mockllm-call-tool: <name> <JSON>" calls the offered tool whose name contains <name>
+// with that JSON, whatever the prompt's other markers; a malformed line falls back to echo.
+func TestCallMarkerCallsTheNamedToolWithItsArguments(t *testing.T) {
+	prompt := "Save it.\n" + callMarker + ": write_file {\"path\":\"notes/a.txt\",\"content\":\"hi\"}\n"
+	names := []string{"puter__list_files", "puter__write_file", "echo"}
+	if got := toolFor(names, prompt, nil); got != "puter__write_file" {
+		t.Fatalf("called %q, want puter__write_file", got)
+	}
+	if args := toolArguments("puter__write_file", nil, prompt); args != `{"path":"notes/a.txt","content":"hi"}` {
+		t.Errorf("args %s", args)
+	}
+	if got := toolFor([]string{"echo"}, prompt, nil); got != "" {
+		t.Errorf("no offered tool matches: called %q", got)
+	}
+	bad := "x\n" + callMarker + ": write_file {not json\n"
+	if got := toolFor(names, bad, nil); got != "echo" {
+		t.Errorf("a malformed line falls back to echo: called %q", got)
+	}
+}
+
 // Antigravity's lazy MCP tools, listed in its system message once the platform's guardian has
 // translated its Gemini call to Chat Completions: the reverse tool is called through call_mcp_tool.
 func TestALazyMCPToolOverChatCompletions(t *testing.T) {

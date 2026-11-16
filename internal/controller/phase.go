@@ -43,9 +43,9 @@ var subConditionTypes = []string{
 
 // requiredConditionTypes are the sub-reconciler conditions ma's Ready aggregates: for an External
 // agent GatewayReady too, since the gateway is not an overlay on a working direct endpoint there
-// but the agent's only path and only guard.
+// but the agent's only path and only guard (a model client, with no endpoint, has no route).
 func requiredConditionTypes(ma *platformv1beta1.ManagedAgent) []string {
-	if isExternal(ma) {
+	if isExternal(ma) && !isModelClient(ma) {
 		return append(slices.Clone(subConditionTypes), platformv1beta1.ConditionGatewayReady)
 	}
 	return subConditionTypes

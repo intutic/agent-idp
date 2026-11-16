@@ -52,11 +52,23 @@ func isExternal(ma *platformv1beta1.ManagedAgent) bool {
 	return harness.RuntimeOf(ma) == harness.RuntimeExternal
 }
 
+// isModelClient reports an External agent with no A2A endpoint: an application that only calls
+// the platform's models (harness.external.url unset). It has no route and no card.
+func isModelClient(ma *platformv1beta1.ManagedAgent) bool {
+	return isExternal(ma) && (ma.Spec.Harness.External == nil || ma.Spec.Harness.External.URL == "")
+}
+
+// reasonModelClient is the NotRequested reason of the gateway facet for a model client.
+const reasonModelClient = "NoA2AEndpoint"
+
 // reconcileExternal is the gateway facet for an External agent: an a2a backend carrying the
 // agent's TLS and credential, the caller-authenticated route rewritten to the agent's own host
 // and path, and the anonymous card route. The route forwards nothing while the agent's Tenant
 // residency forbids it, or while the auth policy is not attached.
 func (r *GatewayReconciler) reconcileExternal(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
+	if isModelClient(ma) {
+		return subreconcilers.NotRequested(reasonModelClient), nil
+	}
 	ext := ma.Spec.Harness.External
 	host, port, path, err := gateway.ParseExternalURL(ext.URL)
 	if err != nil {
@@ -240,12 +252,24 @@ func (r *KagentModelReconciler) reconcileExternal(ctx context.Context, ma *platf
 // agent's requests and replies. Ready means the gateway can resolve and enforce it.
 func (r *GuardrailReconciler) reconcileExternal(ctx context.Context, ma *platformv1beta1.ManagedAgent) (subreconcilers.Outcome, error) {
 	ref := ma.Spec.Guardrails.PolicyRef
-	if ref == "" {
+	if ref == "" && !isModelClient(ma) {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "NoPolicyRef", Message: "guardrails requested but no policyRef resolved"}, nil
 	}
-	gp, err := resolveGuardianPolicy(ctx, r.Client, ma)
-	if err != nil {
-		return subreconcilers.Outcome{}, err
+	var gp *platformv1beta1.GuardrailPolicy
+	if ref != "" {
+		var err error
+		if gp, err = resolveGuardianPolicy(ctx, r.Client, ma); err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+	}
+	// A model client has no requests or replies at the gateway: only a policy that governs model
+	// calls (intutic-proxy's) applies to it.
+	if isModelClient(ma) && (gp == nil || gp.Spec.Provider != intuticshim.IntuticProxyProviderName) {
+		if err := r.deleteExternalModelEndpoint(ctx, ma); err != nil {
+			return subreconcilers.Outcome{}, err
+		}
+		return subreconcilers.Outcome{Status: metav1.ConditionTrue, Reason: reasonModelClient,
+			Message: "a client of the platform's models only: no requests or replies at the gateway for a policy to apply to; dlp and promptInjection do not apply to its model calls unless its GuardrailPolicy's provider is intutic-proxy"}, nil
 	}
 	if gp == nil {
 		return subreconcilers.Outcome{Status: metav1.ConditionFalse, Reason: "PolicyNotFound", Message: "GuardrailPolicy " + ref + " not found"}, nil

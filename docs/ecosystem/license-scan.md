@@ -43,8 +43,15 @@ and the Governing Board's [approved exceptions](https://exceptions.cncf.io/). It
   `email-validator` (Unlicense, through pydantic's e-mail extra and FastAPI). The image follows the
   same rule as the 22 below: an exception request, or build-it-yourself.
 
-The totals below are the 2026-11-13 scan's; with harbor-runner, 56 images and 75 packages to
-settle in 23 images.
+### Added 2026-11-16: puter-model-adapter and puter-mcp
+
+`images/puter-model-adapter` and `images/puter-mcp` ([puter.md](../guides/puter.md)) join the
+platform images: syft 1.57.1, go-licenses v2.0.1. Each is this project's own Go module (Apache-2.0)
+on the standard library only (Go 1.26, BSD-3-Clause), on distroless with its 6 OS packages: nothing
+to settle. Puter itself (AGPL-3.0-only) is not distributed: its install runs upstream's image.
+
+The totals below are the 2026-11-13 scan's; with harbor-runner, puter-model-adapter and puter-mcp,
+58 images and 75 packages to settle in 23 images.
 
 ## What was scanned, and how
 

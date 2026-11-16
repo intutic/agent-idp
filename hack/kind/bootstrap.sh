@@ -505,6 +505,11 @@ else
 fi
 image a2acaller "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.a2acaller"
 image memory-mcp "${ROOT_DIR}" -f "${ROOT_DIR}/Dockerfile.memory-mcp"
+if [[ "${WITH_PUTER:-0}" == "1" ]]; then
+  # Puter's model adapter and the tool server for its files (hack/puter); Puter is upstream's image.
+  image puter-model-adapter "${ROOT_DIR}/images/puter-model-adapter"
+  image puter-mcp "${ROOT_DIR}/images/puter-mcp"
+fi
 
 if [[ "${WITH_AIBRIX:-0}" == "1" ]]; then
   # AIBrix's ModelAdapter and PodAutoscaler controllers, for ModelPools on an aibrix ServingClass.
@@ -562,6 +567,14 @@ else
   # kind runs real gVisor (step 1b): RuntimeClass "gvisor" is created below, not the chart's runc
   # stand-in.
   chart_extra+=(--set sandboxPool.runtimeClass.installDummy=false)
+fi
+if [[ "${WITH_PUTER:-0}" == "1" ]]; then
+  # Puter signs users in through Dex: a confidential client, its secret beside Dex, made once.
+  if ! kubectl -n "${AGENTIDP_NAMESPACE}" get secret puter-dex-client >/dev/null 2>&1; then
+    kubectl -n "${AGENTIDP_NAMESPACE}" create secret generic puter-dex-client --from-literal=client-secret="$(openssl rand -hex 24)"
+  fi
+  puter_origin="${PUTER_PROTOCOL:-http}://${PUTER_DOMAIN:-puter.localhost}:${PUTER_PUBLIC_PORT:-8080}"
+  chart_extra+=(--set-json "dex.extraClients=[{\"id\":\"puter\",\"name\":\"Puter\",\"secretRef\":{\"name\":\"puter-dex-client\"},\"redirectURIs\":[\"${puter_origin}/auth/oidc/callback/login\",\"${puter_origin}/auth/oidc/callback/signup\"],\"fromNamespaces\":[\"${PUTER_NAMESPACE:-puter}\"]}]")
 fi
 # shellcheck disable=SC2206
 chart_extra+=(${CHART_EXTRA_ARGS:-})
@@ -625,6 +638,13 @@ if [[ "${WITH_KUBEVIRT:-0}" == "1" ]]; then
   # x86_64 nodes without /dev/kvm; on arm64 it needs KVM and refuses otherwise.
   log "15c/15: KubeVirt ${KUBEVIRT_VERSION} and the KubeVirt sandbox provider (hack/kind/install-kubevirt.sh)"
   "${ROOT_DIR}/hack/kind/install-kubevirt.sh"
+fi
+
+if [[ "${WITH_PUTER:-0}" == "1" ]]; then
+  # Puter beside the platform (docs/guides/puter.md): upstream's image, its AI on the platform's
+  # models, sign-in through Dex.
+  log "15d/15: Puter ${PUTER_VERSION} (hack/puter/install.sh)"
+  "${ROOT_DIR}/hack/puter/install.sh"
 fi
 
 log "done. Try: kubectl apply -f ${ROOT_DIR}/config/samples/platform_v1alpha1_managedagent.yaml"

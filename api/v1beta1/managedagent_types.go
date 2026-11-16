@@ -99,13 +99,16 @@ type HarnessSpec struct {
 // ExternalHarness is an A2A agent the platform fronts but does not run: the gateway forwards
 // each authenticated caller's request to url over TLS, presenting the agent's own credential.
 // The caller's token, and every x-agentidp-* header, stay at the gateway.
+// +kubebuilder:validation:XValidation:rule="has(self.url) == has(oldSelf.url)",message="url can be neither added nor removed: recreate the agent"
 type ExternalHarness struct {
 	// url is the agent's A2A JSON-RPC endpoint, over https. Its card is read from
-	// <url>.well-known/agent-card.json (a missing trailing slash is implied).
+	// <url>.well-known/agent-card.json (a missing trailing slash is implied). Unset, the agent
+	// is a client of the platform's models only (an application such as Puter): it gets a
+	// key for spec.model, and no route, card or A2A endpoint.
 	// +kubebuilder:validation:Pattern=`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^?#\s]*)?$`
 	// +kubebuilder:validation:MaxLength=2048
-	// +required
-	URL string `json:"url"`
+	// +optional
+	URL string `json:"url,omitempty"`
 
 	// auth is the credential the gateway presents to the agent. Unset sends none.
 	// +optional

@@ -43,6 +43,28 @@ The Secrets live in the agent's namespace. A cert-manager Certificate's Secret a
 
 An agent cannot change to or from `External` after creation; delete it and create it again.
 
+### A client of the platform's models only
+
+An application that calls the platform's models but takes no calls itself (Puter, a notebook
+server, a CI job) is an External agent with no `url`: `external: {}` and a `spec.model` (section 7).
+It gets a budgeted key and nothing else: no gateway route, no card, and `Ready` without
+`GatewayReady`, which reports `NoA2AEndpoint`. Admission refuses one without `spec.model`.
+
+Guardrails have no requests or replies to scan at the gateway, so `GuardrailReady` reports
+`NoA2AEndpoint` too, and `dlp` and `promptInjection` do not apply to its model calls. The budget
+does. To govern its model calls, give it a GuardrailPolicy whose provider is `intutic-proxy`
+([intutic.md](intutic.md)); its endpoint is then its own guardian (section 7). The `url`
+can be neither added nor removed later; create the agent again.
+
+```yaml
+spec:
+  harness: {type: External, external: {}}
+  model: {backend: ExternalAPI, provider: openai, model: gpt-5-mini}
+  guardrails: {costCeilingUSD: "20"}
+```
+
+[puter.md](puter.md) runs Puter this way.
+
 Open the gateway's way to the agent in the chart values. The gateway's egress is default-deny like
 every platform pod's:
 

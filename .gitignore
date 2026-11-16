@@ -53,6 +53,8 @@ images/*/harness-echo
 images/*/mockllm
 images/*/nemo-shim
 images/*/mock-multica
+images/*/puter-mcp
+images/*/puter-model-adapter
 # ...and inside the SDK's command modules (arc-kagent-bridge, 64MB, was committed this way too).
 sdk/go/*/cmd/*/arc-kagent-bridge
 /memory-mcp

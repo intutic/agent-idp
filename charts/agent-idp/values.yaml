@@ -178,6 +178,16 @@ dex:
   connectors: []
   devUsers: []
   devRoleBindings: false
+  # extraClients: applications that sign their users in through this Dex (Puter, hack/puter). A
+  # client is confidential unless public: true, and then its secretRef is required (a Secret in the
+  # release namespace; key defaults to client-secret); fromNamespaces lets those namespaces' pods
+  # reach Dex's token and userinfo endpoints through the default-deny (networkPolicy.enabled).
+  #   - id: puter
+  #     name: Puter
+  #     redirectURIs: [https://puter.example.com/auth/oidc/callback/login, https://puter.example.com/auth/oidc/callback/signup]
+  #     secretRef: {name: dex-client-puter, key: client-secret}
+  #     fromNamespaces: [puter]
+  extraClients: []
   resources:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 128Mi}

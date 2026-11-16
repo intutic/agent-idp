@@ -298,13 +298,17 @@ spec:
                       url:
                         description: |-
                           url is the agent's A2A JSON-RPC endpoint, over https. Its card is read from
-                          <url>.well-known/agent-card.json (a missing trailing slash is implied).
+                          <url>.well-known/agent-card.json (a missing trailing slash is implied). Unset, the agent
+                          is a client of the platform's models only (an application such as Puter): it gets a
+                          key for spec.model, and no route, card or A2A endpoint.
                         maxLength: 2048
                         pattern: ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^?#\s]*)?$
                         type: string
-                    required:
-                    - url
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'url can be neither added nor removed: recreate the
+                        agent'
+                      rule: has(self.url) == has(oldSelf.url)
                   image:
                     description: |-
                       image is the harness container image. Required when type is Custom, and refused for

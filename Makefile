@@ -306,7 +306,7 @@ check-gofmt: ## Fail if a tracked Go file is not gofmt-clean, build-tagged ones 
 	@out="$$(gofmt -l $$(git ls-files '*.go'))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 .PHONY: check-mcp-wire-sync
-check-mcp-wire-sync: ## Fail if the dual-era MCP envelope (mcpwire.go + test) differs between cmd/memory-mcp and images/mock-mcp.
+check-mcp-wire-sync: ## Fail if the MCP envelope (mcpwire.go + test) differs between cmd/memory-mcp, images/mock-mcp and images/puter-mcp.
 	hack/check-mcp-wire-sync.sh
 
 .PHONY: check-harness-catalog
