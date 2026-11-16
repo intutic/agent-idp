@@ -1291,6 +1291,18 @@ volcano:
   enabled: false
   queueName: agentidp-serving
 
+kai:
+  # M66: serving pods on KAI Scheduler (kai-scheduler/KAI-Scheduler) in place of Volcano. Requires
+  # KAI installed separately and KubeRay's batchScheduler.name=kai-scheduler (hack/kind/install-kai.sh;
+  # KubeRay runs one batch scheduler, so this and volcano.enabled are exclusive). Then Standalone
+  # pools' pods get schedulerName kai-scheduler, every pool's pods KAI's queue label, and each
+  # Tenant a KAI Queue (tenant-<name>) under parentQueue, its GPUs held to quotas.maxGPUs. Pools in
+  # a namespace without a tenant use queueName. This chart creates both queues; KAI's own
+  # default-queue (quota 0) is never used. See docs/guides/serving-schedulers.md.
+  enabled: false
+  parentQueue: agentidp
+  queueName: agentidp-serving
+
 kueue:
   # Requires Kueue itself installed separately (hack/kind/bootstrap.sh) — a genuine
   # third-party upstream, like kyverno/volcano above. Gates this chart's tenant-less

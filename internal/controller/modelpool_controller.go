@@ -40,6 +40,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/backends/ollamastandalone"
 	"github.com/intutic/agent-idp/pkg/backends/sglangstandalone"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
+	"github.com/intutic/agent-idp/pkg/kai"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/ray"
@@ -165,6 +166,13 @@ type ModelPoolReconciler struct {
 	// gang-scheduled through (M12e). Empty when Volcano isn't enabled — see
 	// ray.Options.VolcanoQueue's doc.
 	VolcanoQueue string
+
+	// ServingScheduler is "kai" when serving pods go to KAI Scheduler (M66): Standalone pods get
+	// its scheduler name, and pods and RayServices its queue label (the pool's tenant's queue, else
+	// KAIDefaultQueue). Empty leaves Standalone pods on the default scheduler and Ray pools on
+	// VolcanoQueue.
+	ServingScheduler string
+	KAIDefaultQueue  string
 
 	// GatewayName/GatewayNamespace locate the shared Gateway a pool in routing mode InferencePool
 	// is reached through; empty GatewayName refuses that mode (GatewayNotConfigured).
@@ -486,17 +494,20 @@ func (r *ModelPoolReconciler) checkArtifact(
 // A disaggregated pool's prefill step replaces *dep with the decode Deployment, which the caller
 // then reads.
 func (r *ModelPoolReconciler) applyEngine(ctx context.Context, pool *platformv1beta1.ModelPool, load modelsync.Load, pc poolClass,
-	depp **appsv1.Deployment, svc *corev1.Service, port int32) ([]string, error) {
+	depp **appsv1.Deployment, svc *corev1.Service, port int32, queue string) ([]string, error) {
 	claim, err := r.gpuClaim(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.reconcilePrefill(ctx, pool, load, claim, depp); err != nil {
+	if err := r.reconcilePrefill(ctx, pool, load, claim, queue, depp); err != nil {
 		return nil, err
 	}
 	dep := *depp
 	if claim != "" {
 		hardware.UseClaim(&dep.Spec.Template.Spec, claim)
+	}
+	if queue != "" {
+		kai.Schedule(&dep.Spec.Template, queue)
 	}
 	if pool.Spec.Autoscaling.StandaloneHPA() || pc.autoscaler != "" {
 		if err := r.handOffReplicas(ctx, dep.Namespace, dep.Name); err != nil {
@@ -577,11 +588,18 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		// The pool waits for its class: serving without it would drop what the class is for.
 		return ctrl.Result{RequeueAfter: modelPoolRequeueInterval}, r.Status().Update(ctx, pool)
 	}
+	queue, problem, err := r.kaiQueue(ctx, pool)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if problem != "" {
+		return r.waitForKAIQueue(ctx, pool, problem)
+	}
 	dep, svc, endpoint, port, err := r.buildEngine(ctx, pool, load, pc)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	loaded, err := r.applyEngine(ctx, pool, load, pc, &dep, svc, port)
+	loaded, err := r.applyEngine(ctx, pool, load, pc, &dep, svc, port, queue)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -613,21 +631,16 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 		apimeta.RemoveStatusCondition(&pool.Status.Conditions, conditionInferencePoolRouted)
 	}
 
-	live := &appsv1.Deployment{}
-	getErr := r.Get(ctx, client.ObjectKey{Namespace: dep.Namespace, Name: dep.Name}, live)
-	found := true
-	if apierrors.IsNotFound(getErr) {
-		found = false
-	} else if getErr != nil {
-		return ctrl.Result{}, getErr
-	}
-
 	pool.Status.ServingEndpoint = endpoint
-	if !found || live.Status.ReadyReplicas == 0 {
+	live, reason, msg, err := r.servingDeployments(ctx, pool, dep.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if reason != "" {
 		pool.Status.Replicas = 0
 		pool.Status.HeadReady = false
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
-			metav1.ConditionFalse, "DeploymentNotReady", "")
+			metav1.ConditionFalse, reason, msg)
 		if err := r.Status().Update(ctx, pool); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -676,8 +689,15 @@ func (r *ModelPoolReconciler) reconcileRayService(
 		}
 	}
 
+	queue, problem, err := r.kaiQueue(ctx, pool)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if problem != "" {
+		return r.waitForKAIQueue(ctx, pool, problem)
+	}
 	rs, err := ray.BuildRayService(pool, modelSource, loraPrefix, ray.Options{
-		Image: r.rayServeImage(), RayVersion: r.rayVersion(), VolcanoQueue: r.VolcanoQueue,
+		Image: r.rayServeImage(), RayVersion: r.rayVersion(), VolcanoQueue: r.VolcanoQueue, KAIQueue: queue,
 		ModelStoreEndpoint: r.ModelStoreEndpoint, ModelStoreRegion: r.modelStoreRegion(),
 	})
 	if err != nil {
@@ -718,8 +738,16 @@ func (r *ModelPoolReconciler) reconcileRayService(
 			metav1.ConditionUnknown, "RayServiceStatusUnknown", "KubeRay has not reported a Ready condition yet")
 	default:
 		pool.Status.HeadReady = false
+		reason, msg := "RayServiceNotRunning", readyMessage
+		why, err := r.rayUnschedulable(ctx, live)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if why != "" {
+			reason, msg = reasonUnschedulable, why
+		}
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
-			metav1.ConditionFalse, "RayServiceNotRunning", readyMessage)
+			metav1.ConditionFalse, reason, msg)
 	}
 
 	if err := r.Status().Update(ctx, pool); err != nil {
@@ -836,5 +864,7 @@ func (r *ModelPoolReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&platformv1beta1.ModelPool{}, handler.EnqueueRequestsFromMapFunc(primaryOfCanary())).
 		// A serving class's changes (Ready, its adapters or autoscaler) re-render its pools.
 		Watches(&platformv1beta1.ServingClass{}, handler.EnqueueRequestsFromMapFunc(r.poolsOfClass)).
+		// On KAI, a namespace's Workspaces name its pools' queue: a binding made later moves them.
+		Watches(&platformv1beta1.Workspace{}, handler.EnqueueRequestsFromMapFunc(r.poolsInWorkspaceNamespace)).
 		Complete(r)
 }

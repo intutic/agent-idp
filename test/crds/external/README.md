@@ -34,4 +34,5 @@ corresponding file(s) here in the same PR — for kagent, run `hack/vendor-kagen
 agentgateway and the Inference Extension, `hack/vendor-agentgateway-crds.sh`; for agent-sandbox,
 `hack/vendor-agent-sandbox-crds.sh`.
 | M61 (ServingClass aibrix) | AIBrix (`model.aibrix.ai/v1alpha1`: ModelAdapter; `autoscaling.aibrix.ai/v1alpha1`: PodAutoscaler) — vendored as `aibrix-modeladapters.yaml` and `aibrix-podautoscalers.yaml`, verbatim from the release's `config/crd/{model,autoscaling}`, for the ModelPool reconciler's class-served pools | v0.8.0 (AIBRIX_VERSION) |
+| M66 (KAI Scheduler) | KAI Scheduler (`scheduling.run.ai/v2`: Queue) — vendored as `kai-queues.yaml`, verbatim from the release chart's `crds/scheduling.run.ai_queues.yaml`; TenantReconciler applies each tenant's Queue | v0.19.0 (KAI_VERSION) |
 | M63 (external SandboxClass) | No upstream: `sandbox-provider-test.yaml` is a test-only provider on the Sandbox Provider Contract (`test.sandbox.agentidp.io/v1alpha1`: TestSandboxTemplate, TestSandbox, both labelled `sandbox.agentidp.io/v1alpha1`; PlainSandboxTemplate without the label), for the external class and service paths. The tests play its provider | — |

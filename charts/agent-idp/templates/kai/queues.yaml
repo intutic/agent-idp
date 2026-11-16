@@ -1,0 +1,34 @@
+{{- $kai := .Values.kai | default dict }}
+{{- if $kai.enabled }}
+{{- $parent := required "kai.parentQueue: the KAI Queue the platform's queues sit under (an upgrade with --reuse-values from before kai existed leaves it empty: set it)" $kai.parentQueue }}
+{{- $leaf := required "kai.queueName: the KAI Queue for pools outside a tenant (an upgrade with --reuse-values from before kai existed leaves it empty: set it)" $kai.queueName }}
+# M66: KAI Scheduler's queues for serving pods (KAI itself is installed separately: hack/kind/install-kai.sh).
+# kai.parentQueue is the top of the platform's tree; TenantReconciler puts each tenant's Queue
+# under it (GPUs held to the tenant's maxGPUs), and kai.queueName serves pools in a namespace
+# without a tenant. Quota -1 is unbounded: serving pods are non-preemptible to KAI and schedule
+# only within quota, never over it (checked on KAI v0.19.0, 2026-11-16).
+apiVersion: scheduling.run.ai/v2
+kind: Queue
+metadata:
+  name: {{ $parent }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  resources:
+    cpu: {quota: -1, limit: -1, overQuotaWeight: 1}
+    gpu: {quota: -1, limit: -1, overQuotaWeight: 1}
+    memory: {quota: -1, limit: -1, overQuotaWeight: 1}
+---
+apiVersion: scheduling.run.ai/v2
+kind: Queue
+metadata:
+  name: {{ $leaf }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  parentQueue: {{ $parent }}
+  resources:
+    cpu: {quota: -1, limit: -1, overQuotaWeight: 1}
+    gpu: {quota: -1, limit: -1, overQuotaWeight: 1}
+    memory: {quota: -1, limit: -1, overQuotaWeight: 1}
+{{- end }}

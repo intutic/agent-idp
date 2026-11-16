@@ -62,6 +62,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/guardrails/presidio"
 	"github.com/intutic/agent-idp/pkg/kagent"
 	"github.com/intutic/agent-idp/pkg/kagent/instance"
+	"github.com/intutic/agent-idp/pkg/kai"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/memory"
 	"github.com/intutic/agent-idp/pkg/memory/kaitorag"
@@ -545,6 +546,8 @@ func main() {
 		ModelStoreBucket:      os.Getenv("OBJECT_STORE_BUCKET"),
 		ModelStoreProvider:    os.Getenv("OBJECT_STORE_PROVIDER"),
 		VolcanoQueue:          os.Getenv("VOLCANO_QUEUE"),
+		ServingScheduler:      os.Getenv("SERVING_SCHEDULER"),
+		KAIDefaultQueue:       os.Getenv("KAI_DEFAULT_QUEUE"),
 		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		EndpointPickerImage:   os.Getenv("ENDPOINT_PICKER_IMAGE"),
@@ -678,6 +681,11 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "workspace")
 		os.Exit(1)
 	}
+	// M66: tenants get a KAI Queue under KAI_PARENT_QUEUE only when serving pods go to KAI.
+	kaiParentQueue := ""
+	if os.Getenv("SERVING_SCHEDULER") == kai.ServingSchedulerKAI {
+		kaiParentQueue = os.Getenv("KAI_PARENT_QUEUE")
+	}
 	if err := (&controller.TenantReconciler{
 		Client:             mgr.GetClient(),
 		Scheme:             mgr.GetScheme(),
@@ -685,6 +693,7 @@ func main() {
 		Applier:            controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
 		KueueEnabled:       os.Getenv("KUEUE_ENABLED") == "true",
 		KueueFlavorName:    os.Getenv("KUEUE_FLAVOR_NAME"),
+		KAIParentQueue:     kaiParentQueue,
 		PipelinesNamespace: pipelinesNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")

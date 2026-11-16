@@ -345,13 +345,21 @@ helm upgrade --install volcano volcano-sh/volcano --version "${VOLCANO_VERSION}"
   -n volcano-system --create-namespace \
   --wait --timeout 5m
 
+# KubeRay runs one batch scheduler per install: Volcano, or KAI with WITH_KAI=1 (M66).
+KUBERAY_BATCH_SCHEDULER=volcano
+[[ "${WITH_KAI:-0}" == "1" ]] && KUBERAY_BATCH_SCHEDULER=kai-scheduler
 log "9/15: KubeRay operator ${KUBERAY_OPERATOR_VERSION} (serving, M8 — RayService CRD + controller; M12e: batchScheduler.name=volcano so RayService worker groups gang-schedule through Volcano's auto-created PodGroup)"
 helm repo add kuberay https://ray-project.github.io/kuberay-helm/ >/dev/null 2>&1 || true
 helm repo update kuberay >/dev/null
 helm upgrade --install kuberay-operator kuberay/kuberay-operator \
   --version "${KUBERAY_OPERATOR_VERSION}" -n kuberay-system --create-namespace \
-  --set batchScheduler.name=volcano \
+  --set "batchScheduler.name=${KUBERAY_BATCH_SCHEDULER}" \
   --wait --timeout 5m
+if [[ "${WITH_KAI:-0}" == "1" ]]; then
+  # M66: KAI Scheduler for serving pods, before the chart (its kai.enabled Queues need KAI's CRDs).
+  log "9b/15: KAI Scheduler ${KAI_VERSION} (hack/kind/install-kai.sh)"
+  "${ROOT_DIR}/hack/kind/install-kai.sh"
+fi
 
 log "10/15: Argo Workflows ${ARGO_WORKFLOWS_VERSION} (pipelines core, M10a — quick-start-minimal, cluster-wide controller so it can watch agentidp-pipelines from its own 'argo' namespace)"
 kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f -
@@ -567,6 +575,10 @@ else
   # kind runs real gVisor (step 1b): RuntimeClass "gvisor" is created below, not the chart's runc
   # stand-in.
   chart_extra+=(--set sandboxPool.runtimeClass.installDummy=false)
+fi
+if [[ "${WITH_KAI:-0}" == "1" ]]; then
+  # Serving pods on KAI in place of Volcano (dev-values turns Volcano on).
+  chart_extra+=(--set kai.enabled=true --set volcano.enabled=false)
 fi
 if [[ "${WITH_PUTER:-0}" == "1" ]]; then
   # Puter signs users in through Dex: a confidential client, its secret beside Dex, made once.

@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/kai"
 	"k8s.io/utils/ptr"
 )
 
@@ -71,6 +72,38 @@ func TestBuildRayService_VolcanoQueueLabel(t *testing.T) {
 	}
 	if got := rs.GetLabels()[volcanoQueueLabel]; got != "agentidp-serving" {
 		t.Fatalf("%s label = %q, want %q", volcanoQueueLabel, got, "agentidp-serving")
+	}
+}
+
+// On KAI the RayService carries KAI's queue label, which KubeRay copies onto every Ray pod, and
+// not Volcano's: KubeRay runs one batch scheduler.
+func TestBuildRayService_KAIQueueLabel(t *testing.T) {
+	opts := testOptions
+	opts.KAIQueue = "tenant-acme"
+	opts.VolcanoQueue = "agentidp-serving"
+	rs, err := BuildRayService(testPool("qwen-pool"), testModelSource, "", opts)
+	if err != nil {
+		t.Fatalf("BuildRayService: %v", err)
+	}
+	labels := rs.GetLabels()
+	if labels[kai.QueueLabel] != "tenant-acme" {
+		t.Errorf("%s = %q", kai.QueueLabel, labels[kai.QueueLabel])
+	}
+	if _, found := labels[volcanoQueueLabel]; found {
+		t.Errorf("labels %v: no Volcano queue on KAI", labels)
+	}
+	// On the pod templates too, so a changed queue changes the cluster spec and KubeRay rolls a cluster.
+	head, _, _ := unstructured.NestedString(rs.Object, "spec", "rayClusterConfig", "headGroupSpec", "template", "metadata", "labels", kai.QueueLabel)
+	groups, _, _ := unstructured.NestedSlice(rs.Object, "spec", "rayClusterConfig", "workerGroupSpecs")
+	worker, _, _ := unstructured.NestedString(groups[0].(map[string]any), "template", "metadata", "labels", kai.QueueLabel)
+	if head != "tenant-acme" || worker != "tenant-acme" {
+		t.Errorf("pod template queue labels: head %q worker %q", head, worker)
+	}
+	// Off KAI the templates are as before: no rollover of every Ray pool on upgrade.
+	plain, _ := BuildRayService(testPool("qwen-pool"), testModelSource, "", testOptions)
+	l, _, _ := unstructured.NestedStringMap(plain.Object, "spec", "rayClusterConfig", "headGroupSpec", "template", "metadata", "labels")
+	if l[kai.QueueLabel] != "" {
+		t.Errorf("head labels off KAI: %v", l)
 	}
 }
 

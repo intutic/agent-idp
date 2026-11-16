@@ -105,6 +105,12 @@ Two separate schedulers, deliberately never stacked on the same workload:
   creates a tenant-less fallback queue (`templates/kueue/default-queues.yaml`) any
   ModelBuild not resolvable to a Tenant falls back to.
 
+**KAI Scheduler in place of Volcano** (`kai.enabled`, M66): serving pods go to KAI instead,
+Standalone pools' pods as well as Ray pools', each tenant's in its own KAI Queue with its GPUs held
+to `maxGPUs`. KubeRay runs one batch scheduler per install, so `kai.enabled` and `volcano.enabled`
+are exclusive (the chart refuses both). See
+[docs/guides/serving-schedulers.md](../../docs/guides/serving-schedulers.md).
+
 **Why Kueue never touches the serving path**: Kueue's own `RayService` support (since
 v0.17) force-flips `spec.suspend=false` on admission and requires disabling Ray's in-tree
 autoscaling unless the `ElasticJobsViaWorkloadSlices` feature gate is on — both conflict

@@ -188,6 +188,9 @@ spec:
 	})
 
 	It("labels a RayService with the Volcano queue, and it propagates to a real gang-scheduling PodGroup", func() {
+		if s := kuberayBatchScheduler(); s != "volcano" {
+			Skip(fmt.Sprintf("KubeRay runs batch scheduler %q, not volcano (M66 covers KAI)", s))
+		}
 		By("creating the base ModelArtifact")
 		baseManifest := fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1

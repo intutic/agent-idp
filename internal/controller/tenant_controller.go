@@ -36,6 +36,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
+	"github.com/intutic/agent-idp/pkg/kai"
 	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
@@ -49,6 +50,10 @@ const conditionLiteLLMTeamReady = "LiteLLMTeamReady"
 // LocalQueue pair exists (M12e) — see pkg/kueue's package doc for what these actually
 // gate (Argo fine-tune Workflow pods only, never ModelPool/RayService serving).
 const conditionKueueQueuesReady = "KueueQueuesReady"
+
+// conditionKAIQueueReady tracks whether a Tenant's KAI Scheduler Queue exists (M66): its
+// ModelPools' pods schedule in it when serving pods go to KAI, its GPUs held to maxGPUs.
+const conditionKAIQueueReady = "KAIQueueReady"
 
 // conditionClusterIsolationReady tracks, for a Tenant with isolationMode=cluster, whether at
 // least one managed cluster is actually reserved for it: a member of spec.placement.clusterSet
@@ -90,6 +95,9 @@ type TenantReconciler struct {
 	KueueEnabled bool
 	// KueueFlavorName is the ResourceFlavor every per-tenant ClusterQueue references.
 	KueueFlavorName string
+	// KAIParentQueue, when set (serving pods go to KAI Scheduler), is the KAI Queue each
+	// tenant's own Queue sits under (the chart's kai.parentQueue). Empty makes none.
+	KAIParentQueue string
 	// PipelinesNamespace is where every per-tenant LocalQueue is created — the shared Argo
 	// fine-tune pipelines namespace (every Workflow this operator submits runs there
 	// regardless of which tenant triggered it — see pkg/pipelinerunner/argo.DefaultNamespace),
@@ -108,6 +116,7 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=clusterqueues;localqueues,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=scheduling.run.ai,resources=queues,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=pipelineclasses,verbs=get;list;watch
 
 // Reconcile converges tenant.Spec.Quotas.MaxUSDPerDay into a matching LiteLLM team and
@@ -147,6 +156,30 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		setCondition(&tenant.Status.Conditions, tenant.Generation, conditionKueueQueuesReady,
 			metav1.ConditionTrue, "QueuesSynced", "")
+		if err := r.Status().Update(ctx, tenant); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	if r.KAIParentQueue == "" && meta.FindStatusCondition(tenant.Status.Conditions, conditionKAIQueueReady) != nil {
+		// Serving pods left KAI: the condition no longer says anything.
+		meta.RemoveStatusCondition(&tenant.Status.Conditions, conditionKAIQueueReady)
+		if err := r.Status().Update(ctx, tenant); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if r.KAIParentQueue != "" && r.Applier != nil {
+		q := kai.BuildTenantQueue(tenant, r.KAIParentQueue)
+		if err := r.Applier.Apply(ctx, q, tenant); err != nil {
+			setCondition(&tenant.Status.Conditions, tenant.Generation, conditionKAIQueueReady,
+				metav1.ConditionFalse, "QueueApplyFailed", err.Error())
+			if statusErr := r.Status().Update(ctx, tenant); statusErr != nil {
+				return ctrl.Result{}, statusErr
+			}
+			return ctrl.Result{}, fmt.Errorf("applying KAI Queue %q for tenant %q: %w", q.GetName(), tenant.Name, err)
+		}
+		setCondition(&tenant.Status.Conditions, tenant.Generation, conditionKAIQueueReady, metav1.ConditionTrue, "QueueSynced",
+			fmt.Sprintf("KAI Queue %s under %s, GPUs held to maxGPUs (%d)", q.GetName(), r.KAIParentQueue, tenant.Spec.Quotas.MaxGPUs))
 		if err := r.Status().Update(ctx, tenant); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -340,12 +373,19 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platform
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.Tenant{}).
 		// A kubeflow-pipelines class added later needs every tenant's LocalQueue in its namespace.
 		Watches(&platformv1beta1.PipelineClass{}, handler.EnqueueRequestsFromMapFunc(r.allTenants)).
-		Named("tenant").
-		Complete(r)
+		Named("tenant")
+	if r.KAIParentQueue != "" {
+		// A tenant's KAI Queue deleted or edited by hand is put back (only on KAI: elsewhere the kind
+		// may not be served).
+		q := &unstructured.Unstructured{}
+		q.SetGroupVersionKind(kai.QueueGVK)
+		b = b.Owns(q)
+	}
+	return b.Complete(r)
 }
 
 // allTenants enqueues every Tenant.

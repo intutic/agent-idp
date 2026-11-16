@@ -29,6 +29,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
+	"github.com/intutic/agent-idp/pkg/kai"
 )
 
 // defaultPDSidecarImage is llm-d's routing sidecar a disaggregated pool's decode replicas run
@@ -38,7 +39,7 @@ const defaultPDSidecarImage = "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0"
 // reconcilePrefill applies a disaggregated pool's prefill Deployment and swaps *dep for its decode
 // one, which the caller applies as the pool's Deployment; for any other pool it deletes a prefill
 // Deployment left from before.
-func (r *ModelPoolReconciler) reconcilePrefill(ctx context.Context, pool *platformv1beta1.ModelPool, load modelsync.Load, claim string, dep **appsv1.Deployment) error {
+func (r *ModelPoolReconciler) reconcilePrefill(ctx context.Context, pool *platformv1beta1.ModelPool, load modelsync.Load, claim, kaiQueue string, dep **appsv1.Deployment) error {
 	if !vllmstandalone.Disaggregated(pool) || poolEngine(pool) != platformv1beta1.ServingEngineVLLM {
 		stale := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: vllmstandalone.PrefillDeploymentName(pool), Namespace: pool.Namespace}}
 		if err := r.Delete(ctx, stale); client.IgnoreNotFound(err) != nil {
@@ -49,6 +50,9 @@ func (r *ModelPoolReconciler) reconcilePrefill(ctx context.Context, pool *platfo
 	prefill, decode := vllmstandalone.BuildDisaggregated(pool, r.vllmStandaloneImage(), cmp.Or(r.PDSidecarImage, defaultPDSidecarImage), load)
 	if claim != "" {
 		hardware.UseClaim(&prefill.Spec.Template.Spec, claim)
+	}
+	if kaiQueue != "" {
+		kai.Schedule(&prefill.Spec.Template, kaiQueue)
 	}
 	if err := r.Applier.Apply(ctx, prefill, pool); err != nil {
 		return fmt.Errorf("applying the pool's prefill Deployment: %w", err)

@@ -27,6 +27,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/backends/modelsync"
+	"github.com/intutic/agent-idp/pkg/kai"
 	"github.com/intutic/agent-idp/pkg/ray/serveconfig"
 	"k8s.io/utils/ptr"
 )
@@ -84,6 +85,11 @@ type Options struct {
 	// operator level, via its own batchScheduler.name=volcano Helm value, since v1.3) —
 	// only the queue-name label is this adapter's concern.
 	VolcanoQueue string
+	// KAIQueue names the KAI Scheduler Queue the RayService's cluster gang-schedules through, when
+	// KubeRay runs batchScheduler.name=kai-scheduler (M66): KubeRay copies the label onto every Ray
+	// pod, and KAI makes the cluster one PodGroup. It replaces VolcanoQueue: KubeRay runs one batch
+	// scheduler per install.
+	KAIQueue string
 }
 
 // volcanoQueueLabel is the label KubeRay's Volcano integration reads off a RayService (and
@@ -120,13 +126,22 @@ func BuildRayService(
 		loraEnv = s3Env(opts.ModelStoreEndpoint, opts.ModelStoreRegion)
 	}
 
+	head, worker := headGroupSpec(pool, opts.Image, loraEnv), workerGroupSpec(pool, opts.Image, loraEnv)
+	if opts.KAIQueue != "" {
+		// On the pods too: KubeRay copies a RayService's labels to a Ray cluster only when it makes
+		// one, and makes one only when the cluster spec changes. In the pod templates, a new queue (or
+		// a move to KAI) changes the spec, so KubeRay rolls a cluster that schedules in it.
+		for _, g := range []map[string]any{head, worker} {
+			_ = unstructured.SetNestedField(g, opts.KAIQueue, "template", "metadata", "labels", kai.QueueLabel)
+		}
+	}
 	spec := map[string]any{
 		"serveConfigV2": serveConfigV2,
 		"rayClusterConfig": map[string]any{
 			"rayVersion":              opts.RayVersion,
 			"enableInTreeAutoscaling": ptr.Deref(pool.Spec.ScaleToZero, true), // nil means true
-			"headGroupSpec":           headGroupSpec(pool, opts.Image, loraEnv),
-			"workerGroupSpecs":        []any{workerGroupSpec(pool, opts.Image, loraEnv)},
+			"headGroupSpec":           head,
+			"workerGroupSpecs":        []any{worker},
 		},
 	}
 
@@ -134,7 +149,10 @@ func BuildRayService(
 	u.SetGroupVersionKind(RayServiceGVK)
 	u.SetName(pool.Name)
 	u.SetNamespace(pool.Namespace)
-	if opts.VolcanoQueue != "" {
+	switch {
+	case opts.KAIQueue != "":
+		u.SetLabels(map[string]string{kai.QueueLabel: opts.KAIQueue})
+	case opts.VolcanoQueue != "":
 		u.SetLabels(map[string]string{volcanoQueueLabel: opts.VolcanoQueue})
 	}
 	if err := unstructured.SetNestedMap(u.Object, spec, "spec"); err != nil {

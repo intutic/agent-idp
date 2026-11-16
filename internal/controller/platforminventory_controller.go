@@ -76,6 +76,9 @@ var inventoryComponents = []inventoryComponent{
 	// Installed by bootstrap only with WITH_KUBEVIRT=1 (hack/kind/install-kubevirt.sh), for the KubeVirt
 	// sandbox provider, which status.providers lists per class.
 	{"kubevirt", schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance"}, "kubevirt", "virt-operator"},
+	// Installed by bootstrap only with WITH_KAI=1 (hack/kind/install-kai.sh): its scheduler, which
+	// KAI's operator runs as the default shard's Deployment.
+	{"kai-scheduler", schema.GroupVersionKind{Group: "scheduling.run.ai", Version: "v2", Kind: "Queue"}, "kai-scheduler", "kai-scheduler-default"},
 	// Installed by bootstrap only with WITH_KFP=1 (hack/kind/install-kfp.sh): its API server.
 	{"kubeflow-pipelines", schema.GroupVersionKind{Group: "kubeflow.org", Version: "v1beta1", Kind: "ScheduledWorkflow"}, "kubeflow", "ml-pipeline"},
 	// Not installed by bootstrap: reported so an Open Data Hub the platform runs beside is visible

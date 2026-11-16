@@ -273,8 +273,19 @@ spec:
         {{- if and .Values.volcano.enabled (not $volcanoQueue) }}
         {{- $volcanoQueue = .Values.volcano.queueName }}
         {{- end }}
-        {{- if $volcanoQueue }}
+        {{- /* An upgrade with --reuse-values from a release before kai existed has no kai values. */}}
+        {{- $kai := .Values.kai | default dict }}
+        {{- if and $kai.enabled .Values.volcano.enabled }}
+        {{- fail "kai.enabled and volcano.enabled: KubeRay runs one batch scheduler per install, so serving pods go to one of them (docs/guides/serving-schedulers.md)" }}
+        {{- end }}
+        {{- if and $volcanoQueue (not $kai.enabled) }}
         - {name: VOLCANO_QUEUE, value: {{ $volcanoQueue | quote }}}
+        {{- end }}
+        {{- if $kai.enabled }}
+        {{- /* M66: serving pods on KAI Scheduler, each tenant's in its own Queue under kai.parentQueue. */}}
+        - {name: SERVING_SCHEDULER, value: kai}
+        - {name: KAI_PARENT_QUEUE, value: {{ required "kai.parentQueue (unset after an upgrade with --reuse-values from before kai existed: set it)" $kai.parentQueue | quote }}}
+        - {name: KAI_DEFAULT_QUEUE, value: {{ required "kai.queueName (unset after an upgrade with --reuse-values from before kai existed: set it)" $kai.queueName | quote }}}
         {{- end }}
         {{- if .Values.operator.env.kueueEnabled }}
         - {name: KUEUE_ENABLED, value: "true"}

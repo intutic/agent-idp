@@ -118,7 +118,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 19 | M63 | The out-of-tree sandbox provider contract (`external` classes, Native services; docs/spec/sandbox-provider-contract.md), the provider inventory (`PlatformInventory.status.providers`), the conformance suite (`make sandbox-conformance`). Done 2026-11-16: envtest; conformance on kind, `gvisor` and `substrate-gvisor` pass every check (docs/conformance/sandbox) | kind |
 | 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there). Done 2026-11-16: envtest on KubeVirt's real VMI CRD; M64 on the GCE KVM lane, every conformance check | GCE KVM lane; x86_64 kind by emulation |
 | 21 | M65 | Puter beside the platform (hack/puter): upstream's image, its AI on the platform's models through a model-client External agent and puter-model-adapter, sign-in through a Dex client (`dex.extraClients`), a user's files for agents through puter-mcp on a folder-scoped Puter token. Done 2026-11-16: envtest; M65 2/2 on kind | kind, nightly |
-| 22 | M66 | KAI Scheduler | kind |
+| 22 | M66 | KAI Scheduler in place of Volcano (`kai.enabled`, `WITH_KAI=1`): Ray pools gang-schedule and Standalone pools schedule through KAI, each tenant's in its own Queue with GPUs held to `maxGPUs`; a pool says why it cannot be placed (`Unschedulable`, under any scheduler). Done 2026-11-16: envtest; M66 2/2 on kind on KAI, M12e on Volcano | kind |
 | 23 | M23j | MultiKueue on the OCM fleet | OCM fleet lane |
 | 24 | M67 | NIM, and one GPU run | envtest; GKE |
 
@@ -417,6 +417,23 @@ Each slice has a live gate and waits for a go-ahead before the next.
   ToolBinding names a Service in the agent's own namespace, and a token per namespace keeps one
   team's agents out of another's folder. With signup off (the default), Dex users need an account
   first; `PUTER_ALLOW_SIGNUP=1` lets them make one, and opens Puter's own signup too.
+
+### Part 2: KAI Scheduler for serving pods, a queue per tenant — 2026-11-16
+
+- Decision: `kai.enabled` (exclusive with `volcano.enabled`) puts every pool's pods on KAI
+  Scheduler v0.19: Ray pools by KubeRay's batch scheduler and the RayService's queue label, and
+  Standalone pools (prefill replicas too) by scheduler name and label. Each Tenant gets a KAI Queue
+  `tenant-<name>` under `kai.parentQueue`, with GPU quota and limit `maxGPUs` and CPU and memory
+  unbounded; pools outside a tenant use `kai.queueName`. A pool whose pods cannot be placed reports
+  `Unschedulable` with the scheduler's message, under any scheduler.
+- Rationale: KubeRay 1.7.2 takes one batch scheduler per install (its scheduler manager), so the
+  two are exclusive, and M12e's Volcano spec and M66 each skip under the other. Checked on kind:
+  KAI treats a Deployment's pods as non-preemptible, which schedule only within quota, so the
+  platform's queues need quota, not only a limit; a pod without a queue label lands in KAI's
+  default-queue (quota 0) and never schedules; KAI's pod webhooks match only its own pods. A
+  queue per tenant reuses `maxGPUs` as Kueue already does for builds, so one number caps a
+  tenant's GPUs for training and serving. KAI's fractional GPUs are left to the GKE GPU lane
+  (slice 24): `hardware.fractional` stays the device plugin's.
 
 ## Not building
 

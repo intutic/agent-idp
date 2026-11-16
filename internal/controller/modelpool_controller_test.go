@@ -717,6 +717,16 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: inference.EPPName(name)}, cm)).To(Succeed())
 		Expect(cm.Data["plugins.yaml"]).To(ContainSubstring("disagg-profile-handler"))
 
+		By("ready decode replicas alone do not make the pool Serving: its prefill replicas must be ready too")
+		decode.Status.ReadyReplicas, decode.Status.Replicas = 2, 2
+		Expect(k8sClient.Status().Update(ctx, decode)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		serving := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
+		Expect(serving.Status).To(Equal(metav1.ConditionFalse))
+		Expect(serving.Message).To(ContainSubstring(name + "-prefill"))
+
 		By("dropping disaggregation removes the prefill replicas and the decode role")
 		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
 		pool.Spec.Serving.Disaggregation = nil
