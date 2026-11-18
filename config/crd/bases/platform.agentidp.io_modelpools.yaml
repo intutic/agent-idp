@@ -487,7 +487,8 @@ spec:
                 && has(oldSelf.serving.className) && self.serving.className == oldSelf.serving.className)
                 : !(has(oldSelf.serving) && has(oldSelf.serving.className))'
             - message: 'serving.className needs serving.mode Standalone with engine
-                vllm: a serving class''s provider manages a vLLM Deployment'
+                vllm: an aibrix class manages the pool''s vLLM Deployment, and a nim
+                class runs a NIM, its own engine'
               rule: '!has(self.serving) || !has(self.serving.className) || (has(self.serving.mode)
                 && self.serving.mode == ''Standalone'' && (!has(self.serving.engine)
                 || self.serving.engine == ''vllm''))'

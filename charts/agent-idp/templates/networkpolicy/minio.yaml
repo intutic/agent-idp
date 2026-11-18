@@ -29,6 +29,10 @@ spec:
     - namespaceSelector:
         matchLabels: {kubernetes.io/metadata.name: {{ . }}}
     {{- end }}
+    {{- /* Clients outside the cluster, such as builds a MultiKueue worker runs (M23j), through a NodePort. */}}
+    {{- range .Values.objectStore.extraClientCIDRs }}
+    - ipBlock: {cidr: {{ . | quote }}}
+    {{- end }}
     - namespaceSelector: {}
       podSelector:
         matchExpressions:

@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/nim"
 )
 
 // nolint:unused
@@ -111,6 +112,11 @@ func (v *ModelPoolCustomValidator) validateClass(ctx context.Context, oldPool, p
 			return admission.Warnings{fmt.Sprintf("ServingClass %s does not exist: the pool waits for it", name)}, nil
 		}
 		return nil, err
+	}
+	if class.Spec.Provider == platformv1beta1.ServingProviderNIM {
+		if msg := nim.Refusal(&pool.Spec); msg != "" {
+			return nil, denyf("ServingClass %s runs NVIDIA NIM: %s", name, msg)
+		}
 	}
 	a := class.Spec.AIBrix
 	switch {

@@ -17,6 +17,7 @@ limitations under the License.
 package kueue
 
 import (
+	"reflect"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -131,5 +132,53 @@ func TestBuildLocalQueue(t *testing.T) {
 	clusterQueue, _, _ := unstructured.NestedString(lq.Object, "spec", "clusterQueue")
 	if clusterQueue != "tenant-acme" {
 		t.Fatalf("spec.clusterQueue = %q, want tenant-acme", clusterQueue)
+	}
+}
+
+// A tenant's MultiKueue queue: the tenant's quota, plus the admission check that sends its builds to
+// the fleet; its LocalQueue in each multiKueue class's namespace points at it.
+func TestBuildMultiKueueQueues(t *testing.T) {
+	tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	tenant.Spec.Quotas.MaxGPUs = 2
+	cq := BuildMultiKueueClusterQueue(tenant, "default-flavor", "agentidp-fleet")
+	if cq.GetName() != "tenant-acme-mk" {
+		t.Errorf("name %s", cq.GetName())
+	}
+	checks, _, _ := unstructured.NestedSlice(cq.Object, "spec", "admissionChecksStrategy", "admissionChecks")
+	if len(checks) != 1 || checks[0].(map[string]any)["name"] != "agentidp-fleet" {
+		t.Errorf("admissionChecksStrategy %v", checks)
+	}
+	plain := BuildClusterQueue(tenant, "default-flavor")
+	a, _, _ := unstructured.NestedSlice(cq.Object, "spec", "resourceGroups")
+	b, _, _ := unstructured.NestedSlice(plain.Object, "spec", "resourceGroups")
+	if !reflect.DeepEqual(a, b) {
+		t.Error("the MultiKueue queue holds the tenant to the same quota")
+	}
+	lq := BuildNamedLocalQueue("tenant-acme-mk", "agentidp-pipelines", "tenant-acme-mk")
+	if q, _, _ := unstructured.NestedString(lq.Object, "spec", "clusterQueue"); q != "tenant-acme-mk" || lq.GetNamespace() != "agentidp-pipelines" {
+		t.Errorf("LocalQueue %s/%s -> %s", lq.GetNamespace(), lq.GetName(), q)
+	}
+}
+
+// The worker side, sent to each MultiKueue worker cluster by OCM: the namespaces the builds run in,
+// and in each the tenant's LocalQueue (Kueue matches the namespace and LocalQueue name) pointing at
+// the worker's own build queue. The namespaces are orphaned on delete, being shared.
+func TestBuildWorkerQueuesWork(t *testing.T) {
+	w := BuildWorkerQueuesWork("spoke-eu", "acme", []string{"agentidp-pipelines"}, "agentidp-builds")
+	if w.GetNamespace() != "spoke-eu" || w.GetName() != "tenant-acme-mk" {
+		t.Errorf("work %s/%s", w.GetNamespace(), w.GetName())
+	}
+	items, _, _ := unstructured.NestedSlice(w.Object, "spec", "workload", "manifests")
+	if len(items) != 2 {
+		t.Fatalf("manifests %v", items)
+	}
+	lq := items[1].(map[string]any)
+	if lq["kind"] != "LocalQueue" || lq["metadata"].(map[string]any)["name"] != "tenant-acme-mk" ||
+		lq["spec"].(map[string]any)["clusterQueue"] != "agentidp-builds" {
+		t.Errorf("worker LocalQueue %v", lq)
+	}
+	rules, _, _ := unstructured.NestedSlice(w.Object, "spec", "deleteOption", "selectivelyOrphans", "orphaningRules")
+	if len(rules) != 1 || rules[0].(map[string]any)["resource"] != "namespaces" {
+		t.Errorf("orphaning %v", rules)
 	}
 }

@@ -11,15 +11,17 @@ into the Workflow's output parameters that ModelArtifactReconciler reads:
   license  the declared license as an SPDX-style id ("apache-2.0", "mit", ...), "other" for
            a custom license, "unknown" when nothing is declared. Never invented: the model
            card's `license` field for Hugging Face, the manifest's license layer for Ollama,
-           a LICENSE file for an S3 prefix.
+           a LICENSE file for an S3 prefix, the image's licenses label for an OCI image.
   uri      where the serving engines load it from: s3://<bucket>/<prefix> for files this step
            uploaded to the platform's model store, the source's own s3:// URI for an artifact
            that already lives there (a fine-tune export), ollama://<name:tag> for a library
-           model the engine pulls itself.
+           model the engine pulls itself, oci://<image>@sha256:<digest> for an image that serves the
+           model itself (an NVIDIA NIM), pinned to the manifest it verified.
 
 Source types: huggingface (snapshot download of the format's files, upload to the store),
 s3 (verify and hash what is already in the store), ollama (registry manifest + license blob,
-no copy). Anything else exits non-zero with a plain message; the artifact then reports
+no copy), oci (an image's registry manifest, no copy; OCI_USERNAME/OCI_PASSWORD for a private
+registry such as NGC's nvcr.io). Anything else exits non-zero with a plain message; the artifact then reports
 Verified=False/OnboardingFailed rather than a fabricated result.
 """
 
@@ -30,6 +32,7 @@ import os
 import pathlib
 import re
 import sys
+import urllib.parse
 
 import boto3
 import requests
@@ -188,6 +191,102 @@ def onboard_ollama(args, _workdir):
     return digest, license_id, f"ollama://{short}:{tag}"
 
 
+def parse_image_ref(ref):
+    """Splits an image reference into (registry, repository, reference), docker.io's
+    conventions included: "nvcr.io/nim/meta/llama:1.12.0" -> ("nvcr.io", "nim/meta/llama", "1.12.0")."""
+    name, digest = ref, ""
+    if "@" in ref:
+        name, digest = ref.split("@", 1)
+    tag = ""
+    last = name.rsplit("/", 1)[-1]
+    if ":" in last:
+        name, tag = name.rsplit(":", 1)
+    first = name.split("/", 1)[0]
+    if "/" in name and ("." in first or ":" in first or first == "localhost"):
+        registry, repo = name.split("/", 1)
+    else:
+        registry, repo = "registry-1.docker.io", name
+    if registry in ("docker.io", "index.docker.io"):
+        registry = "registry-1.docker.io"
+    if registry == "registry-1.docker.io" and "/" not in repo:
+        repo = "library/" + repo
+    return registry, repo, digest or tag or "latest"
+
+
+def credentials_for(registry, realm):
+    """OCI_USERNAME/OCI_PASSWORD, only for the registry they were issued for (OCI_REGISTRY, NGC's
+    nvcr.io by default) and only to an https token service on that registry's host or under it: a
+    challenge from any other registry, or naming another host, never sees them."""
+    user, password = os.environ.get("OCI_USERNAME", ""), os.environ.get("OCI_PASSWORD", "")
+    if not (user and password) or registry != (os.environ.get("OCI_REGISTRY") or "nvcr.io"):
+        return None
+    url = urllib.parse.urlparse(realm)
+    host = url.hostname or ""
+    if url.scheme != "https" or not (host == registry or host.endswith("." + registry)):
+        return None
+    return user, password
+
+
+def registry_get(registry, repo, path, accept):
+    """GETs a registry path, answering a Bearer challenge with a token: anonymous, or with
+    credentials_for the registry, never logged."""
+    url = f"https://{registry}/v2/{repo}/{path}"
+    headers = {"Accept": accept}
+    resp = requests.get(url, headers=headers, timeout=60)
+    if resp.status_code == 401 and resp.headers.get("WWW-Authenticate", "").startswith("Bearer "):
+        params = dict(re.findall(r'(\w+)="([^"]*)"', resp.headers["WWW-Authenticate"]))
+        realm = params.pop("realm", "")
+        if not realm.startswith(("https://", "http://")):
+            fail(f"{registry} sent a token challenge without a usable realm")
+        token = requests.get(realm, params=params, auth=credentials_for(registry, realm), timeout=60)
+        if token.status_code != 200:
+            fail(f"{registry} refused a token for {repo} (HTTP {token.status_code})")
+        body = token.json()
+        headers["Authorization"] = "Bearer " + (body.get("token") or body.get("access_token", ""))
+        resp = requests.get(url, headers=headers, timeout=60)
+    return resp
+
+
+MANIFEST_TYPES = ", ".join([
+    "application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json",
+])
+
+
+def onboard_oci(args, _workdir):
+    """An image that serves a model itself, such as an NVIDIA NIM: verified against its registry's
+    manifest, whose digest is the content address the uri pins, and never copied. The licence is
+    the image's org.opencontainers.image.licenses label (of its first platform), when it has one."""
+    registry, repo, reference = parse_image_ref(args.source_ref)
+    resp = registry_get(registry, repo, f"manifests/{reference}", MANIFEST_TYPES)
+    if resp.status_code != 200:
+        fail(f"{registry} has no {repo}:{reference} (HTTP {resp.status_code}); a private image needs OCI_USERNAME/OCI_PASSWORD")
+    digest = hashlib.sha256(resp.content).hexdigest()
+    manifest = resp.json()
+    # An index: the licence of its first real platform (buildx lists attestations as unknown/unknown).
+    platforms = [m for m in manifest.get("manifests") or [] if (m.get("platform") or {}).get("os") != "unknown"]
+    if manifest.get("manifests"):
+        manifest = {}
+        if platforms:
+            child = registry_get(registry, repo, f"manifests/{platforms[0]['digest']}", MANIFEST_TYPES)
+            manifest = child.json() if child.status_code == 200 else {}
+    license_id = "unknown"
+    config = manifest.get("config", {}).get("digest")
+    if config:
+        blob = registry_get(registry, repo, f"blobs/{config}", "*/*")
+        if blob.status_code == 200:
+            labels = (blob.json().get("config") or {}).get("Labels") or {}
+            declared = labels.get("org.opencontainers.image.licenses", "").strip()
+            if declared:
+                license_id = declared.lower()
+    # The uri names the image as the source ref does, so the pool's pull matches it (pkg/nim.ImageOf).
+    name = args.source_ref.split("@", 1)[0]
+    if ":" in name.rsplit("/", 1)[-1]:
+        name = name.rsplit(":", 1)[0]
+    print(f"oci {name}:{reference}: manifest sha256 {digest}, license {license_id}", flush=True)
+    return digest, license_id, f"oci://{name}@sha256:{digest}"
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--source-type", required=True)
@@ -202,7 +301,7 @@ def main():
 
     workdir = pathlib.Path(args.work_dir)
     workdir.mkdir(parents=True, exist_ok=True)
-    handlers = {"huggingface": onboard_huggingface, "s3": onboard_s3, "ollama": onboard_ollama}
+    handlers = {"huggingface": onboard_huggingface, "s3": onboard_s3, "ollama": onboard_ollama, "oci": onboard_oci}
     handler = handlers.get(args.source_type)
     if handler is None:
         fail(f"source type {args.source_type!r} is not onboarded by this pipeline (supported: {sorted(handlers)})")

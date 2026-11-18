@@ -687,14 +687,16 @@ func main() {
 		kaiParentQueue = os.Getenv("KAI_PARENT_QUEUE")
 	}
 	if err := (&controller.TenantReconciler{
-		Client:             mgr.GetClient(),
-		Scheme:             mgr.GetScheme(),
-		LiteLLM:            liteLLMClient,
-		Applier:            controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
-		KueueEnabled:       os.Getenv("KUEUE_ENABLED") == "true",
-		KueueFlavorName:    os.Getenv("KUEUE_FLAVOR_NAME"),
-		KAIParentQueue:     kaiParentQueue,
-		PipelinesNamespace: pipelinesNamespace,
+		Client:                mgr.GetClient(),
+		Scheme:                mgr.GetScheme(),
+		LiteLLM:               liteLLMClient,
+		Applier:               controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
+		KueueEnabled:          os.Getenv("KUEUE_ENABLED") == "true",
+		KueueFlavorName:       os.Getenv("KUEUE_FLAVOR_NAME"),
+		KAIParentQueue:        kaiParentQueue,
+		MultiKueueCheck:       os.Getenv("KUEUE_MULTIKUEUE_CHECK"),
+		MultiKueueWorkerQueue: os.Getenv("KUEUE_MULTIKUEUE_WORKER_QUEUE"),
+		PipelinesNamespace:    pipelinesNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")
 		os.Exit(1)
@@ -903,6 +905,7 @@ func main() {
 		Applier:           controller.NewApplier(mgr.GetClient(), mgr.GetScheme()),
 		KueueEnabled:      os.Getenv("KUEUE_ENABLED") == "true",
 		DefaultKueueQueue: os.Getenv("DEFAULT_KUEUE_QUEUE"),
+		MultiKueueCheck:   os.Getenv("KUEUE_MULTIKUEUE_CHECK"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "pipelineclass")
 		os.Exit(1)

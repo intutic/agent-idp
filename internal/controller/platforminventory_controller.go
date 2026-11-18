@@ -79,6 +79,9 @@ var inventoryComponents = []inventoryComponent{
 	// Installed by bootstrap only with WITH_KAI=1 (hack/kind/install-kai.sh): its scheduler, which
 	// KAI's operator runs as the default shard's Deployment.
 	{"kai-scheduler", schema.GroupVersionKind{Group: "scheduling.run.ai", Version: "v2", Kind: "Queue"}, "kai-scheduler", "kai-scheduler-default"},
+	// Installed on a GPU lane (hack/serving/install-nim-operator.sh), for a nim ServingClass: its
+	// controller, as its Helm chart names it for release nim-operator.
+	{"nim-operator", schema.GroupVersionKind{Group: "apps.nvidia.com", Version: "v1alpha1", Kind: "NIMService"}, "nim-operator", "nim-operator-k8s-nim-operator"},
 	// Installed by bootstrap only with WITH_KFP=1 (hack/kind/install-kfp.sh): its API server.
 	{"kubeflow-pipelines", schema.GroupVersionKind{Group: "kubeflow.org", Version: "v1beta1", Kind: "ScheduledWorkflow"}, "kubeflow", "ml-pipeline"},
 	// Not installed by bootstrap: reported so an Open Data Hub the platform runs beside is visible

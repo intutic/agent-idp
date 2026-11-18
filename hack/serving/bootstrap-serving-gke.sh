@@ -370,4 +370,10 @@ EOF
 )" >/dev/null
 kc -n argo rollout restart deployment/workflow-controller
 kc -n argo rollout status deployment/workflow-controller --timeout=120s
+# M67: WITH_NIM=1 installs NVIDIA's NIM Operator for a nim ServingClass. The NGC Secrets are yours
+# to create (docs/guides/serving-classes.md, NIM): this script never handles a key.
+if [[ "${WITH_NIM:-0}" == "1" ]]; then
+  log "NIM Operator ${NIM_OPERATOR_VERSION} (hack/serving/install-nim-operator.sh)"
+  KUBECONFIG="${LANE_KUBECONFIG}" "${ROOT_DIR}/hack/serving/install-nim-operator.sh"
+fi
 log "serving lane ready — KUBECONFIG=${LANE_KUBECONFIG}"

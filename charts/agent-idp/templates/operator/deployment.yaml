@@ -308,6 +308,11 @@ spec:
         {{- $kueueFlavorName = .Values.kueue.flavorName }}
         {{- end }}
         - {name: KUEUE_FLAVOR_NAME, value: {{ $kueueFlavorName | quote }}}
+        {{- /* M23j; absent after --reuse-values from a release before multiKueue existed. */}}
+        {{- with ((.Values.kueue.multiKueue | default dict).admissionCheck) }}
+        - {name: KUEUE_MULTIKUEUE_CHECK, value: {{ . | quote }}}
+        - {name: KUEUE_MULTIKUEUE_WORKER_QUEUE, value: {{ $.Values.kueue.multiKueue.workerQueue | default "agentidp-builds" | quote }}}
+        {{- end }}
         {{- end }}
         {{- if .Values.metering.enabled }}
         - name: USAGE_POSTGRES_DSN

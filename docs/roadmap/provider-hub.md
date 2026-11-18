@@ -119,8 +119,8 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there). Done 2026-11-16: envtest on KubeVirt's real VMI CRD; M64 on the GCE KVM lane, every conformance check | GCE KVM lane; x86_64 kind by emulation |
 | 21 | M65 | Puter beside the platform (hack/puter): upstream's image, its AI on the platform's models through a model-client External agent and puter-model-adapter, sign-in through a Dex client (`dex.extraClients`), a user's files for agents through puter-mcp on a folder-scoped Puter token. Done 2026-11-16: envtest; M65 2/2 on kind | kind, nightly |
 | 22 | M66 | KAI Scheduler in place of Volcano (`kai.enabled`, `WITH_KAI=1`): Ray pools gang-schedule and Standalone pools schedule through KAI, each tenant's in its own Queue with GPUs held to `maxGPUs`; a pool says why it cannot be placed (`Unschedulable`, under any scheduler). Done 2026-11-16: envtest; M66 2/2 on kind on KAI, M12e on Volcano | kind |
-| 23 | M23j | MultiKueue on the OCM fleet | OCM fleet lane |
-| 24 | M67 | NIM, and one GPU run | envtest; GKE |
+| 23 | M23j | MultiKueue on the OCM fleet: a `kueue-job` PipelineClass runs a build as one Job that Kueue admits, and with `multiKueue` through each tenant's MultiKueue queue on a fleet worker; the operator makes the tenants' queues on the hub and, by ManifestWork, on the workers; Kueue v0.20.6 | OCM fleet lane |
+| 24 | M67 | NVIDIA NIM: a `nim` ServingClass runs a pool's NIM image (an `oci` ModelArtifact of format `image`, its manifest verified by onboarding) as a NIM Operator NIMService pinned to that digest, on the pool's GPUs; the GPU run on the GKE serving lane (`WITH_NIM=1`) | envtest; GKE GPU lane |
 
 ## Decisions
 
@@ -434,6 +434,36 @@ Each slice has a live gate and waits for a go-ahead before the next.
   queue per tenant reuses `maxGPUs` as Kueue already does for builds, so one number caps a
   tenant's GPUs for training and serving. KAI's fractional GPUs are left to the GKE GPU lane
   (slice 24): `hardware.fractional` stays the device plugin's.
+
+### Part 2: MultiKueue builds as Jobs, the wiring by script — 2026-11-17
+
+- Decision: a third pipeline provider, `kueue-job`, runs a build as one suspended `batch/v1` Job in
+  its tenant's queue; with `multiKueue`, in the tenant's MultiKueue queue `tenant-<name>-mk` (the
+  tenant's quota and the manager's admission check), which Kueue dispatches to a fleet worker. The
+  operator makes each tenant's MultiKueue queues on the hub and, through an OCM ManifestWork, the
+  namespace and LocalQueue on every worker the MultiKueueConfig names. The MultiKueue objects, the
+  workers' Kueue and ServiceAccounts and the object store's reach are the lane's
+  (`hack/fleet/setup-multikueue.sh`).
+- Rationale: MultiKueue dispatches Jobs, not Argo Workflows, so only one-container builds go across
+  the fleet; openrl's two steps are refused by name. A second queue per tenant keeps the admission
+  check off the tenant's Argo builds, which share its first queue. Kueue matches a dispatched
+  workload's namespace and LocalQueue by name on the worker, so the operator, which knows the
+  tenants, puts them there. OCM's kueue-addon would make the MultiKueue objects, but its release
+  speaks Kueue's v1beta1 API, which v0.20 no longer serves (a trigger row). Kueue moved to v0.20.6.
+
+### Part 2: NIM through a ModelArtifact, pinned to its digest — 2026-11-17
+
+- Decision: a NIM is named by a ModelArtifact like any model: source type `oci` (reserved until
+  now), format `image`, onboarded by reading its registry manifest (with the optional
+  `workflowTemplates.ociCredentialsSecret` for nvcr.io) and pinned to that manifest's digest, which
+  the pool's NIMService runs (`<tag>@sha256:<digest>`). The `nim` ServingClass carries the names of
+  the NGC Secrets in each pool's namespace; the operator never reads the key. A NIM is its own
+  engine on its own GPUs, so the engine's knobs are refused at admission and reconcile, and
+  `baseModel` must be the NIM's served name, which the router sends.
+- Rationale: verified, licence-gated artifacts are how every pool is fed (`artifactRef` is
+  required and a pool waits for Verified and LicenseApproved); a NIM that bypassed them would be
+  the one model nobody verified. A tag can move; the digest onboarding saw cannot. The NIM
+  Operator's HPA on CPU stands in for the pool's own, so a pool's autoscaling keeps its meaning.
 
 ## Not building
 

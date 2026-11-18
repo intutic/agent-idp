@@ -38,4 +38,10 @@ const Version = "v1beta2"
 var (
 	ClusterQueueGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "ClusterQueue"}
 	LocalQueueGVK   = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "LocalQueue"}
+	// AdmissionCheckGVK and MultiKueueConfigGVK: a MultiKueue manager's admission check (controller
+	// kueue.x-k8s.io/multikueue) and the config naming its worker clusters (M23j).
+	AdmissionCheckGVK   = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "AdmissionCheck"}
+	MultiKueueConfigGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "MultiKueueConfig"}
+	// ManifestWorkGVK is OCM's ManifestWork, which carries a MultiKueue worker's queues to it.
+	ManifestWorkGVK = schema.GroupVersionKind{Group: "work.open-cluster-management.io", Version: "v1", Kind: "ManifestWork"}
 )

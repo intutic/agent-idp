@@ -656,6 +656,8 @@ memory:
 #   extraClientNamespaces  namespaces beside the pipelines namespace whose pods use the chart's
 #                     MinIO, admitted by its NetworkPolicy: kubeflow for Kubeflow Pipelines builds
 #                     (docs/guides/pipeline-classes.md). A bring-your-own store is yours to open.
+#   extraClientCIDRs  addresses outside the cluster MinIO's NetworkPolicy admits, such as the fleet's
+#                     MultiKueue workers, whose builds publish to it through a NodePort (M23j).
 # With minio.enabled (dev-values.yaml) and endpoint and credentialsSecret left empty, the chart's
 # MinIO is the store and the chart writes its credentials Secret in both namespaces. With
 # neither, nothing that needs a store (model onboarding, fine-tuning, a ModelPool syncing an
@@ -668,6 +670,7 @@ objectStore:
   provider: ""
   clientImage: docker.io/rclone/rclone:1.75.2
   extraClientNamespaces: []
+  extraClientCIDRs: []
 
 # minio: a development object store, off by default. MinIO is AGPL-3.0, so this chart does not
 # install it unless asked; dev-values.yaml turns it on for kind and CI. Use objectStore for
@@ -730,9 +733,14 @@ argoEvents:
 workflowTemplates:
   enabled: true
   # onboardImage runs the aidp-model-onboarding step (images/model-onboard): Hugging Face
-  # download into the model store, S3 verification, Ollama registry lookup. Built and loaded
+  # download into the model store, S3 verification, Ollama and OCI registry lookups. Built and loaded
   # by hack/kind/bootstrap.sh for kind; pin a digest for a reproducible install.
   onboardImage: ghcr.io/intutic/model-onboard:dev
+  # ociCredentialsSecret: the Secret in the pipelines namespace (keys username, password, and
+  # optionally registry, nvcr.io when absent) onboarding reads that one registry with, such as NGC's
+  # nvcr.io for a NIM (username $oauthtoken, an NGC API key). Optional: without it, and for every
+  # other registry, registries are read anonymously.
+  ociCredentialsSecret: aidp-oci-registry
   # A 0.5B safetensors download fits comfortably; raise for multi-GB artifacts (the files are
   # staged on the pod's ephemeral disk before upload).
   onboardResources:
@@ -1323,6 +1331,14 @@ kueue:
     cpu: "16"
     memory: 64Gi
     nvidiaGPU: "0" # tenant-less fallback queue grants no GPU by default — see TenantReconciler for per-tenant GPU quotas driven by Tenant.spec.quotas.maxGPUs
+  # multiKueue (M23j): where this cluster is a MultiKueue manager (hack/fleet/setup-multikueue.sh
+  # makes the check and registers the fleet's workers), the operator gives every tenant a MultiKueue
+  # queue carrying admissionCheck, and on each OCM worker the namespace and LocalQueue a dispatched
+  # build runs in, pointing at the worker's workerQueue. A multiKueue kueue-job PipelineClass is
+  # Ready once the check is Active. Empty admissionCheck: not a manager.
+  multiKueue:
+    admissionCheck: ""
+    workerQueue: agentidp-builds
 
 networkPolicy:
   # Baseline default-deny + pinhole NetworkPolicies for this chart's OWN control-plane

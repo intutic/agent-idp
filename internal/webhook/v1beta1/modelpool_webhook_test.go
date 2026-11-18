@@ -167,5 +167,31 @@ var _ = Describe("ModelPool Webhook", func() {
 			Expect(k8sClient.Create(ctx, pool)).To(Succeed(), "warned (not Ready here), admitted")
 			DeferCleanup(func() { deleteAndWait(pool) })
 		})
+
+		It("refuses on a nim class what a NIM does not do (M67)", func() {
+			class := &platformv1beta1.ServingClass{ObjectMeta: metav1.ObjectMeta{Name: uniqueName("nim")},
+				Spec: platformv1beta1.ServingClassSpec{Provider: platformv1beta1.ServingProviderNIM,
+					NIM: &platformv1beta1.ServingClassNIM{AuthSecretName: "ngc-api", ImagePullSecretName: "ngc-pull"}}}
+			Expect(k8sClient.Create(ctx, class)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+			pool := newPool(uniqueName("pool-nim"), "")
+			pool.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "RayService", ClassName: class.Name}
+			pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+			// The CRD's own rule refuses these for every class, before the webhook.
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("a nim class runs a NIM, its own engine")))
+			pool.Spec.Serving.Mode = "Standalone"
+			pool.Spec.Serving.Engine = platformv1beta1.ServingEngineSGLang
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("needs serving.mode Standalone with engine vllm")))
+			pool.Spec.Serving.Engine = ""
+			pool.Spec.Quantization = "awq"
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("picks its own precision")))
+			pool.Spec.Quantization = ""
+			pool.Spec.Serving.Engine = ""
+			pool.Spec.Hardware = nil
+			Expect(k8sClient.Create(ctx, pool)).To(MatchError(ContainSubstring("runs on a GPU")))
+			pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+			Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(pool) })
+		})
 	})
 })

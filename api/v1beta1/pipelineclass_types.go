@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -28,6 +29,9 @@ const (
 	PipelineProviderArgo = "argo-workflows"
 	// PipelineProviderKubeflow runs builds as Kubeflow Pipelines runs, over its REST API.
 	PipelineProviderKubeflow = "kubeflow-pipelines"
+	// PipelineProviderKueueJob runs a build as one Kubernetes Job that Kueue admits, on this
+	// cluster or, through MultiKueue, on another of the fleet's (M23j).
+	PipelineProviderKueueJob = "kueue-job"
 )
 
 // PipelineClassKubeflow configures a kubeflow-pipelines class.
@@ -62,22 +66,93 @@ type PipelineClassKubeflow struct {
 // PipelineClassSpec names a pipeline provider and its parameters.
 // +kubebuilder:validation:XValidation:rule="self.provider == oldSelf.provider",message="provider is immutable"
 // +kubebuilder:validation:XValidation:rule="(self.provider == 'kubeflow-pipelines') == has(self.kubeflowPipelines)",message="set kubeflowPipelines exactly when provider is kubeflow-pipelines"
+// +kubebuilder:validation:XValidation:rule="(self.provider == 'kueue-job') == has(self.kueueJob)",message="set kueueJob exactly when provider is kueue-job"
 type PipelineClassSpec struct {
-	// provider runs the class's builds: argo-workflows (the platform's Argo) or
-	// kubeflow-pipelines. Immutable.
-	// +kubebuilder:validation:Enum=argo-workflows;kubeflow-pipelines
+	// provider runs the class's builds: argo-workflows (the platform's Argo),
+	// kubeflow-pipelines, or kueue-job (one Job per build, admitted by Kueue, optionally on
+	// another cluster through MultiKueue). Immutable.
+	// +kubebuilder:validation:Enum=argo-workflows;kubeflow-pipelines;kueue-job
 	// +required
 	Provider string `json:"provider"`
 
 	// kubeflowPipelines configures a kubeflow-pipelines class.
 	// +optional
 	KubeflowPipelines *PipelineClassKubeflow `json:"kubeflowPipelines,omitempty"`
+
+	// kueueJob configures a kueue-job class.
+	// +optional
+	KueueJob *PipelineClassKueueJob `json:"kueueJob,omitempty"`
+}
+
+// PipelineClassKueueJob configures a kueue-job class: each pipeline a build may name is one
+// container, run as a suspended batch/v1 Job in its tenant's Kueue queue. A build's parameters
+// reach the container as PARAM_<NAME> environment variables (method as PARAM_METHOD,
+// export-prefix as PARAM_EXPORT_PREFIX).
+// On the struct, since a field rule never runs once omitempty drops a false multiKueue.
+// +kubebuilder:validation:XValidation:rule="has(self.multiKueue) == has(oldSelf.multiKueue) && (!has(self.multiKueue) || self.multiKueue == oldSelf.multiKueue)",message="multiKueue is immutable"
+type PipelineClassKueueJob struct {
+	// namespace is where the Jobs are made and, through MultiKueue, where they run on the cluster
+	// that admits them, which needs the same namespace, LocalQueue and the Secrets the containers
+	// read. Immutable.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="namespace is immutable"
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:default=agentidp-pipelines
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+
+	// multiKueue dispatches the class's Jobs to the fleet's clusters through Kueue's MultiKueue:
+	// they are queued in their tenant's MultiKueue queue (tenant-<name>-mk), whose admission check
+	// sends each to a cluster that admits it, and its status comes back here. Requires a Kueue
+	// manager configured for MultiKueue (docs/guides/pipeline-classes.md). Immutable.
+	// +optional
+	MultiKueue bool `json:"multiKueue,omitempty"`
+
+	// pipelines are the pipelines this class runs, by the name a ModelBuild's pipelineRef gives.
+	// A build naming another, or with spec.rl (a two-step pipeline), is refused.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=32
+	// +required
+	Pipelines []KueueJobPipeline `json:"pipelines"`
+}
+
+// KueueJobPipeline is one pipeline of a kueue-job class: the container its Job runs.
+type KueueJobPipeline struct {
+	// name is the pipelineRef a ModelBuild gives.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name"`
+
+	// image is the container image.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Image string `json:"image"`
+
+	// command is the container's entrypoint.
+	// +optional
+	Command []string `json:"command,omitempty"`
+
+	// args are the entrypoint's arguments.
+	// +optional
+	Args []string `json:"args,omitempty"`
+
+	// env adds environment variables, such as the object store's credentials from a Secret,
+	// which must exist where the Job runs.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// resources are the container's requests and limits: what Kueue admits the Job against.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // PipelineClassStatus says whether the class's provider answers here.
 type PipelineClassStatus struct {
 	// conditions: Ready is True when the provider answers (argo-workflows: the Workflow API is
-	// served; kubeflow-pipelines: its API server's health check passes).
+	// served; kubeflow-pipelines: its API server's health check passes; kueue-job: Kueue's API
+	// is served, and with multiKueue its MultiKueue API).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

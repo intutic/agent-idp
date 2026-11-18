@@ -29,6 +29,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/aibrix"
+	"github.com/intutic/agent-idp/pkg/nim"
 )
 
 // servingClassRecheck is how often a class rechecks its provider: an install or removal of AIBrix
@@ -95,6 +96,18 @@ func (r *ServingClassReconciler) check(class *platformv1beta1.ServingClass) (str
 				}
 				return "", "", err
 			}
+		}
+		return "ProviderInstalled", "", nil
+	case platformv1beta1.ServingProviderNIM:
+		if class.Spec.NIM == nil {
+			return "Invalid", "provider nim needs spec.nim", nil
+		}
+		gvk := nim.NIMServiceGVK
+		if _, err := r.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version); err != nil {
+			if meta.IsNoMatchError(err) {
+				return "ProviderNotInstalled", "NVIDIA's NIM Operator (NIMService, apps.nvidia.com) is not installed here (hack/serving/install-nim-operator.sh)", nil
+			}
+			return "", "", err
 		}
 		return "ProviderInstalled", "", nil
 	}

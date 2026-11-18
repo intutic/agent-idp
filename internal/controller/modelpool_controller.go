@@ -420,6 +420,18 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			metav1.ConditionFalse, "UnsupportedHardware", msg)
 		return ctrl.Result{}, r.Status().Update(ctx, pool)
 	}
+	nimClass, err := r.nimClassOf(ctx, pool)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if nimClass != nil {
+		return r.reconcileNIM(ctx, pool, artifact, nimClass)
+	}
+	if artifact.Spec.Format == "image" {
+		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing, metav1.ConditionFalse, reasonNIMUnsupported,
+			fmt.Sprintf("ModelArtifact %s is an image that serves its model (a NIM): serve it on a ServingClass with provider nim", artifact.Name))
+		return ctrl.Result{}, r.Status().Update(ctx, pool)
+	}
 	if pool.Spec.Serving.Mode == servingModeStandalone {
 		return r.reconcileStandalone(ctx, pool, artifact)
 	}

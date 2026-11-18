@@ -174,6 +174,18 @@ rules:
   - update
   - watch
 - apiGroups:
+  - apps.nvidia.com
+  resources:
+  - nimservices
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - argoproj.io
   resources:
   - clusterworkflowtemplates
@@ -257,6 +269,15 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
 - apiGroups:
   - cilium.io
   resources:
@@ -364,6 +385,15 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - kueue.x-k8s.io
+  resources:
+  - admissionchecks
+  - multikueueconfigs
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - kueue.x-k8s.io

@@ -2,8 +2,12 @@
 
 A `ServingClass` names how a `ModelPool` is served beyond its engine, the way a `SandboxClass`
 names where an agent's harness runs. A pool names one in `spec.serving.className`; a pool that names
-none is served as before. The first provider is [AIBrix](https://github.com/vllm-project/aibrix):
-its controllers load LoRA adapters into vLLM at run time and scale a pool with their own autoscaler.
+none is served as before. Two providers:
+
+- [AIBrix](https://github.com/vllm-project/aibrix): its controllers load LoRA adapters into vLLM at
+  run time and scale a pool with their own autoscaler.
+- [NVIDIA NIM](#nvidia-nim): the pool's model is a NIM image, which NVIDIA's NIM Operator runs on
+  the pool's GPUs.
 
 ```yaml
 apiVersion: platform.agentidp.io/v1beta1
@@ -96,6 +100,110 @@ with `--enable-runtime-sidecar` (AIBrix's direct path loads only `huggingface://
 ModelAdapter webhooks of its bundle are kept (the others mutate every Deployment and Pod in the
 cluster), and requests are lowered for kind. `PlatformInventory` lists `aibrix`.
 
+## NVIDIA NIM
+
+A NIM is an image that serves one model on a GPU, with its own engine and an OpenAI API. A pool on a
+`nim` class runs its artifact's NIM image as a `NIMService` of
+[NVIDIA's NIM Operator](https://github.com/NVIDIA/k8s-nim-operator). NIM images are proprietary:
+this project references them and never ships one.
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: ServingClass
+metadata: {name: nim}
+spec:
+  provider: nim
+  nim:
+    authSecretName: ngc-api          # in each pool's namespace: NGC_API_KEY, the NIM's model download
+    imagePullSecretName: ngc-pull    # in each pool's namespace: pulls the image from nvcr.io
+    cacheSize: 50Gi                  # the volume each pool's NIM caches its model on
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelArtifact
+metadata: {name: llama-1b, namespace: team-a}
+spec:
+  source: {type: oci, ref: "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0"}
+  format: image                      # exactly an oci source
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelPool
+metadata: {name: llama, namespace: team-a}
+spec:
+  baseModel: meta/llama-3.2-1b-instruct   # the name the NIM serves its model under
+  artifactRef: llama-1b
+  serving: {mode: Standalone, className: nim}
+  hardware: {accelerator: gpu-l4, count: 1}
+```
+
+How it works:
+
+- **The artifact onboards like any other.** Onboarding reads the image's manifest on its registry
+  and records the manifest's digest. It records the image's `org.opencontainers.image.licenses`
+  label as the licence where the image declares one. Nothing is copied.
+- **The pool runs exactly that image.** The NIMService takes the tag pinned to the verified digest
+  (`1.12.0@sha256:...`). It also gets the class's Secrets and cache volume, and the pool's GPUs with
+  their node toleration and model affinity.
+- **Placement and access.** On [KAI](serving-schedulers.md) the NIMService also gets KAI's scheduler
+  and the tenant's queue. The pool's NetworkPolicy admits the router to it.
+- **Serving.** The pool serves once the NIM is Ready. Its endpoint is
+  `http://<pool>.<namespace>.svc.cluster.local:8000/v1`, and it is registered in the router as any
+  pool is.
+  - `baseModel` must be the name the NIM serves, since the router sends it. A mismatch reports
+    `BaseModelMismatch`, naming the right one.
+  - A pool whose pods cannot be placed says why (`Unschedulable`).
+- **Replicas.** `minReplicas` sets the count. When `maxReplicas` lies above it, the NIM Operator's
+  HPA scales on CPU toward `targetCPUUtilizationPercentage`, as a Standalone pool's HPA does.
+
+What a NIM does not do is refused, at admission and at reconcile (`UnsupportedOnNIM`):
+
+- another `serving.mode` or `engine`;
+- `adapters` or `quantization`;
+- `disaggregation`;
+- `routing.mode: InferencePool`;
+- `autoscaling.metric: QueueDepth`;
+- a pool without a GPU;
+- an artifact that is no NIM image.
+
+A NIM image on a pool without a nim class is refused too.
+
+### The NGC Secrets
+
+The NGC API key is yours to keep: the operator never reads or handles it. Create these, typing the
+key at the prompt so it stays out of your shell history and out of chat:
+
+```bash
+read -rs NGC_API_KEY
+```
+
+```bash
+kubectl -n team-a create secret generic ngc-api --from-literal=NGC_API_KEY="$NGC_API_KEY"
+```
+
+```bash
+kubectl -n team-a create secret docker-registry ngc-pull --docker-server=nvcr.io --docker-username='$oauthtoken' --docker-password="$NGC_API_KEY"
+```
+
+```bash
+kubectl -n agentidp-pipelines create secret generic aidp-oci-registry --from-literal=username='$oauthtoken' --from-literal=password="$NGC_API_KEY"
+```
+
+```bash
+unset NGC_API_KEY
+```
+
+The first two go in each namespace whose pools run NIMs. The third lets onboarding read the image's
+manifest on nvcr.io (`workflowTemplates.ociCredentialsSecret`). Onboarding sends its credentials
+only to nvcr.io, and only to an https token service there: an artifact on any other registry is
+read anonymously, so a ModelArtifact naming someone else's registry never receives the key. For
+another private registry, add the key `registry` (for example `--from-literal=registry=ghcr.io`).
+
+### Installing the NIM Operator
+
+`hack/serving/install-nim-operator.sh` installs it at `NIM_OPERATOR_VERSION` (`hack/versions.env`),
+from NGC's Helm repository, into `nim-operator`. Nodes need `nvidia.com/gpu`: GKE's managed drivers,
+or NVIDIA's GPU Operator. The GKE serving lane runs it with `WITH_NIM=1`. A `nim` class is Ready
+where the NIMService API is served, and `PlatformInventory` lists `nim-operator`.
+
 ## How this is tested
 
 - envtest (`internal/controller/servingclass_controller_test.go`, the ModelPool webhook tests) with
@@ -105,3 +213,14 @@ cluster), and requests are lowered for kind. `PlatformInventory` lists `aibrix`.
   public LoRA onboarded into the model store; the adapter loads and answers through the router, an
   agent naming it answers through the gateway, a PodAutoscaler takes the replica count, and removing
   the adapter unloads it and its route.
+- NIM:
+  - unit (`pkg/nim`): the NIMService, the pinned image, the HPA, the status read;
+  - unit (`images/model-onboard/test_onboard.py`): the oci onboarding, with a registry token
+    challenge;
+  - envtest (`internal/controller/modelpool_nim_test.go`, the ModelPool webhook tests) with the
+    NIMService CRD vendored: Ready, the NIMService, serving under baseModel, the refusals.
+- M67 (`test/e2e/m67_nim_test.go`, `[gpu]`, on the GKE serving lane with `WITH_NIM=1` and the NGC
+  Secrets):
+  - a NIM image onboards with a verified digest;
+  - its pool serves on one L4, running that digest;
+  - a chat completion comes back from the NIM and through the router.

@@ -70,6 +70,17 @@ spec:
       - --out-dir=/tmp/out
       env:
       {{- include "agent-idp.objectStore.awsEnv" . | nindent 6 }}
+      # An oci source on a private registry (NGC's nvcr.io for a NIM: username $oauthtoken and an API
+      # key): the Secret workflowTemplates.ociCredentialsSecret in the pipelines namespace, which you
+      # create (docs/guides/serving-classes.md). Its credentials go only to the registry its optional
+      # key registry names (nvcr.io when absent); every other registry is read anonymously.
+      {{- $oci := .Values.workflowTemplates.ociCredentialsSecret | default "aidp-oci-registry" }}
+      - name: OCI_USERNAME
+        valueFrom: {secretKeyRef: {name: {{ $oci | quote }}, key: username, optional: true}}
+      - name: OCI_PASSWORD
+        valueFrom: {secretKeyRef: {name: {{ $oci | quote }}, key: password, optional: true}}
+      - name: OCI_REGISTRY
+        valueFrom: {secretKeyRef: {name: {{ $oci | quote }}, key: registry, optional: true}}
       resources:
         {{- toYaml .Values.workflowTemplates.onboardResources | nindent 8 }}
     outputs:

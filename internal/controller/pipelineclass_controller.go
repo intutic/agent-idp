@@ -17,11 +17,13 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -56,6 +58,10 @@ type PipelineClassReconciler struct {
 	Applier           *Applier
 	KueueEnabled      bool
 	DefaultKueueQueue string
+	// MultiKueueCheck names the AdmissionCheck (kueue.x-k8s.io/multikueue) the tenants' MultiKueue
+	// queues carry, set where this cluster is a MultiKueue manager; a multiKueue kueue-job class is
+	// Ready only when it is set and Active.
+	MultiKueueCheck string
 }
 
 // KubeflowRunner is the runner for a kubeflow-pipelines class's builds.
@@ -132,26 +138,28 @@ func (r *PipelineClassReconciler) builds(ctx context.Context, name string) ([]st
 	return out, nil
 }
 
-// fallbackQueue applies the fallback LocalQueue in a kubeflow-pipelines class's namespace, once
-// that namespace exists (Kubeflow is installed).
+// fallbackQueue makes the fallback LocalQueue in a class's queue namespace, once that namespace
+// exists (Kubeflow is installed). One that exists is left alone, Helm's in the pipelines namespace
+// or one another class made, and it is made without an owner: classes share a namespace, and
+// deleting one must not take the queue the others' builds wait in.
 func (r *PipelineClassReconciler) fallbackQueue(ctx context.Context, class *platformv1beta1.PipelineClass) error {
-	k := class.Spec.KubeflowPipelines
-	if !r.KueueEnabled || r.Applier == nil || r.DefaultKueueQueue == "" || k == nil {
+	ns := classQueueNamespace(class)
+	// A multiKueue class's builds always have a tenant (ModelBuildReconciler.submitQueue).
+	if !r.KueueEnabled || r.Applier == nil || r.DefaultKueueQueue == "" || ns == "" || (class.Spec.KueueJob != nil && class.Spec.KueueJob.MultiKueue) {
 		return nil
-	}
-	ns := k.Namespace
-	if ns == "" {
-		ns = defaultKubeflowNamespace
 	}
 	if err := r.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	lq := &unstructured.Unstructured{}
 	lq.SetGroupVersionKind(pkgkueue.LocalQueueGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: r.DefaultKueueQueue}, lq); !apierrors.IsNotFound(err) {
+		return err
+	}
 	lq.SetName(r.DefaultKueueQueue)
 	lq.SetNamespace(ns)
 	_ = unstructured.SetNestedField(lq.Object, r.DefaultKueueQueue, "spec", "clusterQueue")
-	if err := r.Applier.Apply(ctx, lq, class); err != nil {
+	if err := r.Applier.Apply(ctx, lq, nil); err != nil {
 		return fmt.Errorf("applying the fallback LocalQueue in %s: %w", ns, err)
 	}
 	return nil
@@ -169,6 +177,8 @@ func (r *PipelineClassReconciler) check(ctx context.Context, class *platformv1be
 			return "", "", err
 		}
 		return "ProviderReady", "", nil
+	case platformv1beta1.PipelineProviderKueueJob:
+		return r.checkKueueJob(ctx, class.Spec.KueueJob)
 	case platformv1beta1.PipelineProviderKubeflow:
 		k := class.Spec.KubeflowPipelines
 		if k == nil {
@@ -180,6 +190,61 @@ func (r *PipelineClassReconciler) check(ctx context.Context, class *platformv1be
 		return "ProviderReady", "", nil
 	}
 	return "UnknownProvider", fmt.Sprintf("provider %q is not one this operator runs", class.Spec.Provider), nil
+}
+
+// checkKueueJob is a kueue-job class's Ready: Kueue on and served here, and for a multiKueue
+// class this cluster's MultiKueue admission check Active (its workers connected).
+func (r *PipelineClassReconciler) checkKueueJob(ctx context.Context, k *platformv1beta1.PipelineClassKueueJob) (string, string, error) {
+	if k == nil {
+		return "Invalid", "provider kueue-job needs spec.kueueJob", nil
+	}
+	if !r.KueueEnabled {
+		return "KueueNotEnabled", "this operator runs without Kueue (operator.env.kueueEnabled), which admits a kueue-job class's builds", nil
+	}
+	gvk := pkgkueue.ClusterQueueGVK
+	if _, err := r.Mapper.RESTMapping(gvk.GroupKind(), gvk.Version); err != nil {
+		if meta.IsNoMatchError(err) {
+			return "ProviderNotInstalled", "Kueue's API (kueue.x-k8s.io/v1beta2) is not served here", nil
+		}
+		return "", "", err
+	}
+	if !k.MultiKueue {
+		return "ProviderReady", "", nil
+	}
+	if r.MultiKueueCheck == "" {
+		return "MultiKueueNotConfigured", "this cluster is no MultiKueue manager: the operator names no MultiKueue admission check (kueue.multiKueue.admissionCheck)", nil
+	}
+	check := &unstructured.Unstructured{}
+	check.SetGroupVersionKind(pkgkueue.AdmissionCheckGVK)
+	if err := r.Get(ctx, client.ObjectKey{Name: r.MultiKueueCheck}, check); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return "MultiKueueNotConfigured", fmt.Sprintf("AdmissionCheck %s does not exist", r.MultiKueueCheck), nil
+		}
+		return "", "", err
+	}
+	conds, _, _ := unstructured.NestedSlice(check.Object, "status", "conditions")
+	for _, c := range conds {
+		m, _ := c.(map[string]any)
+		if m["type"] == "Active" {
+			if m["status"] == "True" {
+				return "ProviderReady", "", nil
+			}
+			return "MultiKueueNotActive", fmt.Sprintf("AdmissionCheck %s is not Active: %v", r.MultiKueueCheck, m["message"]), nil
+		}
+	}
+	return "MultiKueueNotActive", fmt.Sprintf("AdmissionCheck %s reports no Active condition yet", r.MultiKueueCheck), nil
+}
+
+// classQueueNamespace is where a class's builds run and so where they need Kueue LocalQueues: a
+// kubeflow-pipelines class's namespace, a kueue-job class's, or "" for an argo-workflows class.
+func classQueueNamespace(class *platformv1beta1.PipelineClass) string {
+	switch {
+	case class.Spec.KubeflowPipelines != nil:
+		return cmp.Or(class.Spec.KubeflowPipelines.Namespace, defaultKubeflowNamespace)
+	case class.Spec.KueueJob != nil:
+		return cmp.Or(class.Spec.KueueJob.Namespace, "agentidp-pipelines")
+	}
+	return ""
 }
 
 func (r *PipelineClassReconciler) kubeflow(k *platformv1beta1.PipelineClassKubeflow) *kfp.Runner {

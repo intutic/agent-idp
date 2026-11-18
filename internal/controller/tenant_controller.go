@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -95,6 +96,11 @@ type TenantReconciler struct {
 	KueueEnabled bool
 	// KueueFlavorName is the ResourceFlavor every per-tenant ClusterQueue references.
 	KueueFlavorName string
+	// MultiKueueCheck names the MultiKueue AdmissionCheck when this cluster is a MultiKueue
+	// manager (M23j): each tenant then also gets its MultiKueue queues, here and on the workers.
+	// MultiKueueWorkerQueue is the ClusterQueue on each worker its LocalQueues point at.
+	MultiKueueCheck       string
+	MultiKueueWorkerQueue string
 	// KAIParentQueue, when set (serving pods go to KAI Scheduler), is the KAI Queue each
 	// tenant's own Queue sits under (the chart's kai.parentQueue). Empty makes none.
 	KAIParentQueue string
@@ -116,6 +122,7 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=clusterqueues;localqueues,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=admissionchecks;multikueueconfigs,verbs=get;list;watch
 // +kubebuilder:rbac:groups=scheduling.run.ai,resources=queues,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=pipelineclasses,verbs=get;list;watch
 
@@ -302,7 +309,7 @@ func (r *TenantReconciler) syncKueueQueues(ctx context.Context, tenant *platform
 	if err := r.Applier.Apply(ctx, cq, tenant); err != nil {
 		return fmt.Errorf("applying ClusterQueue %q: %w", cq.GetName(), err)
 	}
-	namespaces, err := r.queueNamespaces(ctx)
+	namespaces, mkNamespaces, err := r.queueNamespaces(ctx)
 	if err != nil {
 		return err
 	}
@@ -312,39 +319,129 @@ func (r *TenantReconciler) syncKueueQueues(ctx context.Context, tenant *platform
 			return fmt.Errorf("applying LocalQueue %q in %s: %w", lq.GetName(), ns, err)
 		}
 	}
+	if r.MultiKueueCheck == "" {
+		return nil
+	}
+	return r.syncMultiKueueQueues(ctx, tenant, mkNamespaces)
+}
+
+// syncMultiKueueQueues makes a tenant's MultiKueue queues where this cluster is a MultiKueue
+// manager (M23j): the ClusterQueue tenant-<name>-mk (the tenant's quota and the admission check),
+// its LocalQueue in each multiKueue kueue-job class's namespace, and on each worker cluster the
+// admission check's MultiKueueConfig names (an OCM ManagedCluster), through a ManifestWork, the
+// same namespaces and LocalQueue, which Kueue needs there to run a dispatched build. A worker that
+// left the config loses its work.
+func (r *TenantReconciler) syncMultiKueueQueues(ctx context.Context, tenant *platformv1beta1.Tenant, namespaces []string) error {
+	cq := pkgkueue.BuildMultiKueueClusterQueue(tenant, r.kueueFlavorName(), r.MultiKueueCheck)
+	if err := r.Applier.Apply(ctx, cq, tenant); err != nil {
+		return fmt.Errorf("applying ClusterQueue %q: %w", cq.GetName(), err)
+	}
+	name := pkgkueue.MultiKueueQueueName(tenant.Name)
+	for _, ns := range namespaces {
+		lq := pkgkueue.BuildNamedLocalQueue(name, ns, name)
+		if err := r.Applier.Apply(ctx, lq, tenant); err != nil {
+			return fmt.Errorf("applying LocalQueue %q in %s: %w", name, ns, err)
+		}
+	}
+	workers, err := r.multiKueueWorkers(ctx)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	if len(namespaces) > 0 {
+		for _, cluster := range workers {
+			// A worker that is no OCM ManagedCluster (its namespace absent here) is provisioned by hand.
+			if err := r.Get(ctx, client.ObjectKey{Name: cluster}, &corev1.Namespace{}); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return err
+			}
+			w := pkgkueue.BuildWorkerQueuesWork(cluster, tenant.Name, namespaces, cmp.Or(r.MultiKueueWorkerQueue, defaultMultiKueueWorkerQueue))
+			w.SetLabels(map[string]string{labelMultiKueueTenant: tenant.Name})
+			if err := r.Applier.Apply(ctx, w, tenant); err != nil {
+				return fmt.Errorf("applying the worker queues for %s on %s: %w", tenant.Name, cluster, err)
+			}
+			keep[cluster] = true
+		}
+	}
+	works := &unstructured.UnstructuredList{}
+	works.SetGroupVersionKind(pkgkueue.ManifestWorkGVK.GroupVersion().WithKind("ManifestWorkList"))
+	if err := r.List(ctx, works, client.MatchingLabels{labelMultiKueueTenant: tenant.Name}); err != nil && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("listing the tenant's worker queue works: %w", err)
+	}
+	for i := range works.Items {
+		if w := &works.Items[i]; !keep[w.GetNamespace()] {
+			if err := r.Delete(ctx, w); client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("removing the worker queues on %s: %w", w.GetNamespace(), err)
+			}
+		}
+	}
 	return nil
 }
 
-// queueNamespaces are where a tenant's LocalQueue goes: the pipelines namespace, where the
-// platform's Argo runs builds, and the namespace of each kubeflow-pipelines PipelineClass that
-// exists here, where Kubeflow runs them (a build's executor pods carry the tenant's queue).
-func (r *TenantReconciler) queueNamespaces(ctx context.Context) ([]string, error) {
-	out := []string{r.PipelinesNamespace}
+// labelMultiKueueTenant marks the ManifestWorks carrying a tenant's queues to MultiKueue workers.
+const labelMultiKueueTenant = "platform.agentidp.io/multikueue-tenant"
+
+// defaultMultiKueueWorkerQueue is the ClusterQueue a MultiKueue worker runs dispatched builds
+// against (the spoke profile's kueue.multiKueueWorker.clusterQueue).
+const defaultMultiKueueWorkerQueue = "agentidp-builds"
+
+// multiKueueWorkers are the clusters the MultiKueue admission check's MultiKueueConfig names.
+func (r *TenantReconciler) multiKueueWorkers(ctx context.Context) ([]string, error) {
+	check := &unstructured.Unstructured{}
+	check.SetGroupVersionKind(pkgkueue.AdmissionCheckGVK)
+	if err := r.Get(ctx, client.ObjectKey{Name: r.MultiKueueCheck}, check); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	config, _, _ := unstructured.NestedString(check.Object, "spec", "parameters", "name")
+	if config == "" {
+		return nil, nil
+	}
+	mk := &unstructured.Unstructured{}
+	mk.SetGroupVersionKind(pkgkueue.MultiKueueConfigGVK)
+	if err := r.Get(ctx, client.ObjectKey{Name: config}, mk); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	clusters, _, _ := unstructured.NestedStringSlice(mk.Object, "spec", "clusters")
+	return clusters, nil
+}
+
+// queueNamespaces are where a tenant's LocalQueues go. namespaces: the pipelines namespace, where
+// the platform's Argo runs builds, and the namespace of each kubeflow-pipelines or kueue-job
+// PipelineClass that exists here (a build's pods carry the tenant's queue). mkNamespaces: those of
+// multiKueue kueue-job classes, for the tenant's MultiKueue LocalQueue.
+func (r *TenantReconciler) queueNamespaces(ctx context.Context) (namespaces, mkNamespaces []string, err error) {
+	namespaces = []string{r.PipelinesNamespace}
 	var classes platformv1beta1.PipelineClassList
 	if err := r.List(ctx, &classes); err != nil {
-		return nil, fmt.Errorf("listing PipelineClasses: %w", err)
+		return nil, nil, fmt.Errorf("listing PipelineClasses: %w", err)
 	}
-	for _, c := range classes.Items {
-		k := c.Spec.KubeflowPipelines
-		if c.Spec.Provider != platformv1beta1.PipelineProviderKubeflow || k == nil {
+	for i := range classes.Items {
+		c := &classes.Items[i]
+		ns := classQueueNamespace(c)
+		if ns == "" {
 			continue
 		}
-		ns := k.Namespace
-		if ns == "" {
-			ns = defaultKubeflowNamespace
+		into := &namespaces
+		if c.Spec.KueueJob != nil && c.Spec.KueueJob.MultiKueue {
+			into = &mkNamespaces
 		}
-		if slices.Contains(out, ns) {
+		if slices.Contains(*into, ns) {
 			continue
 		}
 		if err := r.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
 			if apierrors.IsNotFound(err) {
-				continue // Kubeflow is not installed here yet; its class is not Ready either
+				continue // the engine is not installed here yet; its class is not Ready either
 			}
-			return nil, err
+			return nil, nil, err
 		}
-		out = append(out, ns)
+		*into = append(*into, ns)
 	}
-	return out, nil
+	return namespaces, mkNamespaces, nil
 }
 
 // defaultKubeflowNamespace is where standalone Kubeflow Pipelines runs pods.
@@ -378,6 +475,12 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A kubeflow-pipelines class added later needs every tenant's LocalQueue in its namespace.
 		Watches(&platformv1beta1.PipelineClass{}, handler.EnqueueRequestsFromMapFunc(r.allTenants)).
 		Named("tenant")
+	if r.MultiKueueCheck != "" {
+		// A worker joining or leaving the MultiKueue config gets, or loses, every tenant's queues.
+		mk := &unstructured.Unstructured{}
+		mk.SetGroupVersionKind(pkgkueue.MultiKueueConfigGVK)
+		b = b.Watches(mk, handler.EnqueueRequestsFromMapFunc(r.allTenants))
+	}
 	if r.KAIParentQueue != "" {
 		// A tenant's KAI Queue deleted or edited by hand is put back (only on KAI: elsewhere the kind
 		// may not be served).

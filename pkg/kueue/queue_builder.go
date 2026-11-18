@@ -37,6 +37,10 @@ func QueueName(tenantName string) string {
 	return queueNamePrefix + tenantName
 }
 
+// MultiKueueQueueName is a tenant's MultiKueue ClusterQueue and LocalQueue (M23j): its builds on a
+// multiKueue kueue-job class, which the queue's admission check sends to the fleet.
+func MultiKueueQueueName(tenantName string) string { return QueueName(tenantName) + "-mk" }
+
 // generousCPUQuota/generousMemoryQuota are deliberately large sentinel nominalQuota
 // values for resources Tenant doesn't carry its own quota field for (only maxGPUs maps to
 // a real per-tenant limit today — see TenantQuotas' doc). GPU is the enforced constraint;
@@ -109,4 +113,56 @@ func BuildLocalQueue(tenant *platformv1beta1.Tenant, namespace string) *unstruct
 	u.SetNamespace(namespace)
 	_ = unstructured.SetNestedMap(u.Object, spec, "spec")
 	return u
+}
+
+// BuildMultiKueueClusterQueue is a tenant's MultiKueue ClusterQueue (M23j): the tenant's quota, as
+// BuildClusterQueue grants it, with the admission check (controller kueue.x-k8s.io/multikueue)
+// that sends each build admitted here to a fleet cluster that admits it too.
+func BuildMultiKueueClusterQueue(tenant *platformv1beta1.Tenant, flavorName, admissionCheck string) *unstructured.Unstructured {
+	cq := BuildClusterQueue(tenant, flavorName)
+	cq.SetName(MultiKueueQueueName(tenant.Name))
+	// v1beta2 has no spec.admissionChecks: a check that runs for every flavor is a strategy rule
+	// without onFlavors.
+	_ = unstructured.SetNestedSlice(cq.Object, []any{map[string]any{"name": admissionCheck}},
+		"spec", "admissionChecksStrategy", "admissionChecks")
+	return cq
+}
+
+// BuildNamedLocalQueue is LocalQueue name in namespace, pointing at clusterQueue.
+func BuildNamedLocalQueue(name, namespace, clusterQueue string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(LocalQueueGVK)
+	u.SetName(name)
+	u.SetNamespace(namespace)
+	_ = unstructured.SetNestedField(u.Object, clusterQueue, "spec", "clusterQueue")
+	return u
+}
+
+// BuildWorkerQueuesWork is the OCM ManifestWork that readies MultiKueue worker cluster for a
+// tenant's builds: Kueue runs a dispatched build in the namespace and LocalQueue of the same names
+// as on the manager, so the work carries each namespace and the tenant's MultiKueue LocalQueue in
+// it, pointing at the worker's own build queue (workerQueue), whose quota is the worker's. The
+// namespaces are shared by every tenant's work and are orphaned when one is deleted.
+func BuildWorkerQueuesWork(cluster, tenant string, namespaces []string, workerQueue string) *unstructured.Unstructured {
+	name := MultiKueueQueueName(tenant)
+	manifests, orphans := make([]any, 0, 2*len(namespaces)), make([]any, 0, len(namespaces))
+	for _, ns := range namespaces {
+		manifests = append(manifests, map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": ns}})
+		orphans = append(orphans, map[string]any{"group": "", "resource": "namespaces", "name": ns})
+	}
+	for _, ns := range namespaces {
+		manifests = append(manifests, BuildNamedLocalQueue(name, ns, workerQueue).Object)
+	}
+	w := &unstructured.Unstructured{}
+	w.SetGroupVersionKind(ManifestWorkGVK)
+	w.SetName(name)
+	w.SetNamespace(cluster)
+	_ = unstructured.SetNestedField(w.Object, map[string]any{
+		"workload": map[string]any{"manifests": manifests},
+		"deleteOption": map[string]any{
+			"propagationPolicy":  "SelectivelyOrphan",
+			"selectivelyOrphans": map[string]any{"orphaningRules": orphans},
+		},
+	}, "spec")
+	return w
 }

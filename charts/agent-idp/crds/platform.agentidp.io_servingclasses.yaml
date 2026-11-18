@@ -73,12 +73,45 @@ spec:
                     - APA
                     type: string
                 type: object
+              nim:
+                description: nim configures a nim class.
+                properties:
+                  authSecretName:
+                    description: authSecretName names the Secret whose NGC_API_KEY
+                      the NIM downloads its model with.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  cacheSize:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    default: 50Gi
+                    description: cacheSize is the volume each pool's NIM caches its
+                      model on.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  imagePullSecretName:
+                    description: imagePullSecretName names the docker-registry Secret
+                      that pulls the NIM image from nvcr.io.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  storageClassName:
+                    description: storageClassName is that volume's StorageClass; empty
+                      uses the cluster's default.
+                    type: string
+                required:
+                - authSecretName
+                - imagePullSecretName
+                type: object
               provider:
                 description: |-
                   provider serves the class's pools: aibrix (AIBrix's controllers beside the pool's vLLM
-                  Deployment). Immutable.
+                  Deployment) or nim (NVIDIA's NIM Operator, running the pool's NIM image). Immutable.
                 enum:
                 - aibrix
+                - nim
                 type: string
             required:
             - provider
@@ -88,13 +121,16 @@ spec:
               rule: self.provider == oldSelf.provider
             - message: 'set exactly the block matching provider: aibrix'
               rule: (self.provider == 'aibrix') == has(self.aibrix)
+            - message: 'set exactly the block matching provider: nim'
+              rule: (self.provider == 'nim') == has(self.nim)
           status:
             description: status says whether the provider is installed here.
             properties:
               conditions:
                 description: |-
                   conditions: Ready is True when the APIs the class turns on are served here (aibrix: the
-                  ModelAdapter API for adapters, the PodAutoscaler API for an autoscaler).
+                  ModelAdapter API for adapters, the PodAutoscaler API for an autoscaler; nim: the NIMService
+                  API).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

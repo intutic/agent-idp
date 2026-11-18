@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -26,7 +27,35 @@ const (
 	// ServingProviderAIBrix serves a Standalone vLLM pool with AIBrix's controllers: LoRA adapters
 	// as ModelAdapters and autoscaling as a PodAutoscaler.
 	ServingProviderAIBrix = "aibrix"
+	// ServingProviderNIM serves a pool with NVIDIA's NIM Operator: the pool's artifact is a NIM
+	// image (format image), run as a NIMService on the pool's GPUs.
+	ServingProviderNIM = "nim"
 )
+
+// ServingClassNIM configures a nim class. Its Secrets are in each pool's namespace, which their
+// owner creates (docs/guides/serving-classes.md): the operator never handles an NGC key.
+type ServingClassNIM struct {
+	// authSecretName names the Secret whose NGC_API_KEY the NIM downloads its model with.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	AuthSecretName string `json:"authSecretName"`
+
+	// imagePullSecretName names the docker-registry Secret that pulls the NIM image from nvcr.io.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	ImagePullSecretName string `json:"imagePullSecretName"`
+
+	// cacheSize is the volume each pool's NIM caches its model on.
+	// +kubebuilder:default="50Gi"
+	// +optional
+	CacheSize *resource.Quantity `json:"cacheSize,omitempty"`
+
+	// storageClassName is that volume's StorageClass; empty uses the cluster's default.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+}
 
 // Autoscalers an AIBrix class may give its pools (ServingClassAIBrix.Autoscaler).
 const (
@@ -56,22 +85,28 @@ type ServingClassAIBrix struct {
 // ServingClassSpec names a serving provider and its parameters.
 // +kubebuilder:validation:XValidation:rule="self.provider == oldSelf.provider",message="provider is immutable"
 // +kubebuilder:validation:XValidation:rule="(self.provider == 'aibrix') == has(self.aibrix)",message="set exactly the block matching provider: aibrix"
+// +kubebuilder:validation:XValidation:rule="(self.provider == 'nim') == has(self.nim)",message="set exactly the block matching provider: nim"
 type ServingClassSpec struct {
 	// provider serves the class's pools: aibrix (AIBrix's controllers beside the pool's vLLM
-	// Deployment). Immutable.
-	// +kubebuilder:validation:Enum=aibrix
+	// Deployment) or nim (NVIDIA's NIM Operator, running the pool's NIM image). Immutable.
+	// +kubebuilder:validation:Enum=aibrix;nim
 	// +required
 	Provider string `json:"provider"`
 
 	// aibrix configures an aibrix class.
 	// +optional
 	AIBrix *ServingClassAIBrix `json:"aibrix,omitempty"`
+
+	// nim configures a nim class.
+	// +optional
+	NIM *ServingClassNIM `json:"nim,omitempty"`
 }
 
 // ServingClassStatus says whether the class's provider is installed here.
 type ServingClassStatus struct {
 	// conditions: Ready is True when the APIs the class turns on are served here (aibrix: the
-	// ModelAdapter API for adapters, the PodAutoscaler API for an autoscaler).
+	// ModelAdapter API for adapters, the PodAutoscaler API for an autoscaler; nim: the NIMService
+	// API).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

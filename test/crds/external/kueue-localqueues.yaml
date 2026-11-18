@@ -52,19 +52,28 @@ spec:
         description: LocalQueue is the Schema for the localQueues API
         properties:
           apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
+            description: 'APIVersion defines the versioned schema of this representation
+              of an object.
+
+              Servers should convert recognized schemas to the latest internal value,
+              and
+
               may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
             type: string
           kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
+            description: 'Kind is a string value representing the REST resource this
+              object represents.
+
+              Servers may infer this from the endpoint the client submits requests
+              to.
+
               Cannot be updated.
+
               In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
             type: string
           metadata:
             type: object
@@ -81,42 +90,60 @@ spec:
                 - message: field is immutable
                   rule: self == oldSelf
               fairSharing:
-                description: |-
-                  fairSharing defines the properties of the LocalQueue when
+                description: 'fairSharing defines the properties of the LocalQueue
+                  when
+
                   participating in AdmissionFairSharing.  The values are only relevant
-                  if AdmissionFairSharing is enabled in the Kueue configuration.
+
+                  if AdmissionFairSharing is enabled in the Kueue configuration.'
                 properties:
                   weight:
                     anyOf:
                     - type: integer
                     - type: string
                     default: 1
-                    description: |-
-                      weight gives a comparative advantage to this ClusterQueue
+                    description: 'weight gives a comparative advantage to this ClusterQueue
+
                       or Cohort when competing for unused resources in the
+
                       Cohort.  The share is based on the dominant resource usage
+
                       above nominal quotas for each resource, divided by the
+
                       weight.  Admission prioritizes scheduling workloads from
+
                       ClusterQueues and Cohorts with the lowest share and
+
                       preempting workloads from the ClusterQueues and Cohorts
+
                       with the highest share.  A zero weight implies infinite
+
                       share value, meaning that this Node will always be at
+
                       disadvantage against other ClusterQueues and Cohorts.
-                      When not 0, Weight must be greater than 10^-9.
+
+                      When not 0, Weight must be greater than 10^-9.'
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
               stopPolicy:
                 default: None
-                description: |-
-                  stopPolicy - if set to a value different from None, the LocalQueue is considered Inactive,
+                description: 'stopPolicy - if set to a value different from None,
+                  the LocalQueue is considered Inactive,
+
                   no new reservation being made.
+
 
                   Depending on its value, its associated workloads will:
 
+
                   - None - Workloads are admitted
-                  - HoldAndDrain - Admitted workloads are evicted and Reserving workloads will cancel the reservation.
-                  - Hold - Admitted workloads will run to completion and Reserving workloads will cancel the reservation.
+
+                  - HoldAndDrain - Admitted workloads are evicted and Reserving workloads
+                  will cancel the reservation.
+
+                  - Hold - Admitted workloads will run to completion and Reserving
+                  workloads will cancel the reservation.'
                 enum:
                 - None
                 - Hold
@@ -127,46 +154,61 @@ spec:
             description: status is the status of the LocalQueue.
             properties:
               admittedWorkloads:
-                description: |-
-                  admittedWorkloads is the number of workloads in this LocalQueue
-                  admitted to a ClusterQueue and that haven't finished yet.
+                description: 'admittedWorkloads is the number of workloads in this
+                  LocalQueue
+
+                  admitted to a ClusterQueue and that haven''t finished yet.'
                 format: int32
                 type: integer
               conditions:
-                description: |-
-                  conditions hold the latest available observations of the LocalQueue
-                  current state.
+                description: 'conditions hold the latest available observations of
+                  the LocalQueue
+
+                  current state.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
                   properties:
                     lastTransitionTime:
-                      description: |-
-                        lastTransitionTime is the last time the condition transitioned from one status to another.
-                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      description: 'lastTransitionTime is the last time the condition
+                        transitioned from one status to another.
+
+                        This should be when the underlying condition changed.  If
+                        that is not known, then using the time when the API field
+                        changed is acceptable.'
                       format: date-time
                       type: string
                     message:
-                      description: |-
-                        message is a human readable message indicating details about the transition.
-                        This may be an empty string.
+                      description: 'message is a human readable message indicating
+                        details about the transition.
+
+                        This may be an empty string.'
                       maxLength: 32768
                       type: string
                     observedGeneration:
-                      description: |-
-                        observedGeneration represents the .metadata.generation that the condition was set based upon.
-                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
-                        with respect to the current state of the instance.
+                      description: 'observedGeneration represents the .metadata.generation
+                        that the condition was set based upon.
+
+                        For instance, if .metadata.generation is currently 12, but
+                        the .status.conditions[x].observedGeneration is 9, the condition
+                        is out of date
+
+                        with respect to the current state of the instance.'
                       format: int64
                       minimum: 0
                       type: integer
                     reason:
-                      description: |-
-                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
-                        Producers of specific condition types may define expected values and meanings for this field,
+                      description: 'reason contains a programmatic identifier indicating
+                        the reason for the condition''s last transition.
+
+                        Producers of specific condition types may define expected
+                        values and meanings for this field,
+
                         and whether the values are considered a guaranteed API.
+
                         The value should be a CamelCase string.
-                        This field may not be empty.
+
+                        This field may not be empty.'
                       maxLength: 1024
                       minLength: 1
                       pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
@@ -174,8 +216,8 @@ spec:
                     status:
                       description: status of the condition, one of True, False, Unknown.
                       enum:
-                      - "True"
-                      - "False"
+                      - 'True'
+                      - 'False'
                       - Unknown
                       type: string
                     type:
@@ -209,10 +251,13 @@ spec:
                           - type: string
                           pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
-                        description: |-
-                          consumedResources represents the aggregated usage of resources over time,
+                        description: 'consumedResources represents the aggregated
+                          usage of resources over time,
+
                           with decaying function applied.
-                          The value is populated if usage consumption functionality is enabled in Kueue config.
+
+                          The value is populated if usage consumption functionality
+                          is enabled in Kueue config.'
                         type: object
                       lastUpdate:
                         description: lastUpdate is the time when share and consumed
@@ -224,23 +269,30 @@ spec:
                     - lastUpdate
                     type: object
                   weightedShare:
-                    description: |-
-                      weightedShare represents the maximum of the ratios of usage
+                    description: 'weightedShare represents the maximum of the ratios
+                      of usage
+
                       above nominal quota to the lendable resources in the
+
                       Cohort, among all the resources provided by the Node, and
+
                       divided by the weight.  If zero, it means that the usage of
+
                       the Node is below the nominal quota.  If the Node has a
+
                       weight of zero and is borrowing, this will return
-                      9223372036854775807, the maximum possible share value.
+
+                      9223372036854775807, the maximum possible share value.'
                     format: int64
                     type: integer
                 required:
                 - weightedShare
                 type: object
               flavorUsage:
-                description: |-
-                  flavorUsage are the used quotas, by flavor currently in use by the
-                  workloads assigned to this LocalQueue.
+                description: 'flavorUsage are the used quotas, by flavor currently
+                  in use by the
+
+                  workloads assigned to this LocalQueue.'
                 items:
                   properties:
                     name:
@@ -281,10 +333,11 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               flavors:
-                description: |-
-                  flavors lists all currently available ResourceFlavors in specified ClusterQueue.
+                description: 'flavors lists all currently available ResourceFlavors
+                  in specified ClusterQueue.
 
-                  Deprecated: Flavors is deprecated and marked for removal in v1beta2.
+
+                  Deprecated: Flavors is deprecated and marked for removal in v1beta2.'
                 items:
                   description: 'Deprecated: LocalQueueFlavorStatus is deprecated and
                     marked for removal in v1beta2.'
@@ -297,26 +350,30 @@ spec:
                     nodeLabels:
                       additionalProperties:
                         type: string
-                      description: |-
-                        nodeLabels are labels that associate the ResourceFlavor with Nodes that
-                        have the same labels.
+                      description: 'nodeLabels are labels that associate the ResourceFlavor
+                        with Nodes that
+
+                        have the same labels.'
                       maxProperties: 8
                       type: object
                       x-kubernetes-map-type: atomic
                     nodeTaints:
-                      description: |-
-                        nodeTaints are taints that the nodes associated with this ResourceFlavor
-                        have.
+                      description: 'nodeTaints are taints that the nodes associated
+                        with this ResourceFlavor
+
+                        have.'
                       items:
-                        description: |-
-                          The node this Taint is attached to has the "effect" on
-                          any pod that does not tolerate the Taint.
+                        description: 'The node this Taint is attached to has the "effect"
+                          on
+
+                          any pod that does not tolerate the Taint.'
                         properties:
                           effect:
-                            description: |-
-                              Required. The effect of the taint on pods
+                            description: 'Required. The effect of the taint on pods
+
                               that do not tolerate the taint.
-                              Valid effects are NoSchedule, PreferNoSchedule and NoExecute.
+
+                              Valid effects are NoSchedule, PreferNoSchedule and NoExecute.'
                             type: string
                           key:
                             description: Required. The taint key to be applied to
@@ -348,11 +405,13 @@ spec:
                       type: array
                       x-kubernetes-list-type: set
                     topology:
-                      description: |-
-                        topology is the topology that associated with this ResourceFlavor.
+                      description: 'topology is the topology that associated with
+                        this ResourceFlavor.
+
 
                         This is a beta field and requires enabling the TopologyAwareScheduling
-                        feature gate.
+
+                        feature gate.'
                       properties:
                         levels:
                           description: levels define the levels of topology.
@@ -380,9 +439,10 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               flavorsReservation:
-                description: |-
-                  flavorsReservation are the reserved quotas, by flavor currently in use by the
-                  workloads assigned to this LocalQueue.
+                description: 'flavorsReservation are the reserved quotas, by flavor
+                  currently in use by the
+
+                  workloads assigned to this LocalQueue.'
                 items:
                   properties:
                     name:
@@ -428,9 +488,10 @@ spec:
                 format: int32
                 type: integer
               reservingWorkloads:
-                description: |-
-                  reservingWorkloads is the number of workloads in this LocalQueue
-                  reserving quota in a ClusterQueue and that haven't finished yet.
+                description: 'reservingWorkloads is the number of workloads in this
+                  LocalQueue
+
+                  reserving quota in a ClusterQueue and that haven''t finished yet.'
                 format: int32
                 type: integer
             type: object
@@ -468,19 +529,28 @@ spec:
         description: LocalQueue is the Schema for the localQueues API
         properties:
           apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
+            description: 'APIVersion defines the versioned schema of this representation
+              of an object.
+
+              Servers should convert recognized schemas to the latest internal value,
+              and
+
               may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
             type: string
           kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
+            description: 'Kind is a string value representing the REST resource this
+              object represents.
+
+              Servers may infer this from the endpoint the client submits requests
+              to.
+
               Cannot be updated.
+
               In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
             type: string
           metadata:
             type: object
@@ -497,42 +567,60 @@ spec:
                 - message: field is immutable
                   rule: self == oldSelf
               fairSharing:
-                description: |-
-                  fairSharing defines the properties of the LocalQueue when
+                description: 'fairSharing defines the properties of the LocalQueue
+                  when
+
                   participating in AdmissionFairSharing.  The values are only relevant
-                  if AdmissionFairSharing is enabled in the Kueue configuration.
+
+                  if AdmissionFairSharing is enabled in the Kueue configuration.'
                 properties:
                   weight:
                     anyOf:
                     - type: integer
                     - type: string
                     default: 1
-                    description: |-
-                      weight gives a comparative advantage to this ClusterQueue
+                    description: 'weight gives a comparative advantage to this ClusterQueue
+
                       or Cohort when competing for unused resources in the
+
                       Cohort.  The share is based on the dominant resource usage
+
                       above nominal quotas for each resource, divided by the
+
                       weight.  Admission prioritizes scheduling workloads from
+
                       ClusterQueues and Cohorts with the lowest share and
+
                       preempting workloads from the ClusterQueues and Cohorts
+
                       with the highest share.  A zero weight implies infinite
+
                       share value, meaning that this Node will always be at
+
                       disadvantage against other ClusterQueues and Cohorts.
-                      When not 0, Weight must be greater than 10^-9.
+
+                      When not 0, Weight must be greater than 10^-9.'
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
               stopPolicy:
                 default: None
-                description: |-
-                  stopPolicy - if set to a value different from None, the LocalQueue is considered Inactive,
+                description: 'stopPolicy - if set to a value different from None,
+                  the LocalQueue is considered Inactive,
+
                   no new reservation being made.
+
 
                   Depending on its value, its associated workloads will:
 
+
                   - None - Workloads are admitted
-                  - HoldAndDrain - Admitted workloads are evicted and Reserving workloads will cancel the reservation.
-                  - Hold - Admitted workloads will run to completion and Reserving workloads will cancel the reservation.
+
+                  - HoldAndDrain - Admitted workloads are evicted and Reserving workloads
+                  will cancel the reservation.
+
+                  - Hold - Admitted workloads will run to completion and Reserving
+                  workloads will cancel the reservation.'
                 enum:
                 - None
                 - Hold
@@ -543,47 +631,63 @@ spec:
             description: status is the status of the LocalQueue.
             properties:
               admittedWorkloads:
-                description: |-
-                  admittedWorkloads is the number of workloads in this LocalQueue
-                  admitted to a ClusterQueue and that haven't finished yet.
+                description: 'admittedWorkloads is the number of workloads in this
+                  LocalQueue
+
+                  admitted to a ClusterQueue and that haven''t finished yet.'
                 format: int32
                 type: integer
               conditions:
-                description: |-
-                  conditions hold the latest available observations of the LocalQueue
+                description: 'conditions hold the latest available observations of
+                  the LocalQueue
+
                   current state.
-                  conditions are limited to 16 items.
+
+                  conditions are limited to 16 items.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
                   properties:
                     lastTransitionTime:
-                      description: |-
-                        lastTransitionTime is the last time the condition transitioned from one status to another.
-                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      description: 'lastTransitionTime is the last time the condition
+                        transitioned from one status to another.
+
+                        This should be when the underlying condition changed.  If
+                        that is not known, then using the time when the API field
+                        changed is acceptable.'
                       format: date-time
                       type: string
                     message:
-                      description: |-
-                        message is a human readable message indicating details about the transition.
-                        This may be an empty string.
+                      description: 'message is a human readable message indicating
+                        details about the transition.
+
+                        This may be an empty string.'
                       maxLength: 32768
                       type: string
                     observedGeneration:
-                      description: |-
-                        observedGeneration represents the .metadata.generation that the condition was set based upon.
-                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
-                        with respect to the current state of the instance.
+                      description: 'observedGeneration represents the .metadata.generation
+                        that the condition was set based upon.
+
+                        For instance, if .metadata.generation is currently 12, but
+                        the .status.conditions[x].observedGeneration is 9, the condition
+                        is out of date
+
+                        with respect to the current state of the instance.'
                       format: int64
                       minimum: 0
                       type: integer
                     reason:
-                      description: |-
-                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
-                        Producers of specific condition types may define expected values and meanings for this field,
+                      description: 'reason contains a programmatic identifier indicating
+                        the reason for the condition''s last transition.
+
+                        Producers of specific condition types may define expected
+                        values and meanings for this field,
+
                         and whether the values are considered a guaranteed API.
+
                         The value should be a CamelCase string.
-                        This field may not be empty.
+
+                        This field may not be empty.'
                       maxLength: 1024
                       minLength: 1
                       pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
@@ -591,8 +695,8 @@ spec:
                     status:
                       description: status of the condition, one of True, False, Unknown.
                       enum:
-                      - "True"
-                      - "False"
+                      - 'True'
+                      - 'False'
                       - Unknown
                       type: string
                     type:
@@ -627,10 +731,13 @@ spec:
                           - type: string
                           pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
-                        description: |-
-                          consumedResources represents the aggregated usage of resources over time,
+                        description: 'consumedResources represents the aggregated
+                          usage of resources over time,
+
                           with decaying function applied.
-                          The value is populated if usage consumption functionality is enabled in Kueue config.
+
+                          The value is populated if usage consumption functionality
+                          is enabled in Kueue config.'
                         type: object
                       lastUpdate:
                         description: lastUpdate is the time when share and consumed
@@ -642,23 +749,30 @@ spec:
                     - lastUpdate
                     type: object
                   weightedShare:
-                    description: |-
-                      weightedShare represents the maximum of the ratios of usage
+                    description: 'weightedShare represents the maximum of the ratios
+                      of usage
+
                       above nominal quota to the lendable resources in the
+
                       Cohort, among all the resources provided by the Node, and
+
                       divided by the weight.  If zero, it means that the usage of
+
                       the Node is below the nominal quota.  If the Node has a
+
                       weight of zero and is borrowing, this will return
-                      9223372036854775807, the maximum possible share value.
+
+                      9223372036854775807, the maximum possible share value.'
                     format: int64
                     type: integer
                 required:
                 - weightedShare
                 type: object
               flavorsReservation:
-                description: |-
-                  flavorsReservation are the reserved quotas, by flavor currently in use by the
-                  workloads assigned to this LocalQueue.
+                description: 'flavorsReservation are the reserved quotas, by flavor
+                  currently in use by the
+
+                  workloads assigned to this LocalQueue.'
                 items:
                   properties:
                     name:
@@ -699,9 +813,10 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               flavorsUsage:
-                description: |-
-                  flavorsUsage are the used quotas, by flavor currently in use by the
-                  workloads assigned to this LocalQueue.
+                description: 'flavorsUsage are the used quotas, by flavor currently
+                  in use by the
+
+                  workloads assigned to this LocalQueue.'
                 items:
                   properties:
                     name:
@@ -747,9 +862,10 @@ spec:
                 format: int32
                 type: integer
               reservingWorkloads:
-                description: |-
-                  reservingWorkloads is the number of workloads in this LocalQueue
-                  reserving quota in a ClusterQueue and that haven't finished yet.
+                description: 'reservingWorkloads is the number of workloads in this
+                  LocalQueue
+
+                  reserving quota in a ClusterQueue and that haven''t finished yet.'
                 format: int32
                 type: integer
             type: object

@@ -38,13 +38,15 @@ type ModelArtifactProvenance struct {
 
 // ModelArtifactSpec defines the desired state of ModelArtifact — a model's source,
 // format, and provenance/license gate, verified by the model-onboarding Argo pipeline.
+// +kubebuilder:validation:XValidation:rule="(self.format == 'image') == (self.source.type == 'oci')",message="format image is exactly an oci source: an image that serves the model"
 type ModelArtifactSpec struct {
 	// source is the model's origin (Hugging Face Hub, OCI, S3, GCS, or PVC).
 	// +required
 	Source SourceRef `json:"source"`
 
-	// format is the artifact's serialization format.
-	// +kubebuilder:validation:Enum=safetensors;gguf;lora
+	// format is the artifact's serialization format; image for a model that ships as an image that
+	// serves it (an NVIDIA NIM, source type oci), which a nim ServingClass's pools run.
+	// +kubebuilder:validation:Enum=safetensors;gguf;lora;image
 	// +required
 	Format string `json:"format"`
 

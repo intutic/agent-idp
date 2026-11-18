@@ -76,6 +76,8 @@ test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-b
 	@for p in providers/*/Makefile; do $(MAKE) -C "$${p%/Makefile}" test || exit 1; done
 	@# The arc-shim every Python catalog harness is built on: standard library only, so no venv.
 	cd images/arc-shim && python3 -W ignore::ResourceWarning -m unittest -q test_arc_shim test_families
+	@# The model onboarding step's registry handling (its dependencies stubbed).
+	cd images/model-onboard && python3 -m unittest -q test_onboard
 	@# A harness image's own adapter tests, beside its main.py.
 	@for t in images/harness-*/test_main.py; do (cd $$(dirname $$t) && PYTHONPATH=../arc-shim python3 -m unittest -q test_main) || exit 1; done
 	@# The TypeScript ARC SDK (Node 24): its typecheck (tests and example too) and its tests.
@@ -377,6 +379,11 @@ fleet-up-vcluster: ## Provider-hub slice 10 (M23i): the OCM lane plus a vCluster
 	hack/fleet/bootstrap-fleet.sh
 	hack/fleet/bootstrap-fleet-vcluster.sh
 
+.PHONY: fleet-up-multikueue
+fleet-up-multikueue: ## M23j: the OCM lane, with the hub's Kueue a MultiKueue manager and the EU and US spokes its workers (builds on a multiKueue kueue-job PipelineClass). Run hack/kind/bootstrap.sh first.
+	hack/fleet/bootstrap-fleet.sh
+	hack/fleet/setup-multikueue.sh
+
 .PHONY: fleet-down
 fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager and Karmada control plane are left in place).
 	-$(KIND) delete cluster --name agentidp-spoke-eu
@@ -472,7 +479,7 @@ e2e-full: ## Budget ~2h: the suite has outgrown both of its old limits (see belo
 		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=110m -timeout 120m
 
 # The fleet specs: M23 and M23b-M23f (M23a is single-cluster residency, not a fleet spec).
-E2E_FLEET_SPECS := M23[b-i]?:
+E2E_FLEET_SPECS := M23[b-j]?:
 
 .PHONY: e2e-fleet
 e2e-fleet: ## The fleet specs (M23, M23b-M23f) against whichever fleet lane is up: fleet-up, fleet-up-karmada or fleet-up-mixed. The lanes' own kubeconfig and Karmada paths come from FLEET_KUBECONFIG and KARMADA_KUBECONFIG, as the bootstraps write them.

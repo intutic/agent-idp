@@ -34,6 +34,7 @@ import (
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner"
+	"github.com/intutic/agent-idp/pkg/pipelinerunner/job"
 )
 
 // ModelBuildReconciler reconciles a ModelBuild object: submits spec.pipelineRef (a
@@ -82,7 +83,9 @@ func (r *ModelBuildReconciler) runnerFor(ctx context.Context, mb *platformv1beta
 		}
 		return nil, "", "", err
 	}
-	if ready {
+	// A kueue-job build is a Job here: cancelling it needs no engine, so deletion never waits for one.
+	localRun := !mb.DeletionTimestamp.IsZero() && class.Spec.Provider == platformv1beta1.PipelineProviderKueueJob
+	if ready && !localRun {
 		if c := meta.FindStatusCondition(class.Status.Conditions, "Ready"); c == nil || c.Status != metav1.ConditionTrue {
 			msg := fmt.Sprintf("PipelineClass %q is not Ready", name)
 			if c != nil && c.Message != "" {
@@ -90,6 +93,9 @@ func (r *ModelBuildReconciler) runnerFor(ctx context.Context, mb *platformv1beta
 			}
 			return nil, "PipelineClassNotReady", msg, nil
 		}
+	}
+	if class.Spec.Provider == platformv1beta1.PipelineProviderKueueJob && class.Spec.KueueJob != nil {
+		return &job.Runner{Client: r.Client, Class: class.Spec.KueueJob}, "", "", nil
 	}
 	if class.Spec.Provider == platformv1beta1.PipelineProviderKubeflow && class.Spec.KubeflowPipelines != nil {
 		if r.Kubeflow != nil {
@@ -112,6 +118,8 @@ func (r *ModelBuildReconciler) bucket() string {
 const ownerKindModelBuild = "ModelBuild"
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds,verbs=get;list;watch;create;update;patch;delete
+// A kueue-job class's builds are Jobs (pkg/pipelinerunner/job), read uncached.
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;create;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelbuilds/finalizers,verbs=update
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch;create
@@ -282,14 +290,60 @@ func (r *ModelBuildReconciler) submitQueueName(ctx context.Context, mb *platform
 	if !r.KueueEnabled {
 		return ""
 	}
+	if tenant := r.buildTenant(ctx, mb); tenant != "" {
+		return pkgkueue.QueueName(tenant)
+	}
+	return r.DefaultKueueQueue
+}
+
+// buildTenant is the tenant of the one Workspace in mb's namespace, or "".
+func (r *ModelBuildReconciler) buildTenant(ctx context.Context, mb *platformv1beta1.ModelBuild) string {
 	var workspaces platformv1beta1.WorkspaceList
 	if err := r.List(ctx, &workspaces, client.InNamespace(mb.Namespace)); err != nil {
-		return r.DefaultKueueQueue
+		return ""
 	}
-	if len(workspaces.Items) != 1 || workspaces.Items[0].Spec.TenantRef == "" {
-		return r.DefaultKueueQueue
+	if len(workspaces.Items) != 1 {
+		return ""
 	}
-	return pkgkueue.QueueName(workspaces.Items[0].Spec.TenantRef)
+	return workspaces.Items[0].Spec.TenantRef
+}
+
+// reasonUnsupportedPipeline is a build's TrainingComplete reason when its spec does not fit its
+// kueue-job class: a pipeline the class does not run, an openrl build (two steps), or a
+// MultiKueue build with no tenant to queue it for.
+const reasonUnsupportedPipeline = "UnsupportedPipeline"
+
+// submitQueue is the Kueue queue a build's run is labelled with (submitQueueName), and for a build
+// on a kueue-job class, why the class cannot run it. A MultiKueue class queues its builds in their
+// tenant's MultiKueue queue (tenant-<name>-mk), which carries the admission check that sends them
+// to the fleet.
+func (r *ModelBuildReconciler) submitQueue(ctx context.Context, mb *platformv1beta1.ModelBuild) (queue, refusal string, err error) {
+	queue = r.submitQueueName(ctx, mb)
+	if mb.Spec.PipelineClassName == "" {
+		return queue, "", nil
+	}
+	class := &platformv1beta1.PipelineClass{}
+	if err := r.Get(ctx, client.ObjectKey{Name: mb.Spec.PipelineClassName}, class); err != nil {
+		return "", "", err
+	}
+	k := class.Spec.KueueJob
+	if class.Spec.Provider != platformv1beta1.PipelineProviderKueueJob || k == nil {
+		return queue, "", nil
+	}
+	if mb.Spec.RL != nil {
+		return "", fmt.Sprintf("PipelineClass %s runs one container per build, and an openrl build is two steps: use an argo-workflows class", class.Name), nil
+	}
+	if !slices.ContainsFunc(k.Pipelines, func(p platformv1beta1.KueueJobPipeline) bool { return p.Name == mb.Spec.PipelineRef }) {
+		return "", fmt.Sprintf("PipelineClass %s runs no pipeline %q", class.Name, mb.Spec.PipelineRef), nil
+	}
+	if !k.MultiKueue {
+		return queue, "", nil
+	}
+	tenant := r.buildTenant(ctx, mb)
+	if tenant == "" {
+		return "", fmt.Sprintf("PipelineClass %s sends builds to the fleet in their tenant's MultiKueue queue, and namespace %s names no tenant: bind it with a Workspace", class.Name, mb.Namespace), nil
+	}
+	return pkgkueue.MultiKueueQueueName(tenant), "", nil
 }
 
 func (r *ModelBuildReconciler) submit(
@@ -340,7 +394,18 @@ func (r *ModelBuildReconciler) submit(
 		params["rl-command"] = shellQuote(append(slices.Clone(rl.Command), rl.Args...))
 	}
 
-	opts := pipelinerunner.SubmitOptions{QueueName: r.submitQueueName(ctx, mb)}
+	queue, refusal, err := r.submitQueue(ctx, mb)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if refusal != "" {
+		// The build's spec does not fit its class: final until the spec changes.
+		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
+			metav1.ConditionFalse, reasonUnsupportedPipeline, refusal)
+		mb.Status.Phase = platformv1beta1.PhaseFailed
+		return ctrl.Result{}, r.Status().Update(ctx, mb)
+	}
+	opts := pipelinerunner.SubmitOptions{QueueName: queue}
 	ref, err := runner.Submit(ctx, mb.Spec.PipelineRef, params, owner, opts)
 	if err != nil {
 		setCondition(&mb.Status.Conditions, mb.Generation, platformv1beta1.ConditionTrainingComplete,
