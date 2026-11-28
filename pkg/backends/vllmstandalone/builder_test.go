@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/backends/modelsync"
 )
 
@@ -84,6 +85,24 @@ func TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget(t *testing.T) {
 	}
 	if !sawKVCacheBudget {
 		t.Fatalf("args %v missing --kv-cache-memory-bytes (an absolute, host-independent budget)", args)
+	}
+}
+
+// A KAI share claims only its share of the GPU: the annotation KAI places it by, no whole GPU,
+// and --gpu-memory-utilization at the share (vLLM checks free memory against it at start).
+func TestBuildDeployment_KAIShare(t *testing.T) {
+	pool := testPool()
+	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "kai", GPUFraction: "0.5", Count: 1}
+	dep := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	if a := dep.Spec.Template.Annotations["gpu-fraction"]; a != "0.5" {
+		t.Errorf("gpu-fraction annotation = %q", a)
+	}
+	c := dep.Spec.Template.Spec.Containers[0]
+	if _, ok := c.Resources.Limits[hardware.GPUResourceName]; ok {
+		t.Errorf("limits %v: KAI refuses a share beside a whole GPU", c.Resources.Limits)
+	}
+	if got := argAfter(c, "--gpu-memory-utilization"); got != "0.5" {
+		t.Errorf("--gpu-memory-utilization = %q in %v", got, c.Args)
 	}
 }
 

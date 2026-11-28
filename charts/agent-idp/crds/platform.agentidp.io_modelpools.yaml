@@ -156,11 +156,21 @@ spec:
                       (time-slicing, no memory isolation), mps (NVIDIA MPS, the pod gets hostIPC) or mig (a MIG
                       slice, single strategy). The node's sharing is set up by the cluster (a GKE node pool's
                       gpu-sharing-strategy or partition size, or the GPU Operator's config); this selects it.
+                      kai is KAI Scheduler's own sharing of whole GPUs, gpuFraction of one each, with no node
+                      setup: Standalone pools whose pods KAI schedules (the operator's kai.enabled).
                     enum:
                     - none
                     - mig
                     - mps
                     - timeslice
+                    - kai
+                    type: string
+                  gpuFraction:
+                    description: |-
+                      gpuFraction is the share of one GPU KAI Scheduler reserves for each pod, from 0.001 to
+                      0.999 ("0.5": half the GPU's memory), when fractional is kai. KAI places pods by it and
+                      does not isolate GPU memory: an engine must keep to its share.
+                    pattern: ^0\.[0-9]{0,2}[1-9]$
                     type: string
                 type: object
                 x-kubernetes-validations:
@@ -172,6 +182,9 @@ spec:
                   rule: '!has(self.fractional) || self.fractional == ''none'' || (has(self.accelerator)
                     && self.accelerator.startsWith(''gpu-'') && (!has(self.count)
                     || self.count == 1))'
+                - message: 'gpuFraction is the share of a GPU KAI Scheduler gives:
+                    set it exactly when fractional is kai'
+                  rule: (has(self.fractional) && self.fractional == 'kai') == has(self.gpuFraction)
               quantization:
                 default: none
                 description: quantization selects a quantization/precision profile.

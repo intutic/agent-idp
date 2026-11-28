@@ -7,7 +7,8 @@ the pool's pods (the Standalone engines' Deployment, a RayService's workers).
 hardware:
   accelerator: gpu-l4   # none, gpu-l4, gpu-a100, gpu-h100, gpu-b200
   count: 1
-  fractional: none      # none, timeslice, mps, mig
+  fractional: none      # none, timeslice, mps, mig, kai
+  gpuFraction: "0.5"    # with fractional kai only: the share of one GPU
 ```
 
 ## The GPU model
@@ -38,6 +39,21 @@ sharing; the field selects nodes that have it:
 - `mig`: a MIG slice. GKE nodes with a `gpu-partition-size`, or GPU Operator nodes on the
   `single` MIG strategy. On GPU Operator nodes any slice size matches, since the product label
   names the profile.
+- `kai`: [KAI Scheduler](serving-schedulers.md) shares whole GPUs itself, no node setup:
+  `gpuFraction` of one GPU per pod, from 0.001 to 0.999. The pod requests no `nvidia.com/gpu` and
+  carries KAI's `gpu-fraction` annotation; KAI reserves the GPU with a pod of its own and places
+  shares on it until they add up to one. It needs:
+  - serving pods on KAI (the chart's `kai.enabled`), and a Standalone pool. A RayService is
+    refused: Ray counts a worker's GPUs from its `nvidia.com/gpu` limit, which a shared pod lacks.
+    A NIM is refused too: it sizes its engine to the whole GPU it sees.
+  - NVIDIA's container toolkit on the GPU nodes (the GPU Operator, on CDI): KAI points a shared pod
+    at its GPU through it. GKE's own device plugin is not enough; the GKE lane's `GPU_MODE=kai`
+    installs the GPU Operator as NVIDIA documents for GKE.
+
+  KAI (in its default `NonMemoryEnforced` mode) does not isolate GPU memory, so each engine is held
+  to its share: vLLM gets `--gpu-memory-utilization` at the share, SGLang's
+  `--mem-fraction-static` is scaled by it. An engine that outgrows its share takes memory from
+  the pods beside it.
 
 ## Allocating GPUs by DRA
 

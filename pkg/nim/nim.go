@@ -239,6 +239,8 @@ func Refusal(s *platformv1beta1.ModelPoolSpec) string {
 		return "a NIM exports no queue metric this operator scales on: use autoscaling.metric CPU"
 	case !hardware.Accelerated(s.Hardware):
 		return "a NIM runs on a GPU: set hardware.accelerator and count"
+	case hardware.KAIShare(s.Hardware):
+		return "a NIM sizes its engine to the whole GPU it sees, beyond a KAI share: drop hardware.fractional kai"
 	case mostReplicas(s) > 1 && (s.Storage == nil || s.Storage.Cache == nil || s.Storage.Cache.AccessMode != "ReadWriteMany"):
 		return fmt.Sprintf("a NIM's replicas share one model cache volume, and this pool runs up to %d: "+
 			"set storage.cache with accessMode ReadWriteMany, or one replica", mostReplicas(s))

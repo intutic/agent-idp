@@ -47,6 +47,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/gateway"
 	"github.com/intutic/agent-idp/pkg/inference"
+	"github.com/intutic/agent-idp/pkg/kai"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 	"github.com/intutic/agent-idp/pkg/ray"
@@ -214,6 +215,42 @@ var _ = Describe("ModelPoolReconciler", func() {
 		cond := apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
 		Expect(cond.Reason).To(Equal("UnsupportedHardware"))
 		Expect(cond.Message).To(ContainSubstring("fractional"))
+	})
+
+	It("serves a KAI GPU share only where KAI schedules serving pods, on a Standalone pool", func() {
+		artifact := newVerifiedArtifact("kai-share-artifact-" + randSuffix())
+		name := "kai-share-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "kai", GPUFraction: "0.5", Count: 1}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		serving := func(r *ModelPoolReconciler) *metav1.Condition {
+			_, _ = r.Reconcile(ctx, req)
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+			return apimeta.FindStatusCondition(pool.Status.Conditions, platformv1beta1.ConditionServing)
+		}
+
+		cond := serving(&ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier})
+		Expect(cond.Reason).To(Equal("UnsupportedHardware"))
+		Expect(cond.Message).To(ContainSubstring("KAI does not schedule serving pods here"))
+
+		queue := &unstructured.Unstructured{}
+		queue.SetGroupVersionKind(kai.QueueGVK)
+		queue.SetName("kai-share-" + randSuffix())
+		Expect(unstructured.SetNestedField(queue.Object, map[string]any{}, "spec", "resources")).To(Succeed())
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, queue) })
+		cond = serving(&ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier,
+			ServingScheduler: kai.ServingSchedulerKAI, KAIDefaultQueue: queue.GetName()})
+		Expect(cond.Reason).NotTo(Equal("UnsupportedHardware"))
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		Expect(dep.Spec.Template.Annotations).To(HaveKeyWithValue("gpu-fraction", "0.5"))
+		Expect(dep.Spec.Template.Spec.SchedulerName).To(Equal(kai.SchedulerName))
+		Expect(dep.Spec.Template.Spec.Containers[0].Resources.Limits).NotTo(HaveKey(corev1.ResourceName("nvidia.com/gpu")))
 	})
 
 	It("scales a Standalone pool with an HPA when maxReplicas lies above its floor, without resetting replicas on the way in, and drops the HPA on the way out", func() {

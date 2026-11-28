@@ -99,10 +99,28 @@ var sharing = map[string]struct{ gke, gfd string }{
 
 // fractional answers h's GPU-sharing strategy, "" when it asks for whole GPUs.
 func fractional(h *platformv1beta1.HardwareSpec) string {
-	if h.Fractional == "none" {
-		return ""
+	if h.Fractional == "none" || h.Fractional == FractionalKAI {
+		return "" // a KAI share sits on a whole, unshared GPU: KAI does the sharing, not the node
 	}
 	return h.Fractional
+}
+
+// FractionalKAI is hardware.fractional for KAI Scheduler's GPU sharing: the pod requests no
+// nvidia.com/gpu and carries KAI's gpu-fraction annotation; KAI reserves the GPU and places
+// several such pods on it.
+const FractionalKAI = "kai"
+
+// KAIShare reports whether h asks for a KAI GPU share.
+func KAIShare(h *platformv1beta1.HardwareSpec) bool {
+	return Accelerated(h) && h.Fractional == FractionalKAI && h.GPUFraction != ""
+}
+
+// PodAnnotations are the pod annotations h needs: KAI's gpu-fraction for a KAI share, else none.
+func PodAnnotations(h *platformv1beta1.HardwareSpec) map[string]string {
+	if !KAIShare(h) {
+		return nil
+	}
+	return map[string]string{"gpu-fraction": h.GPUFraction}
 }
 
 // Apply adds the GPU request/limit to container, and to podSpec the GPU-node toleration and a
@@ -112,15 +130,18 @@ func Apply(podSpec *corev1.PodSpec, container *corev1.Container, h *platformv1be
 	if !Accelerated(h) {
 		return
 	}
-	qty := *resource.NewQuantity(count(h), resource.DecimalSI)
-	if container.Resources.Limits == nil {
-		container.Resources.Limits = corev1.ResourceList{}
+	// A KAI share requests no device: KAI refuses a pod that also asks for a whole GPU.
+	if !KAIShare(h) {
+		qty := *resource.NewQuantity(count(h), resource.DecimalSI)
+		if container.Resources.Limits == nil {
+			container.Resources.Limits = corev1.ResourceList{}
+		}
+		if container.Resources.Requests == nil {
+			container.Resources.Requests = corev1.ResourceList{}
+		}
+		container.Resources.Limits[GPUResourceName] = qty
+		container.Resources.Requests[GPUResourceName] = qty
 	}
-	if container.Resources.Requests == nil {
-		container.Resources.Requests = corev1.ResourceList{}
-	}
-	container.Resources.Limits[GPUResourceName] = qty
-	container.Resources.Requests[GPUResourceName] = qty
 	podSpec.Tolerations = append(podSpec.Tolerations, corev1.Toleration{
 		Key: gpuTaintKey, Operator: corev1.TolerationOpEqual, Value: gpuTaintValue, Effect: corev1.TaintEffectNoSchedule,
 	})

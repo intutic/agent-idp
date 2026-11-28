@@ -41,6 +41,7 @@ package sglangstandalone
 
 import (
 	"fmt"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -137,6 +138,13 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 	if gpu {
 		cpuLimit, memoryLimit, memFraction = gpuCPULimit, gpuMemoryLimit, memFractionGPU
 	}
+	// SGLang sizes itself as a share of the whole GPU it sees: on a KAI share, of that share only,
+	// since KAI does not isolate the memory the pods beside it use.
+	if hardware.KAIShare(pool.Spec.Hardware) {
+		share, _ := strconv.ParseFloat(pool.Spec.Hardware.GPUFraction, 64) // the CRD's pattern makes it 0.001-0.999
+		gpuShare, _ := strconv.ParseFloat(memFractionGPU, 64)
+		memFraction = strconv.FormatFloat(gpuShare*share, 'f', 3, 64)
+	}
 	args := []string{
 		"--model-path", load.Ref,
 		"--served-model-name", pool.Spec.BaseModel,
@@ -205,7 +213,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 		Spec: appsv1.DeploymentSpec{
 			Replicas: replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool), Annotations: scrapeAnnotations(pool)}, Spec: podSpec},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool), Annotations: podAnnotations(pool)}, Spec: podSpec},
 		},
 	}
 }
@@ -222,11 +230,17 @@ func BuildService(pool *platformv1beta1.ModelPool) *corev1.Service {
 	}
 }
 
-// scrapeAnnotations has Prometheus scrape the engine's /metrics when the pool scales on its queue
-// (autoscaling.metric QueueDepth): its KEDA ScaledObject queries what Prometheus scraped.
-func scrapeAnnotations(pool *platformv1beta1.ModelPool) map[string]string {
+// podAnnotations are the pod's hardware annotations (a KAI GPU share), and Prometheus's scrape of
+// the engine's /metrics when the pool scales on its queue (autoscaling.metric QueueDepth): its
+// KEDA ScaledObject queries what Prometheus scraped.
+func podAnnotations(pool *platformv1beta1.ModelPool) map[string]string {
+	a := hardware.PodAnnotations(pool.Spec.Hardware)
 	if !pool.Spec.Autoscaling.ScalesOnQueueDepth() {
-		return nil
+		return a
 	}
-	return map[string]string{"prometheus.io/scrape": "true", "prometheus.io/port": fmt.Sprint(ServingPort), "prometheus.io/path": "/metrics"}
+	if a == nil {
+		a = map[string]string{}
+	}
+	a["prometheus.io/scrape"], a["prometheus.io/port"], a["prometheus.io/path"] = "true", fmt.Sprint(ServingPort), "/metrics"
+	return a
 }

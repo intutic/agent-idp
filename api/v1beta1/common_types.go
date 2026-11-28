@@ -206,6 +206,7 @@ var AllowedProviders = []string{
 // engine here runs on them.
 // +kubebuilder:validation:XValidation:rule="!has(self.accelerator) || !self.accelerator.startsWith('tpu-')",message="no serving engine here runs on TPUs: use a gpu-* accelerator, or none"
 // +kubebuilder:validation:XValidation:rule="!has(self.fractional) || self.fractional == 'none' || (has(self.accelerator) && self.accelerator.startsWith('gpu-') && (!has(self.count) || self.count == 1))",message="fractional GPU sharing needs a gpu-* accelerator and count 1: a workload gets one share of one GPU"
+// +kubebuilder:validation:XValidation:rule="(has(self.fractional) && self.fractional == 'kai') == has(self.gpuFraction)",message="gpuFraction is the share of a GPU KAI Scheduler gives: set it exactly when fractional is kai"
 type HardwareSpec struct {
 	// accelerator selects the compute class backing this workload: a gpu-* value requests count
 	// NVIDIA GPUs of that model, matched to nodes by the GKE accelerator label or the GPU
@@ -219,10 +220,19 @@ type HardwareSpec struct {
 	// (time-slicing, no memory isolation), mps (NVIDIA MPS, the pod gets hostIPC) or mig (a MIG
 	// slice, single strategy). The node's sharing is set up by the cluster (a GKE node pool's
 	// gpu-sharing-strategy or partition size, or the GPU Operator's config); this selects it.
-	// +kubebuilder:validation:Enum=none;mig;mps;timeslice
+	// kai is KAI Scheduler's own sharing of whole GPUs, gpuFraction of one each, with no node
+	// setup: Standalone pools whose pods KAI schedules (the operator's kai.enabled).
+	// +kubebuilder:validation:Enum=none;mig;mps;timeslice;kai
 	// +kubebuilder:default=none
 	// +optional
 	Fractional string `json:"fractional,omitempty"`
+
+	// gpuFraction is the share of one GPU KAI Scheduler reserves for each pod, from 0.001 to
+	// 0.999 ("0.5": half the GPU's memory), when fractional is kai. KAI places pods by it and
+	// does not isolate GPU memory: an engine must keep to its share.
+	// +kubebuilder:validation:Pattern=`^0\.[0-9]{0,2}[1-9]$`
+	// +optional
+	GPUFraction string `json:"gpuFraction,omitempty"`
 
 	// count is the number of accelerator units requested.
 	// +kubebuilder:validation:Minimum=0

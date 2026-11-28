@@ -145,6 +145,10 @@ func TestRefusalSharedCache(t *testing.T) {
 	if msg := Refusal(&spec); msg != "" {
 		t.Errorf("a shared cache: %s", msg)
 	}
+	spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1, Fractional: "kai", GPUFraction: "0.5"}
+	if msg := Refusal(&spec); !strings.Contains(msg, "KAI share") {
+		t.Errorf("a NIM on a KAI share: %q", msg)
+	}
 }
 
 func splitPath(p string) []string {

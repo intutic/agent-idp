@@ -125,6 +125,22 @@ func TestBuildDeployment_GPUPath(t *testing.T) {
 	}
 }
 
+func TestBuildDeployment_KAIShareScalesMemory(t *testing.T) {
+	pool := testPool()
+	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "kai", GPUFraction: "0.5", Count: 1}
+	dep := BuildDeployment(pool, gpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}))
+	c := dep.Spec.Template.Spec.Containers[0]
+	if got := argAfter(c.Args, "--mem-fraction-static"); got != "0.350" {
+		t.Errorf("--mem-fraction-static = %q, want 0.350 (0.70 of a half GPU)", got)
+	}
+	if dep.Spec.Template.Annotations["gpu-fraction"] != "0.5" {
+		t.Errorf("annotations %v", dep.Spec.Template.Annotations)
+	}
+	if _, ok := c.Resources.Limits[hardware.GPUResourceName]; ok {
+		t.Errorf("limits %v", c.Resources.Limits)
+	}
+}
+
 func TestBuildDeployment_MountsSharedMemoryAndCache(t *testing.T) {
 	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}))
 	var shm, cache *corev1.Volume

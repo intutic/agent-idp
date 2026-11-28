@@ -103,10 +103,10 @@ Running pods keep the scheduler that placed them. The pools move on their own:
   Workloads of your own on KAI need the label too.
 - **KAI's webhooks touch only KAI's pods.** They match `schedulerName: kai-scheduler` only, so
   stopping KAI never blocks other pods. KAI's pods themselves wait until it is back.
-- **GPU sharing.** KAI's fractional GPUs (`gpu-fraction`) are not wired to `hardware.fractional`.
-  The platform's GPU sharing stays the device plugin's time-slicing, MPS or MIG
-  ([gpu-hardware.md](gpu-hardware.md)). KAI's own sharing is checked on the GKE GPU lane with the
-  NIM run.
+- **GPU sharing.** `hardware.fractional: kai` with a `gpuFraction` puts a Standalone pool on a
+  share of a whole GPU that KAI divides itself ([gpu-hardware.md](gpu-hardware.md#sharing-a-gpu)).
+  It needs NVIDIA's container toolkit on the GPU nodes (the GPU Operator, on CDI). M66b checks it
+  on the GKE serving lane with `GPU_MODE=kai`: two pools on halves of one L4, and a third held.
 - **The Ray gang's size** is the head plus `minReplicas` workers: KAI v0.19 reads the worker
   group's `minReplicas` when Ray's in-tree autoscaling is on.
 

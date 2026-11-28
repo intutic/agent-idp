@@ -208,17 +208,19 @@ if [[ "${WITH_KVM:-0}" == "1" ]]; then
 fi
 
 # GPU_MODE (M56) is what the L4 pool offers: whole (the device plugin, one pod per GPU), timeslice
-# or mps (GKE's gpu-sharing-strategy, two clients per GPU), or dra (GKE's device plugin off, NVIDIA's
-# driver and DRA driver installed below, the operator at gpuAllocation dra). A pool's sharing is
-# fixed at creation: to switch modes, delete the l4-spot pool and rerun.
+# or mps (GKE's gpu-sharing-strategy, two clients per GPU), dra (GKE's device plugin off, NVIDIA's
+# driver and DRA driver installed below, the operator at gpuAllocation dra), or kai (M66b: GKE's
+# device plugin off, GKE's driver and NVIDIA's GPU Operator with CDI, KAI Scheduler sharing whole
+# GPUs, the operator at kai.enabled). A pool's sharing is fixed at creation: to switch modes,
+# delete the l4-spot pool and rerun.
 GPU_MODE="${GPU_MODE:-whole}"
 case "${GPU_MODE}" in
   whole) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=default"; GPU_POOL_FLAGS=() ;;
   timeslice) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=default,gpu-sharing-strategy=time-sharing,max-shared-clients-per-gpu=2"; GPU_POOL_FLAGS=() ;;
   mps) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=default,gpu-sharing-strategy=mps,max-shared-clients-per-gpu=2"; GPU_POOL_FLAGS=() ;;
-  dra) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=disabled"
+  dra|kai) GPU_ACCELERATOR="type=nvidia-l4,count=1,gpu-driver-version=disabled"
        GPU_POOL_FLAGS=(--node-labels "gke-no-default-nvidia-gpu-device-plugin=true,nvidia.com/gpu.present=true") ;;
-  *) echo "GPU_MODE must be whole, timeslice, mps or dra" >&2; exit 1 ;;
+  *) echo "GPU_MODE must be whole, timeslice, mps, dra or kai" >&2; exit 1 ;;
 esac
 
 # NO_GPU=1 skips the L4 pool (the closing lane's platform phase: CPUS_ALL_REGIONS leaves 6 vCPUs,
@@ -243,6 +245,40 @@ kc get nodes -o wide
 kc annotate storageclass standard-rwo storageclass.kubernetes.io/is-default-class=false --overwrite >/dev/null
 kc annotate storageclass standard storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
 GPU_VALUES=()
+# GPU_MODE=kai: KAI shares a GPU by reserving it whole and pointing the sharing pods at it through
+# NVIDIA's container toolkit, which GKE's device plugin does not provide. NVIDIA's GKE recipe: GKE's
+# driver installer, then the GPU Operator without its driver, on CDI, its toolkit in GKE's writable
+# /home/kubernetes/bin/nvidia, reading containerd's config from its file (GKE 1.33+). GKE admits
+# system-*-critical priority only under a ResourceQuota that names it. Then KAI without memory
+# enforcement and without a runtime class (CDI is the default device path).
+if [[ "${NO_GPU:-0}" != "1" && "${GPU_MODE}" == "kai" ]]; then
+  log "2e/5: GKE's NVIDIA driver, GPU Operator ${GPU_OPERATOR_VERSION} (CDI), KAI Scheduler ${KAI_VERSION} (GPU sharing)"
+  kc apply -f "${GKE_GPU_DRIVER_INSTALLER}" >/dev/null
+  kc create namespace gpu-operator --dry-run=client -o yaml | kc apply -f - >/dev/null
+  kc -n gpu-operator apply -f - >/dev/null <<'EOF'
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: gpu-operator-quota}
+spec:
+  hard: {pods: 100}
+  scopeSelector:
+    matchExpressions:
+    - {operator: In, scopeName: PriorityClass, values: [system-node-critical, system-cluster-critical]}
+EOF
+  helm upgrade --install gpu-operator gpu-operator --repo https://helm.ngc.nvidia.com/nvidia --version "${GPU_OPERATOR_VERSION}" \
+    --kubeconfig "${LANE_KUBECONFIG}" -n gpu-operator \
+    --set hostPaths.driverInstallDir=/home/kubernetes/bin/nvidia --set toolkit.installDir=/home/kubernetes/bin/nvidia \
+    --set cdi.enabled=true --set cdi.default=true --set driver.enabled=false \
+    --set 'toolkit.env[0].name=RUNTIME_CONFIG_SOURCE' --set-string 'toolkit.env[0].value=file' \
+    --wait --timeout 15m
+  helm upgrade --install kai-scheduler oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler --version "${KAI_VERSION}" \
+    --kubeconfig "${LANE_KUBECONFIG}" -n kai-scheduler --create-namespace \
+    --set global.gpuSharingMode=NonMemoryEnforced --set-string admission.gpuFractionRuntimeClassName="" \
+    --wait --timeout 10m
+  for _ in $(seq 60); do kc -n kai-scheduler get deployment kai-scheduler-default >/dev/null 2>&1 && break; sleep 5; done
+  kc -n kai-scheduler wait --for=condition=Available deployment --all --timeout=600s
+  GPU_VALUES=(--set kai.enabled=true)
+fi
 if [[ "${NO_GPU:-0}" != "1" && "${GPU_MODE}" == "dra" ]]; then
   log "2e/5: NVIDIA driver (GKE's installer) and NVIDIA's DRA driver ${NVIDIA_DRA_DRIVER_VERSION}"
   kc apply -f "${GKE_GPU_DRIVER_INSTALLER}" >/dev/null

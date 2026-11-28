@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/nim"
 )
 
@@ -145,6 +146,9 @@ func validateModelPool(pool *platformv1beta1.ModelPool) error {
 		return denyf("quantization=gguf is served by the ollama engine only (set spec.serving: {mode: Standalone, engine: ollama}); vLLM and SGLang serve safetensors/AWQ/GPTQ/FP8")
 	case ollama && q != "" && q != "none" && q != "gguf":
 		return denyf("the ollama engine serves GGUF models only: spec.quantization must be gguf (or none for an Ollama library model), not %s", q)
+	}
+	if hardware.KAIShare(pool.Spec.Hardware) && pool.Spec.Serving.Mode != "Standalone" {
+		return denyf("a KAI GPU share (hardware.fractional kai) serves Standalone pools: Ray counts a worker's GPUs from its nvidia.com/gpu limit, which a shared pod has none of")
 	}
 	// A Standalone pool with an autoscaler runs up to maxReplicas pods, all mounting the cache.
 	most := pool.Spec.Autoscaling.MinReplicas

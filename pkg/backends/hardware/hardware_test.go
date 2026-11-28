@@ -17,6 +17,7 @@ limitations under the License.
 package hardware
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -109,6 +110,29 @@ func TestApplySharing(t *testing.T) {
 	Apply(pod, &corev1.Container{}, &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "timeslice"})
 	if pod.HostIPC {
 		t.Error("only MPS needs the node's IPC namespace")
+	}
+}
+
+func TestApplyKAIShare(t *testing.T) {
+	h := &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: FractionalKAI, GPUFraction: "0.5"}
+	var spec corev1.PodSpec
+	var ctr corev1.Container
+	Apply(&spec, &ctr, h)
+	if _, ok := ctr.Resources.Limits[GPUResourceName]; ok {
+		t.Errorf("limits %v: a KAI share requests no whole GPU", ctr.Resources.Limits)
+	}
+	if len(spec.Tolerations) != 1 || spec.Affinity == nil {
+		t.Errorf("tolerations %v, affinity %v: it still runs on the GPU nodes of its model", spec.Tolerations, spec.Affinity)
+	}
+	// The share sits on a whole GPU: the model's nodes, without a node sharing strategy.
+	if terms := NodeTerms(h); !reflect.DeepEqual(terms, NodeTerms(&platformv1beta1.HardwareSpec{Accelerator: "gpu-l4"})) {
+		t.Errorf("node terms %v", terms)
+	}
+	if a := PodAnnotations(h); a["gpu-fraction"] != "0.5" || len(a) != 1 {
+		t.Errorf("annotations %v", a)
+	}
+	if a := PodAnnotations(&platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "timeslice"}); a != nil {
+		t.Errorf("annotations %v: only a KAI share has one", a)
 	}
 }
 

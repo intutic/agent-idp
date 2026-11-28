@@ -87,6 +87,20 @@ func TestBuildDeploymentPullsAndServesUnderBaseModel(t *testing.T) {
 	}
 }
 
+func TestBuildDeploymentKAIShare(t *testing.T) {
+	pool := testPool()
+	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "kai", GPUFraction: "0.25", Count: 1}
+	dep := BuildDeployment(pool, "ollama/ollama:0.40.2", modelsync.Plan(pool, "artifact", "", "qwen2.5:0.5b", modelsync.Options{}))
+	if dep.Spec.Template.Annotations["gpu-fraction"] != "0.25" {
+		t.Errorf("annotations %v", dep.Spec.Template.Annotations)
+	}
+	if len(dep.Spec.Template.Spec.Containers[0].Resources.Limits) != 0 {
+		if _, ok := dep.Spec.Template.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]; ok {
+			t.Errorf("a KAI share requests no whole GPU")
+		}
+	}
+}
+
 func TestBuildDeploymentImportsASyncedGGUF(t *testing.T) {
 	pool := testPool()
 	load := modelsync.Plan(pool, "qwen-gguf", "s3://models/team-a/qwen-gguf", "unused", modelsync.Options{ClientImage: "rclone:x", Endpoint: "http://minio:9000"})

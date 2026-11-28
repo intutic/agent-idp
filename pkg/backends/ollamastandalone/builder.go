@@ -186,7 +186,8 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 		Spec: appsv1.DeploymentSpec{
 			Replicas: replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool)}, Spec: podSpec},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool),
+				Annotations: hardware.PodAnnotations(pool.Spec.Hardware)}, Spec: podSpec},
 		},
 	}
 }

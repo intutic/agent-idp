@@ -439,9 +439,18 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 // unsupportedGPU says why pool's GPU cannot be allocated the way this operator allocates GPUs
-// ("" when it can): DRA allocation serves Standalone pools with whole GPUs.
+// ("" when it can): DRA allocation serves Standalone pools with whole GPUs, and a KAI share needs
+// KAI to schedule the pool's pods.
 func (r *ModelPoolReconciler) unsupportedGPU(pool *platformv1beta1.ModelPool) string {
 	h := pool.Spec.Hardware
+	if hardware.KAIShare(h) && r.GPUAllocation != hardware.AllocationDRA {
+		switch {
+		case r.ServingScheduler != kai.ServingSchedulerKAI:
+			return "hardware.fractional kai is KAI Scheduler's GPU sharing, and KAI does not schedule serving pods here (the chart's kai.enabled)"
+		case pool.Spec.Serving.Mode != servingModeStandalone:
+			return "a KAI GPU share serves Standalone pools: Ray counts a worker's GPUs from its nvidia.com/gpu limit, which a shared pod has none of"
+		}
+	}
 	if r.GPUAllocation != hardware.AllocationDRA || !hardware.Accelerated(h) {
 		return ""
 	}

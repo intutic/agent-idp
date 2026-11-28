@@ -33,11 +33,12 @@ up)
     gcloud compute routers nats create "${NAT}" --router "${ROUTER}" --region "${REGION}" \
       --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges
   if ! gcloud compute instances describe "${VM}" --zone "${ZONE}" >/dev/null 2>&1; then
-    # pd-standard: the project's SSD quota is small (docs/lanes/live-gke-lanes.md).
+    # pd-standard: the project's SSD quota is small (docs/lanes/live-gke-lanes.md). Its IOPS scale
+    # with size: at 200 GB the platform's install saturated it and helm --wait timed out (2026-11-17).
     gcloud compute instances create "${VM}" --zone "${ZONE}" --machine-type "${MACHINE}" \
       --enable-nested-virtualization --min-cpu-platform "Intel Cascade Lake" \
       --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud \
-      --boot-disk-size 200GB --boot-disk-type pd-standard --no-address --labels purpose=agentidp-lane
+      --boot-disk-size "${KVM_GCE_DISK:-1000GB}" --boot-disk-type pd-standard --no-address --labels purpose=agentidp-lane
   fi
   for _ in $(seq 1 30); do ssh_vm true 2>/dev/null && break; sleep 10; done
   ssh_vm "set -e; test -c /dev/kvm

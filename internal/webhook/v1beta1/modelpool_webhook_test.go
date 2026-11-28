@@ -62,6 +62,27 @@ var _ = Describe("ModelPool Webhook", func() {
 			Expect(k8sClient.Create(ctx, gpu)).To(Succeed())
 			DeferCleanup(func() { deleteAndWait(gpu) })
 		})
+
+		It("admits a KAI share of a GPU on a Standalone pool, with its fraction, and nothing less", func() {
+			kaiShare := func(name, fractional, fraction string) *platformv1beta1.ModelPool {
+				p := newPool(uniqueName(name), "")
+				p.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "Standalone"}
+				p.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: fractional, GPUFraction: fraction, Count: 1}
+				return p
+			}
+			half := kaiShare("pool-kai", "kai", "0.5")
+			Expect(k8sClient.Create(ctx, half)).To(Succeed())
+			DeferCleanup(func() { deleteAndWait(half) })
+
+			Expect(k8sClient.Create(ctx, kaiShare("pool-kai-nofrac", "kai", ""))).To(MatchError(ContainSubstring("exactly when fractional is kai")))
+			Expect(k8sClient.Create(ctx, kaiShare("pool-mps-frac", "mps", "0.5"))).To(MatchError(ContainSubstring("exactly when fractional is kai")))
+			for _, bad := range []string{"1", "0.0", "1.5", "0.5000", ".5"} {
+				Expect(k8sClient.Create(ctx, kaiShare("pool-kai-bad", "kai", bad))).To(MatchError(ContainSubstring("gpuFraction")), bad)
+			}
+			ray := kaiShare("pool-kai-ray", "kai", "0.25")
+			ray.Spec.Serving = platformv1beta1.ModelPoolServing{Mode: "RayService"}
+			Expect(k8sClient.Create(ctx, ray)).To(MatchError(ContainSubstring("serves Standalone pools")))
+		})
 	})
 
 	Context("quantization validation", func() {

@@ -191,6 +191,11 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 	}
 	load.Attach(&podSpec)
 	hardware.Apply(&podSpec, &podSpec.Containers[0], pool.Spec.Hardware)
+	// On a KAI share vLLM must claim only its share: at start it checks that free GPU memory covers
+	// --gpu-memory-utilization of the whole GPU (0.9 by default), which a second pod would fail.
+	if hardware.KAIShare(pool.Spec.Hardware) {
+		podSpec.Containers[0].Args = append(podSpec.Containers[0].Args, "--gpu-memory-utilization", pool.Spec.Hardware.GPUFraction)
+	}
 
 	labels := selectorLabels(pool)
 	return &appsv1.Deployment{
@@ -199,7 +204,7 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 		Spec: appsv1.DeploymentSpec{
 			Replicas: replicas,
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool), Annotations: scrapeAnnotations(pool)}, Spec: podSpec},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: podLabels(pool), Annotations: podAnnotations(pool)}, Spec: podSpec},
 		},
 	}
 }
@@ -216,11 +221,17 @@ func BuildService(pool *platformv1beta1.ModelPool) *corev1.Service {
 	}
 }
 
-// scrapeAnnotations has Prometheus scrape the engine's /metrics when the pool scales on its queue
-// (autoscaling.metric QueueDepth): its KEDA ScaledObject queries what Prometheus scraped.
-func scrapeAnnotations(pool *platformv1beta1.ModelPool) map[string]string {
+// podAnnotations are the pod's hardware annotations (a KAI GPU share), and Prometheus's scrape of
+// the engine's /metrics when the pool scales on its queue (autoscaling.metric QueueDepth): its
+// KEDA ScaledObject queries what Prometheus scraped.
+func podAnnotations(pool *platformv1beta1.ModelPool) map[string]string {
+	a := hardware.PodAnnotations(pool.Spec.Hardware)
 	if !pool.Spec.Autoscaling.ScalesOnQueueDepth() {
-		return nil
+		return a
 	}
-	return map[string]string{"prometheus.io/scrape": "true", "prometheus.io/port": fmt.Sprint(ServingPort), "prometheus.io/path": "/metrics"}
+	if a == nil {
+		a = map[string]string{}
+	}
+	a["prometheus.io/scrape"], a["prometheus.io/port"], a["prometheus.io/path"] = "true", fmt.Sprint(ServingPort), "/metrics"
+	return a
 }

@@ -118,7 +118,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 19 | M63 | The out-of-tree sandbox provider contract (`external` classes, Native services; docs/spec/sandbox-provider-contract.md), the provider inventory (`PlatformInventory.status.providers`), the conformance suite (`make sandbox-conformance`). Done 2026-11-16: envtest; conformance on kind, `gvisor` and `substrate-gvisor` pass every check (docs/conformance/sandbox) | kind |
 | 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there). Done 2026-11-16: envtest on KubeVirt's real VMI CRD; M64 on the GCE KVM lane, every conformance check | GCE KVM lane; x86_64 kind by emulation |
 | 21 | M65 | Puter beside the platform (hack/puter): upstream's image, its AI on the platform's models through a model-client External agent and puter-model-adapter, sign-in through a Dex client (`dex.extraClients`), a user's files for agents through puter-mcp on a folder-scoped Puter token. Done 2026-11-16: envtest; M65 2/2 on kind | kind, nightly |
-| 22 | M66 | KAI Scheduler in place of Volcano (`kai.enabled`, `WITH_KAI=1`): Ray pools gang-schedule and Standalone pools schedule through KAI, each tenant's in its own Queue with GPUs held to `maxGPUs`; a pool says why it cannot be placed (`Unschedulable`, under any scheduler). Done 2026-11-16: envtest; M66 2/2 on kind on KAI, M12e on Volcano | kind |
+| 22 | M66 | KAI Scheduler in place of Volcano (`kai.enabled`, `WITH_KAI=1`): Ray pools gang-schedule and Standalone pools schedule through KAI, each tenant's in its own Queue with GPUs held to `maxGPUs`; a pool says why it cannot be placed (`Unschedulable`, under any scheduler). Done 2026-11-16: envtest; M66 2/2 on kind on KAI, M12e on Volcano. KAI's GPU sharing (`hardware.fractional: kai`) added 2026-11-28, gated by M66b on the GKE L4 lane (`GPU_MODE=kai`) | kind; GKE GPU lane |
 | 23 | M23j | MultiKueue on the OCM fleet: a `kueue-job` PipelineClass runs a build as one Job that Kueue admits, and with `multiKueue` through each tenant's MultiKueue queue on a fleet worker; the operator makes the tenants' queues on the hub and, by ManifestWork, on the workers; Kueue v0.20.6 | OCM fleet lane |
 | 24 | M67 | NVIDIA NIM: a `nim` ServingClass runs a pool's NIM image (an `oci` ModelArtifact of format `image`, its manifest verified by onboarding) as a NIM Operator NIMService pinned to that digest, on the pool's GPUs; the GPU run on the GKE serving lane (`WITH_NIM=1`) | envtest; GKE GPU lane: M67 passed 2026-11-28 (Llama 3.1 8B NIM on one L4) |
 
@@ -433,7 +433,21 @@ Each slice has a live gate and waits for a go-ahead before the next.
   default-queue (quota 0) and never schedules; KAI's pod webhooks match only its own pods. A
   queue per tenant reuses `maxGPUs` as Kueue already does for builds, so one number caps a
   tenant's GPUs for training and serving. KAI's fractional GPUs are left to the GKE GPU lane
-  (slice 24): `hardware.fractional` stays the device plugin's.
+  (slice 24): `hardware.fractional` stays the device plugin's. (Superseded 2026-11-28, below.)
+
+### Part 2: KAI's GPU sharing is `hardware.fractional: kai` — 2026-11-28
+
+- Decision: `fractional: kai` with `gpuFraction` (0.001 to 0.999; CEL ties the two) gives a
+  Standalone pool's pods KAI's `gpu-fraction` annotation and no `nvidia.com/gpu`; the engine is
+  held to its share (vLLM's `--gpu-memory-utilization`, SGLang's `--mem-fraction-static` scaled).
+  Refused with a reason: off KAI (`UnsupportedHardware`), on a RayService (admission and
+  reconcile), on a NIM, and under DRA allocation. One share of one GPU, like the other modes.
+- Rationale: it shares GPUs without node-pool setup, which the device plugin's modes need. Ray
+  derives a worker's GPUs from its `nvidia.com/gpu` limit, and a NIM sizes itself to the whole GPU
+  it sees, so neither keeps to a share. KAI v0.19's default mode isolates no memory, so each
+  engine's own memory flag does. KAI points a shared pod at its GPU through NVIDIA's container
+  toolkit, which GKE's device plugin lacks: the GKE lane's `GPU_MODE=kai` follows NVIDIA's GKE
+  recipe (GPU Operator v26.7.3, its driver off, CDI default). Gate: M66b on one L4.
 
 ### Part 2: MultiKueue builds as Jobs, the wiring by script — 2026-11-17
 
