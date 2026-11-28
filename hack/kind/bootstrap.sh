@@ -431,7 +431,7 @@ helm upgrade --install external-secrets external-secrets/external-secrets \
   --version "${EXTERNAL_SECRETS_VERSION}" -n external-secrets --create-namespace \
   --wait --timeout 5m
 
-log "14/15: build + load our own images (controller, guardian, intutic-proxy, intutic-gates, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, openrl-server, openrl-tiny-loop, harness-echo, harness-chat + the light and vendor catalog harnesses, a2acaller, memory-mcp)"
+log "14/15: build + load our own images (controller, guardian, intutic-proxy, intutic-gates, nemo-shim, gateway-extproc, usage-ingest, mockllm, mock-mcp, mock-billing, mock-utcp, mock-multica, connector, sandbox-server, sandbox-exec, openrl-server, openrl-tiny-loop, harness-echo, model-onboard, harbor-runner, harness-chat + the light and vendor catalog harnesses, a2acaller, memory-mcp)"
 kubectl create ns "${AGENTIDP_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 # GOTCHA (found live, kind, Aug 2026): a buildx-backed `docker build` attaches a
 # provenance/SBOM attestation manifest to the image by default, turning even a
@@ -479,6 +479,9 @@ image harness-echo "${ROOT_DIR}" -f "${ROOT_DIR}/images/harness-echo/Dockerfile"
 image model-onboard "${ROOT_DIR}/images/model-onboard" \
   --build-arg "HUGGINGFACE_HUB_VERSION=${HUGGINGFACE_HUB_VERSION}" --build-arg "BOTO3_VERSION=${BOTO3_VERSION}" \
   --build-arg "REQUESTS_VERSION=${REQUESTS_VERSION}"
+# Harbor's runner with the platform's environment plug-in (images/harbor-runner): M60 and M60b run it
+# as a Job. Before 2026-11-28 nothing built it, so a fresh lab failed both (ImagePullBackOff).
+image harbor-runner "${ROOT_DIR}" -f "${ROOT_DIR}/images/harbor-runner/Dockerfile" --build-arg "HARBOR_VERSION=${HARBOR_VERSION}"
 # The catalog harness images (Slice C): images/harness-<type> on images/arc-shim, versions from
 # hack/versions.env, built and loaded by one script so bootstrap, `make harness-images` and CI agree.
 # HARNESS_IMAGES names the set (default: harness-chat and the catalog's light and vendor tiers,
