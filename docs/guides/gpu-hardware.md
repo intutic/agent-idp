@@ -46,9 +46,10 @@ sharing; the field selects nodes that have it:
   - serving pods on KAI (the chart's `kai.enabled`), and a Standalone pool. A RayService is
     refused: Ray counts a worker's GPUs from its `nvidia.com/gpu` limit, which a shared pod lacks.
     A NIM is refused too: it sizes its engine to the whole GPU it sees.
-  - NVIDIA's container toolkit on the GPU nodes (the GPU Operator, on CDI): KAI points a shared pod
-    at its GPU through it. GKE's own device plugin is not enough; the GKE lane's `GPU_MODE=kai`
-    installs the GPU Operator as NVIDIA documents for GKE.
+  - NVIDIA's container toolkit on the GPU nodes (the GPU Operator): KAI hands a shared pod its GPU
+    through `NVIDIA_VISIBLE_DEVICES` and gives it the `nvidia` RuntimeClass, whose runtime acts on
+    that variable. GKE's own device plugin is not enough; the GKE lane's `GPU_MODE=kai` installs
+    the GPU Operator as NVIDIA documents for GKE.
 
   KAI (in its default `NonMemoryEnforced` mode) does not isolate GPU memory, so each engine is held
   to its share: vLLM gets `--gpu-memory-utilization` at the share, SGLang's

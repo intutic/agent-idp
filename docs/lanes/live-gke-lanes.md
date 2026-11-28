@@ -572,3 +572,32 @@ What the lane changed in the tree, all found by running it:
 
 Cost: about 1.5 hours of the lane (three nodes and the NAT), roughly $1. Torn down the same day
 with the `aidp-lane` registry.
+
+## M66b — KAI shares one L4 between two pools; e2e-fast on a GCE kind lab (2026-11-28)
+
+**e2e-fast, on a GCE VM** (n2-standard-16, 1 TB pd-standard, `hack/lanes/gce-kvm.sh`, the operator
+rebuilt at the KAI commit): 224 of 226 in 160 minutes. The two failures were M60's Harbor jobs in
+ImagePullBackOff: nothing built `harbor-runner` for kind (the earlier Mac lab had a hand-built
+copy). The bootstrap now builds it; with it loaded, M60 passed 6/6, and M60b, run after the load,
+passed in the lane. Bringing the lab up also found Presidio's analyzer hanging at start (its
+gunicorn worker deadlocked after fork, listening but never answering), which held `helm --wait`
+past its timeout; it now has a liveness probe.
+
+**M66b, on the GKE serving lane** with `GPU_MODE=kai` (one Spot g2-standard-8 L4, two
+e2-standard-2): 2/2. Two vLLM pools with `hardware.fractional: kai, gpuFraction: "0.5"` ran on the
+one GPU, neither requesting `nvidia.com/gpu`, KAI holding the GPU with its `gpu-reservation` pod,
+and each answered a chat completion; a third asking for 0.6 stayed Pending, its pool
+`Unschedulable`.
+
+What the lane changed in the tree, all found by running it:
+
+- **KAI v0.19 hands a share its GPU through `NVIDIA_VISIBLE_DEVICES`**, read from a ConfigMap it
+  writes, even with the GPU Operator on CDI. With no runtime class the pod saw no GPU and vLLM
+  stopped with "Failed to infer device type"; on the Operator's `nvidia` RuntimeClass (KAI's own
+  default for `admission.gpuFractionRuntimeClassName`) both engines found CUDA.
+- **One e2-standard-2 cannot carry the GPU Operator and KAI** beside the platform: KEDA stayed
+  Pending at 96% CPU requested. `GPU_MODE=kai` and `WITH_NIM=1` now default to two.
+
+Cost: the VM about 4.5 hours (roughly $4) and the GKE lane about an hour (roughly $1). Both torn
+down the same day, the `aidp-lane` registry and the lane NATs with them.
+

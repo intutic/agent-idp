@@ -77,6 +77,11 @@ if [[ "${PLATFORM}" == "full" ]]; then
   PLATFORM_CLUSTER_FLAGS=(--enable-dataplane-v2)
 else
   DEFAULT_MACHINE_TYPE="${DEFAULT_MACHINE_TYPE:-e2-standard-2}"
+  # GPU_MODE=kai adds the GPU Operator and KAI, WITH_NIM the NIM Operator: one e2-standard-2 runs
+  # out of CPU for them (found 2026-11-28, KEDA stayed Pending at 96% requested).
+  if [[ "${GPU_MODE:-whole}" == "kai" || "${WITH_NIM:-0}" == "1" ]]; then
+    DEFAULT_NODES="${DEFAULT_NODES:-2}"
+  fi
   DEFAULT_NODES="${DEFAULT_NODES:-1}"
   PLATFORM_CLUSTER_FLAGS=()
 fi
@@ -250,7 +255,9 @@ GPU_VALUES=()
 # driver installer, then the GPU Operator without its driver, on CDI, its toolkit in GKE's writable
 # /home/kubernetes/bin/nvidia, reading containerd's config from its file (GKE 1.33+). GKE admits
 # system-*-critical priority only under a ResourceQuota that names it. Then KAI without memory
-# enforcement and without a runtime class (CDI is the default device path).
+# enforcement, its shared pods on the Operator's nvidia RuntimeClass: KAI v0.19 hands a share its
+# GPU through NVIDIA_VISIBLE_DEVICES, which only NVIDIA's runtime acts on (with no runtime class
+# the pod saw no GPU: "Failed to infer device type", found 2026-11-28).
 if [[ "${NO_GPU:-0}" != "1" && "${GPU_MODE}" == "kai" ]]; then
   log "2e/5: GKE's NVIDIA driver, GPU Operator ${GPU_OPERATOR_VERSION} (CDI), KAI Scheduler ${KAI_VERSION} (GPU sharing)"
   kc apply -f "${GKE_GPU_DRIVER_INSTALLER}" >/dev/null
@@ -273,7 +280,7 @@ EOF
     --wait --timeout 15m
   helm upgrade --install kai-scheduler oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler --version "${KAI_VERSION}" \
     --kubeconfig "${LANE_KUBECONFIG}" -n kai-scheduler --create-namespace \
-    --set global.gpuSharingMode=NonMemoryEnforced --set-string admission.gpuFractionRuntimeClassName="" \
+    --set global.gpuSharingMode=NonMemoryEnforced --set-string admission.gpuFractionRuntimeClassName=nvidia \
     --wait --timeout 10m
   for _ in $(seq 60); do kc -n kai-scheduler get deployment kai-scheduler-default >/dev/null 2>&1 && break; sleep 5; done
   kc -n kai-scheduler wait --for=condition=Available deployment --all --timeout=600s

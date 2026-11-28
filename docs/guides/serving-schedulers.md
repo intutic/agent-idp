@@ -105,8 +105,10 @@ Running pods keep the scheduler that placed them. The pools move on their own:
   stopping KAI never blocks other pods. KAI's pods themselves wait until it is back.
 - **GPU sharing.** `hardware.fractional: kai` with a `gpuFraction` puts a Standalone pool on a
   share of a whole GPU that KAI divides itself ([gpu-hardware.md](gpu-hardware.md#sharing-a-gpu)).
-  It needs NVIDIA's container toolkit on the GPU nodes (the GPU Operator, on CDI). M66b checks it
-  on the GKE serving lane with `GPU_MODE=kai`: two pools on halves of one L4, and a third held.
+  It needs NVIDIA's container toolkit on the GPU nodes (the GPU Operator) and KAI's
+  `admission.gpuFractionRuntimeClassName` at its runtime class (`nvidia`, KAI's default). M66b checks it
+  on the GKE serving lane with `GPU_MODE=kai`: two pools on halves of one L4, and a third held
+  (passed 2026-11-28).
 - **The Ray gang's size** is the head plus `minReplicas` workers: KAI v0.19 reads the worker
   group's `minReplicas` when Ray's in-tree autoscaling is on.
 
