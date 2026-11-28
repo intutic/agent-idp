@@ -542,3 +542,33 @@ Lane traps: a CRI-O handler whose binary does not follow containerd's shim namin
 update (Kueue lifting its scheduling gate) is refused; a `pkill -f` pattern matches its own SSH
 command.
 
+## M67 — a NIM on one L4 (2026-11-28)
+
+The serving profile with the NIM Operator (`WITH_NIM=1`, NIM Operator 3.1.3) on one Spot
+g2-standard-4 L4, plus LiteLLM switched on (`litellm.enabled=true`, a second e2-standard-2) so the
+router check runs. The owner created the three NGC Secrets in the lane cluster; no key passed
+through the session.
+
+Passed: M67 1/1 in 36 minutes. `nvcr.io/nim/meta/llama-3.1-8b-instruct:1.15.5` onboarded with its
+manifest digest verified on nvcr.io; the pool ran that digest on the L4 (NIM profile
+`vllm-fp8-tp1-pp1`), went Serving under `meta/llama-3.1-8b-instruct`, and answered a chat
+completion from its Service and through the router by the pool's router name.
+
+What the lane changed in the tree, all found by running it:
+
+- **NGC entitles NIM pulls per model.** A valid key got a token for
+  `nim/meta/llama-3.2-1b-instruct` with no pull rights (`access []`), while
+  `llama-3.1-8b-instruct` pulled; onboarding said "a private image needs credentials" although
+  they were sent. It now names the missing entitlement, and the pin moved to the 8B.
+- **The NIM Operator leaves a cache claim's access mode empty** unless the NIMService sets
+  `volumeAccessMode`, and the API server rejects the claim. The operator now always sets it
+  (ReadWriteOnce, or the pool's `storage.cache.accessMode`).
+- **An 8B's full 131072-token context needs 16 GiB of KV cache**, more than the 10.6 GiB the L4
+  has after the weights, and the engine refuses to start. `ServingClass.spec.nim.env` now carries
+  NIM's settings to every NIM of the class; M67 sets `NIM_MAX_MODEL_LEN=8192`.
+- `kubectl` commands typed one by one through the desktop app's message box run in separate
+  shells, so a key read with `read -rs` in one never reached the next: the Secrets are created
+  in one command line typed into the terminal itself (docs/guides/serving-classes.md).
+
+Cost: about 1.5 hours of the lane (three nodes and the NAT), roughly $1. Torn down the same day
+with the `aidp-lane` registry.

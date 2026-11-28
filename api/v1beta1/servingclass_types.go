@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -55,6 +56,15 @@ type ServingClassNIM struct {
 	// storageClassName is that volume's StorageClass; empty uses the cluster's default.
 	// +optional
 	StorageClassName string `json:"storageClassName,omitempty"`
+
+	// env is set on every NIM of the class: NIM's own settings, such as NIM_MAX_MODEL_LEN (a
+	// model's full context may need more KV cache than its GPU holds) or NIM_MODEL_PROFILE.
+	// NGC_API_KEY comes from authSecretName.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
 }
 
 // Autoscalers an AIBrix class may give its pools (ServingClassAIBrix.Autoscaler).

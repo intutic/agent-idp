@@ -134,7 +134,9 @@ fi
 
 log "1/5: cluster ${CLUSTER} in ${ZONE} (${DEFAULT_NODES}x ${DEFAULT_MACHINE_TYPE} default pool, private nodes)"
 if ! gcloud container clusters describe "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" >/dev/null 2>&1; then
-  gcloud container clusters create "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
+  # create writes the cluster's credentials into $KUBECONFIG and makes them current: the lane's
+  # file, never the ambient ~/.kube/config (found 2026-11-28: it became the default context).
+  KUBECONFIG="${LANE_KUBECONFIG}" gcloud container clusters create "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" \
     --release-channel regular --num-nodes "${DEFAULT_NODES}" --machine-type "${DEFAULT_MACHINE_TYPE}" --disk-size 50 --disk-type "${DEFAULT_DISK_TYPE}" \
     ${PLATFORM_CLUSTER_FLAGS[@]+"${PLATFORM_CLUSTER_FLAGS[@]}"} \
     --enable-ip-alias --enable-private-nodes --master-ipv4-cidr "${MASTER_CIDR:-172.16.8.0/28}" \

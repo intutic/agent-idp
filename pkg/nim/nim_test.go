@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -57,7 +58,8 @@ func TestBuildNIMService(t *testing.T) {
 			Hardware:    &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1},
 		}}
 	size := resource.MustParse("80Gi")
-	class := &platformv1beta1.ServingClassNIM{AuthSecretName: "ngc-api", ImagePullSecretName: "ngc-pull", CacheSize: &size, StorageClassName: "standard-rwo"}
+	class := &platformv1beta1.ServingClassNIM{AuthSecretName: "ngc-api", ImagePullSecretName: "ngc-pull", CacheSize: &size, StorageClassName: "standard-rwo",
+		Env: []corev1.EnvVar{{Name: "NIM_MAX_MODEL_LEN", Value: "8192"}}}
 	svc := BuildNIMService(pool, "nvcr.io/nim/meta/llama", "1.12.0@sha256:ab", class, Placement{SchedulerName: "kai-scheduler",
 		Labels: map[string]string{"kai.scheduler/queue": "tenant-acme"}})
 	get := func(path ...string) any {
@@ -69,12 +71,15 @@ func TestBuildNIMService(t *testing.T) {
 	}
 	for path, want := range map[string]any{
 		"image.repository": "nvcr.io/nim/meta/llama", "image.tag": "1.12.0@sha256:ab", "authSecret": "ngc-api",
-		"storage.pvc.size": "80Gi", "storage.pvc.storageClass": "standard-rwo", "replicas": int64(2),
+		"storage.pvc.size": "80Gi", "storage.pvc.storageClass": "standard-rwo", "storage.pvc.volumeAccessMode": "ReadWriteOnce", "replicas": int64(2),
 		"expose.service.port": int64(ServingPort), "schedulerName": "kai-scheduler", "inferencePlatform": "standalone",
 	} {
 		if got := get(splitPath(path)...); got != want {
 			t.Errorf("%s = %v, want %v", path, got, want)
 		}
+	}
+	if env, _ := get("env").([]any); len(env) != 1 || env[0].(map[string]any)["value"] != "8192" {
+		t.Errorf("env %v: the class's NIM settings", env)
 	}
 	if secrets, _ := get("image", "pullSecrets").([]any); len(secrets) != 1 || secrets[0] != "ngc-pull" {
 		t.Errorf("pullSecrets %v", secrets)

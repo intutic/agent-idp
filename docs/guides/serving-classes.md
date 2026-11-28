@@ -117,20 +117,22 @@ spec:
     authSecretName: ngc-api          # in each pool's namespace: NGC_API_KEY, the NIM's model download
     imagePullSecretName: ngc-pull    # in each pool's namespace: pulls the image from nvcr.io
     cacheSize: 50Gi                  # the volume each pool's NIM caches its model on
+    env:                             # NIM's own settings, on every NIM of the class
+    - {name: NIM_MAX_MODEL_LEN, value: "8192"}   # an 8B's full context needs more KV cache than an L4 holds
 ---
 apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact
-metadata: {name: llama-1b, namespace: team-a}
+metadata: {name: llama-8b, namespace: team-a}
 spec:
-  source: {type: oci, ref: "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0"}
+  source: {type: oci, ref: "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.15.5"}
   format: image                      # exactly an oci source
 ---
 apiVersion: platform.agentidp.io/v1beta1
 kind: ModelPool
 metadata: {name: llama, namespace: team-a}
 spec:
-  baseModel: meta/llama-3.2-1b-instruct   # the name the NIM serves its model under
-  artifactRef: llama-1b
+  baseModel: meta/llama-3.1-8b-instruct   # the name the NIM serves its model under
+  artifactRef: llama-8b
   serving: {mode: Standalone, className: nim}
   hardware: {accelerator: gpu-l4, count: 1}
 ```
@@ -141,8 +143,14 @@ How it works:
   and records the manifest's digest. It records the image's `org.opencontainers.image.licenses`
   label as the licence where the image declares one. Nothing is copied.
 - **The pool runs exactly that image.** The NIMService takes the tag pinned to the verified digest
-  (`1.12.0@sha256:...`). It also gets the class's Secrets and cache volume, and the pool's GPUs with
-  their node toleration and model affinity.
+  (`1.15.5@sha256:...`). It also gets the class's Secrets, `env` and cache volume, and the pool's GPUs
+  with their node toleration and model affinity.
+- **The cache volume** is ReadWriteOnce, sized by the class, unless the pool's `storage.cache` sets
+  its size, StorageClass and access mode. Several replicas share it, so a pool that can run more
+  than one needs `accessMode: ReadWriteMany`.
+- **Context length.** A NIM serves its model's full context by default, and its engine refuses to
+  start when that context's KV cache does not fit the GPU ("16.00 GiB KV cache is needed"). Cap it
+  with `NIM_MAX_MODEL_LEN` in the class's `env`.
 - **Placement and access.** On [KAI](serving-schedulers.md) the NIMService also gets KAI's scheduler
   and the tenant's queue. The pool's NetworkPolicy admits the router to it.
 - **Serving.** The pool serves once the NIM is Ready. Its endpoint is
@@ -162,11 +170,16 @@ What a NIM does not do is refused, at admission and at reconcile (`UnsupportedOn
 - `routing.mode: InferencePool`;
 - `autoscaling.metric: QueueDepth`;
 - a pool without a GPU;
+- more than one replica on a ReadWriteOnce cache;
 - an artifact that is no NIM image.
 
 A NIM image on a pool without a nim class is refused too.
 
 ### The NGC Secrets
+
+The NGC API key must come from an account entitled to NIM images: NVIDIA's Developer Program
+(free, for development and testing) or NVIDIA AI Enterprise. A key from any other NGC account is
+valid but pulls no NIM: onboarding then fails with "no pull access ... not entitled".
 
 The NGC API key is yours to keep: the operator never reads or handles it. Create these, typing the
 key at the prompt so it stays out of your shell history and out of chat:
@@ -190,6 +203,10 @@ kubectl -n agentidp-pipelines create secret generic aidp-oci-registry --from-lit
 ```bash
 unset NGC_API_KEY
 ```
+
+Run all of them in the same shell: a tool that runs each command in a fresh shell (the Claude
+desktop app's message box does) loses `NGC_API_KEY` between them and creates empty Secrets. Typed
+into one terminal, they can also be joined into one line with `&&`.
 
 The first two go in each namespace whose pools run NIMs. The third lets onboarding read the image's
 manifest on nvcr.io (`workflowTemplates.ociCredentialsSecret`). Onboarding sends its credentials
@@ -224,3 +241,6 @@ where the NIMService API is served, and `PlatformInventory` lists `nim-operator`
   - a NIM image onboards with a verified digest;
   - its pool serves on one L4, running that digest;
   - a chat completion comes back from the NIM and through the router.
+
+  Passed on 2026-11-28 with `nvcr.io/nim/meta/llama-3.1-8b-instruct:1.15.5` on a Spot L4
+  ([live lanes](../lanes/live-gke-lanes.md#m67--a-nim-on-one-l4-2026-11-28)).

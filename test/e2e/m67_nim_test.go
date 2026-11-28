@@ -42,8 +42,8 @@ import (
 // which holds them, in place.
 var _ = Describe("M67: NIM on a GPU [gpu] (an NVIDIA NIM served as a ModelPool on a nim ServingClass)", Ordered, func() {
 	ns := cmp.Or(os.Getenv("E2E_NIM_NAMESPACE"), "e2e-m67")
-	image := cmp.Or(os.Getenv("E2E_NIM_IMAGE"), "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0")
-	model := cmp.Or(os.Getenv("E2E_NIM_MODEL"), "meta/llama-3.2-1b-instruct")
+	image := cmp.Or(os.Getenv("E2E_NIM_IMAGE"), "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.15.5")
+	model := cmp.Or(os.Getenv("E2E_NIM_MODEL"), "meta/llama-3.1-8b-instruct")
 	const class = "e2e-m67-nim"
 	apply := func(manifest string) {
 		GinkgoHelper()
@@ -68,7 +68,12 @@ kind: ServingClass
 metadata: {name: %[3]s}
 spec:
   provider: nim
-  nim: {authSecretName: ngc-api, imagePullSecretName: ngc-pull, cacheSize: 50Gi}
+  nim:
+    authSecretName: ngc-api
+    imagePullSecretName: ngc-pull
+    cacheSize: 50Gi
+    # The 8B model's full 131072-token context needs 16 GiB of KV cache; the L4 has about 10.
+    env: [{name: NIM_MAX_MODEL_LEN, value: "8192"}]
 ---
 apiVersion: platform.agentidp.io/v1beta1
 kind: ModelArtifact

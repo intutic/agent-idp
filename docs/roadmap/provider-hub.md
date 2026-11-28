@@ -120,7 +120,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 21 | M65 | Puter beside the platform (hack/puter): upstream's image, its AI on the platform's models through a model-client External agent and puter-model-adapter, sign-in through a Dex client (`dex.extraClients`), a user's files for agents through puter-mcp on a folder-scoped Puter token. Done 2026-11-16: envtest; M65 2/2 on kind | kind, nightly |
 | 22 | M66 | KAI Scheduler in place of Volcano (`kai.enabled`, `WITH_KAI=1`): Ray pools gang-schedule and Standalone pools schedule through KAI, each tenant's in its own Queue with GPUs held to `maxGPUs`; a pool says why it cannot be placed (`Unschedulable`, under any scheduler). Done 2026-11-16: envtest; M66 2/2 on kind on KAI, M12e on Volcano | kind |
 | 23 | M23j | MultiKueue on the OCM fleet: a `kueue-job` PipelineClass runs a build as one Job that Kueue admits, and with `multiKueue` through each tenant's MultiKueue queue on a fleet worker; the operator makes the tenants' queues on the hub and, by ManifestWork, on the workers; Kueue v0.20.6 | OCM fleet lane |
-| 24 | M67 | NVIDIA NIM: a `nim` ServingClass runs a pool's NIM image (an `oci` ModelArtifact of format `image`, its manifest verified by onboarding) as a NIM Operator NIMService pinned to that digest, on the pool's GPUs; the GPU run on the GKE serving lane (`WITH_NIM=1`) | envtest; GKE GPU lane |
+| 24 | M67 | NVIDIA NIM: a `nim` ServingClass runs a pool's NIM image (an `oci` ModelArtifact of format `image`, its manifest verified by onboarding) as a NIM Operator NIMService pinned to that digest, on the pool's GPUs; the GPU run on the GKE serving lane (`WITH_NIM=1`) | envtest; GKE GPU lane: M67 passed 2026-11-28 (Llama 3.1 8B NIM on one L4) |
 
 ## Decisions
 

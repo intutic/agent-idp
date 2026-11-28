@@ -259,6 +259,9 @@ def onboard_oci(args, _workdir):
     the image's org.opencontainers.image.licenses label (of its first platform), when it has one."""
     registry, repo, reference = parse_image_ref(args.source_ref)
     resp = registry_get(registry, repo, f"manifests/{reference}", MANIFEST_TYPES)
+    if resp.status_code in (401, 403) and credentials_for(registry, f"https://{registry}/"):
+        fail(f"{registry} gave the configured credentials no pull access to {repo} (HTTP {resp.status_code}): "
+             "the account behind them is not entitled to it (for an NGC NIM, join NVIDIA's Developer Program or AI Enterprise)")
     if resp.status_code != 200:
         fail(f"{registry} has no {repo}:{reference} (HTTP {resp.status_code}); a private image needs OCI_USERNAME/OCI_PASSWORD")
     digest = hashlib.sha256(resp.content).hexdigest()

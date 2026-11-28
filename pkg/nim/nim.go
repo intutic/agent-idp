@@ -100,7 +100,8 @@ func BuildNIMService(pool *platformv1beta1.ModelPool, repository, tag string, cl
 	}
 	// The NIM's model cache: the pool's storage.cache when it sets one, else the class's size and
 	// StorageClass. Its replicas share the one volume (Refusal holds more than one to ReadWriteMany).
-	pvc := map[string]any{"create": true, "size": "50Gi"}
+	// The operator leaves a claim's access mode empty unless told, which the API server rejects.
+	pvc := map[string]any{"create": true, "size": "50Gi", "volumeAccessMode": "ReadWriteOnce"}
 	if class.CacheSize != nil {
 		pvc["size"] = class.CacheSize.String()
 	}
@@ -134,6 +135,14 @@ func BuildNIMService(pool *platformv1beta1.ModelPool, repository, tag string, cl
 	}
 	if placement.SchedulerName != "" {
 		spec["schedulerName"] = placement.SchedulerName
+	}
+	if len(class.Env) > 0 {
+		env := make([]any, 0, len(class.Env))
+		for i := range class.Env {
+			m, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&class.Env[i])
+			env = append(env, m)
+		}
+		spec["env"] = env
 	}
 	// The pool's CPU autoscaling, as its Standalone HPA: the NIM Operator's own HPA when max lies
 	// above min (the NIMService then takes no replica count), else a fixed count.

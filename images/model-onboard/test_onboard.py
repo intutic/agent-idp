@@ -89,6 +89,14 @@ class OnboardOCI(unittest.TestCase):
                 _, _, uri = onboard.onboard_oci(mock.Mock(source_ref=ref), None)
             self.assertEqual(uri, f"oci://{name}@sha256:{hashlib.sha256(manifest).hexdigest()}", ref)
 
+    def test_unentitled_credentials_say_so(self):
+        with mock.patch.dict(os.environ, {"OCI_USERNAME": "u", "OCI_PASSWORD": "p"}, clear=True), \
+                mock.patch.object(onboard.requests, "get", return_value=Resp(401)), \
+                mock.patch.object(onboard, "fail", side_effect=SystemExit) as fail:
+            with self.assertRaises(SystemExit):
+                onboard.onboard_oci(mock.Mock(source_ref="nvcr.io/nim/x:1"), None)
+        self.assertIn("not entitled", fail.call_args[0][0])
+
     def test_missing_image_fails(self):
         with mock.patch.object(onboard.requests, "get", return_value=Resp(404)), self.assertRaises(SystemExit):
             onboard.onboard_oci(mock.Mock(source_ref="ghcr.io/x/missing:1"), None)
