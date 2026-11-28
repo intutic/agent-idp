@@ -23,6 +23,14 @@ spec:
         ports: [{containerPort: 3000}]
         readinessProbe:
           httpGet: {path: /health, port: 3000}
+        # Its gunicorn worker can hang at start, forked while a master thread held a lock: listening,
+        # never answering (seen 2026-11-28 on the GCE kind lab; a restart cleared it). Restart it.
+        livenessProbe:
+          httpGet: {path: /health, port: 3000}
+          initialDelaySeconds: 180
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 6
         resources:
           {{- toYaml .Values.guardrails.presidio.analyzer.resources | nindent 10 }}
 ---
