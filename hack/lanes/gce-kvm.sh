@@ -82,6 +82,11 @@ down)
   if [ -n "$(gcloud compute instances list --filter labels.purpose=agentidp-lane --format 'value(name)')" ]; then
     echo "another lane VM is running: kept ${NAT}"; exit 0
   fi
+  # A GKE lane in the region reuses it too (a region's network takes one NAT for every subnet, and
+  # bootstrap-serving-gke.sh uses the one it finds): deleting it would cut that cluster's egress.
+  if [ -n "$(gcloud container clusters list --filter "location~^${REGION}" --format 'value(name)')" ]; then
+    echo "a GKE cluster in ${REGION} may use it: kept ${NAT}; rerun down after deleting the cluster"; exit 0
+  fi
   gcloud compute routers nats delete "${NAT}" --router "${ROUTER}" --region "${REGION}" --quiet || true
   gcloud compute routers delete "${ROUTER}" --region "${REGION}" --quiet || true
   ;;

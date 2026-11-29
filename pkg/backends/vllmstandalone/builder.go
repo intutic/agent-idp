@@ -36,6 +36,7 @@ package vllmstandalone
 
 import (
 	"fmt"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -198,6 +199,22 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 	// a second pod would fail.
 	if hardware.KAIShare(pool.Spec.Hardware) && !memoryIsolated {
 		podSpec.Containers[0].Args = append(podSpec.Containers[0].Args, "--gpu-memory-utilization", pool.Spec.Hardware.GPUFraction)
+	}
+	// Where the share's memory is capped, the fixed KV budget can exceed it (0.15 of an L4 is
+	// 3.4 GiB, which the weights and 2 GiB of cache overflow): vLLM sizes the cache from what it
+	// sees. Its sampler's warm-up needs batch x vocabulary floats beyond that, more than the 10%
+	// it leaves of a small share (256 x Qwen's 152k = 150 MiB a copy, live on that L4), so a share
+	// takes its fraction of vLLM's default batch of 256.
+	if hardware.KAIShare(pool.Spec.Hardware) && memoryIsolated {
+		args := podSpec.Containers[0].Args
+		for i := range args {
+			if args[i] == "--kv-cache-memory-bytes" {
+				args = append(args[:i:i], args[i+2:]...)
+				break
+			}
+		}
+		fraction, _ := strconv.ParseFloat(pool.Spec.Hardware.GPUFraction, 64) // validated by the CRD
+		podSpec.Containers[0].Args = append(args, "--max-num-seqs", strconv.Itoa(max(8, int(256*fraction))))
 	}
 
 	labels := selectorLabels(pool)

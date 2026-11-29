@@ -22,6 +22,7 @@ package e2e
 import (
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -149,8 +150,9 @@ spec:
 				out, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", pod, "--", "python3", "-c",
 					"import torch; print(torch.cuda.mem_get_info()[1] // 2**20)"))
 				Expect(err).NotTo(HaveOccurred(), out)
-				lines := strings.Split(strings.TrimSpace(out), "\n")
-				total, err := strconv.ParseFloat(strings.TrimSpace(lines[len(lines)-1]), 64)
+				// HAMi-core logs its own lines to stdout around the figure.
+				figure := regexp.MustCompile(`(?m)^[0-9]+$`).FindString(out)
+				total, err := strconv.ParseFloat(figure, 64)
 				Expect(err).NotTo(HaveOccurred(), out)
 				Expect(total).To(BeNumerically("<=", 0.55*physical), "%s sees %v of %v MiB", name, total, physical)
 			}

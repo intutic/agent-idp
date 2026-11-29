@@ -108,7 +108,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 11 | | This section, the trigger rows, the upstream watch | None: documents |
 | 11b | | A finished run is never submitted again (a defect in the ModelArtifact, ModelBuild and AgentWorkflow reconcilers) | envtest; kind |
 | 12 | M57 | A snapshot location per Substrate class; changing an agent's class within one provider | kind |
-| 13 | M58 | A KVM lane VM; Kata; the microVM spec runs; gVisor under CRI-O reported by the class | Lane VM |
+| 13 | M58 | A KVM lane VM; Kata; the microVM spec runs; gVisor under CRI-O reported by the class. Every Kata shim, QEMU ones included, runs in kind (`hack/kind/install-kata.sh`): M58 2/2 on the GCE KVM lane 2026-11-28 | Lane VM; GCE KVM lane |
 | 14 | M59 | A MicroShift lane for the OpenShift API surface; the OKD lanes scripted | Lane VM |
 | 15 | M60 | Harbor: a sandbox service on any class, a per-image sandbox API, the environment plug-in, eval runs | kind |
 | 16 | M60b | Harbor evaluates a ManagedAgent by Replay (Decisions) | kind |
@@ -116,11 +116,11 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 17 | M61 | `ServingClass`; AIBrix (adapters through its runtime sidecar, PodAutoscaler); a pool's adapters and an agent's `loraAdapters` no longer ignored. Done 2026-11-15: envtest; M61 4/4 on kind with real vLLM | envtest; kind, nightly |
 | 18 | M62 | Argo instance ID (Argo v4.1.6); `PipelineClass`; Kubeflow Pipelines 2.18.0 over REST, its executors on the tenant's Kueue queue. Done 2026-11-15: envtest; M62 2/2 on kind | kind |
 | 19 | M63 | The out-of-tree sandbox provider contract (`external` classes, Native services; docs/spec/sandbox-provider-contract.md), the provider inventory (`PlatformInventory.status.providers`), the conformance suite (`make sandbox-conformance`). Done 2026-11-16: envtest; conformance on kind, `gvisor` and `substrate-gvisor` pass every check (docs/conformance/sandbox) | kind |
-| 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 kind no guest boots without KVM (KubeVirt admits only host-passthrough there). Done 2026-11-16: envtest on KubeVirt's real VMI CRD; M64 on the GCE KVM lane, every conformance check | GCE KVM lane; x86_64 kind by emulation |
+| 20 | M64 | KubeVirt, outside the core (providers/kubevirt). On arm64 without KVM the provider swaps KubeVirt's host-passthrough CPU for QEMU's max at define time (a hook sidecar): M64 passed on arm64 kind by emulation 2026-11-29. Done 2026-11-16: envtest on KubeVirt's real VMI CRD; M64 on the GCE KVM lane, every conformance check | GCE KVM lane; x86_64 kind by emulation |
 | 21 | M65 | Puter beside the platform (hack/puter): upstream's image, its AI on the platform's models through a model-client External agent and puter-model-adapter, sign-in through a Dex client (`dex.extraClients`), a user's files for agents through puter-mcp on a folder-scoped Puter token. Done 2026-11-16: envtest; M65 2/2 on kind | kind, nightly |
-| 22 | M66 | KAI Scheduler in place of Volcano (`kai.enabled`, `WITH_KAI=1`): Ray pools gang-schedule and Standalone pools schedule through KAI, each tenant's in its own Queue with GPUs held to `maxGPUs`; a pool says why it cannot be placed (`Unschedulable`, under any scheduler). Done 2026-11-16: envtest; M66 2/2 on kind on KAI, M12e on Volcano. KAI's GPU sharing (`hardware.fractional: kai`) added 2026-11-28, M66b passed 2026-11-28 on the GKE L4 lane (`GPU_MODE=kai`) | kind; GKE GPU lane |
-| 23 | M23j | MultiKueue on the OCM fleet: a `kueue-job` PipelineClass runs a build as one Job that Kueue admits, and with `multiKueue` through each tenant's MultiKueue queue on a fleet worker; the operator makes the tenants' queues on the hub and, by ManifestWork, on the workers; Kueue v0.20.6. Done 2026-11-17: envtest; M23j 2/2 on the OCM fleet lane | OCM fleet lane |
-| 24 | M67 | NVIDIA NIM: a `nim` ServingClass runs a pool's NIM image (an `oci` ModelArtifact of format `image`, its manifest verified by onboarding) as a NIM Operator NIMService pinned to that digest, on the pool's GPUs; the GPU run on the GKE serving lane (`WITH_NIM=1`) | envtest; GKE GPU lane: M67 passed 2026-11-28 (Llama 3.1 8B NIM on one L4) |
+| 22 | M66 | KAI Scheduler in place of Volcano (`kai.enabled`, `WITH_KAI=1`): Ray pools gang-schedule and Standalone pools schedule through KAI, each tenant's in its own Queue with GPUs held to `maxGPUs`; a pool says why it cannot be placed (`Unschedulable`, under any scheduler). Done 2026-11-16: envtest; M66 2/2 on kind on KAI, M12e on Volcano. KAI's GPU sharing (`hardware.fractional: kai`) added 2026-11-28, M66b passed 2026-11-28 on the GKE L4 lane (`GPU_MODE=kai`). Memory caps (`kai.gpuSharingMode: HamiCore`, HAMi's isolator) and NIM pools on a share added 2026-11-28; M66b 2/2 and M67 2/2 under HamiCore passed 2026-11-29 on one L4 | kind; GKE GPU lane |
+| 23 | M23j | MultiKueue on the OCM fleet: a `kueue-job` PipelineClass runs a build as one Job that Kueue admits, and with `multiKueue` through each tenant's MultiKueue queue on a fleet worker; the operator makes the tenants' queues on the hub and, by ManifestWork, on the workers; Kueue v0.20.6. Done 2026-11-17: envtest; M23j 2/2 on the OCM fleet lane. Added 2026-11-28: openrl builds on a pipeline with `rlServer` (server, loop and export in one pod), and the Karmada fleet (worker queues as Karmada templates); M23j 3/3 on both fleets | OCM and Karmada fleet lanes |
+| 24 | M67 | NVIDIA NIM: a `nim` ServingClass runs a pool's NIM image (an `oci` ModelArtifact of format `image`, its manifest verified by onboarding) as a NIM Operator NIMService pinned to that digest, on the pool's GPUs; the GPU run on the GKE serving lane (`WITH_NIM=1`) | envtest; GKE GPU lane: M67 passed 2026-11-28 (Llama 3.1 8B NIM on one L4), and 2026-11-29 with the NIM on a 0.85 KAI share beside a vLLM pool |
 
 ## Decisions
 
@@ -480,6 +480,68 @@ Each slice has a live gate and waits for a go-ahead before the next.
   required and a pool waits for Verified and LicenseApproved); a NIM that bypassed them would be
   the one model nobody verified. A tag can move; the digest onboarding saw cannot. The NIM
   Operator's HPA on CPU stands in for the pool's own, so a pool's autoscaling keeps its meaning.
+
+### Part 2: an openrl build runs as one pod on a kueue-job class — 2026-11-28
+
+- Decision: supersedes "openrl's two steps are refused by name" (2026-11-17). A `kueue-job`
+  pipeline with `rlServer` runs an `openrl` build as the one pod of its Job: the OpenRL server as
+  a native sidecar on 127.0.0.1, the build's loop as an init container, then the pipeline's own
+  container, which publishes the adapter (`images/model-onboard/export_adapter.py`, which Argo's
+  `aidp-rl-openrl` now runs too). The three share an emptyDir; the pod gets no service-account
+  token. Only an `openrl` build runs on such a pipeline, and an `openrl` build needs one.
+- Rationale: MultiKueue dispatches a Job, so a build that crosses the fleet must be one Job. Argo
+  ran the server as a sidecar of the loop's step already; the export step reads only what the
+  loop saved, so it can follow the loop in the same pod. Gate: M55 3/3 on kind, M23j's openrl
+  spec on both fleets.
+
+### Part 2: MultiKueue on the Karmada fleet — 2026-11-28
+
+- Decision: supersedes "Karmada lanes: not supported" (slice 23). On a hub whose fleet backend is
+  Karmada, the operator stores each tenant's worker namespace and LocalQueue as templates on the
+  Karmada control plane with a PropagationPolicy naming exactly the Karmada members the
+  MultiKueueConfig lists. With none left, or the tenant deleted, it deletes the templates before
+  the policy (Karmada keeps what a deleted policy alone propagated). Its role there
+  (`config/karmada/operator-rbac.yaml`) allows LocalQueues; the lane serves Kueue's LocalQueue CRD
+  on karmada-apiserver without the conversion webhook, which lives on the hub. A worker counts as
+  an OCM one only when its ManagedCluster exists.
+- Rationale: the operator already reaches Karmada for fleet placement; Kueue matches a dispatched
+  workload's namespace and LocalQueue by name on the worker, which is all Karmada has to carry.
+  The ManagedCluster check came from the lane: a stale OCM namespace left by an earlier fleet made
+  a Karmada worker look like an OCM one. Gate: M23j 3/3 on the Karmada fleet lane.
+
+### Part 2: KAI memory caps through HAMi, and NIM pools on a share — 2026-11-28
+
+- Decision: amends "KAI's GPU sharing is `hardware.fractional: kai`" (above). The operator's
+  `kai.gpuSharingMode` follows KAI's `global.gpuSharingMode`. With `HamiCore` (KAI v0.19 plus
+  HAMi's kai-resource-isolator, chart 1.1.0-chart) each shared container sees and may allocate
+  only its share of the GPU's memory, so the engines take their whole visible GPU (no
+  `--gpu-memory-utilization`, no scaled `--mem-fraction-static`; vLLM's batch scales with the
+  share, 2026-11-29), and a NIM pool may take a share,
+  which it was refused before. Under `NonMemoryEnforced` (KAI's default) the engines keep holding
+  themselves to their share and NIM shares stay refused. The GKE lane's `GPU_MODE=kai` installs
+  HamiCore and the isolator by default, on g2-standard-8.
+- Rationale: KAI's default isolates nothing, so a NIM, which sizes itself to the GPU it sees,
+  could not keep to a share. HAMi's library caps what CUDA reports and allocates per container,
+  from the node's GPU memory label times the fraction. On GKE's COS nodes the isolator's one
+  working path setting is `paths.containerVgpuMount` (`/home/kubernetes/bin/nvidia/vgpu`). Gate:
+  M66b's HamiCore check and M67's share spec on one L4.
+
+### Part 2: KubeVirt on arm64 kind by emulation; every Kata shim in kind — 2026-11-28
+
+- Decision: supersedes the limits that KubeVirt guests do not boot on arm64 kind and that only
+  Kata's Cloud Hypervisor runs in kind. The KubeVirt provider, with `EMULATED_CPU` set (the kind
+  installer sets it on arm64 hosts without KVM), adds a KubeVirt hook sidecar to each VM that
+  rewrites the domain's `host-passthrough` CPU to QEMU's `max` (KubeVirt's `Sidecar` feature gate).
+  `hack/kind/install-kata.sh` makes a kind node fit for every kata-deploy shim: the host's
+  vhost_vsock and vhost_net loaded before the cluster starts, each node's /dev/shm enlarged, and
+  D-Bus running in each node.
+- Rationale: KubeVirt admits only host-passthrough on arm64, which libvirt cannot give without
+  KVM; at define time the hook is the one place it can change. A kind node is a container: it
+  copies the host's /dev at start, Docker gives it 64 MiB of /dev/shm (QEMU backs guest memory
+  there with virtio-fs, and the guest's agent never answers past it, kata-containers#5692), and it
+  runs no system bus (runtime-rs puts the VM's cgroup in systemd over it). Gates: M64 on arm64
+  kind (Docker Desktop, 13/13 conformance checks); M58 2/2 and kata-qemu-runtime-rs conformance
+  14/14 on the GCE KVM lane. Kata still needs `/dev/kvm`.
 
 ## Not building
 

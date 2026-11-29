@@ -57,9 +57,12 @@ sharing; the field selects nodes that have it:
     [kai-resource-isolator](https://github.com/Project-HAMi/KAI-resource-isolator) preloads
     HAMi-core into the pod to enforce it: CUDA reports the share as the whole GPU, and an
     allocation past it fails with CUDA's out-of-memory error. Engines size themselves as on a
-    GPU of their own, and a NIM pool may take a share. The GKE lane's `GPU_MODE=kai` installs it
+    GPU of their own, and a NIM pool may take a share. vLLM also takes the share's fraction of its
+    default batch of 256 sequences (`--max-num-seqs`, at least 8): its sampler's warm-up needs
+    batch x vocabulary memory beyond what it leaves free of a small share. The GKE lane's `GPU_MODE=kai` installs it
     (`KAI_GPU_SHARING_MODE`, default `HamiCore`). On COS nodes, whose `/usr` is read-only, set the
-    isolator's `paths.hostInstallBase` to `/home/kubernetes/bin/nvidia`.
+    isolator's `paths.containerVgpuMount` to `/home/kubernetes/bin/nvidia/vgpu` (its host and
+    container path both).
   - `NonMemoryEnforced` (KAI's default) caps nothing, so each engine is held to its share by its
     flags: vLLM gets `--gpu-memory-utilization` at the share, SGLang's `--mem-fraction-static` is
     scaled by it. An engine that outgrows its share takes memory from the pods beside it, and a

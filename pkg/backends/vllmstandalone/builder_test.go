@@ -109,6 +109,16 @@ func TestBuildDeployment_KAIShare(t *testing.T) {
 	if got := argAfter(isolated.Spec.Template.Spec.Containers[0], "--gpu-memory-utilization"); got != "" {
 		t.Errorf("memory-isolated share: --gpu-memory-utilization = %q", got)
 	}
+	// Nor the fixed KV budget, which overflows a small capped share (live on an L4 at 0.15).
+	if got := argAfter(isolated.Spec.Template.Spec.Containers[0], "--kv-cache-memory-bytes"); got != "" {
+		t.Errorf("memory-isolated share: --kv-cache-memory-bytes = %q", got)
+	}
+	if got := argAfter(isolated.Spec.Template.Spec.Containers[0], "--max-num-seqs"); got != "128" {
+		t.Errorf("memory-isolated half share: --max-num-seqs = %q", got)
+	}
+	if got := argAfter(c, "--kv-cache-memory-bytes"); got != kvCacheMemoryBytes {
+		t.Errorf("uncapped share: --kv-cache-memory-bytes = %q", got)
+	}
 }
 
 // TestBuildDeployment_MountsSharedMemory pins a real bug found live (Aug 2026): with no

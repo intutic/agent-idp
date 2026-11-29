@@ -432,8 +432,9 @@ spec:
                       gpuFraction:
                         description: |-
                           gpuFraction is the share of one GPU KAI Scheduler reserves for each pod, from 0.001 to
-                          0.999 ("0.5": half the GPU's memory), when fractional is kai. KAI places pods by it and
-                          does not isolate GPU memory: an engine must keep to its share.
+                          0.999 ("0.5": half the GPU's memory), when fractional is kai. KAI places pods by it; it
+                          caps each pod's GPU memory at its share only in its HamiCore sharing mode, and otherwise
+                          an engine must keep to its share.
                         pattern: ^0\.[0-9]{0,2}[1-9]$
                         type: string
                     type: object

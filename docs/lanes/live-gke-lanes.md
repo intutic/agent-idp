@@ -601,3 +601,68 @@ What the lane changed in the tree, all found by running it:
 Cost: the VM about 4.5 hours (roughly $4) and the GKE lane about an hour (roughly $1). Both torn
 down the same day, the `aidp-lane` registry and the lane NATs with them.
 
+
+## Six limits lifted: openrl on kueue-job, MultiKueue on Karmada, KAI memory caps, NIM on a share, KubeVirt on arm64 kind, Kata QEMU in kind (2026-11-28/29)
+
+**On this Mac's kind lane** (arm64, no KVM): M64 by emulation, the KubeVirt sandbox class booting
+Ubuntu guests through the provider's hook sidecar (host-passthrough CPU rewritten to `max`). The
+conformance suite passed every required check
+(`docs/conformance/sandbox/kubevirt-ubuntu-arm64-emulated.yaml`; per-sandbox images are refused in
+v1, so that optional profile skips). A guest takes about two minutes to answer.
+
+**Lane A, a GCE KVM VM** (`agentidp-lane-gce`, n2-custom-14-65536, `hack/lanes/gce-kvm.sh`):
+
+- `hack/lanes/gce-kvm.sh kata`, then M58 2/2 on `kata-qemu-runtime-rs`, and its conformance report
+  14/14 (`docs/conformance/sandbox/kata-qemu-runtime-rs.yaml`);
+- M55 3/3, the openrl build as one Job pod on a `kueue-job` class among them;
+- M23j 3/3 on the OCM fleet (`make fleet-up-multikueue`), then 3/3 on the Karmada fleet
+  (`make fleet-up-multikueue-karmada`), an openrl build dispatched to a spoke on each;
+- e2e-fast 227/228 in 140 minutes. The one failure, M16's quiet-window spec, waited for no
+  namespace to be Terminating while the hub still held the deleted spokes' namespaces (below);
+  with them gone, M16 passed 5/5.
+
+**Lane B, GKE** (`aidp-kai-hami`, `GPU_MODE=kai WITH_NIM=1`, KAI at `gpuSharingMode: HamiCore` with
+HAMi's isolator, one Spot g2-standard-8 L4):
+
+- M66b 2/2: two vLLM pools on halves of the L4, each answering. HAMi-core held each one to 11517
+  of the GPU's 23034 MiB (`CUDA_DEVICE_MEMORY_LIMIT`, `libvgpu.so` preloaded), and a third pool
+  asking for more than was left stayed Pending, saying why;
+- M67 2/2: the Llama 3.1 8B NIM on the whole GPU, answering from its Service (this lane runs no
+  router; that leg passed on 2026-11-28), then the same NIM on a 0.85 share, HAMi-capped, beside a
+  Qwen 0.5B vLLM pool on the remaining 0.15, both answering.
+
+What the runs changed in the tree, all found by running them:
+
+- **One NAT per region's network.** The GKE bootstrap refused to create its NAT beside the GCE
+  lane's (`agentidp-lane-nat` serves every subnet); it now reuses the region's existing NAT and
+  leaves it to its owner, and `gce-kvm.sh down` keeps that NAT while a GKE cluster is in the
+  region.
+- **HAMi's isolator on COS** needs `paths.containerVgpuMount=/home/kubernetes/bin/nvidia/vgpu`:
+  `/usr/local` is read-only there.
+- **g2-standard-8 for the sharing modes:** two serving pods at 2 CPU and 8 GiB each do not fit a
+  g2-standard-4.
+- **The kagent digest lookup** read `imagetools` output with an `awk` that exited at the first
+  match; under `pipefail` the SIGPIPE failed the install. It reads to the end now.
+- **Kueue's webhook on a fresh spoke** answers its Service before it admits: `setup-multikueue.sh`
+  now waits on a server-side dry-run apply, not the endpoint.
+- **karmadactl's container ran as root** and left root-owned Karmada state in the user's home on
+  Linux; it runs as the caller.
+- **A worker is an OCM cluster only while its ManagedCluster lives:** the tenant controller took
+  any `agentidp-spoke-*` namespace for one, and a terminating namespace blocked M23j on Karmada.
+- **M58 waits for its namespace** to finish terminating between runs, and `install-kata.sh` waits
+  for kata-deploy's label on workers only (its Jobs do not tolerate the control plane).
+- **`make fleet-down` left the hub's spoke namespaces Terminating for good:** a deleted spoke's
+  work agent never drops OCM's cleanup finalizer from its ManifestWorks and work RoleBinding. It now
+  drops it from what is already being deleted.
+- **vLLM on a small capped share** (0.15 of the L4, 3.4 GiB) crash-looped twice. First, the fixed
+  2 GiB KV budget, set for CPU pools, overflowed it beside the weights. Then, at vLLM's default
+  batch of 256, the sampler's warm-up overran the 10% of memory vLLM leaves free (256 x Qwen's
+  152k vocabulary is 150 MiB a copy). On a memory-capped KAI share the builder now drops the KV
+  budget and sets `--max-num-seqs` to the share's fraction of 256 (38 at 0.15).
+- **The specs' checks:** HAMi-core writes its own lines to a capped pod's stdout, and kubectl adds
+  "Defaulted container" for a multi-container pod, so M66b and M67 read the memory figure and the
+  cap from matching lines. M67 also deletes a curl probe pod that an interrupted run left behind,
+  since applying the same spec keeps the old, finished pod.
+
+Cost: lane A about 8.6 hours (roughly $7), lane B about 11 hours, the L4 node 2.5 of them (roughly $4). Both torn down, with the `aidp-lane`
+registry and the lane NAT.

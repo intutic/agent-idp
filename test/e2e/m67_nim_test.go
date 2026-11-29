@@ -63,6 +63,10 @@ var _ = Describe("M67: NIM on a GPU [gpu] (an NVIDIA NIM served as a ModelPool o
 				Skip(fmt.Sprintf("Secret %s/%s does not exist: create the NGC Secrets (docs/guides/serving-classes.md, NIM)", s[0], s[1]))
 			}
 		}
+		// The namespace outlives the spec (it holds the owner's NGC Secrets): a probe pod left by an
+		// interrupted run has finished its sleep, and applying the same spec would keep it.
+		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "delete", "pod", curlPodNameM15, "--ignore-not-found", "--wait=true", "--timeout=2m"))
+		Expect(err).NotTo(HaveOccurred())
 		apply(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ServingClass
@@ -268,7 +272,8 @@ func hamiCapped(ns, pod string) error {
 	if err != nil {
 		return err
 	}
-	if !regexp.MustCompile(`^[0-9]+m\|.*libvgpu`).MatchString(strings.TrimSpace(out)) {
+	// Multi-container pods add kubectl's "Defaulted container" line (stderr) first: match a line.
+	if !regexp.MustCompile(`(?m)^[0-9]+m\|.*libvgpu`).MatchString(out) {
 		return fmt.Errorf("pod %s/%s is not capped by HAMi-core: %q", ns, pod, out)
 	}
 	return nil

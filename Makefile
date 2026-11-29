@@ -397,6 +397,18 @@ fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM c
 	-$(KIND) delete cluster --name $(MIXED_KARMADA_SPOKE)
 	@# The hub's records of the deleted spokes; bring-up joins and accepts them afresh.
 	-$(KUBECTL) --kubeconfig "$${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig}" --context kind-$(DEV_KIND_CLUSTER) delete fleetcluster,managedcluster agentidp-spoke-eu agentidp-spoke-us agentidp-spoke-$(or $(RESERVED_TENANT),acme) $(MIXED_KARMADA_SPOKE) --ignore-not-found --wait=false
+	@# A deleted spoke's work agent never drops OCM's cleanup finalizer from its ManifestWorks and
+	@# work RoleBinding, so its ManagedCluster and the hub's namespace for it would stay Terminating
+	@# for good (and M16 waits for no namespace to be). Drop it from what is being deleted, up to 2 min.
+	-@hub="$(KUBECTL) --kubeconfig $${FLEET_KUBECONFIG:-$${TMPDIR:-/tmp}/agentidp-fleet.kubeconfig} --context kind-$(DEV_KIND_CLUSTER)"; \
+	  for _ in $$(seq 24); do left=""; \
+	    for ns in agentidp-spoke-eu agentidp-spoke-us agentidp-spoke-$(or $(RESERVED_TENANT),acme) $(MIXED_KARMADA_SPOKE); do \
+	      $$hub get managedcluster "$$ns" >/dev/null 2>&1 && left=1; \
+	      for obj in $$($$hub -n "$$ns" get manifestworks.work.open-cluster-management.io,rolebindings -o jsonpath='{range .items[?(@.metadata.deletionTimestamp)]}{.kind}/{.metadata.name}{" "}{end}' 2>/dev/null); do \
+	        $$hub -n "$$ns" patch "$$obj" --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]' >/dev/null 2>&1; \
+	      done; \
+	    done; [ -z "$$left" ] && break; sleep 5; \
+	  done
 	@# The vCluster lane's spoke (hack/fleet/bootstrap-fleet-vcluster.sh): its port-forward, records and vCluster.
 	-@pid_file="$${TMPDIR:-/tmp}/agentidp-vcluster/agentidp-spoke-vc.pid"; \
 	  if [ -f "$$pid_file" ]; then loop="$$(cat "$$pid_file")"; kids="$$(pgrep -P "$$loop")"; \

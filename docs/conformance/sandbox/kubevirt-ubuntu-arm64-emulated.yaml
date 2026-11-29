@@ -1,0 +1,64 @@
+class: kubevirt-ubuntu
+date: "2026-11-29"
+isolation: Sandboxed
+provider: external
+results:
+- id: start
+  passed: true
+  seconds: 130
+  title: a sandbox is ready within the timeout
+- id: exec
+  passed: true
+  seconds: 119
+  title: a command's exit code, stdout and stderr come back
+- id: workdir-env
+  passed: true
+  seconds: 152
+  title: the working directory and the request's environment apply
+- id: timeout
+  passed: true
+  seconds: 155
+  title: a command over its timeout is stopped and says so
+- id: files
+  passed: true
+  seconds: 147
+  title: a 1 MiB file goes in and comes back byte for byte
+- id: output-cap
+  passed: true
+  seconds: 151
+  title: output past the cap is cut and marked truncated
+- id: kernel
+  passed: true
+  seconds: 151
+  title: a Sandboxed class's kernel release differs from its nodes'
+- id: egress
+  passed: true
+  seconds: 277
+  title: with egress None nothing outside answers; with Internet a public address
+    does
+- id: isolation
+  passed: true
+  seconds: 313
+  title: two sandboxes cannot reach each other
+- id: concurrency
+  passed: true
+  seconds: 160
+  title: five sandboxes start and run at once
+- id: max-sandboxes
+  passed: true
+  seconds: 0
+  title: one sandbox over maxSandboxes is refused with 429
+- id: delete
+  passed: true
+  seconds: 136
+  title: a deleted sandbox is gone
+- id: ttl
+  passed: true
+  seconds: 205
+  title: an idle sandbox is gone after its TTL
+- detail: no --caller-image given
+  id: profile:images
+  passed: false
+  seconds: 0
+  skipped: true
+  title: a sandbox from a caller's image runs (optional)

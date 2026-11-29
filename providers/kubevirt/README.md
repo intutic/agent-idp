@@ -66,10 +66,14 @@ read sandboxes, write their status, create and delete VMIs, and write Secrets.
 `hack/kind/install-kubevirt.sh` at the repository root (bootstrap's `WITH_KUBEVIRT=1`) installs
 KubeVirt at `KUBEVIRT_VERSION`, builds this provider and its exec disk, deploys them, and creates
 the `kubevirt-ubuntu` class. Where no node has `/dev/kvm`, KubeVirt runs guests by emulation
-(`useEmulation`) on x86_64 only, a boot taking minutes. On arm64 without `/dev/kvm` (kind on Apple
-silicon) no guest boots: KubeVirt v1.9.1 admits only the `host-passthrough` CPU model on arm64, and
-libvirt cannot give it without KVM ("unsupported configuration: CPU mode 'host-passthrough' for
-aarch64 qemu domain on aarch64 host"), so the installer refuses there. Use a KVM host:
+(`useEmulation`, QEMU's TCG), a boot taking minutes. On arm64 that needs one more step: KubeVirt
+v1.9.1 admits only the `host-passthrough` CPU model there, which libvirt cannot give without KVM
+("unsupported configuration: CPU mode 'host-passthrough' for aarch64 qemu domain on aarch64 host").
+So where KubeVirt emulates arm64 guests, the installer turns on KubeVirt's `Sidecar` feature gate and
+the provider's `EMULATED_CPU`: each VMI then carries KubeVirt's hook sidecar
+(`hooks.kubevirt.io/hookSidecars`), whose script, in a ConfigMap `<sandbox>-cpu-hook` beside it,
+turns the domain's CPU into QEMU's `max` model when libvirt defines it. Checked on kind on Apple
+silicon (Docker Desktop, 2026-11-29): an Ubuntu 24.04 guest boots and answers. With KVM, use
 `hack/lanes/gce-kvm.sh up`, then `hack/lanes/gce-kvm.sh kubevirt`.
 
 ## Tests
