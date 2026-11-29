@@ -384,9 +384,19 @@ func main() {
 	// crashed" posture as the liteLLMClient nil-ability above, not a fatal setup error.
 	var usageStore *metering.Store
 	if dsn := os.Getenv("USAGE_POSTGRES_DSN"); dsn != "" {
-		openCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		usageStore, err = metering.Open(openCtx, dsn)
-		cancel()
+		// usage-postgres starts beside the operator on a fresh install, and a store that fails
+		// here stays nil until the next restart: retry for a while, well inside the liveness
+		// probe's first ~55 s (found on single-node OKD, 2026-11-29: sandbox_seconds never billed).
+		deadline := time.Now().Add(40 * time.Second)
+		for {
+			openCtx, cancel := context.WithDeadline(context.Background(), deadline)
+			usageStore, err = metering.Open(openCtx, dsn)
+			cancel()
+			if err == nil || time.Until(deadline) < 5*time.Second {
+				break
+			}
+			time.Sleep(3 * time.Second)
+		}
 		if err != nil {
 			setupLog.Error(err, "Failed to connect to usage-postgres; session-metering will stay a no-op until this is fixed")
 		}

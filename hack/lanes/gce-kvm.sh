@@ -7,6 +7,7 @@
 #
 # Usage:
 #   CONFIRM=yes hack/lanes/gce-kvm.sh up      # VM + kind + platform + microvm class (~1.5 h)
+#     KVM_GCE_BOOTSTRAP_ENV='WITH_PUTER=1'     # settings for hack/kind/bootstrap.sh on the VM
 #   hack/lanes/gce-kvm.sh e2e '<focus>'       # runs e2e specs in the VM, e.g. 'M53:|M54:'
 #   hack/lanes/gce-kvm.sh kubevirt             # KubeVirt + the KubeVirt sandbox provider, with KVM (M64)
 #   hack/lanes/gce-kvm.sh kata                 # kata-deploy with every shim, QEMU included (M58)
@@ -57,7 +58,7 @@ up)
   # The repository at HEAD (committed work only).
   ssh_vm "mkdir -p ~/idp"
   git archive HEAD | ssh_vm "tar -x -C ~/idp"
-  ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin && sg docker -c 'hack/kind/bootstrap.sh' > ~/bootstrap.log 2>&1" ||
+  ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin && sg docker -c 'env ${KVM_GCE_BOOTSTRAP_ENV:-} hack/kind/bootstrap.sh' > ~/bootstrap.log 2>&1" ||
     { ssh_vm "tail -40 ~/bootstrap.log"; exit 1; }
   ssh_vm "cd ~/idp && sg docker -c 'kind get kubeconfig --name agentidp > ~/kind.yaml' && KUBECONFIG=~/kind.yaml hack/kind/install-substrate-microvm.sh"
   echo "KVM lane up on ${VM}. Next: hack/lanes/gce-kvm.sh e2e 'M53:'"

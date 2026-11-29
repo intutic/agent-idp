@@ -109,7 +109,7 @@ Each slice has a live gate and waits for a go-ahead before the next.
 | 11b | | A finished run is never submitted again (a defect in the ModelArtifact, ModelBuild and AgentWorkflow reconcilers) | envtest; kind |
 | 12 | M57 | A snapshot location per Substrate class; changing an agent's class within one provider | kind |
 | 13 | M58 | A KVM lane VM; Kata; the microVM spec runs; gVisor under CRI-O reported by the class. Every Kata shim, QEMU ones included, runs in kind (`hack/kind/install-kata.sh`): M58 2/2 on the GCE KVM lane 2026-11-28 | Lane VM; GCE KVM lane |
-| 14 | M59 | A MicroShift lane for the OpenShift API surface; the OKD lanes scripted | Lane VM |
+| 14 | M59 | A MicroShift lane for the OpenShift API surface; the OKD lanes scripted (`hack/lanes/okd-crc.sh`, `hack/lanes/okd-sno.sh`). Single-node OKD scripted end to end 2026-11-29: M59 4/4, M58 2/2, M54 4/4, sandbox conformance on Kata and Substrate's gVisor (docs/lanes/openshift-lanes.md) | Lane VM; GCE OKD lanes |
 | 15 | M60 | Harbor: a sandbox service on any class, a per-image sandbox API, the environment plug-in, eval runs | kind |
 | 16 | M60b | Harbor evaluates a ManagedAgent by Replay (Decisions) | kind |
 | 16b | M60b | Harbor evaluates a ManagedAgent by Bridge: a clone per trial with the trial's environment as an MCP tool. Done 2026-11-15 | kind |

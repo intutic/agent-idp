@@ -73,8 +73,9 @@ images)
 platform)
   # The chart and what M59 needs, through the tunnel (run `tunnel` first, in another terminal).
   # Every kubectl and helm below reads only this kubeconfig, and only once it names the tunnel:
-  # the ambient context may be a real cluster.
-  export KUBECONFIG=/tmp/agentidp-okd-kubeconfig.yaml
+  # the ambient context may be a real cluster. okd-sno.sh runs this step too, with its own
+  # kubeconfig (OKD_KUBECONFIG) and more chart settings (the arguments after `platform`).
+  export KUBECONFIG="${OKD_KUBECONFIG:-/tmp/agentidp-okd-kubeconfig.yaml}"
   server=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
   [ "${server}" = "https://127.0.0.1:6443" ] || { echo "KUBECONFIG ${KUBECONFIG} names ${server:-nothing}, not the tunnel: run tunnel first" >&2; exit 1; }
   kubectl api-resources --api-group=security.openshift.io -o name | grep -q securitycontextconstraints ||
@@ -90,7 +91,7 @@ platform)
     -o jsonpath='{range .items[*].endpoints[*]}{.addresses[0]}{"/32,"}{end}')
   helm upgrade --install agentidp charts/agent-idp -n agentidp-system --create-namespace \
     -f hack/lanes/okd-values.yaml --set-string "networkPolicy.apiServerEgress.cidrs={${cidrs%,}}" \
-    --wait --timeout 15m
+    "${@:2}" --wait --timeout 15m
   ;;
 tunnel)
   # api.crc.testing resolves only inside the VM; the forward makes it localhost:6443 here.

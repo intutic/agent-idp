@@ -119,6 +119,12 @@ spec:
     ports:
     - {protocol: UDP, port: 53}
     - {protocol: TCP, port: 53}
+  # OpenShift's DNS: the dns-default Service's pods listen on 5353.
+  - to:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}
+    ports:
+    - {protocol: UDP, port: 5353}
+    - {protocol: TCP, port: 5353}
   - to:
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: agentidp-system}}
     - podSelector: {}

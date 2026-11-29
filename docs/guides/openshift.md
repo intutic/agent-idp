@@ -13,7 +13,7 @@ range, the API answered through its Route, the admission webhooks served, and Tr
 |---|---|---|
 | `restricted-v2` with the namespace's IDs, the Route to the API, DNS through `openshift-dns`, gVisor reported on CRI-O 1.35 | MicroShift on this Mac, and OKD 4.22 through OpenShift Local on GCE (M59, `hack/lanes/okd-crc.sh`) | 2026-11-15 |
 | OVN-Kubernetes and the API-server egress policy, MinIO and Dex, Open Data Hub 3.6 and its Kueue `Unmanaged` | OpenShift Local on GCE (lane C) | 2026-11-13 |
-| Webhooks, Kata through `runtimeClassNames`, kagent and Agent Substrate | Single-node OKD on GCE (lane D) | 2026-11-13 |
+| Webhooks, Kata through `runtimeClassNames` and as a sandbox class, kagent and Agent Substrate, Substrate sandbox services (commands, suspend and resume, billing), metering's Postgres under `restricted-v2`, sandbox conformance on Kata and Substrate's gVisor | Single-node OKD on GCE (M59, M58, M54, `hack/lanes/okd-sno.sh`) | 2026-11-29 |
 
 The lanes and their scripts are in [openshift-lanes.md](../lanes/openshift-lanes.md).
 
@@ -114,8 +114,11 @@ with the namespace's user, `/workspace` writable. On OKD, kata-deploy needs care
 sandboxed containers handles itself:
 
 - its service accounts need the `privileged` SCC and the chart's `selinux.enabled: true`;
-- its installer could not write CRI-O's drop-in under SELinux; the handlers had to be added by
-  hand (`/etc/crio/crio.conf.d/99-kata-deploy`);
+- its installer runs unprivileged in both of its modes, so an enforcing node needs its SELinux
+  policy, and that policy's CRI stage cannot write `/etc/crio/crio.conf.d` (OKD labels it
+  `container_config_t`): the stage fails, and with it the Helm release's hook, after the shim is
+  installed. Add the handler by hand (`/etc/crio/crio.conf.d/99-kata-deploy`) and restart CRI-O,
+  as `hack/lanes/okd-sno.sh kata` does (checked again on 2026-11-29);
 - the Go shim's pods were killed as soon as they started (CRI-O 1.35 reported the sandbox not
   ready); the Rust shim (`kata-qemu-runtime-rs`) works.
 

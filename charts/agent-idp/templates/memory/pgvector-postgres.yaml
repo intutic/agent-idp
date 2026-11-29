@@ -22,6 +22,9 @@ spec:
         - {name: POSTGRES_DB, value: {{ .Values.memory.pgvector.db | quote }}}
         - {name: POSTGRES_USER, value: {{ .Values.memory.pgvector.user | quote }}}
         - {name: POSTGRES_PASSWORD, value: {{ .Values.memory.pgvector.password | quote }}}
+        # A directory initdb creates and owns: under an assigned UID (OpenShift's restricted-v2) it
+        # cannot chmod the volume's own root.
+        - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
         ports: [{containerPort: 5432}]
         readinessProbe:
           exec: {command: ["pg_isready", "-U", {{ .Values.memory.pgvector.user | quote }}]}

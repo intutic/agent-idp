@@ -129,9 +129,11 @@ With a Dex client for Puter, users sign in to Puter with their platform identity
 Puter keeps its own accounts. A Dex user signs in to the Puter account with the same verified email.
 New accounts depend on `PUTER_ALLOW_SIGNUP`:
 
-- **Off (the default):** Puter refuses a Dex user who has no account. The admin creates accounts
-  first.
-- **On:** Dex users get accounts on their first sign-in. This also opens Puter's own signup form and
+- **Off (the default):** Puter refuses a Dex user who has no account. The user sees
+  "Authentication failed" on Puter's login page, and Puter's log says `User registration is
+  disabled`. The admin creates the account first, with the user's email.
+- **On:** Dex users get accounts on their first sign-in, with a confirmed email and a generated
+  username. This also opens Puter's own signup form and
   guest accounts to anyone who can reach Puter.
 
 ## 4. Puter's files for agents
@@ -207,4 +209,6 @@ Gate: M65 (`[nightly]`, skipped where Puter is not installed):
 - Puter serves the file back;
 - a path outside the folder is refused by `puter-mcp` and by Puter.
 
-Sign-in through Dex is checked by hand in a browser.
+Sign-in through Dex is checked by hand in a browser. Last checked 2026-11-29 on the GCE kind lane
+(`KVM_GCE_BOOTSTRAP_ENV='WITH_PUTER=1'`), as a Dex dev user. With signup off, Puter refused the user.
+With `PUTER_ALLOW_SIGNUP=1`, the same sign-in created the account and opened Puter's desktop.

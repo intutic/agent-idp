@@ -8,7 +8,7 @@ slice 14).
 |---|---|---|---|
 | MicroShift (`hack/lanes/microshift-up.sh`) | The community MicroShift 4.22 build (`microshift-io/microshift`, OKD payload) in a Lima VM on this Mac: Ubuntu packages, CRI-O 1.35, Kindnet | OpenShift's API surface: SCCs and `restricted-v2`, Routes and the router, `openshift-dns`, CRI-O. Runs M59 | Free; 4 CPUs and 8 GiB while it runs |
 | OpenShift Local (`hack/lanes/okd-crc.sh`) | `crc` 2.64 (OKD 4.22) on a GCE `n2` VM with nested virtualization | A whole OKD: OVN-Kubernetes, Open Data Hub, the chart as an adopter installs it | About US$0.40 an hour; on the user's word |
-| Single-node OKD (runbook below) | `openshift-install` bootstrap-in-place on a GCE `n2` VM with nested virtualization | What needs `/dev/kvm` on OpenShift: Kata, Agent Substrate | As above; on the user's word |
+| Single-node OKD (`hack/lanes/okd-sno.sh`) | `openshift-install` bootstrap-in-place on a GCE `n2` VM with nested virtualization | What needs `/dev/kvm` on OpenShift, and what needs a real OKD install: Kata, Agent Substrate and its sandbox services, metering. Runs M59, M58, M54 and sandbox conformance | About US$0.45 an hour; on the user's word |
 
 ## MicroShift
 
@@ -68,21 +68,75 @@ CRI-O 1.35. What the run found, now in the script:
 The traps of lane C ([live-gke-lanes.md](live-gke-lanes.md)) still apply: the user must linger for
 `crc` to outlive the SSH session, and a restarted VM needs `crc stop` then `crc start`.
 
-## Single-node OKD on GCE (runbook)
+## Single-node OKD on GCE
 
-Lane D ([live-gke-lanes.md](live-gke-lanes.md)) installed it by hand, and two of its steps are a
-person's: swapping the boot disk at the install's reboot, whose serial-console line is not printed,
-and the `CustomNoUpgrade` feature set Substrate needs, which blocks the cluster's upgrades for
-good. In order:
+```bash
+CONFIRM=yes hack/lanes/okd-sno.sh up     # boot image, network, VM, the install (about an hour)
+hack/lanes/okd-sno.sh tunnel             # the API on localhost:6443 and the lane registry on
+                                         # localhost:5001, reconnecting, until interrupted
+hack/lanes/okd-sno.sh wait               # every ClusterOperator Available, the release applied
+hack/lanes/okd-sno.sh prepare            # storage, CustomNoUpgrade gates, CRI-O low ports, a registry
+hack/lanes/okd-sno.sh images             # the platform's images, built on the node
+hack/lanes/okd-sno.sh substrate          # SCCs, then kagent 1.0 with Agent Substrate
+hack/lanes/okd-sno.sh platform           # cert-manager, agent-sandbox, the chart
+hack/lanes/okd-sno.sh kata               # kata-deploy and CRI-O's runtime-rs handler
+hack/lanes/okd-sno.sh down               # deletes everything up created
+```
 
-1. `openshift-install` 4.22 `single-node-ignition-config` with platform `none` and
-   `bootstrapInPlace.installationDisk` set to the second disk's `/dev/disk/by-id/google-<name>`.
-2. The ignition embedded into the SCOS live ISO (`coreos-installer iso ignition embed`), the ISO
-   turned into a raw-disk `tar.gz` and a GCE image.
-3. An `n2` VM with nested virtualization booting that image, with a second `pd-standard` disk.
-4. At the install's reboot, the VM's boot disk swapped to the second disk.
-5. A private Cloud DNS zone for `api`, `api-int` and `*.apps`.
-6. Then the cluster as an adopter has it: kata-deploy, kagent and Substrate per
-   [openshift.md](../guides/openshift.md).
+`prepare` reboots the node (its MachineConfig), and the cluster then keeps the `CustomNoUpgrade`
+feature set Substrate needs, which blocks its upgrades for good: the lane is for one run, torn down
+the same day. Run the tunnel in its own terminal and restart it after `prepare`, which adds the
+registry forward.
 
-Delete the VM, its disks, the image, the DNS zone and any lane registry and NAT the same day.
+The gate, with the tunnel up:
+
+```bash
+export KUBECONFIG=/tmp/agentidp-okd-sno-kubeconfig.yaml
+E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=none CERT_MANAGER_INSTALL_SKIP=true \
+  go test -tags=e2e ./test/e2e/ -ginkgo.focus='M59:|M58:'
+E2E_IMAGE_REGISTRY=localhost:5001 E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=none CERT_MANAGER_INSTALL_SKIP=true \
+  go test -tags=e2e ./test/e2e/ -ginkgo.focus='M54:'
+go run ./cmd/sandbox-conformance --class kata-qemu-runtime-rs --caller-image docker.io/library/python:3.12 \
+  --out docs/conformance/sandbox/okd
+go run ./cmd/sandbox-conformance --class substrate-gvisor --namespace <an onboarded namespace> \
+  --image localhost:5001/<image>@<digest> --out docs/conformance/sandbox/okd
+```
+
+M54 runs on its own: `E2E_IMAGE_REGISTRY` makes it copy its image into the lane registry, which
+atelet pulls from by ClusterIP, but M58 would then look for its harness image there, and `images`
+put that one in CRI-O's storage. The Kata conformance class is a `SandboxClass` on
+`kata-qemu-runtime-rs` that the run creates by hand.
+
+Run end to end on 2026-11-29 (OKD 4.22.0-okd-scos.10, CRI-O 1.35.5, kernel 6.12, n2-custom-8-40960):
+the VM to an installed cluster in an hour, the boot-disk swap scripted. **M59 4/4, M58 2/2 (a Kata
+sandbox on guest kernel 6.18 over the node's 6.12), M54 4/4** (the hour-long `[long]` spec left
+out): commands, uploads, suspend and resume, billing and clean-up of Substrate actors on OKD.
+Sandbox conformance (`docs/conformance/sandbox/okd/`): Kata 14/14, the images profile included;
+Substrate's gVisor 13/13 (a Substrate class takes no per-sandbox image, so its images profile is
+not run).
+
+What the run found and fixed:
+
+- **Postgres did not start under `restricted-v2`.** The chart's three Postgres Deployments (metering,
+  LiteLLM, memory) mounted their volume at the data directory itself, which an assigned UID cannot
+  `chmod`; each now keeps its data in a subdirectory (`PGDATA`). Every earlier OpenShift lane had
+  those components off.
+- **The operator gave up on usage-postgres at start.** One failed ping left metering off until the
+  next restart, so a fresh install where the operator came up first billed nothing; it now retries
+  for 40 seconds, inside its liveness probe.
+- **The e2e probe policy admitted only `kube-system`'s DNS,** so probes could not resolve a Service
+  on OpenShift; it admits `openshift-dns` on 5353 too.
+- In the script: helm renders the Substrate SCC only with `--api-versions security.openshift.io/v1`
+  (offline it cannot see the API), and stamps it as the release's so the chart adopts it; `kubectl
+  create clusterrole` refuses the SCC verb `use`, so the roles are YAML; the tunnel reconnects
+  (sshd is not up for minutes after the install reboots, and `prepare` reboots again) and reads the
+  registry's address from a file, since the API is reachable only through that tunnel; `wait` also
+  waits for the ClusterVersion, which trails the operators.
+- **kata-deploy 4.3.1 cannot finish on OKD.** Its installer runs unprivileged in both of its modes,
+  so an enforcing node needs its SELinux policy; that policy's CRI stage cannot write
+  `/etc/crio/crio.conf.d`, which OKD labels `container_config_t`, and the release's hook fails.
+  The stages that matter succeed (the policy, the shim under `/opt/kata`), so the script installs
+  only the runtime-rs shim, writes CRI-O's handler itself and treats the failed release as expected.
+  Lane D hit the same wall by hand on 2026-11-13.
+
+Delete the VM, its disks, the image, the DNS zone and the lane NAT the same day (`down`).

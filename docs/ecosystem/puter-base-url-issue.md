@@ -1,7 +1,8 @@
-# Draft: a base URL for Puter's OpenAI and Anthropic providers
+# Issue: a base URL for Puter's OpenAI and Anthropic providers
 
-Not posted. To post on HeyPuter/puter once the maintainers say yes (see provider-hub part 2,
-slice 21, and the "Drop Puter's model adapter" row in [deferred.md](../roadmap/deferred.md)).
+Posted 2026-11-29 as [HeyPuter/puter#4804](https://github.com/HeyPuter/puter/issues/4804) (see
+provider-hub part 2, slice 21, and the "Drop Puter's model adapter" row in
+[deferred.md](../roadmap/deferred.md)). The text as posted:
 
 ---
 
