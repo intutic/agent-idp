@@ -11,6 +11,8 @@
 #   - writes resource templates of the kinds a placed agent carries (and their namespaces);
 #   - writes each agent's PropagationPolicy and each tenant's ClusterPropagationPolicy;
 #   - applies the ResourceInterpreterCustomization for ManagedAgent;
+#   - on a MultiKueue manager (M23j), writes each tenant's MultiKueue LocalQueue templates for its
+#     Karmada workers (and their PropagationPolicies, above);
 #   - reads member Clusters (identity, sync mode, readiness) and ResourceBindings (status).
 # It cannot register, join or delete clusters, touch Works or execution namespaces, read Secrets,
 # or change RBAC.
@@ -42,6 +44,9 @@ rules:
   verbs: [get, list, create, update, patch, delete]
 - apiGroups: [platform.agentidp.io]
   resources: [managedagents, tenants, workspaces, guardrailpolicies, modelroutes, providerpolicies, toolbindings, memorybindings]
+  verbs: [get, list, create, update, patch, delete]
+- apiGroups: [kueue.x-k8s.io]
+  resources: [localqueues]
   verbs: [get, list, create, update, patch, delete]
 - apiGroups: [policy.karmada.io]
   resources: [propagationpolicies, clusterpropagationpolicies]

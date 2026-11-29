@@ -77,7 +77,7 @@ test-images: ## Run the tests of the nested Go modules (the SDK and arc-kagent-b
 	@# The arc-shim every Python catalog harness is built on: standard library only, so no venv.
 	cd images/arc-shim && python3 -W ignore::ResourceWarning -m unittest -q test_arc_shim test_families
 	@# The model onboarding step's registry handling (its dependencies stubbed).
-	cd images/model-onboard && python3 -m unittest -q test_onboard
+	cd images/model-onboard && python3 -m unittest -q test_onboard test_export_adapter
 	@# A harness image's own adapter tests, beside its main.py.
 	@for t in images/harness-*/test_main.py; do (cd $$(dirname $$t) && PYTHONPATH=../arc-shim python3 -m unittest -q test_main) || exit 1; done
 	@# The TypeScript ARC SDK (Node 24): its typecheck (tests and example too) and its tests.
@@ -383,6 +383,11 @@ fleet-up-vcluster: ## Provider-hub slice 10 (M23i): the OCM lane plus a vCluster
 fleet-up-multikueue: ## M23j: the OCM lane, with the hub's Kueue a MultiKueue manager and the EU and US spokes its workers (builds on a multiKueue kueue-job PipelineClass). Run hack/kind/bootstrap.sh first.
 	hack/fleet/bootstrap-fleet.sh
 	hack/fleet/setup-multikueue.sh
+
+.PHONY: fleet-up-multikueue-karmada
+fleet-up-multikueue-karmada: ## M23j on the Karmada lane: the same MultiKueue manager and workers, each tenant's worker queues sent through Karmada. Run hack/kind/bootstrap.sh first, and fleet-down if the OCM lane is up.
+	hack/fleet/bootstrap-fleet-karmada.sh
+	FLEET_BACKEND=karmada hack/fleet/setup-multikueue.sh
 
 .PHONY: fleet-down
 fleet-down: ## M23: delete the fleet lane's spoke kind clusters (the hub's OCM cluster manager and Karmada control plane are left in place).

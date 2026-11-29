@@ -18,6 +18,7 @@ package v1beta1
 
 import (
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -108,7 +109,8 @@ type PipelineClassKueueJob struct {
 	MultiKueue bool `json:"multiKueue,omitempty"`
 
 	// pipelines are the pipelines this class runs, by the name a ModelBuild's pipelineRef gives.
-	// A build naming another, or with spec.rl (a two-step pipeline), is refused.
+	// A build naming another is refused, as is an openrl build (spec.rl) naming one without
+	// rlServer, or a build without spec.rl naming one with it.
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MinItems=1
@@ -146,6 +148,34 @@ type KueueJobPipeline struct {
 	// resources are the container's requests and limits: what Kueue admits the Job against.
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// rlServer makes this an openrl pipeline: the Job's one pod runs an OpenRL server (a native
+	// sidecar bound to 127.0.0.1), then the build's spec.rl loop against it (an init container),
+	// then this pipeline's container, which publishes the adapter the loop saved from /data
+	// (read-only). The three share an emptyDir; the pod gets no service-account token.
+	// +optional
+	RLServer *KueueJobRLServer `json:"rlServer,omitempty"`
+}
+
+// KueueJobRLServer is an openrl pipeline's OpenRL server and the loop's resources.
+type KueueJobRLServer struct {
+	// image is the OpenRL server image.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Image string `json:"image"`
+
+	// resources are the server's requests and limits.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// loopResources are the RL loop's requests and limits.
+	// +optional
+	LoopResources corev1.ResourceRequirements `json:"loopResources,omitempty"`
+
+	// dataSize caps the emptyDir the server keeps the base model and checkpoints on.
+	// +kubebuilder:default="20Gi"
+	// +optional
+	DataSize *resource.Quantity `json:"dataSize,omitempty"`
 }
 
 // PipelineClassStatus says whether the class's provider answers here.

@@ -166,3 +166,25 @@ func BuildWorkerQueuesWork(cluster, tenant string, namespaces []string, workerQu
 	}, "spec")
 	return w
 }
+
+// BuildWorkerQueuesPolicy is the Karmada PropagationPolicy that readies Karmada member clusters
+// for a tenant's MultiKueue builds, as BuildWorkerQueuesWork does an OCM cluster: it sends the
+// tenant's MultiKueue LocalQueue template in namespace (on the Karmada control plane, beside the
+// namespace, which Karmada syncs to every member itself) to exactly clusters. Never call it with no
+// clusters: an empty clusterNames selects every member.
+func BuildWorkerQueuesPolicy(tenant, namespace string, clusters []string) *unstructured.Unstructured {
+	name := MultiKueueQueueName(tenant)
+	names := make([]any, 0, len(clusters))
+	for _, c := range clusters {
+		names = append(names, c)
+	}
+	p := &unstructured.Unstructured{}
+	p.SetGroupVersionKind(KarmadaPropagationPolicyGVK)
+	p.SetName(name)
+	p.SetNamespace(namespace)
+	_ = unstructured.SetNestedField(p.Object, map[string]any{
+		"resourceSelectors": []any{map[string]any{"apiVersion": LocalQueueGVK.GroupVersion().String(), "kind": LocalQueueGVK.Kind, "name": name}},
+		"placement":         map[string]any{"clusterAffinity": map[string]any{"clusterNames": names}},
+	}, "spec")
+	return p
+}

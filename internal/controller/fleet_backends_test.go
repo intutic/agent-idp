@@ -35,6 +35,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
+	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
 )
 
 // fakeKarmada is a Karmada control plane for delivery tests: our platform kinds plus Karmada's
@@ -60,6 +61,8 @@ func fakeKarmada(t *testing.T) client.Client {
 	mapper.Add(fleet.KarmadaResourceBindingGVK, meta.RESTScopeNamespace)
 	mapper.Add(fleet.KarmadaClusterPropagationPolicyGVK, meta.RESTScopeRoot)
 	mapper.Add(fleet.KarmadaInterpreterCustomizationGVK, meta.RESTScopeRoot)
+	mapper.Add(fleet.KarmadaClusterGVK, meta.RESTScopeRoot)
+	mapper.Add(pkgkueue.LocalQueueGVK, meta.RESTScopeNamespace)
 	return fake.NewClientBuilder().WithScheme(scheme).WithRESTMapper(mapper).Build()
 }
 
@@ -70,6 +73,50 @@ func manifestOf(t *testing.T, obj client.Object, kind string) *unstructured.Unst
 		t.Fatal(err)
 	}
 	return m
+}
+
+// A tenant's MultiKueue queues reach Karmada workers as templates and a policy naming exactly them,
+// and are withdrawn, templates included, when no worker is left.
+func TestSyncKarmadaWorkerQueues(t *testing.T) {
+	ctx := context.Background()
+	k := fakeKarmada(t)
+	lq := func(ns string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(pkgkueue.LocalQueueGVK)
+		if err := k.Get(ctx, client.ObjectKey{Namespace: ns, Name: "tenant-acme-mk"}, u); err != nil {
+			return nil
+		}
+		return u
+	}
+	policy := func(ns string) []string {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(pkgkueue.KarmadaPropagationPolicyGVK)
+		if err := k.Get(ctx, client.ObjectKey{Namespace: ns, Name: "tenant-acme-mk"}, u); err != nil {
+			return nil
+		}
+		names, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "placement", "clusterAffinity", "clusterNames")
+		return names
+	}
+	if err := syncKarmadaWorkerQueues(ctx, k, k.Scheme(), "acme", []string{"agentidp-pipelines"}, []string{"eu", "us"}, "agentidp-builds"); err != nil {
+		t.Fatal(err)
+	}
+	if q := lq("agentidp-pipelines"); q == nil {
+		t.Fatal("no LocalQueue template")
+	} else if cq, _, _ := unstructured.NestedString(q.Object, "spec", "clusterQueue"); cq != "agentidp-builds" {
+		t.Errorf("clusterQueue %q", cq)
+	}
+	if got := policy("agentidp-pipelines"); !slices.Equal(got, []string{"eu", "us"}) {
+		t.Errorf("policy clusters %v", got)
+	}
+	if err := k.Get(ctx, client.ObjectKey{Name: "agentidp-pipelines"}, &corev1.Namespace{}); err != nil {
+		t.Errorf("the namespace template: %v", err)
+	}
+	if err := syncKarmadaWorkerQueues(ctx, k, k.Scheme(), "acme", []string{"agentidp-pipelines"}, nil, "agentidp-builds"); err != nil {
+		t.Fatal(err)
+	}
+	if lq("agentidp-pipelines") != nil || policy("agentidp-pipelines") != nil {
+		t.Error("with no Karmada worker left, the template and its policy go")
+	}
 }
 
 func TestKarmadaDelivery(t *testing.T) {

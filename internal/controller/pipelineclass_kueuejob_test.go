@@ -216,7 +216,17 @@ var _ = Describe("PipelineClass kueue-job (M23j)", func() {
 		Expect(ok.Status.Phase).To(Equal(platformv1beta1.PhaseProvisioning))
 
 		Expect(run(build("other", "aidp-finetune-unsloth-real", false)).Message).To(ContainSubstring(`runs no pipeline "aidp-finetune-unsloth-real"`))
-		Expect(run(build("rl", "stub", true)).Message).To(ContainSubstring("two steps"))
+		Expect(run(build("rl", "stub", true)).Message).To(ContainSubstring(`pipeline "stub" of PipelineClass ` + class.Name + " has no rlServer"))
+
+		By("an openrl pipeline runs only openrl builds, and an openrl build runs on it")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: class.Name}, class)).To(Succeed())
+		class.Spec.KueueJob.Pipelines = append(class.Spec.KueueJob.Pipelines, platformv1beta1.KueueJobPipeline{Name: "aidp-rl-openrl",
+			Image: "model-onboard:dev", RLServer: &platformv1beta1.KueueJobRLServer{Image: "openrl-server:dev"}})
+		Expect(k8sClient.Update(ctx, class)).To(Succeed())
+		Expect(run(build("plain-on-rl", "aidp-rl-openrl", false)).Message).To(ContainSubstring("only an openrl build (spec.rl) runs on it"))
+		Expect(run(build("rl-ok", "aidp-rl-openrl", true))).To(BeNil())
+		Expect(k8sClient.List(ctx, jobs, client.InNamespace(mkNS))).To(Succeed())
+		Expect(jobs.Items).To(HaveLen(2))
 
 		By("deleting a build cancels its Job even while the class is not Ready: it is a Job here, not an engine's run")
 		setActive(check, false)

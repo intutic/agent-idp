@@ -153,6 +153,14 @@ spec:
       - name: RCLONE_CONFIG_STORE_ACCESS_KEY_ID
         valueFrom: {secretKeyRef: {name: agentidp-object-store, key: accessKeyId}}
       resources: {requests: {cpu: "2", memory: 8Gi}}
+    - name: aidp-rl-openrl            # an openrl build's pipelineRef
+      image: ghcr.io/intutic/model-onboard:<tag>
+      command: [python3, /app/export_adapter.py]
+      env: [...]                      # S3_BUCKET, AWS_ENDPOINT_URL and the store's credentials
+      rlServer:
+        image: ghcr.io/intutic/openrl-server:<tag>
+        resources: {requests: {cpu: "1", memory: 4Gi}}
+        loopResources: {requests: {cpu: 500m, memory: 1Gi}}
 ```
 
 A build's parameters reach the container as `PARAM_<NAME>` environment variables:
@@ -166,8 +174,19 @@ Export `i` goes to `<export-prefix>/export-<i>`, as on Kubeflow.
 
 What it runs, and what it refuses with `UnsupportedPipeline`:
 
-- **One container per build.** The stub and Unsloth fit. An `openrl` build (`spec.rl`: a loop and a
-  sidecar server) does not: run it on Argo.
+- **One container per build**, such as the stub and Unsloth.
+- **An `openrl` build** (`spec.rl`) on a pipeline with `rlServer`. The Job's one pod runs what
+  Argo's `aidp-rl-openrl` runs in two steps:
+  - the OpenRL server, a native sidecar bound to 127.0.0.1;
+  - the build's loop against it, as an init container;
+  - then the pipeline's own container, which publishes the adapter the loop saved from `/data`
+    (read-only). `images/model-onboard/export_adapter.py` does it, as on Argo, given
+    `S3_BUCKET` and the store's credentials in the pipeline's `env`.
+
+  The three share an emptyDir (`rlServer.dataSize`, 20Gi by default), and the pod gets no
+  service-account token. The loop sees the server's data read-only, and none of the build's
+  parameters or Secrets. An `openrl` build on a pipeline without `rlServer` is refused, as is any
+  other build on a pipeline with one.
 - **A tenant to queue for.** A `multiKueue` build whose namespace names no tenant (no Workspace) has
   no MultiKueue queue.
 - **Only the class's pipelines:** a `pipelineRef` the class does not list is refused.
@@ -180,16 +199,24 @@ admission check to exist and be `Active`, meaning its workers are connected.
 On a MultiKueue manager (`kueue.multiKueue.admissionCheck` set), each Tenant gets:
 
 - its MultiKueue ClusterQueue, and its LocalQueue in each `multiKueue` class's namespace;
-- on each worker the MultiKueueConfig names that is also an OCM ManagedCluster, through a
-  ManifestWork, the same namespace and LocalQueue. Kueue runs a dispatched build there. The
-  LocalQueue points at the worker's `kueue.multiKueue.workerQueue` (`agentidp-builds`), whose quota
-  is the worker's own. A worker that leaves the config loses its work.
+- on each worker the MultiKueueConfig names, the same namespace and LocalQueue. Kueue runs a
+  dispatched build there. The LocalQueue points at the worker's `kueue.multiKueue.workerQueue`
+  (`agentidp-builds`), whose quota is the worker's own. A worker that leaves the config loses its
+  queues. They get there by the hub's fleet backend:
+  - an OCM ManagedCluster: through a ManifestWork;
+  - a Karmada member (the hub's `fleet.karmada.kubeconfigSecret`): as templates on the Karmada
+    control plane, the namespace and the tenant's LocalQueue, with a PropagationPolicy naming
+    exactly the Karmada workers. With none left, or the tenant deleted, the operator deletes the
+    templates: Karmada keeps what a deleted policy alone propagated. The operator's role there
+    (`config/karmada/operator-rbac.yaml`) allows LocalQueues.
 
 What the operator does not make (`hack/fleet/setup-multikueue.sh` does it on the fleet lane):
 
 - Kueue on each worker, and its build ClusterQueue.
-- The right for OCM's work agent on each worker to manage Kueue LocalQueues: a ClusterRole labelled
-  `open-cluster-management.io/aggregate-to-work: "true"`.
+- On OCM, the right for its work agent on each worker to manage Kueue LocalQueues: a ClusterRole
+  labelled `open-cluster-management.io/aggregate-to-work: "true"`.
+- On Karmada, Kueue's LocalQueue CRD on karmada-apiserver, without its conversion webhook (which
+  lives on the hub), so the operator can store the templates there.
 - The ServiceAccount the manager acts as there, with Kueue's MultiKueue worker role, and its
   kubeconfig in a Secret on the hub.
 - The MultiKueueClusters, MultiKueueConfig and AdmissionCheck.
@@ -206,14 +233,16 @@ What the operator does not make (`hack/fleet/setup-multikueue.sh` does it on the
   script narrows them to `batch/job` and `pod`, which is all the platform queues.
 
 ```bash
-make fleet-up-multikueue        # the OCM lane, then hack/fleet/setup-multikueue.sh
+make fleet-up-multikueue          # the OCM lane, then hack/fleet/setup-multikueue.sh
+make fleet-up-multikueue-karmada  # the Karmada lane, then FLEET_BACKEND=karmada hack/fleet/setup-multikueue.sh
 ```
+
+The script also loads an openrl build's images (`MULTIKUEUE_IMAGES`) into each worker.
 
 Limits:
 
 - Argo builds cannot go through MultiKueue: Kueue does not dispatch Argo Workflows. That is a
   trigger row in [deferred.md](../roadmap/deferred.md).
-- On the Karmada lanes MultiKueue is not supported.
 - OCM's kueue-addon is not used: its release speaks Kueue's v1beta1 API, which Kueue v0.20 no
   longer serves.
 

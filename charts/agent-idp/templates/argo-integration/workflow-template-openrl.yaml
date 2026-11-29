@@ -111,24 +111,15 @@ spec:
       parameters:
       - {name: s3-prefix}
       - {name: adapter-name}
-    script:
+    # images/model-onboard/export_adapter.py, as a kueue-job class's openrl pipeline runs it.
+    container:
       image: {{ .Values.workflowTemplates.onboardImage | quote }}
-      command: [python]
+      command: [python3, /app/export_adapter.py]
       env:
       {{- include "agent-idp.objectStore.awsEnv" . | nindent 6 }}
       - {name: S3_BUCKET, value: {{ .Values.objectStore.bucket | quote }}}
+      - {name: PARAM_S3_PREFIX, value: "{{`{{inputs.parameters.s3-prefix}}`}}"}
+      - {name: PARAM_ADAPTER_NAME, value: "{{`{{inputs.parameters.adapter-name}}`}}"}
       volumeMounts:
       - {name: openrl-data, mountPath: /data, readOnly: true}
-      source: |
-        import os, pathlib, sys, boto3
-        found = sorted(pathlib.Path("/data/checkpoints").glob("*/weights/*/*/adapter_model.safetensors"), key=lambda p: p.stat().st_mtime)
-        if not found:
-            sys.exit("the RL loop saved no adapter (save_state): nothing to export")
-        adapter = found[-1].parent
-        prefix = "{{`{{inputs.parameters.s3-prefix}}`}}/{{`{{inputs.parameters.adapter-name}}`}}"
-        s3 = boto3.client("s3")
-        for f in sorted(adapter.iterdir()):
-            if f.is_file():
-                s3.upload_file(str(f), os.environ["S3_BUCKET"], f"{prefix}/{f.name}")
-                print(f"uploaded s3://{os.environ['S3_BUCKET']}/{prefix}/{f.name}", flush=True)
 {{- end }}

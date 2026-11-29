@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -101,6 +102,9 @@ type TenantReconciler struct {
 	// MultiKueueWorkerQueue is the ClusterQueue on each worker its LocalQueues point at.
 	MultiKueueCheck       string
 	MultiKueueWorkerQueue string
+	// Karmada reaches the Karmada control plane, for MultiKueue workers that are Karmada members
+	// rather than OCM ManagedClusters; nil when the hub has no Karmada backend.
+	Karmada *KarmadaConnection
 	// KAIParentQueue, when set (serving pods go to KAI Scheduler), is the KAI Queue each
 	// tenant's own Queue sits under (the chart's kai.parentQueue). Empty makes none.
 	KAIParentQueue string
@@ -329,8 +333,9 @@ func (r *TenantReconciler) syncKueueQueues(ctx context.Context, tenant *platform
 // manager (M23j): the ClusterQueue tenant-<name>-mk (the tenant's quota and the admission check),
 // its LocalQueue in each multiKueue kueue-job class's namespace, and on each worker cluster the
 // admission check's MultiKueueConfig names (an OCM ManagedCluster), through a ManifestWork, the
-// same namespaces and LocalQueue, which Kueue needs there to run a dispatched build. A worker that
-// left the config loses its work.
+// same namespaces and LocalQueue, which Kueue needs there to run a dispatched build; on each worker
+// that is a Karmada member instead, the same through Karmada (syncKarmadaWorkerQueues). A worker
+// that left the config loses its queues.
 func (r *TenantReconciler) syncMultiKueueQueues(ctx context.Context, tenant *platformv1beta1.Tenant, namespaces []string) error {
 	cq := pkgkueue.BuildMultiKueueClusterQueue(tenant, r.kueueFlavorName(), r.MultiKueueCheck)
 	if err := r.Applier.Apply(ctx, cq, tenant); err != nil {
@@ -348,14 +353,23 @@ func (r *TenantReconciler) syncMultiKueueQueues(ctx context.Context, tenant *pla
 		return err
 	}
 	keep := map[string]bool{}
+	var karmadaWorkers []string
 	if len(namespaces) > 0 {
 		for _, cluster := range workers {
-			// A worker that is no OCM ManagedCluster (its namespace absent here) is provisioned by hand.
+			// A worker that is no OCM ManagedCluster (its namespace absent here) is a Karmada member,
+			// or else provisioned by hand.
 			if err := r.Get(ctx, client.ObjectKey{Name: cluster}, &corev1.Namespace{}); err != nil {
-				if apierrors.IsNotFound(err) {
-					continue
+				if !apierrors.IsNotFound(err) {
+					return err
 				}
-				return err
+				member, err := r.isKarmadaMember(ctx, cluster)
+				if err != nil {
+					return err
+				}
+				if member {
+					karmadaWorkers = append(karmadaWorkers, cluster)
+				}
+				continue
 			}
 			w := pkgkueue.BuildWorkerQueuesWork(cluster, tenant.Name, namespaces, cmp.Or(r.MultiKueueWorkerQueue, defaultMultiKueueWorkerQueue))
 			w.SetLabels(map[string]string{labelMultiKueueTenant: tenant.Name})
@@ -374,6 +388,85 @@ func (r *TenantReconciler) syncMultiKueueQueues(ctx context.Context, tenant *pla
 		if w := &works.Items[i]; !keep[w.GetNamespace()] {
 			if err := r.Delete(ctx, w); client.IgnoreNotFound(err) != nil {
 				return fmt.Errorf("removing the worker queues on %s: %w", w.GetNamespace(), err)
+			}
+		}
+	}
+	k, err := r.Karmada.Client(ctx)
+	if err != nil || k == nil {
+		return err
+	}
+	return syncKarmadaWorkerQueues(ctx, k, r.Scheme, tenant.Name, namespaces, karmadaWorkers,
+		cmp.Or(r.MultiKueueWorkerQueue, defaultMultiKueueWorkerQueue))
+}
+
+// isKarmadaMember reports whether cluster is a member of the hub's Karmada control plane.
+func (r *TenantReconciler) isKarmadaMember(ctx context.Context, cluster string) (bool, error) {
+	if r.Karmada == nil {
+		return false, nil
+	}
+	k, err := r.Karmada.Client(ctx)
+	if err != nil || k == nil {
+		return false, err
+	}
+	c := &unstructured.Unstructured{}
+	c.SetGroupVersionKind(fleet.KarmadaClusterGVK)
+	switch err := k.Get(ctx, client.ObjectKey{Name: cluster}, c); {
+	case err == nil:
+		return true, nil
+	case apierrors.IsNotFound(err):
+		return false, nil
+	default:
+		return false, fmt.Errorf("reading Karmada Cluster %s: %w", cluster, err)
+	}
+}
+
+// syncKarmadaWorkerQueues, on Karmada control plane k, gives a tenant's MultiKueue workers that are Karmada members its queues:
+// on the Karmada control plane, each namespace (Karmada syncs namespaces to every member) and the
+// tenant's MultiKueue LocalQueue in it, with a PropagationPolicy naming exactly those members. With
+// no such worker left, or the tenant gone, the templates are deleted, which removes the members'
+// copies (Karmada keeps what a deleted policy alone propagated). Namespaces are shared and stay.
+func syncKarmadaWorkerQueues(ctx context.Context, k client.Client, scheme *runtime.Scheme, tenant string, namespaces, clusters []string,
+	workerQueue string) error {
+	name := pkgkueue.MultiKueueQueueName(tenant)
+	labels := map[string]string{labelMultiKueueTenant: tenant}
+	keep := map[string]bool{}
+	if len(clusters) > 0 {
+		applier := NewApplier(k, scheme)
+		for _, ns := range namespaces {
+			if err := applier.Apply(ctx, &corev1.Namespace{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+				ObjectMeta: metav1.ObjectMeta{Name: ns}}, nil); err != nil {
+				return fmt.Errorf("applying namespace %s on Karmada: %w", ns, err)
+			}
+			for _, obj := range []*unstructured.Unstructured{
+				pkgkueue.BuildNamedLocalQueue(name, ns, workerQueue),
+				pkgkueue.BuildWorkerQueuesPolicy(tenant, ns, clusters),
+			} {
+				obj.SetLabels(labels)
+				if err := applier.Apply(ctx, obj, nil); err != nil {
+					if meta.IsNoMatchError(err) {
+						return fmt.Errorf("the Karmada control plane does not serve %s: apply Kueue's LocalQueue CRD to karmada-apiserver (hack/fleet/setup-multikueue.sh does): %w", obj.GetKind(), err)
+					}
+					return fmt.Errorf("applying %s %s/%s on Karmada: %w", obj.GetKind(), ns, name, err)
+				}
+			}
+			keep[ns] = true
+		}
+	}
+	// The LocalQueue templates first, then their policies: a policy alone would leave the copies.
+	for _, gvk := range []schema.GroupVersionKind{pkgkueue.LocalQueueGVK, pkgkueue.KarmadaPropagationPolicyGVK} {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+		if err := k.List(ctx, list, client.MatchingLabels(labels)); err != nil {
+			if meta.IsNoMatchError(err) {
+				continue
+			}
+			return fmt.Errorf("listing the tenant's %s templates on Karmada: %w", gvk.Kind, err)
+		}
+		for i := range list.Items {
+			if o := &list.Items[i]; !keep[o.GetNamespace()] {
+				if err := k.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
+					return fmt.Errorf("withdrawing %s %s/%s from Karmada: %w", gvk.Kind, o.GetNamespace(), o.GetName(), err)
+				}
 			}
 		}
 	}
@@ -455,6 +548,18 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant *platform
 	if r.LiteLLM != nil {
 		if err := r.LiteLLM.DeleteTeam(ctx, litellm.TeamID(tenant.Name)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("deleting LiteLLM team: %w", err)
+		}
+	}
+	// Owner references reach no object on the Karmada control plane: withdraw them here.
+	if r.MultiKueueCheck != "" {
+		k, err := r.Karmada.Client(ctx)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if k != nil {
+			if err := syncKarmadaWorkerQueues(ctx, k, r.Scheme, tenant.Name, nil, nil, ""); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 	}
 

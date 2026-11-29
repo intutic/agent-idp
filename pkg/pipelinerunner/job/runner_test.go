@@ -19,6 +19,7 @@ package job
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +89,61 @@ func TestSubmitMakesASuspendedJobInTheQueue(t *testing.T) {
 
 	if _, err := r.Submit(ctx, "openrl", nil, owner, pipelinerunner.SubmitOptions{}); err == nil {
 		t.Error("a pipeline the class does not run is refused")
+	}
+}
+
+// An openrl pipeline runs the build in one pod: the OpenRL server as a native sidecar, the loop
+// as an init container that finishes before the export container, no service-account token, and
+// the loop sees the server's data read-only and none of the build's parameters.
+func TestSubmitOpenRLRunsServerLoopAndExportInOnePod(t *testing.T) {
+	r, c := newRunner(t)
+	r.Class.Pipelines = append(r.Class.Pipelines, platformv1beta1.KueueJobPipeline{
+		Name: "aidp-rl-openrl", Image: "model-onboard:dev", Command: []string{"python3", "/app/export_adapter.py"},
+		RLServer: &platformv1beta1.KueueJobRLServer{Image: "openrl-server:dev"},
+	})
+	ctx := context.Background()
+	if _, err := r.Submit(ctx, "aidp-rl-openrl", map[string]string{"s3-prefix": "builds/team/b"}, owner, pipelinerunner.SubmitOptions{}); err == nil {
+		t.Error("an openrl pipeline without the build's loop is refused")
+	}
+	ref, err := r.Submit(ctx, "aidp-rl-openrl", map[string]string{
+		"base-model": "Qwen/Qwen2.5-0.5B", "rl-image": "loop:dev", "rl-command": "'python' 'tiny_rl.py'", "s3-prefix": "builds/team/b",
+	}, owner, pipelinerunner.SubmitOptions{QueueName: "tenant-acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j batchv1.Job
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "agentidp-pipelines", Name: ref.Name}, &j); err != nil {
+		t.Fatal(err)
+	}
+	pod := j.Spec.Template.Spec
+	if pod.AutomountServiceAccountToken == nil || *pod.AutomountServiceAccountToken {
+		t.Error("the loop is the tenant's code: no service-account token")
+	}
+	if len(pod.InitContainers) != 2 {
+		t.Fatalf("init containers %d, want the server then the loop", len(pod.InitContainers))
+	}
+	server, loop, export := pod.InitContainers[0], pod.InitContainers[1], pod.Containers[0]
+	if server.Image != "openrl-server:dev" || server.RestartPolicy == nil || *server.RestartPolicy != corev1.ContainerRestartPolicyAlways ||
+		!slices.Contains(server.Env, corev1.EnvVar{Name: "BASE_MODEL", Value: "Qwen/Qwen2.5-0.5B"}) {
+		t.Errorf("server %+v: a native sidecar on the build's base", server)
+	}
+	if loop.Image != "loop:dev" || loop.RestartPolicy != nil || !slices.Equal(loop.Args, []string{"'python' 'tiny_rl.py'"}) {
+		t.Errorf("loop %+v: an init container running the build's command", loop)
+	}
+	for _, e := range loop.Env {
+		if strings.HasPrefix(e.Name, "PARAM_") || e.Name == "STORE" {
+			t.Errorf("the loop sees %s", e.Name)
+		}
+	}
+	if len(loop.VolumeMounts) != 1 || !loop.VolumeMounts[0].ReadOnly || len(export.VolumeMounts) != 1 || !export.VolumeMounts[0].ReadOnly ||
+		export.VolumeMounts[0].MountPath != "/data" {
+		t.Errorf("mounts: loop %v, export %v", loop.VolumeMounts, export.VolumeMounts)
+	}
+	if !slices.Contains(export.Env, corev1.EnvVar{Name: "PARAM_S3_PREFIX", Value: "builds/team/b"}) {
+		t.Errorf("export env %v", export.Env)
+	}
+	if v := pod.Volumes[0]; v.EmptyDir == nil || v.EmptyDir.SizeLimit == nil || v.EmptyDir.SizeLimit.String() != "20Gi" {
+		t.Errorf("data volume %+v", v)
 	}
 }
 

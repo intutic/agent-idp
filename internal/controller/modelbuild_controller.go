@@ -309,8 +309,8 @@ func (r *ModelBuildReconciler) buildTenant(ctx context.Context, mb *platformv1be
 }
 
 // reasonUnsupportedPipeline is a build's TrainingComplete reason when its spec does not fit its
-// kueue-job class: a pipeline the class does not run, an openrl build (two steps), or a
-// MultiKueue build with no tenant to queue it for.
+// kueue-job class: a pipeline the class does not run, an openrl build on a pipeline without an
+// rlServer (or another build on one with it), or a MultiKueue build with no tenant to queue it for.
 const reasonUnsupportedPipeline = "UnsupportedPipeline"
 
 // submitQueue is the Kueue queue a build's run is labelled with (submitQueueName), and for a build
@@ -330,11 +330,14 @@ func (r *ModelBuildReconciler) submitQueue(ctx context.Context, mb *platformv1be
 	if class.Spec.Provider != platformv1beta1.PipelineProviderKueueJob || k == nil {
 		return queue, "", nil
 	}
-	if mb.Spec.RL != nil {
-		return "", fmt.Sprintf("PipelineClass %s runs one container per build, and an openrl build is two steps: use an argo-workflows class", class.Name), nil
-	}
-	if !slices.ContainsFunc(k.Pipelines, func(p platformv1beta1.KueueJobPipeline) bool { return p.Name == mb.Spec.PipelineRef }) {
+	i := slices.IndexFunc(k.Pipelines, func(p platformv1beta1.KueueJobPipeline) bool { return p.Name == mb.Spec.PipelineRef })
+	switch {
+	case i < 0:
 		return "", fmt.Sprintf("PipelineClass %s runs no pipeline %q", class.Name, mb.Spec.PipelineRef), nil
+	case mb.Spec.RL != nil && k.Pipelines[i].RLServer == nil:
+		return "", fmt.Sprintf("pipeline %q of PipelineClass %s has no rlServer, which an openrl build runs its loop against", mb.Spec.PipelineRef, class.Name), nil
+	case mb.Spec.RL == nil && k.Pipelines[i].RLServer != nil:
+		return "", fmt.Sprintf("pipeline %q of PipelineClass %s is an openrl pipeline (rlServer): only an openrl build (spec.rl) runs on it", mb.Spec.PipelineRef, class.Name), nil
 	}
 	if !k.MultiKueue {
 		return queue, "", nil

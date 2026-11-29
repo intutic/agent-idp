@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# MultiKueue on the OCM fleet lane (M23j, docs/guides/pipeline-classes.md): the hub's Kueue becomes a
+# MultiKueue on a fleet lane (M23j, docs/guides/pipeline-classes.md): the hub's Kueue becomes a
 # MultiKueue manager and the lane's EU and US spokes its workers, so a build on a multiKueue kueue-job
 # PipelineClass runs on whichever spoke admits it and publishes to the hub's object store. Run after
-# hack/fleet/bootstrap-fleet.sh (make fleet-up), with the fleet kubeconfig it wrote.
+# hack/fleet/bootstrap-fleet.sh (make fleet-up) or hack/fleet/bootstrap-fleet-karmada.sh
+# (make fleet-up-karmada), with the fleet kubeconfig it wrote.
 #
 #   hack/fleet/setup-multikueue.sh
 #
+#   FLEET_BACKEND=ocm|karmada        how the operator sends each tenant's queues to the workers
+#                                    (an OCM ManifestWork, or templates on the Karmada control plane)
 #   MULTIKUEUE_WORKERS="agentidp-spoke-eu agentidp-spoke-us"   the spokes that run builds
 #   WORKER_CPU=4 WORKER_MEMORY=8Gi    each worker's build quota (its ClusterQueue agentidp-builds)
+#   MULTIKUEUE_IMAGES="openrl-server openrl-tiny-loop model-onboard"   images loaded into each worker
+#                                    (an openrl build's server, loop and export, M23j)
 #
-# Per worker: Kueue at KUEUE_VERSION, a ResourceFlavor and the ClusterQueue agentidp-builds, OCM's
-# work agent allowed LocalQueues (the operator sends each tenant's), the ServiceAccount the manager acts as (Kueue's documented MultiKueue role), and the object store's
-# Secret in the builds' namespace. On the hub: each worker's kubeconfig Secret (its API server on the
+# Per worker: Kueue at KUEUE_VERSION, a ResourceFlavor and the ClusterQueue agentidp-builds, on OCM
+# its work agent allowed LocalQueues (the operator sends each tenant's), the ServiceAccount the
+# manager acts as (Kueue's documented MultiKueue role), the object store's Secret in the builds'
+# namespace, and the build images. On Karmada, Kueue's LocalQueue CRD on karmada-apiserver, so the
+# operator can store each tenant's LocalQueue template there. On the hub: each worker's kubeconfig Secret (its API server on the
 # kind network, as Kueue's own kind setup does), its MultiKueueCluster, the MultiKueueConfig and
 # AdmissionCheck agentidp-fleet, MinIO on a NodePort the workers reach, and the operator told it is a
 # manager (kueue.multiKueue.admissionCheck), which then makes every tenant's queues on both sides.
@@ -26,6 +33,13 @@ BUILDS_NAMESPACE="${BUILDS_NAMESPACE:-agentidp-pipelines}"
 CHECK="${MULTIKUEUE_CHECK:-agentidp-fleet}"
 MINIO_NODE_PORT="${MINIO_NODE_PORT:-30900}"
 read -r -a WORKERS <<<"${MULTIKUEUE_WORKERS:-agentidp-spoke-eu agentidp-spoke-us}"
+read -r -a IMAGES <<<"${MULTIKUEUE_IMAGES-openrl-server openrl-tiny-loop model-onboard}"
+FLEET_BACKEND="${FLEET_BACKEND:-ocm}"
+KARMADA_KUBECONFIG="${KARMADA_KUBECONFIG:-${KARMADA_DATA:-${TMPDIR:-/tmp}/agentidp-karmada}/karmada-apiserver.host.config}"
+case "${FLEET_BACKEND}" in
+ocm | karmada) ;;
+*) echo "FLEET_BACKEND is ocm or karmada, not ${FLEET_BACKEND}" >&2; exit 1 ;;
+esac
 WORKER_CPU="${WORKER_CPU:-4}"
 WORKER_MEMORY="${WORKER_MEMORY:-8Gi}"
 CHART_DIR="${ROOT_DIR}/charts/agent-idp"
@@ -80,8 +94,9 @@ spec:
 EOF
 
   # OCM's work agent applies each tenant's LocalQueue here (the operator's ManifestWork): it may
-  # manage LocalQueues, through the role OCM aggregates into it.
-  workerctl apply -f - >/dev/null <<'EOF'
+  # manage LocalQueues, through the role OCM aggregates into it. (Karmada's agent applies anything.)
+  if [[ "${FLEET_BACKEND}" == "ocm" ]]; then
+    workerctl apply -f - >/dev/null <<'EOF'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -92,6 +107,10 @@ rules:
   resources: [localqueues]
   verbs: [get, list, watch, create, update, patch, delete]
 EOF
+  fi
+  for img in "${IMAGES[@]}"; do
+    kind load docker-image "${IMG_PREFIX:-ghcr.io/intutic}/${img}:${IMG_TAG:-dev}" --name "${name}" >/dev/null
+  done
 
   log "${name}: the ServiceAccount the MultiKueue manager acts as"
   workerctl apply -f - >/dev/null <<'EOF'
@@ -200,6 +219,23 @@ hubctl -n kueue-system rollout restart deployment/kueue-controller-manager >/dev
 # rollout status, not condition Available: the old pod stays Available until the new one replaces it.
 hubctl -n kueue-system rollout status deployment/kueue-controller-manager --timeout=300s >/dev/null
 wait_webhook hubctl
+
+if [[ "${FLEET_BACKEND}" == "karmada" ]]; then
+  # The operator stores each tenant's LocalQueue for the workers as a template on the Karmada control
+  # plane (its role there allows it, config/karmada/operator-rbac.yaml), which needs the kind served.
+  log "karmada-apiserver: Kueue's LocalQueue CRD"
+  python3 - "${WORK}/kueue.yaml" > "${WORK}/localqueue-crd.yaml" <<'CRDEOF'
+import sys, yaml
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    if d and d.get("kind") == "CustomResourceDefinition" and d["metadata"]["name"] == "localqueues.kueue.x-k8s.io":
+        # The conversion webhook lives in the hub's kueue-system, which karmada-apiserver cannot call.
+        d["spec"].pop("conversion", None)
+        d["metadata"].pop("annotations", None)
+        print(yaml.safe_dump(d))
+CRDEOF
+  [ -s "${WORK}/localqueue-crd.yaml" ] || { echo "no LocalQueue CRD in Kueue ${KUEUE_VERSION}'s manifests" >&2; exit 1; }
+  kubectl --kubeconfig "${KARMADA_KUBECONFIG}" apply --server-side --force-conflicts -f "${WORK}/localqueue-crd.yaml" >/dev/null
+fi
 
 log "hub: MultiKueueClusters, MultiKueueConfig and AdmissionCheck ${CHECK}"
 {

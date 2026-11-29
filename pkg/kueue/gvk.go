@@ -44,4 +44,7 @@ var (
 	MultiKueueConfigGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "MultiKueueConfig"}
 	// ManifestWorkGVK is OCM's ManifestWork, which carries a MultiKueue worker's queues to it.
 	ManifestWorkGVK = schema.GroupVersionKind{Group: "work.open-cluster-management.io", Version: "v1", Kind: "ManifestWork"}
+	// KarmadaPropagationPolicyGVK is Karmada's PropagationPolicy, which carries them to Karmada
+	// members (the same kind pkg/fleet places agents with).
+	KarmadaPropagationPolicyGVK = schema.GroupVersionKind{Group: "policy.karmada.io", Version: "v1alpha1", Kind: "PropagationPolicy"}
 )

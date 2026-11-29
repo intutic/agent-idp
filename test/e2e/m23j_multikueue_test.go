@@ -33,12 +33,14 @@ import (
 	"github.com/intutic/agent-idp/test/utils"
 )
 
-// M23j: builds across the OCM fleet through Kueue's MultiKueue (make fleet-up, then
-// hack/fleet/setup-multikueue.sh). A build on a multiKueue kueue-job PipelineClass is one Job in its
+// M23j: builds across the fleet through Kueue's MultiKueue (make fleet-up-multikueue on OCM, or
+// make fleet-up-multikueue-karmada, where the operator sends each tenant's worker queues through
+// Karmada). A build on a multiKueue kueue-job PipelineClass is one Job in its
 // tenant's MultiKueue queue on the hub; Kueue admits it there, sends it to a spoke that admits it
 // too, and copies its status back; the build's container publishes to the hub's object store, and its
-// export registers on the hub. With one spoke's quota at zero, the next build runs on the other.
-var _ = Describe("M23j: MultiKueue builds on the OCM fleet (a build admitted on the hub runs on a spoke)", Ordered, func() {
+// export registers on the hub. An openrl build runs the same way, its server, loop and export in the
+// dispatched Job's one pod. With one spoke's quota at zero, the next build runs on the other.
+var _ = Describe("M23j: MultiKueue builds on the fleet (a build admitted on the hub runs on a spoke)", Ordered, func() {
 	const (
 		ns      = "e2e-m23j"
 		tenant  = "e2e-m23j-tenant"
@@ -71,11 +73,12 @@ var _ = Describe("M23j: MultiKueue builds on the OCM fleet (a build admitted on 
 			fmt.Sprintf(`[{"op":"replace","path":"/spec/resourceGroups/0/flavors/0/resources/0/nominalQuota","value":%q}]`, cpu))
 		Expect(err).NotTo(HaveOccurred())
 	}
+	var run func(name, manifest string) string
 	// build makes a ModelBuild on the fleet class and waits for it to succeed, answering the spoke
 	// that ran it (its hub Workload's status.clusterName).
 	build := func(name string) string {
 		GinkgoHelper()
-		apply(fmt.Sprintf(`
+		return run(name, fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ModelBuild
 metadata: {name: %s, namespace: %s}
@@ -86,6 +89,10 @@ spec:
   pipelineRef: stub
   pipelineClassName: %s
 `, name, ns, class))
+	}
+	run = func(name, manifest string) string {
+		GinkgoHelper()
+		apply(manifest)
 		var cluster string
 		Eventually(func(g Gomega) {
 			// Kueue labels a Job's Workload with the Job's UID, not the Job's own labels.
@@ -104,7 +111,7 @@ spec:
 				`jsonpath={.status.phase}|{.status.conditions[?(@.type=="TrainingComplete")].message}`))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(out).To(HavePrefix("Ready|"), out)
-		}, 10*time.Minute, 10*time.Second).Should(Succeed())
+		}, 15*time.Minute, 10*time.Second).Should(Succeed())
 		return cluster
 	}
 
@@ -175,7 +182,33 @@ spec:
       - name: RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY
         valueFrom: {secretKeyRef: {name: agentidp-object-store, key: secretAccessKey}}
       resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {memory: 128Mi}}
-`, ns, tenant, class))
+    # An openrl build: the OpenRL server, the loop and the export in the Job's one pod, on the spoke.
+    - name: aidp-rl-openrl
+      image: %[4]s
+      command: [python3, /app/export_adapter.py]
+      env:
+      - {name: S3_BUCKET, value: models}
+      - {name: AWS_DEFAULT_REGION, value: us-east-1}
+      - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
+      - name: AWS_ENDPOINT_URL
+        valueFrom: {secretKeyRef: {name: agentidp-object-store, key: endpoint}}
+      - name: AWS_ACCESS_KEY_ID
+        valueFrom: {secretKeyRef: {name: agentidp-object-store, key: accessKeyId}}
+      - name: AWS_SECRET_ACCESS_KEY
+        valueFrom: {secretKeyRef: {name: agentidp-object-store, key: secretAccessKey}}
+      resources: {requests: {cpu: 100m, memory: 128Mi}}
+      rlServer:
+        image: %[5]s
+        resources: {requests: {cpu: 500m, memory: 2Gi}}
+        loopResources: {requests: {cpu: 100m, memory: 256Mi}}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelArtifact
+metadata: {name: rl-base, namespace: %[1]s}
+spec:
+  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B}
+  format: safetensors
+`, ns, tenant, class, e2eImage("model-onboard"), e2eImage("openrl-server")))
 
 		By("the class is Ready, and the tenant's queue reaches both workers")
 		Eventually(func(g Gomega) {
@@ -221,6 +254,30 @@ spec:
 			phase, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "modelartifact", strings.TrimSpace(out), "-o", "jsonpath={.status.phase}"))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(phase).To(Equal("Ready"), "the export the spoke published is in the hub's store, onboarded")
+		}, 10*time.Minute, 10*time.Second).Should(Succeed())
+	})
+
+	It("runs an openrl build on a spoke: the server, the loop and the export in one dispatched Job", func() {
+		cluster := run("rl", fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelBuild
+metadata: {name: rl, namespace: %s}
+spec:
+  method: openrl
+  base: {artifactRef: rl-base}
+  rl:
+    image: %s
+    command: [python, examples/tiny/tiny_rl.py]
+    args: [steps=2]
+  exports: [{format: lora, target: vllm-dynamic-lora}]
+  pipelineRef: aidp-rl-openrl
+  pipelineClassName: %s
+`, ns, e2eImage("openrl-tiny-loop"), class))
+		Expect(cluster).To(BeElementOf(spokeEU, spokeUS))
+		Eventually(func(g Gomega) {
+			phase, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "modelartifact", "rl-export-0", "-o", "jsonpath={.status.phase}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(phase).To(Equal("Ready"), "the adapter the spoke trained is in the hub's store, onboarded")
 		}, 10*time.Minute, 10*time.Second).Should(Succeed())
 	})
 
