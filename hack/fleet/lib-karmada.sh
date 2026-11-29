@@ -25,7 +25,10 @@ karmadactl_() {
   local parent
   parent="$(dirname "${KARMADA_DATA}")"
   # The parent is mounted, not KARMADA_DATA itself: init removes and recreates that directory.
-  docker run --rm --network kind -v "${parent}:${parent}" -v "${KARMADACTL}:/usr/local/bin/karmadactl:ro" \
+  # As the caller's user: on a Linux host a root container leaves KARMADA_DATA root-owned, and the
+  # bootstrap's own writes into it fail (Docker Desktop maps ownership, so the Mac never showed it).
+  docker run --rm --network kind --user "$(id -u):$(id -g)" -e HOME="${parent}" \
+    -v "${parent}:${parent}" -v "${KARMADACTL}:/usr/local/bin/karmadactl:ro" \
     "${KARMADACTL_IMAGE:-alpine:3.20}" karmadactl "$@"
 }
 

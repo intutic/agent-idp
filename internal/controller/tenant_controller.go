@@ -127,6 +127,7 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=fleetclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=clusterqueues;localqueues,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=admissionchecks;multikueueconfigs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cluster.open-cluster-management.io,resources=managedclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=scheduling.run.ai,resources=queues,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=pipelineclasses,verbs=get;list;watch
 
@@ -356,12 +357,12 @@ func (r *TenantReconciler) syncMultiKueueQueues(ctx context.Context, tenant *pla
 	var karmadaWorkers []string
 	if len(namespaces) > 0 {
 		for _, cluster := range workers {
-			// A worker that is no OCM ManagedCluster (its namespace absent here) is a Karmada member,
-			// or else provisioned by hand.
-			if err := r.Get(ctx, client.ObjectKey{Name: cluster}, &corev1.Namespace{}); err != nil {
-				if !apierrors.IsNotFound(err) {
-					return err
-				}
+			// A worker that is no OCM ManagedCluster is a Karmada member, or else provisioned by hand.
+			ocm, err := r.isOCMCluster(ctx, cluster)
+			if err != nil {
+				return err
+			}
+			if !ocm {
 				member, err := r.isKarmadaMember(ctx, cluster)
 				if err != nil {
 					return err
@@ -397,6 +398,25 @@ func (r *TenantReconciler) syncMultiKueueQueues(ctx context.Context, tenant *pla
 	}
 	return syncKarmadaWorkerQueues(ctx, k, r.Scheme, tenant.Name, namespaces, karmadaWorkers,
 		cmp.Or(r.MultiKueueWorkerQueue, defaultMultiKueueWorkerQueue))
+}
+
+// isOCMCluster reports whether cluster is an OCM ManagedCluster of this hub, with its namespace
+// here and live. Not the namespace alone: one OCM left terminating (a fleet torn down, its
+// ManifestWorks' finalizers unanswered) took the Karmada lane's workers for OCM ones (2026-11-29).
+func (r *TenantReconciler) isOCMCluster(ctx context.Context, cluster string) (bool, error) {
+	mc := &unstructured.Unstructured{}
+	mc.SetGroupVersionKind(fleet.ManagedClusterGVK)
+	if err := r.Get(ctx, client.ObjectKey{Name: cluster}, mc); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: cluster}, ns); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return mc.GetDeletionTimestamp().IsZero() && ns.DeletionTimestamp.IsZero(), nil
 }
 
 // isKarmadaMember reports whether cluster is a member of the hub's Karmada control plane.

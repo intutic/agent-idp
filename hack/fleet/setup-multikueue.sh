@@ -50,14 +50,17 @@ log() { printf '\n==> %s\n' "$*"; }
 hubctl() { kubectl --kubeconfig "${FLEET_KUBECONFIG}" --context "${HUB_CONTEXT}" "$@"; }
 
 curl -fsSL --retry 5 -o "${WORK}/kueue.yaml" "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml"
+# Until Kueue's webhook answers: a server-side dry run of a ResourceFlavor goes through it. Its
+# endpoints are listed before it listens (connection refused on a spoke, 2026-11-29).
 wait_webhook() {
   local ctl="$1"
   "${ctl}" -n kueue-system wait --for=condition=Available --timeout=300s deployment --all
-  for _ in $(seq 60); do
-    [ -n "$("${ctl}" -n kueue-system get endpoints kueue-webhook-service -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null)" ] && return
+  for _ in $(seq 90); do
+    printf 'apiVersion: kueue.x-k8s.io/v1beta2\nkind: ResourceFlavor\nmetadata: {name: agentidp-webhook-probe}\n' |
+      "${ctl}" apply --dry-run=server -f - >/dev/null 2>&1 && return
     sleep 2
   done
-  echo "Kueue's webhook has no endpoints" >&2; exit 1
+  echo "Kueue's webhook does not answer" >&2; exit 1
 }
 
 hub_store_secret="$(hubctl -n "${AGENTIDP_NAMESPACE}" get secret agentidp-object-store -o json)"

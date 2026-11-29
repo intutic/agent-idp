@@ -44,6 +44,8 @@ done
 
 helm upgrade --install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy \
   --version "${KATA_VERSION}" --namespace kube-system --wait --timeout 20m
-# kata-deploy labels a node once its shims are in place, which took over 15 minutes on the lane.
-kubectl wait --for=jsonpath='{.metadata.labels.katacontainers\.io/kata-runtime}'=true node --all --timeout=1800s
+# kata-deploy (4.3.1: a dispatcher Job and one install Job per node) labels a node once its shims
+# are in place. It skips the control plane, whose taint its Jobs do not tolerate: wait on workers.
+kubectl wait --for=jsonpath='{.metadata.labels.katacontainers\.io/kata-runtime}'=true node \
+  -l '!node-role.kubernetes.io/control-plane' --timeout=1800s
 kubectl get runtimeclass -o name | grep kata

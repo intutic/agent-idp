@@ -121,6 +121,8 @@ if [ -n "${KAGENT_ADK_IMAGE:-}" ]; then
   exit 0
 fi
 log "resolving kagent's golang-adk digest (the Harness CRD requires a digest-pinned image)"
-digest="$(docker buildx imagetools inspect "ghcr.io/kagent-dev/kagent/golang-adk:${KAGENT_V1_VERSION}" | awk '/^Digest:/{print $2; exit}')"
+# awk reads to the end: one that exits at its match closes the pipe, and under pipefail the
+# docker CLI's broken-pipe exit then failed the script now and then (a fleet spoke, 2026-11-29).
+digest="$(docker buildx imagetools inspect "ghcr.io/kagent-dev/kagent/golang-adk:${KAGENT_V1_VERSION}" | awk '/^Digest:/ && !d {d = $2} END {print d}')"
 [ -n "${digest}" ] || { echo "could not resolve the golang-adk digest" >&2; exit 1; }
 echo "KAGENT_ADK_IMAGE=ghcr.io/kagent-dev/kagent/golang-adk@${digest}"

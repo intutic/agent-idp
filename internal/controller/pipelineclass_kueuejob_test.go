@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/fleet"
 	pkgkueue "github.com/intutic/agent-idp/pkg/kueue"
 	"github.com/intutic/agent-idp/pkg/pipelinerunner/job"
 )
@@ -116,12 +117,19 @@ var _ = Describe("PipelineClass kueue-job (M23j)", func() {
 		config.SetGroupVersionKind(pkgkueue.MultiKueueConfigGVK)
 		config.SetName(check)
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: check}, config); err != nil {
-			Expect(unstructured.SetNestedStringSlice(config.Object, []string{"spoke-a", "spoke-b", "not-ocm"}, "spec", "clusters")).To(Succeed())
+			Expect(unstructured.SetNestedStringSlice(config.Object, []string{"spoke-a", "spoke-b", "not-ocm", "terminating-ocm"}, "spec", "clusters")).To(Succeed())
 			Expect(k8sClient.Create(ctx, config)).To(Succeed())
 		}
 		setActive(check, true)
-		for _, cluster := range []string{"spoke-a", "spoke-b"} {
+		for _, cluster := range []string{"spoke-a", "spoke-b", "terminating-ocm"} {
 			_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cluster}})
+			if cluster == "terminating-ocm" {
+				continue // a namespace without its ManagedCluster (one left by a torn-down OCM) is no OCM worker
+			}
+			mc := &unstructured.Unstructured{}
+			mc.SetGroupVersionKind(fleet.ManagedClusterGVK)
+			mc.SetName(cluster)
+			_ = k8sClient.Create(ctx, mc)
 		}
 		tenant := &platformv1beta1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "mk-" + randSuffix()}}
 		tenant.Spec.Quotas.MaxGPUs = 1
@@ -153,6 +161,7 @@ var _ = Describe("PipelineClass kueue-job (M23j)", func() {
 		}
 		Expect(work("spoke-a")).To(Succeed())
 		Expect(work("spoke-b")).To(Succeed())
+		Expect(work("terminating-ocm")).NotTo(Succeed(), "a namespace alone makes no OCM worker")
 
 		By("a worker leaving the config loses its work")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: check}, config)).To(Succeed())

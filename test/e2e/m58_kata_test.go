@@ -50,6 +50,8 @@ var _ = Describe("M58: Kata Containers as a sandbox class", Ordered, func() {
 		if _, err := utils.Run(exec.Command("kubectl", "get", "crd", "sandboxclasses.platform.agentidp.io")); err != nil {
 			Skip("the SandboxClass CRD is not installed: " + err.Error())
 		}
+		// A previous run's namespace may still be terminating (its AfterAll does not wait).
+		_, _ = utils.Run(exec.Command("kubectl", "wait", "--for=delete", "ns/"+testNamespace, "--timeout=300s"))
 	})
 
 	AfterAll(func() {

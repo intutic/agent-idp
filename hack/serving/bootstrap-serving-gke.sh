@@ -45,6 +45,7 @@
 #
 # Prerequisites: gcloud logged in (this script never authenticates), the operator image
 # cross-built and pushed: docker buildx build --platform=linux/amd64 --push -t "${IMAGE_REPO}:${IMAGE_TAG}" .
+# (The serving profile builds and pushes the onboarding image itself.)
 # Delete the cluster when done (hack/serving/teardown-serving-gke.sh); nothing here does that.
 #
 # SAFETY: every kubectl/helm call uses --kubeconfig "${LANE_KUBECONFIG}", a fresh file holding
@@ -105,12 +106,23 @@ NAT_ROUTER="${NAT_ROUTER:-${CLUSTER}-nat-router}"
 NAT_NAME="${NAT_NAME:-${CLUSTER}-nat}"
 
 log "0/5: Cloud NAT ${NAT_NAME} in ${REGION}, so private nodes can pull images and models"
-if ! gcloud compute routers describe "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" >/dev/null 2>&1; then
-  gcloud compute routers create "${NAT_ROUTER}" --network default --region "${REGION}" --project "${PROJECT}" --quiet
-fi
-if ! gcloud compute routers nats describe "${NAT_NAME}" --router "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" >/dev/null 2>&1; then
-  gcloud compute routers nats create "${NAT_NAME}" --router "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" \
-    --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges --quiet
+# A region's network takes one NAT for all its subnets: another lane's (a GCE lane VM's
+# agentidp-lane-nat, found 2026-11-29) already serves this cluster's nodes, and a second is refused.
+shared_nat="$(gcloud compute routers list --regions "${REGION}" --project "${PROJECT}" --filter network:default --format 'value(name)' 2>/dev/null |
+  while read -r router; do
+    gcloud compute routers nats list --router "${router}" --region "${REGION}" --project "${PROJECT}" \
+      --format 'value(name,sourceSubnetworkIpRangesToNat)' 2>/dev/null | awk -v r="${router}" '$2 == "ALL_SUBNETWORKS_ALL_IP_RANGES" && $1 != "'"${NAT_NAME}"'" {print r "/" $1}'
+  done | head -1)"
+if [[ -n "${shared_nat}" ]]; then
+  echo "using the region's existing NAT ${shared_nat} (it serves every subnet); teardown leaves it to its owner"
+else
+  if ! gcloud compute routers describe "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" >/dev/null 2>&1; then
+    gcloud compute routers create "${NAT_ROUTER}" --network default --region "${REGION}" --project "${PROJECT}" --quiet
+  fi
+  if ! gcloud compute routers nats describe "${NAT_NAME}" --router "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" >/dev/null 2>&1; then
+    gcloud compute routers nats create "${NAT_NAME}" --router "${NAT_ROUTER}" --region "${REGION}" --project "${PROJECT}" \
+      --auto-allocate-nat-external-ips --nat-all-subnet-ip-ranges --quiet
+  fi
 fi
 
 # WITH_POD_SNAPSHOTS=1 (sandbox.hibernation=Snapshot, M5d): GKE Pod Snapshots checkpoint a GKE
@@ -227,6 +239,12 @@ case "${GPU_MODE}" in
        GPU_POOL_FLAGS=(--node-labels "gke-no-default-nvidia-gpu-device-plugin=true,nvidia.com/gpu.present=true") ;;
   *) echo "GPU_MODE must be whole, timeslice, mps, dra or kai" >&2; exit 1 ;;
 esac
+# The sharing modes put two serving pods on the one GPU node, each asking 2 CPU and 8 GiB (vLLM's
+# container, a NIM's): a g2-standard-4 holds one (M66b's half-GPU pools stayed Pending on CPU and
+# memory, 2026-11-29). They get a g2-standard-8.
+case "${GPU_MODE}" in
+  timeslice|mps|kai) GPU_MACHINE_TYPE="${GPU_MACHINE_TYPE:-g2-standard-8}" ;;
+esac
 
 # NO_GPU=1 skips the L4 pool (the closing lane's platform phase: CPUS_ALL_REGIONS leaves 6 vCPUs,
 # and the G2 node alone takes 4 of them, so the platform and the GPU run as two lanes in turn).
@@ -260,7 +278,8 @@ GPU_VALUES=()
 # device type", found 2026-11-28). KAI_GPU_SHARING_MODE=HamiCore (the default) caps each share's GPU
 # memory at its share: KAI sets the limit, and kai-resource-isolator preloads HAMi-core into the pod
 # to enforce it. COS's /usr is read-only, so its library goes under the driver's directory, which
-# GKE's installer mounts exec. NonMemoryEnforced leaves memory uncapped (KAI's default).
+# GKE's installer mounts exec (the chart's one path setting, containerVgpuMount, is the host's and
+# the container's: its hostInstallBase is unused at 1.1.0). NonMemoryEnforced leaves memory uncapped (KAI's default).
 if [[ "${NO_GPU:-0}" != "1" && "${GPU_MODE}" == "kai" ]]; then
   log "2e/5: GKE's NVIDIA driver, GPU Operator ${GPU_OPERATOR_VERSION} (CDI), KAI Scheduler ${KAI_VERSION} (GPU sharing)"
   kc apply -f "${GKE_GPU_DRIVER_INSTALLER}" >/dev/null
@@ -302,7 +321,7 @@ spec:
 EOF
     helm upgrade --install kai-resource-isolator oci://docker.io/projecthami/kai-resource-isolator \
       --version "${KAI_RESOURCE_ISOLATOR_VERSION}" --kubeconfig "${LANE_KUBECONFIG}" -n kai-resource-isolator \
-      --set paths.hostInstallBase=/home/kubernetes/bin/nvidia --wait --timeout 10m
+      --set paths.containerVgpuMount=/home/kubernetes/bin/nvidia/vgpu --wait --timeout 10m
   fi
   GPU_VALUES=(--set kai.enabled=true --set-string "kai.gpuSharingMode=${KAI_GPU_SHARING_MODE}")
 fi
@@ -410,6 +429,13 @@ helm upgrade --install prometheus prometheus-community/prometheus --kubeconfig "
   --wait --timeout 5m
 helm upgrade --install keda kedacore/keda --kubeconfig "${LANE_KUBECONFIG}" --version "${KEDA_VERSION}" \
   -n keda --create-namespace --wait --timeout 5m
+
+# The onboarding pipeline's image (every pool's ModelArtifact onboards through it), built from this
+# tree and pushed beside the operator's, as hack/kind/bootstrap.sh builds it for kind.
+log "4d/5: model-onboard image ${IMAGE_REGISTRY}/model-onboard:${IMAGE_TAG}"
+docker buildx build --platform=linux/amd64 --provenance=false --push -t "${IMAGE_REGISTRY}/model-onboard:${IMAGE_TAG}" \
+  --build-arg "HUGGINGFACE_HUB_VERSION=${HUGGINGFACE_HUB_VERSION}" --build-arg "BOTO3_VERSION=${BOTO3_VERSION}" \
+  --build-arg "REQUESTS_VERSION=${REQUESTS_VERSION}" "${ROOT_DIR}/images/model-onboard" >/dev/null
 
 log "5/5: operator (serving profile: GPU images for both engines)"
 helm upgrade --install agentidp "${CHART_DIR}" --kubeconfig "${LANE_KUBECONFIG}" \
