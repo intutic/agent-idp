@@ -254,10 +254,13 @@ GPU_VALUES=()
 # NVIDIA's container toolkit, which GKE's device plugin does not provide. NVIDIA's GKE recipe: GKE's
 # driver installer, then the GPU Operator without its driver, on CDI, its toolkit in GKE's writable
 # /home/kubernetes/bin/nvidia, reading containerd's config from its file (GKE 1.33+). GKE admits
-# system-*-critical priority only under a ResourceQuota that names it. Then KAI without memory
-# enforcement, its shared pods on the Operator's nvidia RuntimeClass: KAI v0.19 hands a share its
-# GPU through NVIDIA_VISIBLE_DEVICES, which only NVIDIA's runtime acts on (with no runtime class
-# the pod saw no GPU: "Failed to infer device type", found 2026-11-28).
+# system-*-critical priority only under a ResourceQuota that names it. Then KAI, its shared pods on
+# the Operator's nvidia RuntimeClass: KAI v0.19 hands a share its GPU through NVIDIA_VISIBLE_DEVICES,
+# which only NVIDIA's runtime acts on (with no runtime class the pod saw no GPU: "Failed to infer
+# device type", found 2026-11-28). KAI_GPU_SHARING_MODE=HamiCore (the default) caps each share's GPU
+# memory at its share: KAI sets the limit, and kai-resource-isolator preloads HAMi-core into the pod
+# to enforce it. COS's /usr is read-only, so its library goes under the driver's directory, which
+# GKE's installer mounts exec. NonMemoryEnforced leaves memory uncapped (KAI's default).
 if [[ "${NO_GPU:-0}" != "1" && "${GPU_MODE}" == "kai" ]]; then
   log "2e/5: GKE's NVIDIA driver, GPU Operator ${GPU_OPERATOR_VERSION} (CDI), KAI Scheduler ${KAI_VERSION} (GPU sharing)"
   kc apply -f "${GKE_GPU_DRIVER_INSTALLER}" >/dev/null
@@ -278,13 +281,30 @@ EOF
     --set cdi.enabled=true --set cdi.default=true --set driver.enabled=false \
     --set 'toolkit.env[0].name=RUNTIME_CONFIG_SOURCE' --set-string 'toolkit.env[0].value=file' \
     --wait --timeout 15m
+  KAI_GPU_SHARING_MODE="${KAI_GPU_SHARING_MODE:-HamiCore}"
   helm upgrade --install kai-scheduler oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler --version "${KAI_VERSION}" \
     --kubeconfig "${LANE_KUBECONFIG}" -n kai-scheduler --create-namespace \
-    --set global.gpuSharingMode=NonMemoryEnforced --set-string admission.gpuFractionRuntimeClassName=nvidia \
+    --set "global.gpuSharingMode=${KAI_GPU_SHARING_MODE}" --set-string admission.gpuFractionRuntimeClassName=nvidia \
     --wait --timeout 10m
   for _ in $(seq 60); do kc -n kai-scheduler get deployment kai-scheduler-default >/dev/null 2>&1 && break; sleep 5; done
   kc -n kai-scheduler wait --for=condition=Available deployment --all --timeout=600s
-  GPU_VALUES=(--set kai.enabled=true)
+  if [[ "${KAI_GPU_SHARING_MODE}" == "HamiCore" ]]; then
+    kc create namespace kai-resource-isolator --dry-run=client -o yaml | kc apply -f - >/dev/null
+    kc -n kai-resource-isolator apply -f - >/dev/null <<'EOF'
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: critical-pods}
+spec:
+  hard: {pods: 100}
+  scopeSelector:
+    matchExpressions:
+    - {operator: In, scopeName: PriorityClass, values: [system-node-critical, system-cluster-critical]}
+EOF
+    helm upgrade --install kai-resource-isolator oci://docker.io/projecthami/kai-resource-isolator \
+      --version "${KAI_RESOURCE_ISOLATOR_VERSION}" --kubeconfig "${LANE_KUBECONFIG}" -n kai-resource-isolator \
+      --set paths.hostInstallBase=/home/kubernetes/bin/nvidia --wait --timeout 10m
+  fi
+  GPU_VALUES=(--set kai.enabled=true --set-string "kai.gpuSharingMode=${KAI_GPU_SHARING_MODE}")
 fi
 if [[ "${NO_GPU:-0}" != "1" && "${GPU_MODE}" == "dra" ]]; then
   log "2e/5: NVIDIA driver (GKE's installer) and NVIDIA's DRA driver ${NVIDIA_DRA_DRIVER_VERSION}"

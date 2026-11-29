@@ -145,9 +145,26 @@ func TestRefusalSharedCache(t *testing.T) {
 	if msg := Refusal(&spec); msg != "" {
 		t.Errorf("a shared cache: %s", msg)
 	}
+	// A KAI share is the reconciler's to judge (it needs KAI's HamiCore mode), not the spec's.
 	spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1, Fractional: "kai", GPUFraction: "0.5"}
-	if msg := Refusal(&spec); !strings.Contains(msg, "KAI share") {
+	if msg := Refusal(&spec); msg != "" {
 		t.Errorf("a NIM on a KAI share: %q", msg)
+	}
+}
+
+// A NIM on a KAI share carries KAI's gpu-fraction annotation and requests no whole GPU, which KAI
+// refuses beside a fraction.
+func TestBuildNIMServiceKAIShare(t *testing.T) {
+	pool := &platformv1beta1.ModelPool{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "team"},
+		Spec: platformv1beta1.ModelPoolSpec{Autoscaling: platformv1beta1.ModelPoolAutoscaling{MinReplicas: 1},
+			Hardware: &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1, Fractional: "kai", GPUFraction: "0.75"}}}
+	svc := BuildNIMService(pool, "nvcr.io/nim/meta/llama-3.1-8b-instruct", "1.15.5@sha256:abc",
+		&platformv1beta1.ServingClassNIM{AuthSecretName: "a", ImagePullSecretName: "p"}, Placement{SchedulerName: "kai-scheduler"})
+	if v, _, _ := unstructured.NestedString(svc.Object, "spec", "annotations", "gpu-fraction"); v != "0.75" {
+		t.Errorf("gpu-fraction %q", v)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(svc.Object, "spec", "resources", "limits", "nvidia.com/gpu"); found {
+		t.Error("a KAI share requests no whole GPU")
 	}
 }
 

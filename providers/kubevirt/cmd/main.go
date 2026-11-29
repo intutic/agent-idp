@@ -172,7 +172,8 @@ func main() {
 	}
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.Secret{}: {Label: cloudInit},
+			&corev1.Secret{}:    {Label: cloudInit},
+			&corev1.ConfigMap{}: {Label: cloudInit},
 		}},
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
@@ -203,10 +204,11 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.KubeVirtSandboxReconciler{
-		Client:   mgr.GetClient(),
-		Reader:   mgr.GetAPIReader(),
-		Scheme:   mgr.GetScheme(),
-		ExecDisk: execDisk,
+		Client:      mgr.GetClient(),
+		Reader:      mgr.GetAPIReader(),
+		Scheme:      mgr.GetScheme(),
+		ExecDisk:    execDisk,
+		EmulatedCPU: os.Getenv("EMULATED_CPU") == "true",
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "kubevirtsandbox")
 		os.Exit(1)

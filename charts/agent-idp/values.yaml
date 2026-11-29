@@ -1310,6 +1310,11 @@ kai:
   enabled: false
   parentQueue: agentidp
   queueName: agentidp-serving
+  # gpuSharingMode is KAI's own global.gpuSharingMode, as KAI is installed. HamiCore (with
+  # kai-resource-isolator) caps each GPU share's memory at its share: engines then size themselves
+  # against what they see, and a NIM pool may take a share. NonMemoryEnforced (KAI's default) caps
+  # nothing: vLLM and SGLang are held to their share by flags, and NIM pools take whole GPUs.
+  gpuSharingMode: NonMemoryEnforced
 
 kueue:
   # Requires Kueue itself installed separately (hack/kind/bootstrap.sh) — a genuine

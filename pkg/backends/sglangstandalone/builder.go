@@ -125,7 +125,9 @@ func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
 // is read from pool.Spec.Hardware: an accelerated pool gets the GPU request, the GPU-node
 // toleration and GPU sizing; anything else is treated as CPU (which also requires a CPU
 // image, the caller's responsibility — see the package doc).
-func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load) *appsv1.Deployment {
+// memoryIsolated says a KAI GPU share's memory is capped where it runs (KAI's HamiCore mode), so
+// SGLang sees only its share and sizes itself as usual.
+func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load, memoryIsolated bool) *appsv1.Deployment {
 	// With an autoscaler (autoscaling.maxReplicas above the floor) the HorizontalPodAutoscaler owns
 	// the replica count, and the Deployment leaves it unset so the operator's apply never resets it.
 	var replicas *int32
@@ -138,9 +140,9 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 	if gpu {
 		cpuLimit, memoryLimit, memFraction = gpuCPULimit, gpuMemoryLimit, memFractionGPU
 	}
-	// SGLang sizes itself as a share of the whole GPU it sees: on a KAI share, of that share only,
-	// since KAI does not isolate the memory the pods beside it use.
-	if hardware.KAIShare(pool.Spec.Hardware) {
+	// SGLang sizes itself as a share of the whole GPU it sees: on a KAI share whose memory nothing
+	// caps, of that share only, since nothing isolates the memory the pods beside it use.
+	if hardware.KAIShare(pool.Spec.Hardware) && !memoryIsolated {
 		share, _ := strconv.ParseFloat(pool.Spec.Hardware.GPUFraction, 64) // the CRD's pattern makes it 0.001-0.999
 		gpuShare, _ := strconv.ParseFloat(memFractionGPU, 64)
 		memFraction = strconv.FormatFloat(gpuShare*share, 'f', 3, 64)

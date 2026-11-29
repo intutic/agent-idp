@@ -9,6 +9,7 @@
 #   CONFIRM=yes hack/lanes/gce-kvm.sh up      # VM + kind + platform + microvm class (~1.5 h)
 #   hack/lanes/gce-kvm.sh e2e '<focus>'       # runs e2e specs in the VM, e.g. 'M53:|M54:'
 #   hack/lanes/gce-kvm.sh kubevirt             # KubeVirt + the KubeVirt sandbox provider, with KVM (M64)
+#   hack/lanes/gce-kvm.sh kata                 # kata-deploy with every shim, QEMU included (M58)
 #   hack/lanes/gce-kvm.sh fetch <path>         # copies a file the VM wrote back here, e.g. a conformance report
 #   hack/lanes/gce-kvm.sh down                # deletes the VM, its disk and the NAT
 set -euo pipefail
@@ -49,7 +50,10 @@ up)
     command -v helm || curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
     test -x /usr/local/go/bin/go || curl -fsSL https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz | sudo tar -C /usr/local -xz
     # kind runs many nodes' worth of inotify watchers.
-    sudo sysctl -qw fs.inotify.max_user_watches=1048576 fs.inotify.max_user_instances=8192"
+    sudo sysctl -qw fs.inotify.max_user_watches=1048576 fs.inotify.max_user_instances=8192
+    # Kata's QEMU shims need vhost-vsock and vhost-net, which a kind node sees only if the host had
+    # them when the node started (hack/kind/install-kata.sh).
+    sudo modprobe vhost_vsock && sudo modprobe vhost_net && printf 'vhost_vsock\nvhost_net\n' | sudo tee /etc/modules-load.d/kata.conf >/dev/null"
   # The repository at HEAD (committed work only).
   ssh_vm "mkdir -p ~/idp"
   git archive HEAD | ssh_vm "tar -x -C ~/idp"
@@ -60,6 +64,9 @@ up)
   ;;
 kubevirt)
   ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin KUBECONFIG=~/kind.yaml && sg docker -c 'hack/kind/install-kubevirt.sh'"
+  ;;
+kata)
+  ssh_vm "cd ~/idp && KUBECONFIG=~/kind.yaml sg docker -c 'hack/kind/install-kata.sh'"
   ;;
 fetch)
   # Into a temporary file first: a failed copy must not leave an empty file in the tree.
@@ -79,5 +86,5 @@ down)
   gcloud compute routers delete "${ROUTER}" --region "${REGION}" --quiet || true
   ;;
 *)
-  echo "usage: $0 up|e2e <focus>|kubevirt|fetch <path>|down" >&2; exit 1 ;;
+  echo "usage: $0 up|e2e <focus>|kubevirt|kata|fetch <path>|down" >&2; exit 1 ;;
 esac

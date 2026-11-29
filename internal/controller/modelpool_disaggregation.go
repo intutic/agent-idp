@@ -47,7 +47,8 @@ func (r *ModelPoolReconciler) reconcilePrefill(ctx context.Context, pool *platfo
 		}
 		return nil
 	}
-	prefill, decode := vllmstandalone.BuildDisaggregated(pool, r.vllmStandaloneImage(), cmp.Or(r.PDSidecarImage, defaultPDSidecarImage), load)
+	prefill, decode := vllmstandalone.BuildDisaggregated(pool, r.vllmStandaloneImage(), cmp.Or(r.PDSidecarImage, defaultPDSidecarImage), load,
+		r.kaiMemoryIsolated())
 	if claim != "" {
 		hardware.UseClaim(&prefill.Spec.Template.Spec, claim)
 	}

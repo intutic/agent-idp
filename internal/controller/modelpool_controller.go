@@ -173,6 +173,9 @@ type ModelPoolReconciler struct {
 	// VolcanoQueue.
 	ServingScheduler string
 	KAIDefaultQueue  string
+	// KAIGPUSharingMode is KAI's global.gpuSharingMode as installed (the chart's kai.gpuSharingMode):
+	// HamiCore caps a shared pod's GPU memory at its share, and a NIM pool may then take a share.
+	KAIGPUSharingMode string
 
 	// GatewayName/GatewayNamespace locate the shared Gateway a pool in routing mode InferencePool
 	// is reached through; empty GatewayName refuses that mode (GatewayNotConfigured).
@@ -438,6 +441,11 @@ func (r *ModelPoolReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return r.reconcileRayService(ctx, pool, artifact)
 }
 
+// kaiMemoryIsolated reports whether KAI caps a shared pod's GPU memory at its share here.
+func (r *ModelPoolReconciler) kaiMemoryIsolated() bool {
+	return r.ServingScheduler == kai.ServingSchedulerKAI && r.KAIGPUSharingMode == kai.GPUSharingHamiCore
+}
+
 // unsupportedGPU says why pool's GPU cannot be allocated the way this operator allocates GPUs
 // ("" when it can): DRA allocation serves Standalone pools with whole GPUs, and a KAI share needs
 // KAI to schedule the pool's pods.
@@ -559,7 +567,7 @@ func (r *ModelPoolReconciler) buildEngine(ctx context.Context, pool *platformv1b
 	pc poolClass) (*appsv1.Deployment, *corev1.Service, string, int32, error) {
 	switch pool.Spec.Serving.Engine {
 	case platformv1beta1.ServingEngineSGLang:
-		return sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), load), sglangstandalone.BuildService(pool),
+		return sglangstandalone.BuildDeployment(pool, r.sglangStandaloneImage(), load, r.kaiMemoryIsolated()), sglangstandalone.BuildService(pool),
 			sglangstandalone.Endpoint(pool), sglangstandalone.ServingPort, nil
 	case platformv1beta1.ServingEngineOllama:
 		return ollamastandalone.BuildDeployment(pool, r.ollamaStandaloneImage(), load), ollamastandalone.BuildService(pool),
@@ -570,7 +578,7 @@ func (r *ModelPoolReconciler) buildEngine(ctx context.Context, pool *platformv1b
 	if err != nil {
 		return nil, nil, "", 0, err
 	}
-	dep := vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load, aliases...)
+	dep := vllmstandalone.BuildDeployment(pool, r.vllmStandaloneImage(), load, r.kaiMemoryIsolated(), aliases...)
 	if pc.class != nil {
 		r.wireClass(pool, pc, dep)
 		if pc.adapters && len(pool.Spec.Adapters) > 0 {

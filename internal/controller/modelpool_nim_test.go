@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/kai"
 	"github.com/intutic/agent-idp/pkg/nim"
 )
 
@@ -35,6 +36,7 @@ import (
 // digest onboarding verified, and serves once the NIM is Ready under the pool's baseModel.
 var _ = Describe("ModelPool on a nim ServingClass (M67)", func() {
 	const digest = "sha256:0123456789abcdef"
+	var reconcileWith func(*ModelPoolReconciler, *platformv1beta1.ModelPool) *metav1.Condition
 	newNS := func() string {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "nim-" + randSuffix()}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
@@ -53,9 +55,9 @@ var _ = Describe("ModelPool on a nim ServingClass (M67)", func() {
 		Expect(apimeta.IsStatusConditionTrue(class.Status.Conditions, "Ready")).To(BeTrue(), "envtest serves the NIMService CRD")
 		return class
 	}
-	artifact := func(ns, format, sourceType, ref, uri string) {
+	artifact := func(ns, ref, uri string) {
 		a := &platformv1beta1.ModelArtifact{ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: ns},
-			Spec: platformv1beta1.ModelArtifactSpec{Source: platformv1beta1.SourceRef{Type: sourceType, Ref: ref}, Format: format}}
+			Spec: platformv1beta1.ModelArtifactSpec{Source: platformv1beta1.SourceRef{Type: "oci", Ref: ref}, Format: "image"}}
 		Expect(k8sClient.Create(ctx, a)).To(Succeed())
 		for _, c := range []string{platformv1beta1.ConditionVerified, platformv1beta1.ConditionLicenseApproved} {
 			apimeta.SetStatusCondition(&a.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionTrue, Reason: "Ok"})
@@ -76,7 +78,39 @@ var _ = Describe("ModelPool on a nim ServingClass (M67)", func() {
 		return p
 	}
 	reconcileTwice := func(p *platformv1beta1.ModelPool) *metav1.Condition {
-		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: NewApplier(k8sClient, k8sClient.Scheme())}
+		return reconcileWith(&ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: NewApplier(k8sClient, k8sClient.Scheme())}, p)
+	}
+	It("serves a NIM on a KAI share only where KAI caps the share's GPU memory (HamiCore)", func() {
+		class := nimClass()
+		ns := newNS()
+		artifact(ns, "nvcr.io/nim/meta/llama-3.1-8b-instruct:1.15.5", "oci://nvcr.io/nim/meta/llama-3.1-8b-instruct@"+digest)
+		p := pool(ns, class.Name, func(s *platformv1beta1.ModelPoolSpec) {
+			s.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1, Fractional: "kai", GPUFraction: "0.75"}
+		})
+		queue := &unstructured.Unstructured{}
+		queue.SetGroupVersionKind(kai.QueueGVK)
+		queue.SetName("nim-share-" + randSuffix())
+		Expect(unstructured.SetNestedField(queue.Object, map[string]any{}, "spec", "resources")).To(Succeed())
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, queue) })
+		onKAI := func(mode string) *ModelPoolReconciler {
+			return &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: NewApplier(k8sClient, k8sClient.Scheme()),
+				ServingScheduler: kai.ServingSchedulerKAI, KAIDefaultQueue: queue.GetName(), KAIGPUSharingMode: mode}
+		}
+		cond := reconcileWith(onKAI(""), p)
+		Expect(cond.Reason).To(Equal(reasonNIMUnsupported))
+		Expect(cond.Message).To(ContainSubstring("HamiCore"))
+
+		Expect(reconcileWith(onKAI(kai.GPUSharingHamiCore), p).Reason).To(Equal("NIMServiceNotReady"))
+		svc := &unstructured.Unstructured{}
+		svc.SetGroupVersionKind(nim.NIMServiceGVK)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "llama"}, svc)).To(Succeed())
+		fraction, _, _ := unstructured.NestedString(svc.Object, "spec", "annotations", "gpu-fraction")
+		scheduler, _, _ := unstructured.NestedString(svc.Object, "spec", "schedulerName")
+		Expect(fraction).To(Equal("0.75"))
+		Expect(scheduler).To(Equal(kai.SchedulerName))
+	})
+	reconcileWith = func(r *ModelPoolReconciler, p *platformv1beta1.ModelPool) *metav1.Condition {
 		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: p.Namespace, Name: p.Name}}
 		_, _ = r.Reconcile(ctx, req)
 		_, err := r.Reconcile(ctx, req)
@@ -88,7 +122,7 @@ var _ = Describe("ModelPool on a nim ServingClass (M67)", func() {
 	It("runs the pool's NIM image as a NIMService pinned to the verified digest, and serves once the NIM is Ready under baseModel", func() {
 		class := nimClass()
 		ns := newNS()
-		artifact(ns, "image", "oci", "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0", "oci://nvcr.io/nim/meta/llama-3.2-1b-instruct@"+digest)
+		artifact(ns, "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0", "oci://nvcr.io/nim/meta/llama-3.2-1b-instruct@"+digest)
 		p := pool(ns, class.Name, nil)
 		cond := reconcileTwice(p)
 		Expect(cond.Reason).To(Equal("NIMServiceNotReady"))
@@ -122,14 +156,14 @@ var _ = Describe("ModelPool on a nim ServingClass (M67)", func() {
 	It("refuses what a NIM does not do, and a NIM image anywhere but on a nim class", func() {
 		class := nimClass()
 		ns := newNS()
-		artifact(ns, "image", "oci", "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0", "oci://nvcr.io/nim/meta/llama-3.2-1b-instruct@"+digest)
+		artifact(ns, "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0", "oci://nvcr.io/nim/meta/llama-3.2-1b-instruct@"+digest)
 		p := pool(ns, class.Name, func(s *platformv1beta1.ModelPoolSpec) { s.Hardware = nil })
 		cond := reconcileTwice(p)
 		Expect(cond.Reason).To(Equal(reasonNIMUnsupported))
 		Expect(cond.Message).To(ContainSubstring("runs on a GPU"))
 
 		plain := newNS()
-		artifact(plain, "image", "oci", "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0", "oci://nvcr.io/nim/meta/llama-3.2-1b-instruct@"+digest)
+		artifact(plain, "nvcr.io/nim/meta/llama-3.2-1b-instruct:1.12.0", "oci://nvcr.io/nim/meta/llama-3.2-1b-instruct@"+digest)
 		cond = reconcileTwice(pool(plain, "", nil))
 		Expect(cond.Reason).To(Equal(reasonNIMUnsupported))
 		Expect(cond.Message).To(ContainSubstring("provider nim"))

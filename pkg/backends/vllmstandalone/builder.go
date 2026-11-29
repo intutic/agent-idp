@@ -123,8 +123,10 @@ func podLabels(pool *platformv1beta1.ModelPool) map[string]string {
 // (pkg/backends/modelsync): an onboarded artifact is mirrored from the model store into the
 // pool's model volume by an init container and load.Ref is that local directory; otherwise
 // load.Ref is the source reference vLLM fetches itself. aliases are further names the server
-// answers to besides spec.baseModel (a canary pool also serves its primary's).
-func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load, aliases ...string) *appsv1.Deployment {
+// answers to besides spec.baseModel (a canary pool also serves its primary's). memoryIsolated says
+// a KAI GPU share's memory is capped where it runs (KAI's HamiCore mode): vLLM then sees only its
+// share and keeps its default utilization of what it sees.
+func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsync.Load, memoryIsolated bool, aliases ...string) *appsv1.Deployment {
 	// With an autoscaler (autoscaling.maxReplicas above the floor) the HorizontalPodAutoscaler owns
 	// the replica count, and the Deployment leaves it unset so the operator's apply never resets it.
 	var replicas *int32
@@ -191,9 +193,10 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 	}
 	load.Attach(&podSpec)
 	hardware.Apply(&podSpec, &podSpec.Containers[0], pool.Spec.Hardware)
-	// On a KAI share vLLM must claim only its share: at start it checks that free GPU memory covers
-	// --gpu-memory-utilization of the whole GPU (0.9 by default), which a second pod would fail.
-	if hardware.KAIShare(pool.Spec.Hardware) {
+	// On a KAI share whose memory nothing caps, vLLM must claim only its share: at start it checks
+	// that free GPU memory covers --gpu-memory-utilization of the whole GPU (0.9 by default), which
+	// a second pod would fail.
+	if hardware.KAIShare(pool.Spec.Hardware) && !memoryIsolated {
 		podSpec.Containers[0].Args = append(podSpec.Containers[0].Args, "--gpu-memory-utilization", pool.Spec.Hardware.GPUFraction)
 	}
 

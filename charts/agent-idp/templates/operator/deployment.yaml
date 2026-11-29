@@ -286,6 +286,9 @@ spec:
         - {name: SERVING_SCHEDULER, value: kai}
         - {name: KAI_PARENT_QUEUE, value: {{ required "kai.parentQueue (unset after an upgrade with --reuse-values from before kai existed: set it)" $kai.parentQueue | quote }}}
         - {name: KAI_DEFAULT_QUEUE, value: {{ required "kai.queueName (unset after an upgrade with --reuse-values from before kai existed: set it)" $kai.queueName | quote }}}
+        {{- with $kai.gpuSharingMode }}
+        - {name: KAI_GPU_SHARING_MODE, value: {{ . | quote }}}
+        {{- end }}
         {{- end }}
         {{- if .Values.operator.env.kueueEnabled }}
         - {name: KUEUE_ENABLED, value: "true"}

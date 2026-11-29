@@ -54,7 +54,7 @@ func argAfter(args []string, flag string) string {
 }
 
 func TestBuildDeployment_IdentityMatchesVLLMShape(t *testing.T) {
-	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}))
+	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}), false)
 	if dep.Kind != "Deployment" || dep.APIVersion != "apps/v1" {
 		t.Fatalf("TypeMeta = %s/%s, want Deployment/apps/v1 (SSA Apply needs this set explicitly)", dep.APIVersion, dep.Kind)
 	}
@@ -69,7 +69,7 @@ func TestBuildDeployment_IdentityMatchesVLLMShape(t *testing.T) {
 }
 
 func TestBuildDeployment_CPUArgsAndProbe(t *testing.T) {
-	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}))
+	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}), false)
 	c := dep.Spec.Template.Spec.Containers[0]
 	if c.Name != ContainerName || c.Image != cpuImage {
 		t.Fatalf("container = %s/%s", c.Name, c.Image)
@@ -106,7 +106,7 @@ func TestBuildDeployment_CPUArgsAndProbe(t *testing.T) {
 func TestBuildDeployment_GPUPath(t *testing.T) {
 	pool := testPool()
 	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
-	dep := BuildDeployment(pool, gpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}))
+	dep := BuildDeployment(pool, gpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}), false)
 	c := dep.Spec.Template.Spec.Containers[0]
 	if slices.Contains(c.Args, "--device") {
 		t.Errorf("GPU path must not force --device cpu: %v", c.Args)
@@ -128,7 +128,7 @@ func TestBuildDeployment_GPUPath(t *testing.T) {
 func TestBuildDeployment_KAIShareScalesMemory(t *testing.T) {
 	pool := testPool()
 	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "kai", GPUFraction: "0.5", Count: 1}
-	dep := BuildDeployment(pool, gpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}))
+	dep := BuildDeployment(pool, gpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}), false)
 	c := dep.Spec.Template.Spec.Containers[0]
 	if got := argAfter(c.Args, "--mem-fraction-static"); got != "0.350" {
 		t.Errorf("--mem-fraction-static = %q, want 0.350 (0.70 of a half GPU)", got)
@@ -139,10 +139,15 @@ func TestBuildDeployment_KAIShareScalesMemory(t *testing.T) {
 	if _, ok := c.Resources.Limits[hardware.GPUResourceName]; ok {
 		t.Errorf("limits %v", c.Resources.Limits)
 	}
+	// Where KAI caps the share's memory (HamiCore), SGLang sizes itself against what it sees.
+	isolated := BuildDeployment(pool, gpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}), true)
+	if got := argAfter(isolated.Spec.Template.Spec.Containers[0].Args, "--mem-fraction-static"); got != memFractionGPU {
+		t.Errorf("memory-isolated share: --mem-fraction-static = %q, want %s", got, memFractionGPU)
+	}
 }
 
 func TestBuildDeployment_MountsSharedMemoryAndCache(t *testing.T) {
-	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}))
+	dep := BuildDeployment(testPool(), cpuImage, modelsync.Plan(testPool(), "artifact", "", modelRef, modelsync.Options{}), false)
 	var shm, cache *corev1.Volume
 	for i := range dep.Spec.Template.Spec.Volumes {
 		v := &dep.Spec.Template.Spec.Volumes[i]
@@ -167,7 +172,7 @@ func TestBuildDeployment_MountsSharedMemoryAndCache(t *testing.T) {
 
 func TestBuildService_MatchesDeploymentSelector(t *testing.T) {
 	pool := testPool()
-	svc, dep := BuildService(pool), BuildDeployment(pool, cpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}))
+	svc, dep := BuildService(pool), BuildDeployment(pool, cpuImage, modelsync.Plan(pool, "artifact", "", modelRef, modelsync.Options{}), false)
 	if svc.Kind != "Service" || svc.APIVersion != "v1" {
 		t.Fatalf("TypeMeta = %s/%s", svc.APIVersion, svc.Kind)
 	}

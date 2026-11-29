@@ -67,11 +67,12 @@ func Disaggregated(pool *platformv1beta1.ModelPool) bool {
 
 // BuildDisaggregated renders a disaggregated pool's two Deployments from BuildDeployment's: the
 // prefill one, and the decode one (the pool's usual Deployment) with the routing sidecar in front
-// of vLLM. sidecarImage is llm-d's routing sidecar.
-func BuildDisaggregated(pool *platformv1beta1.ModelPool, image, sidecarImage string, load modelsync.Load) (prefill, decode *appsv1.Deployment) {
+// of vLLM. sidecarImage is llm-d's routing sidecar; memoryIsolated is BuildDeployment's.
+func BuildDisaggregated(pool *platformv1beta1.ModelPool, image, sidecarImage string, load modelsync.Load,
+	memoryIsolated bool) (prefill, decode *appsv1.Deployment) {
 	d := pool.Spec.Serving.Disaggregation
 
-	prefill = BuildDeployment(pool, image, load)
+	prefill = BuildDeployment(pool, image, load, memoryIsolated)
 	prefill.Name = PrefillDeploymentName(pool)
 	prefillSelector := map[string]string{appLabelKey: prefill.Name}
 	prefill.Spec.Selector.MatchLabels = prefillSelector
@@ -79,7 +80,7 @@ func BuildDisaggregated(pool *platformv1beta1.ModelPool, image, sidecarImage str
 	prefill.Spec.Template.Labels = withRole(podLabels(pool), prefillSelector, "prefill")
 	engine(&prefill.Spec.Template.Spec, ServingPort)
 
-	decode = BuildDeployment(pool, image, load)
+	decode = BuildDeployment(pool, image, load, memoryIsolated)
 	decode.Spec.Replicas = ptr.To(max(d.DecodeReplicas, 1))
 	decode.Spec.Template.Labels = withRole(podLabels(pool), nil, "decode")
 	podSpec := &decode.Spec.Template.Spec

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -106,7 +107,9 @@ spec:
 			_, _ = fmt.Fprintf(GinkgoWriter, "objects:\n%s\npool:\n%s\n", out, pool)
 		}
 		// The namespace holds the owner's NGC Secrets: only what the spec made goes.
-		_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "modelpool", "nim", "--ignore-not-found", "--wait=true", "--timeout=5m"))
+		_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "modelpool", "nim", "nim-share", "qwen-share", "--ignore-not-found", "--wait=true", "--timeout=5m"))
+		_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "modelartifact", "qwen", "--ignore-not-found"))
+		_, _ = utils.Run(exec.Command("kubectl", "delete", "servingclass", class+"-share", "--ignore-not-found", "--wait=false"))
 		_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "modelartifact", "nim-llama", "--ignore-not-found"))
 		_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "pod", curlPodNameM15, "--ignore-not-found", "--wait=false"))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "servingclass", class, "--ignore-not-found", "--wait=false"))
@@ -165,4 +168,108 @@ spec:
 			g.Expect(out).To(ContainSubstring(`"choices"`), out)
 		}, 5*time.Minute, 15*time.Second).Should(Succeed())
 	})
+
+	It("runs the NIM on a KAI share of the GPU beside a vLLM pool, each held to its share", func() {
+		env, _ := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "get", "deploy", "agentidp-controller-manager", "-o",
+			`jsonpath={.spec.template.spec.containers[0].env[?(@.name=="KAI_GPU_SHARING_MODE")].value}`))
+		if strings.TrimSpace(env) != "HamiCore" {
+			Skip("KAI does not cap shared GPU memory here (the GKE lane with GPU_MODE=kai and WITH_NIM=1, KAI_GPU_SHARING_MODE HamiCore)")
+		}
+		By("the whole-GPU NIM makes way")
+		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "delete", "modelpool", "nim", "--ignore-not-found", "--wait=true", "--timeout=10m"))
+		Expect(err).NotTo(HaveOccurred())
+		// 0.85 of the L4 holds the 8B model's 16 GiB of weights and a short context's KV cache; the
+		// 0.5B model takes the rest.
+		apply(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ServingClass
+metadata: {name: %[3]s-share}
+spec:
+  provider: nim
+  nim:
+    authSecretName: ngc-api
+    imagePullSecretName: ngc-pull
+    cacheSize: 50Gi
+    env: [{name: NIM_MAX_MODEL_LEN, value: "2048"}]
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelArtifact
+metadata: {name: qwen, namespace: %[1]s}
+spec:
+  source: {type: huggingface, ref: Qwen/Qwen2.5-0.5B-Instruct}
+  format: safetensors
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelPool
+metadata: {name: nim-share, namespace: %[1]s}
+spec:
+  baseModel: %[2]s
+  artifactRef: nim-llama
+  autoscaling: {minReplicas: 1, maxReplicas: 1}
+  serving: {mode: Standalone, className: %[3]s-share}
+  hardware: {accelerator: gpu-l4, count: 1, fractional: kai, gpuFraction: "0.85"}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelPool
+metadata: {name: qwen-share, namespace: %[1]s}
+spec:
+  baseModel: qwen-share
+  artifactRef: qwen
+  autoscaling: {minReplicas: 1, maxReplicas: 1, targetQueueDepth: 4}
+  serving: {mode: Standalone, engine: vllm}
+  storage: {cache: {size: 5Gi}}
+  hardware: {accelerator: gpu-l4, count: 1, fractional: kai, gpuFraction: "0.15"}
+`, ns, model, class))
+		for _, p := range []string{"nim-share", "qwen-share"} {
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "modelpool", p,
+					"-o", `jsonpath={.status.conditions[?(@.type=="Serving")].status}|{.status.conditions[?(@.type=="Serving")].message}`))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(HavePrefix("True|"), out)
+			}, 45*time.Minute, 30*time.Second).Should(Succeed())
+		}
+		By("both on the one GPU's node, the NIM with KAI's fraction and HAMi-core's memory cap")
+		nodeOf := func(selector string) string {
+			out, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "pods", "-l", selector, "-o", "jsonpath={.items[0].spec.nodeName}"))
+			Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+		Expect(nodeOf("app=nim-share")).To(Equal(nodeOf("app=qwen-share-standalone")))
+		out, err := utils.Run(exec.Command("kubectl", "-n", ns, "get", "pods", "-l", "app=nim-share", "-o",
+			`jsonpath={.items[0].metadata.name}|{.items[0].metadata.annotations.gpu-fraction}|{.items[0].spec.containers[0].resources.limits.nvidia\.com/gpu}`))
+		Expect(err).NotTo(HaveOccurred())
+		parts := strings.Split(strings.TrimSpace(out), "|")
+		Expect(parts).To(HaveLen(3))
+		Expect(parts[1:]).To(Equal([]string{"0.85", ""}), "KAI's fraction, and no whole GPU")
+		Expect(hamiCapped(ns, parts[0])).To(Succeed())
+
+		By("each answers")
+		body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16}`, model)
+		qwen := `{"model":"qwen-share","messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16}`
+		for url, b := range map[string]string{
+			fmt.Sprintf("http://nim-share.%s.svc.cluster.local:8000/v1/chat/completions", ns):             body,
+			fmt.Sprintf("http://qwen-share-standalone.%s.svc.cluster.local:8000/v1/chat/completions", ns): qwen,
+		} {
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", curlPodNameM15, "--", "curl", "-sS", "-m", "120", url,
+					"-H", "Content-Type: application/json", "-d", b))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(ContainSubstring(`"choices"`), out)
+			}, 5*time.Minute, 15*time.Second).Should(Succeed())
+		}
+	})
 })
+
+// hamiCapped checks that pod's first container runs under HAMi-core with the GPU memory cap KAI
+// set for its share: CUDA_DEVICE_MEMORY_LIMIT in its environment, libvgpu preloaded.
+func hamiCapped(ns, pod string) error {
+	out, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", pod, "--", "sh", "-c",
+		`printf '%s|' "$CUDA_DEVICE_MEMORY_LIMIT"; cat /etc/ld.so.preload`))
+	if err != nil {
+		return err
+	}
+	if !regexp.MustCompile(`^[0-9]+m\|.*libvgpu`).MatchString(strings.TrimSpace(out)) {
+		return fmt.Errorf("pod %s/%s is not capped by HAMi-core: %q", ns, pod, out)
+	}
+	return nil
+}

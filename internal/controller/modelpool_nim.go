@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/kai"
 	"github.com/intutic/agent-idp/pkg/nim"
 )
@@ -51,10 +52,15 @@ func (r *ModelPoolReconciler) nimClassOf(ctx context.Context, pool *platformv1be
 	return class, nil
 }
 
-// nimRefusal is nim.Refusal, and the artifact being a NIM image.
-func nimRefusal(pool *platformv1beta1.ModelPool, artifact *platformv1beta1.ModelArtifact) string {
+// nimRefusal is nim.Refusal, the artifact being a NIM image, and a KAI share only where KAI caps
+// the share's GPU memory: a NIM sizes its engine to the whole GPU it sees.
+func (r *ModelPoolReconciler) nimRefusal(pool *platformv1beta1.ModelPool, artifact *platformv1beta1.ModelArtifact) string {
 	if msg := nim.Refusal(&pool.Spec); msg != "" {
 		return msg
+	}
+	if hardware.KAIShare(pool.Spec.Hardware) && !r.kaiMemoryIsolated() {
+		return "a NIM sizes its engine to the whole GPU it sees: a KAI share needs KAI's HamiCore mode (the chart's kai.gpuSharingMode), " +
+			"which caps the GPU memory a shared pod sees at its share; drop hardware.fractional kai otherwise"
 	}
 	if artifact.Spec.Format != "image" {
 		return fmt.Sprintf("ModelArtifact %s is %s, not a NIM image (source type oci, format image)", artifact.Name, artifact.Spec.Format)
@@ -77,7 +83,7 @@ func (r *ModelPoolReconciler) reconcileNIM(ctx context.Context, pool *platformv1
 		return ctrl.Result{RequeueAfter: modelPoolRequeueInterval}, r.Status().Update(ctx, pool)
 	}
 	setCondition(&pool.Status.Conditions, pool.Generation, conditionServingClassReady, metav1.ConditionTrue, "Served", "")
-	if msg := nimRefusal(pool, artifact); msg != "" {
+	if msg := r.nimRefusal(pool, artifact); msg != "" {
 		return refuse(reasonNIMUnsupported, msg)
 	}
 	repository, tag, err := nim.ImageOf(artifact.Spec.Source.Ref, artifact.Status.URI)

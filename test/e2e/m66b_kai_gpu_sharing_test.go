@@ -22,6 +22,7 @@ package e2e
 import (
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +35,8 @@ import (
 // M66b: KAI Scheduler shares one GPU between pools (hardware.fractional kai). On the GKE serving
 // lane with GPU_MODE=kai (one L4, NVIDIA's GPU Operator on CDI, KAI with GPU sharing, the operator
 // at kai.enabled): two vLLM pools of half a GPU each run on the one L4 and both answer, KAI holding
-// the GPU with a reservation pod; a third asking for more than is left waits, and says why. [gpu]:
+// the GPU with a reservation pod, and where KAI caps shared memory (HamiCore) each sees only its
+// half; a third asking for more than is left waits, and says why. [gpu]:
 // it skips unless KAI schedules serving pods and a node has a GPU.
 var _ = Describe("M66b: KAI GPU sharing [gpu] (two pools on halves of one GPU)", Ordered, func() {
 	const ns = "e2e-m66b"
@@ -132,6 +134,27 @@ spec:
 			"--field-selector", "spec.nodeName="+node, "-o", "name"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strings.TrimSpace(reservations)).NotTo(BeEmpty(), "KAI reserves the shared GPU with a pod of its own")
+
+		mode, _ := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "get", "deploy", "agentidp-controller-manager", "-o",
+			`jsonpath={.spec.template.spec.containers[0].env[?(@.name=="KAI_GPU_SHARING_MODE")].value}`))
+		if strings.TrimSpace(mode) == "HamiCore" {
+			By("each pod's GPU memory is capped at its share (HAMi-core): CUDA reports half the GPU")
+			mib, err := utils.Run(exec.Command("kubectl", "get", "node", node, "-o", `jsonpath={.metadata.labels.nvidia\.com/gpu\.memory}`))
+			Expect(err).NotTo(HaveOccurred())
+			physical, err := strconv.ParseFloat(strings.TrimSpace(mib), 64)
+			Expect(err).NotTo(HaveOccurred(), "GPU feature discovery labels the node with its GPU memory")
+			for _, name := range pools {
+				pod := podOf(name, "{.items[0].metadata.name}")
+				Expect(hamiCapped(ns, pod)).To(Succeed())
+				out, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", pod, "--", "python3", "-c",
+					"import torch; print(torch.cuda.mem_get_info()[1] // 2**20)"))
+				Expect(err).NotTo(HaveOccurred(), out)
+				lines := strings.Split(strings.TrimSpace(out), "\n")
+				total, err := strconv.ParseFloat(strings.TrimSpace(lines[len(lines)-1]), 64)
+				Expect(err).NotTo(HaveOccurred(), out)
+				Expect(total).To(BeNumerically("<=", 0.55*physical), "%s sees %v of %v MiB", name, total, physical)
+			}
+		}
 
 		By("each pool answers a chat completion")
 		for _, name := range pools {

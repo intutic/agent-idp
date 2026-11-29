@@ -136,6 +136,15 @@ func BuildNIMService(pool *platformv1beta1.ModelPool, repository, tag string, cl
 	if placement.SchedulerName != "" {
 		spec["schedulerName"] = placement.SchedulerName
 	}
+	// A KAI share (allowed only where KAI caps the pod's GPU memory: the reconciler checks) is KAI's
+	// gpu-fraction annotation, and no nvidia.com/gpu request (hardware.Apply makes none).
+	if a := hardware.PodAnnotations(pool.Spec.Hardware); len(a) > 0 {
+		annotations := make(map[string]any, len(a))
+		for k, v := range a {
+			annotations[k] = v
+		}
+		spec["annotations"] = annotations
+	}
 	if len(class.Env) > 0 {
 		env := make([]any, 0, len(class.Env))
 		for i := range class.Env {
@@ -239,8 +248,6 @@ func Refusal(s *platformv1beta1.ModelPoolSpec) string {
 		return "a NIM exports no queue metric this operator scales on: use autoscaling.metric CPU"
 	case !hardware.Accelerated(s.Hardware):
 		return "a NIM runs on a GPU: set hardware.accelerator and count"
-	case hardware.KAIShare(s.Hardware):
-		return "a NIM sizes its engine to the whole GPU it sees, beyond a KAI share: drop hardware.fractional kai"
 	case mostReplicas(s) > 1 && (s.Storage == nil || s.Storage.Cache == nil || s.Storage.Cache.AccessMode != "ReadWriteMany"):
 		return fmt.Sprintf("a NIM's replicas share one model cache volume, and this pool runs up to %d: "+
 			"set storage.cache with accessMode ReadWriteMany, or one replica", mostReplicas(s))

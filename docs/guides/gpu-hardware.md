@@ -45,16 +45,25 @@ sharing; the field selects nodes that have it:
   shares on it until they add up to one. It needs:
   - serving pods on KAI (the chart's `kai.enabled`), and a Standalone pool. A RayService is
     refused: Ray counts a worker's GPUs from its `nvidia.com/gpu` limit, which a shared pod lacks.
-    A NIM is refused too: it sizes its engine to the whole GPU it sees.
+    A NIM takes a share only where KAI caps GPU memory (below): it sizes its engine to the whole
+    GPU it sees.
   - NVIDIA's container toolkit on the GPU nodes (the GPU Operator): KAI hands a shared pod its GPU
     through `NVIDIA_VISIBLE_DEVICES` and gives it the `nvidia` RuntimeClass, whose runtime acts on
     that variable. GKE's own device plugin is not enough; the GKE lane's `GPU_MODE=kai` installs
     the GPU Operator as NVIDIA documents for GKE.
 
-  KAI (in its default `NonMemoryEnforced` mode) does not isolate GPU memory, so each engine is held
-  to its share: vLLM gets `--gpu-memory-utilization` at the share, SGLang's
-  `--mem-fraction-static` is scaled by it. An engine that outgrows its share takes memory from
-  the pods beside it.
+  GPU memory, by KAI's `global.gpuSharingMode`, which the chart's `kai.gpuSharingMode` must match:
+  - `HamiCore` caps each share's memory at its share. KAI sets the cap, and HAMi's
+    [kai-resource-isolator](https://github.com/Project-HAMi/KAI-resource-isolator) preloads
+    HAMi-core into the pod to enforce it: CUDA reports the share as the whole GPU, and an
+    allocation past it fails with CUDA's out-of-memory error. Engines size themselves as on a
+    GPU of their own, and a NIM pool may take a share. The GKE lane's `GPU_MODE=kai` installs it
+    (`KAI_GPU_SHARING_MODE`, default `HamiCore`). On COS nodes, whose `/usr` is read-only, set the
+    isolator's `paths.hostInstallBase` to `/home/kubernetes/bin/nvidia`.
+  - `NonMemoryEnforced` (KAI's default) caps nothing, so each engine is held to its share by its
+    flags: vLLM gets `--gpu-memory-utilization` at the share, SGLang's `--mem-fraction-static` is
+    scaled by it. An engine that outgrows its share takes memory from the pods beside it, and a
+    NIM pool on a share reports `UnsupportedOnNIM`.
 
 ## Allocating GPUs by DRA
 

@@ -40,7 +40,7 @@ func testPool() *platformv1beta1.ModelPool {
 
 func TestBuildDeployment_NeverZeroReplicas(t *testing.T) {
 	pool := testPool() // MinReplicas: 0
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
 		t.Fatalf("replicas = %v, want 1 (Standalone has no autoscaler; must not deploy zero pods)", dep.Spec.Replicas)
 	}
@@ -48,7 +48,7 @@ func TestBuildDeployment_NeverZeroReplicas(t *testing.T) {
 
 func TestBuildDeployment_Identity(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 	if dep.Kind != "Deployment" || dep.APIVersion != "apps/v1" {
 		t.Fatalf("TypeMeta = %s/%s, want Deployment/apps/v1 (SSA Apply needs this set explicitly)", dep.APIVersion, dep.Kind)
 	}
@@ -69,7 +69,7 @@ func TestBuildDeployment_Identity(t *testing.T) {
 // an absolute, host-independent budget instead.
 func TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 	container := dep.Spec.Template.Spec.Containers[0]
 
 	if container.Resources.Limits.Memory().IsZero() {
@@ -93,7 +93,7 @@ func TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget(t *testing.T) {
 func TestBuildDeployment_KAIShare(t *testing.T) {
 	pool := testPool()
 	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "kai", GPUFraction: "0.5", Count: 1}
-	dep := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	dep := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 	if a := dep.Spec.Template.Annotations["gpu-fraction"]; a != "0.5" {
 		t.Errorf("gpu-fraction annotation = %q", a)
 	}
@@ -104,6 +104,11 @@ func TestBuildDeployment_KAIShare(t *testing.T) {
 	if got := argAfter(c, "--gpu-memory-utilization"); got != "0.5" {
 		t.Errorf("--gpu-memory-utilization = %q in %v", got, c.Args)
 	}
+	// Where KAI caps the share's memory (HamiCore), vLLM sees only its share: its default applies.
+	isolated := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), true)
+	if got := argAfter(isolated.Spec.Template.Spec.Containers[0], "--gpu-memory-utilization"); got != "" {
+		t.Errorf("memory-isolated share: --gpu-memory-utilization = %q", got)
+	}
 }
 
 // TestBuildDeployment_MountsSharedMemory pins a real bug found live (Aug 2026): with no
@@ -112,7 +117,7 @@ func TestBuildDeployment_KAIShare(t *testing.T) {
 // for a 0.5B model on CPU.
 func TestBuildDeployment_MountsSharedMemory(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 
 	container := dep.Spec.Template.Spec.Containers[0]
 	var mounted bool
@@ -143,7 +148,7 @@ func TestBuildDeployment_MountsSharedMemory(t *testing.T) {
 
 func TestBuildDeployment_ModelArgs(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	dep := BuildDeployment(pool, "vllm/vllm-openai-cpu:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 	container := dep.Spec.Template.Spec.Containers[0]
 	args := container.Args
 	found := map[string]bool{}
@@ -165,7 +170,7 @@ func TestBuildDeployment_ModelArgs(t *testing.T) {
 
 func TestBuildService_MatchesDeploymentSelector(t *testing.T) {
 	pool := testPool()
-	dep := BuildDeployment(pool, "img", modelsync.Plan(pool, "artifact", "", "ref", modelsync.Options{}))
+	dep := BuildDeployment(pool, "img", modelsync.Plan(pool, "artifact", "", "ref", modelsync.Options{}), false)
 	svc := BuildService(pool)
 
 	if svc.Kind != "Service" || svc.APIVersion != "v1" {
@@ -192,13 +197,13 @@ func TestEndpoint(t *testing.T) {
 // a pool without one is byte-identical to before (no GPU resource, no toleration).
 func TestBuildDeployment_GPUFromHardware(t *testing.T) {
 	plain := BuildDeployment(testPool(), "vllm/vllm-openai-cpu:v0.31.0",
-		modelsync.Plan(testPool(), "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+		modelsync.Plan(testPool(), "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 	if _, has := plain.Spec.Template.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]; has || len(plain.Spec.Template.Spec.Tolerations) != 0 {
 		t.Fatal("a pool without hardware must not request a GPU or carry a GPU toleration")
 	}
 	pool := testPool()
 	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
-	gpu := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}))
+	gpu := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
 	if got := gpu.Spec.Template.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]; got.Value() != 1 {
 		t.Errorf("nvidia.com/gpu limit = %v, want 1", got)
 	}

@@ -548,6 +548,7 @@ func main() {
 		VolcanoQueue:          os.Getenv("VOLCANO_QUEUE"),
 		ServingScheduler:      os.Getenv("SERVING_SCHEDULER"),
 		KAIDefaultQueue:       os.Getenv("KAI_DEFAULT_QUEUE"),
+		KAIGPUSharingMode:     os.Getenv("KAI_GPU_SHARING_MODE"),
 		GatewayName:           os.Getenv("AGENTGATEWAY_NAME"),
 		GatewayNamespace:      os.Getenv("AGENTGATEWAY_NAMESPACE"),
 		EndpointPickerImage:   os.Getenv("ENDPOINT_PICKER_IMAGE"),
@@ -696,6 +697,7 @@ func main() {
 		KAIParentQueue:        kaiParentQueue,
 		MultiKueueCheck:       os.Getenv("KUEUE_MULTIKUEUE_CHECK"),
 		MultiKueueWorkerQueue: os.Getenv("KUEUE_MULTIKUEUE_WORKER_QUEUE"),
+		Karmada:               karmada,
 		PipelinesNamespace:    pipelinesNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "tenant")

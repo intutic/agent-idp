@@ -43,8 +43,8 @@ func TestBuildDisaggregated(t *testing.T) {
 	pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
 	pool.Spec.Serving.Disaggregation = &platformv1beta1.ModelPoolDisaggregation{PrefillReplicas: 2, DecodeReplicas: 3}
 	load := modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{})
-	prefill, decode := BuildDisaggregated(pool, "vllm/vllm-openai:v0.31.0", "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0", load)
-	plainInit := len(BuildDeployment(pool, "img", load).Spec.Template.Spec.InitContainers)
+	prefill, decode := BuildDisaggregated(pool, "vllm/vllm-openai:v0.31.0", "ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.0.0", load, false)
+	plainInit := len(BuildDeployment(pool, "img", load, false).Spec.Template.Spec.InitContainers)
 
 	// Prefill: its own Deployment and selector, vLLM on the serving port, role prefill.
 	if prefill.Name != "qwen-pool-prefill" || *prefill.Spec.Replicas != 2 {
@@ -66,7 +66,8 @@ func TestBuildDisaggregated(t *testing.T) {
 	checkDecode(t, pool, decode, plainInit)
 
 	// The pool's plain Deployment is untouched by the builder.
-	if plain := BuildDeployment(pool, "img", load); plain.Spec.Template.Labels[LabelRole] != "" || len(plain.Spec.Template.Spec.InitContainers) != plainInit {
+	if plain := BuildDeployment(pool, "img", load, false); plain.Spec.Template.Labels[LabelRole] != "" ||
+		len(plain.Spec.Template.Spec.InitContainers) != plainInit {
 		t.Error("BuildDeployment must not share state with BuildDisaggregated's copies")
 	}
 }

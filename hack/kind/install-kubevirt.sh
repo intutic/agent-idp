@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # KubeVirt and the KubeVirt sandbox provider (providers/kubevirt), for SandboxServices on an external
 # SandboxClass (docs/spec/sandbox-provider-contract.md). KubeVirt at KUBEVIRT_VERSION from its
-# release manifests; where no node has /dev/kvm it runs guests by emulation, slowly, on x86_64 only:
-# on arm64 nodes without /dev/kvm (kind on Apple silicon) it refuses (below). The provider's controller and its exec disk (the platform's sandbox-exec,
+# release manifests; where no node has /dev/kvm it runs guests by emulation (QEMU's TCG), slowly, on
+# arm64 too (kind on Apple silicon, below). The provider's controller and its exec disk (the platform's sandbox-exec,
 # built into a container disk) are built here and loaded into kind, or pushed to IMAGE_REGISTRY.
 # Bootstrap runs it with WITH_KUBEVIRT=1, after the chart; on its own:
 #
@@ -32,21 +32,23 @@ if [[ -z "${emulation}" ]]; then
   fi
 fi
 # KubeVirt (v1.9.1) on arm64 admits only the host-passthrough CPU model, which libvirt cannot give a
-# guest without KVM: on arm64 nodes without /dev/kvm (kind on Apple silicon) no VM boots. Refuse,
-# rather than install a class that is Ready and runs nothing (found 2026-11-16).
+# guest without KVM (found 2026-11-16: no VM booted). There the provider gives each VMI KubeVirt's
+# hook sidecar, which asks for QEMU's max model when the domain is defined (EMULATED_CPU), and
+# KubeVirt runs sidecars only with its Sidecar feature gate.
+emulated_cpu=false
 if [[ "${emulation}" == "true" ]] && kubectl get nodes -o jsonpath='{.items[*].status.nodeInfo.architecture}' | grep -qw arm64; then
-  echo "KubeVirt cannot boot guests here: arm64 nodes without /dev/kvm (KubeVirt admits only host-passthrough" >&2
-  echo "on arm64, which emulation cannot provide). Run it on an x86_64 cluster, or with KVM: hack/lanes/gce-kvm.sh kubevirt" >&2
-  exit 1
+  emulated_cpu=true
 fi
-echo "KubeVirt ${KUBEVIRT_VERSION}, emulation=${emulation}"
+echo "KubeVirt ${KUBEVIRT_VERSION}, emulation=${emulation}, emulated arm64 CPU=${emulated_cpu}"
 curl -fsSL --retry 5 -o "${WORK}/operator.yaml" "${base}/kubevirt-operator.yaml"
 curl -fsSL --retry 5 -o "${WORK}/cr.yaml" "${base}/kubevirt-cr.yaml"
 kubectl apply --server-side --force-conflicts -f "${WORK}/operator.yaml" >/dev/null
 kubectl -n kubevirt rollout status deployment virt-operator --timeout=600s
 kubectl apply --server-side --force-conflicts -f "${WORK}/cr.yaml" >/dev/null
+gates='[]'
+[[ "${emulated_cpu}" == "true" ]] && gates='["Sidecar"]'
 kubectl -n kubevirt patch kubevirt kubevirt --type merge \
-  -p "{\"spec\":{\"configuration\":{\"developerConfiguration\":{\"useEmulation\":${emulation}}}}}" >/dev/null
+  -p "{\"spec\":{\"configuration\":{\"developerConfiguration\":{\"useEmulation\":${emulation},\"featureGates\":${gates}}}}}" >/dev/null
 kubectl -n kubevirt wait kubevirt kubevirt --for condition=Available --timeout=1200s
 
 echo "KubeVirt sandbox provider ${IMG_PREFIX}/kubevirt-sandbox-provider:${IMG_TAG}"
@@ -64,10 +66,10 @@ else
 fi
 "${ROOT_DIR}/providers/kubevirt/bin/kustomize" version >/dev/null 2>&1 || make -C "${ROOT_DIR}/providers/kubevirt" kustomize >/dev/null
 "${ROOT_DIR}/providers/kubevirt/bin/kustomize" build "${ROOT_DIR}/providers/kubevirt/config/default" > "${WORK}/provider.yaml"
-python3 - "${WORK}/provider.yaml" "${provider}" "${disk}" <<'PY'
+python3 - "${WORK}/provider.yaml" "${provider}" "${disk}" "${emulated_cpu}" <<'PY'
 import sys
 import yaml
-path, provider, disk = sys.argv[1:]
+path, provider, disk, emulated_cpu = sys.argv[1:]
 docs = [d for d in yaml.safe_load_all(open(path)) if d]
 for d in docs:
     if d.get("kind") == "Deployment":
@@ -76,6 +78,7 @@ for d in docs:
                 c["image"] = provider
                 c["imagePullPolicy"] = "IfNotPresent"
                 c["env"] = [e if e["name"] != "EXEC_DISK_IMAGE" else {"name": "EXEC_DISK_IMAGE", "value": disk} for e in c.get("env", [])]
+                c["env"].append({"name": "EMULATED_CPU", "value": emulated_cpu})
 yaml.safe_dump_all(docs, open(path, "w"), sort_keys=False)
 PY
 kubectl apply --server-side --force-conflicts -f "${WORK}/provider.yaml" >/dev/null

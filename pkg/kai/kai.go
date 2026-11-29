@@ -44,6 +44,11 @@ const (
 	QueueLabel = "kai.scheduler/queue"
 	// ServingSchedulerKAI is the operator's SERVING_SCHEDULER value that puts serving pods on KAI.
 	ServingSchedulerKAI = "kai"
+	// GPUSharingHamiCore is KAI's global.gpuSharingMode that caps each shared pod's GPU memory at
+	// its share (HAMi-core in the container, installed with kai-resource-isolator): the pod sees
+	// only its share, and an allocation past it fails. KAI's default, NonMemoryEnforced, caps
+	// nothing, so each engine must hold itself to its share.
+	GPUSharingHamiCore = "HamiCore"
 )
 
 // QueueGVK is KAI's Queue, cluster-scoped.

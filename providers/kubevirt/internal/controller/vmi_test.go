@@ -18,6 +18,8 @@ package controller
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -110,6 +112,49 @@ func TestBuildVMI(t *testing.T) {
 	}
 	if _, found, _ := unstructured.NestedMap(vmi.Object, "spec", "readinessProbe"); found {
 		t.Error("a readiness probe comes from the node, which the service's policy may not admit")
+	}
+}
+
+// Where KubeVirt emulates arm64 guests, each VMI names the CPU hook, and the hook turns libvirt's
+// host-passthrough CPU (which needs KVM) into QEMU's max model, keeping the rest of the domain.
+func TestEmulatedCPUHook(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = kubevirtv1alpha1.AddToScheme(scheme)
+	sb := &kubevirtv1alpha1.KubeVirtSandbox{ObjectMeta: metav1.ObjectMeta{Name: "nsbx-1", Namespace: "team", UID: "u1"},
+		Spec: kubevirtv1alpha1.KubeVirtSandboxSpec{Machine: kubevirtv1alpha1.Machine{ContainerDisk: testDisk}}}
+	plain, err := (&KubeVirtSandboxReconciler{Scheme: scheme, ExecDisk: testExecDisk}).buildVMI(sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := plain.GetAnnotations()[HookSidecarsAnnotation]; ok {
+		t.Error("with KVM no hook")
+	}
+	vmi, err := (&KubeVirtSandboxReconciler{Scheme: scheme, ExecDisk: testExecDisk, EmulatedCPU: true}).buildVMI(sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hooks []map[string]any
+	if err := json.Unmarshal([]byte(vmi.GetAnnotations()[HookSidecarsAnnotation]), &hooks); err != nil || len(hooks) != 1 {
+		t.Fatalf("hooks %v: %v", hooks, err)
+	}
+	if cm := hooks[0]["configMap"].(map[string]any); cm["name"] != "nsbx-1-cpu-hook" || cm["hookPath"] != "/usr/bin/onDefineDomain" {
+		t.Errorf("hook %v", hooks[0])
+	}
+
+	run := func(domain string) string {
+		t.Helper()
+		out, err := exec.Command("sh", "-c", emulatedCPUScript, "onDefineDomain", "--vmi", "{}", "--domain", domain).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	want := `<domain type="qemu"><cpu mode="custom" match="exact"><model fallback="allow">max</model><topology sockets="1" cores="1"></topology></cpu><devices></devices></domain>`
+	if got := run(`<domain type="qemu"><cpu mode="host-passthrough" check="none"><topology sockets="1" cores="1"></topology></cpu><devices></devices></domain>`); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := run(`<domain><cpu mode="host-passthrough"/></domain>`); got != `<domain><cpu mode="custom" match="exact"><model fallback="allow">max</model></cpu></domain>` {
+		t.Errorf("self-closing: %s", got)
 	}
 }
 

@@ -153,6 +153,11 @@ How it works:
   with `NIM_MAX_MODEL_LEN` in the class's `env`.
 - **Placement and access.** On [KAI](serving-schedulers.md) the NIMService also gets KAI's scheduler
   and the tenant's queue. The pool's NetworkPolicy admits the router to it.
+- **A share of a GPU.** `hardware.fractional: kai` puts the NIM on a KAI share, with KAI's
+  `gpu-fraction` annotation and no whole GPU, where KAI caps a share's GPU memory (KAI's and the
+  chart's `kai.gpuSharingMode: HamiCore`, [gpu-hardware.md](gpu-hardware.md#sharing-a-gpu)): the NIM
+  then sees its share as the GPU and sizes its engine to it. Size the context to the share with
+  `NIM_MAX_MODEL_LEN`. Where KAI caps nothing, the pool reports `UnsupportedOnNIM`.
 - **Serving.** The pool serves once the NIM is Ready. Its endpoint is
   `http://<pool>.<namespace>.svc.cluster.local:8000/v1`, and it is registered in the router as any
   pool is.
@@ -171,6 +176,7 @@ What a NIM does not do is refused, at admission and at reconcile (`UnsupportedOn
 - `autoscaling.metric: QueueDepth`;
 - a pool without a GPU;
 - more than one replica on a ReadWriteOnce cache;
+- a KAI share where KAI caps no GPU memory (reconcile only);
 - an artifact that is no NIM image.
 
 A NIM image on a pool without a nim class is refused too.

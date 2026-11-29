@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
@@ -67,6 +68,38 @@ type KubeVirtSandboxReconciler struct {
 	// ExecDisk is the exec disk's container image (EXEC_DISK_IMAGE): a KubeVirt container disk
 	// holding an ISO labelled AGENTIDP with the daemon at /sandbox-exec.
 	ExecDisk string
+	// EmulatedCPU (EMULATED_CPU=true) is set where KubeVirt runs arm64 guests without KVM: KubeVirt
+	// admits only the host-passthrough CPU model on arm64, which QEMU's emulator (TCG) cannot give,
+	// so each VMI gets KubeVirt's hook sidecar, whose script asks libvirt for QEMU's max model
+	// instead when the domain is defined. Needs KubeVirt's Sidecar feature gate.
+	EmulatedCPU bool
+}
+
+// HookSidecarsAnnotation is KubeVirt's annotation naming a VMI's hook sidecars.
+const HookSidecarsAnnotation = "hooks.kubevirt.io/hookSidecars"
+
+// emulatedCPUScript is the onDefineDomain hook KubeVirt's sidecar shim runs with
+// --vmi <json> --domain <xml>: it prints the domain with a host-passthrough CPU made QEMU's max
+// model (on arm64 TCG emulates every feature of max; host-passthrough needs KVM).
+const emulatedCPUScript = `#!/bin/sh
+printf '%s' "$4" | sed \
+  -e 's|<cpu mode="host-passthrough"[^>]*/>|<cpu mode="custom" match="exact"><model fallback="allow">max</model></cpu>|' \
+  -e 's|<cpu mode="host-passthrough"[^>]*>|<cpu mode="custom" match="exact"><model fallback="allow">max</model>|'
+`
+
+// cpuHookName is the sandbox's ConfigMap carrying emulatedCPUScript (a sidecar's script must be in
+// its VMI's namespace).
+func cpuHookName(sb *kubevirtv1alpha1.KubeVirtSandbox) string { return sb.Name + "-cpu-hook" }
+
+// ensureCPUHook writes the sandbox's emulated-CPU hook script.
+func (r *KubeVirtSandboxReconciler) ensureCPUHook(ctx context.Context, sb *kubevirtv1alpha1.KubeVirtSandbox) error {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cpuHookName(sb), Namespace: sb.Namespace,
+		Labels: map[string]string{LabelSandbox: sb.Name}}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+		cm.Data = map[string]string{"onDefineDomain.sh": emulatedCPUScript}
+		return controllerutil.SetControllerReference(sb, cm, r.Scheme)
+	})
+	return err
 }
 
 // +kubebuilder:rbac:groups=kubevirt.sandbox.agentidp.io,resources=kubevirtsandboxes,verbs=get;list;watch
@@ -74,6 +107,7 @@ type KubeVirtSandboxReconciler struct {
 // +kubebuilder:rbac:groups=kubevirt.sandbox.agentidp.io,resources=kubevirtsandboxes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=kubevirt.io,resources=virtualmachineinstances,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update
 
 // Reconcile runs the sandbox's VMI and reports the contract's status. The VMI and its cloud-init
 // Secret are owned by the sandbox, so deleting it removes them.
@@ -99,6 +133,11 @@ func (r *KubeVirtSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 	if err := r.ensureCloudInit(ctx, sb, strings.TrimSpace(string(token.Data["token"]))); err != nil {
 		return ctrl.Result{}, err
+	}
+	if r.EmulatedCPU {
+		if err := r.ensureCPUHook(ctx, sb); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	vmi := &unstructured.Unstructured{}
 	vmi.SetGroupVersionKind(VMIGVK)
@@ -299,6 +338,14 @@ func (r *KubeVirtSandboxReconciler) buildVMI(sb *kubevirtv1alpha1.KubeVirtSandbo
 	vmi.SetGroupVersionKind(VMIGVK)
 	vmi.SetNamespace(sb.Namespace)
 	vmi.SetName(sb.Name)
+	if r.EmulatedCPU {
+		hooks, err := json.Marshal([]map[string]any{{"args": []string{"--version", "v1alpha2"},
+			"configMap": map[string]any{"name": cpuHookName(sb), "key": "onDefineDomain.sh", "hookPath": "/usr/bin/onDefineDomain"}}})
+		if err != nil {
+			return nil, err
+		}
+		vmi.SetAnnotations(map[string]string{HookSidecarsAnnotation: string(hooks)})
+	}
 	if err := controllerutil.SetControllerReference(sb, vmi, r.Scheme); err != nil {
 		return nil, err
 	}
@@ -314,6 +361,7 @@ func (r *KubeVirtSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&kubevirtv1alpha1.KubeVirtSandbox{}).
 		Owns(vmi).
 		Owns(&corev1.Secret{}).
+		Owns(&corev1.ConfigMap{}).
 		Named("kubevirtsandbox").
 		Complete(r)
 }
