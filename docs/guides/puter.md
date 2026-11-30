@@ -200,6 +200,13 @@ sandboxed iframe) does not allow. Open the console in its own tab rather than as
   `hack/puter/config.py`'s output.
 - **Not a chart component.** The platform's operator installs nothing upstream (decision D7). The
   example is a script you own.
+- **No Puter per tenant.** The platform does not run a Puter for each tenant from a custom
+  resource, and will not. Puter's server is AGPL-3.0. CNCF accepts project code under Apache-2.0
+  only, and third-party components must be on its allowlist (Apache, MIT, BSD and similar); AGPL
+  isn't, so shipping it would need CNCF's licensing exception process. An operator that deploys
+  Puter, or a chart that defaults to Puter's image, would tie the project to AGPL in a way this
+  example does not. Keep it as your own install: run one per tenant from this example if you
+  need that, each in its tenant's namespace.
 - **Backups:** the volume `puter-data` holds every user's files and the database.
 
 Gate: M65 (`[nightly]`, skipped where Puter is not installed):

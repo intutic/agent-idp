@@ -574,7 +574,8 @@ can be checked and under "Not building" otherwise:
 - Kubeflow Pipelines' multi-user mode; Data Science Pipelines as a pipeline provider.
 - Kata's GPU and confidential classes (part 3 builds Firecracker).
 - Harbor's compose tasks and an in-cluster image builder (part 3 builds both in Kata sandboxes).
-- A Puter per tenant from a custom resource.
+- A Puter per tenant from a custom resource: AGPL would complicate a CNCF submission; it stays
+  the adopter's example.
 - An operator that installs any of these upstreams: bootstrap and the adopter do (D7).
 - External classes for ManagedAgent harnesses; per-sandbox images on KubeVirt (Substrate classes
   take them since 2026-11-15, above).
