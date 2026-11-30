@@ -83,6 +83,16 @@ hack/lanes/okd-sno.sh kata               # kata-deploy 4.4.0 with its SELinux po
 hack/lanes/okd-sno.sh down               # deletes everything up created
 ```
 
+For Data Science Pipelines (M62 against a DSPA), `dsp` replaces `substrate` and `platform`, and
+`prepare` can skip Substrate's node changes. `OKD_TREE` builds uncommitted work:
+
+```bash
+OKD_SUBSTRATE=0 hack/lanes/okd-sno.sh prepare
+OKD_TREE=$(git stash create) hack/lanes/okd-sno.sh images   # or HEAD
+hack/lanes/okd-sno.sh dsp                # Kueue, Argo, the chart, Open Data Hub 3.6, a DSPA in dsp-lane
+E2E_KFP_DSPA=dsp-lane/dspa E2E_SKIP_MANAGER_BUILD=true go test -tags=e2e ./test/e2e/ -ginkgo.focus=M62:
+```
+
 `prepare` reboots the node (its MachineConfig), and the cluster then keeps the `CustomNoUpgrade`
 feature set Substrate needs, which blocks its upgrades for good: the lane is for one run, torn down
 the same day. Run the tunnel in its own terminal and restart it after `prepare`, which adds the

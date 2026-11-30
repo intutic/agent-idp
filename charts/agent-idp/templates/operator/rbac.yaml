@@ -316,6 +316,16 @@ rules:
   verbs:
   - delete
 - apiGroups:
+  - datasciencepipelinesapplications.opendatahub.io
+  resources:
+  - datasciencepipelinesapplications/api
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
+  - update
+- apiGroups:
   - extensions.agents.x-k8s.io
   resources:
   - sandboxclaims

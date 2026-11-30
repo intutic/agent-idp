@@ -87,13 +87,20 @@ a pipeline pod, and the `DataScienceCluster` stayed Ready. Two things differ fro
 `PlatformInventory` finds Kueue's controller where Red Hat's operator runs it
 (`openshift-kueue-operator/kueue-controller-manager`) as well as where bootstrap installs it.
 
-**Data Science Pipelines beside the platform's Argo.** Open Data Hub's Data Science Pipelines run
-their own Argo controller and create Workflows the platform's cluster-wide Argo controller would
-also run. Set the chart's `argo.instanceID` and the same value in the platform's
-`workflow-controller-configmap` (`data.instanceID`): the operator stamps it on every Workflow it
-creates, and the platform's controller then runs only those. Checked on kind with standalone
-Kubeflow Pipelines 2.18.0 beside it (M62), not on Open Data Hub. Data Science Pipelines is not a
-`PipelineClass` provider ([pipeline classes](pipeline-classes.md)).
+**Data Science Pipelines.** A `kubeflow-pipelines` PipelineClass can run builds on a
+DataSciencePipelinesApplication ([pipeline classes](pipeline-classes.md#data-science-pipelines-on-open-data-hub-or-openshift-ai)).
+Open Data Hub's own Argo and another cannot share a cluster. Open Data Hub 3.6 takes over the
+Argo CRDs and the `argo-cluster-role` and `argo-aggregate-to-*` ClusterRoles, and its
+`aipipelines` stops at `ArgoResourcesNotOwned` when another install made them. So set the
+DataScienceCluster's `aipipelines.argoWorkflowsControllers` to `Removed` and leave the chart's
+`argo.instanceID` empty: the platform's Argo (`ARGO_WORKFLOWS_VERSION`, v4.1.6) runs the DSPA's
+Workflows, which were built for its 3.6.12.
+
+Checked on single-node OKD 4.22 with Open Data Hub 3.6 (M62, 2026-11-30). Two of the DSPA's images
+are on `registry.redhat.io`, which OKD has no pull secret for: kube-rbac-proxy and MariaDB. The lane
+mirrors them to OKD's and Software Collections' public builds with an ImageTagMirrorSet. A third,
+the metadata Envoy for the dashboard (Red Hat's service-mesh proxy), stays unpulled there: builds
+do not use it. OpenShift AI clusters have the entitlement.
 
 ## Sandboxes under Kata
 

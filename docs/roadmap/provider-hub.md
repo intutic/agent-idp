@@ -554,6 +554,7 @@ The user asked which "Not building" rows could be built, then to build them.
 | 27 | M58 | Kata on Firecracker: `KATA_FC=1 hack/kind/install-kata.sh` (a devmapper thin-pool per node; containerd's own release, which has the snapshotter kind's lacks). Done 2026-11-30: M58 2/2 under `kata-fc`, conformance 14/14 (docs/conformance/sandbox/kata-fc.yaml) | GCE KVM lane |
 | 28 | M60d | Harbor compose tasks and image builds in Docker sandboxes: `native.docker` (privileged in its VM, only as root under a Kata RuntimeClass; the chart's Kyverno policy admits it only under `kyverno.vmRuntimeClasses`), and the plug-in's compose mode on Harbor's `DinDComposeOps`. Done 2026-11-30: M60d 2/2 on the GCE KVM lane (`kata-qemu-runtime-rs`), M60 and M60c beside it | GCE KVM lane |
 | 29 | M61b | AIBrix KV cache offloading to host memory (`aibrix.kvCache`), and to a volume the pool's engines share (`kvCache.shared`, AIBrix's SHFS backend), on `images/vllm-aibrix-kvcache`. Done 2026-11-30: M61b 2/2 on one L4. InfiniStore, the other shared backend, needs RDMA end to end (deferred.md) | GKE GPU lane |
+| 30 | M62 | Data Science Pipelines (Open Data Hub) as a pipeline provider: a `kubeflow-pipelines` class names a `DataSciencePipelinesApplication`, called through its kube-rbac-proxy with the operator's token. Done 2026-11-30: M62 2/2 against a DSPA on single-node OKD with Open Data Hub 3.6 (`okd-sno.sh dsp`), its Workflows on the platform's Argo | OKD lane |
 
 Checked on GCE, 2026-11-30, and kept out: a TDX Confidential VM with nested virtualization on has
 no VMX in the guest (no `/dev/kvm`), so no Kata, confidential or not, runs in a confidential VM;
@@ -571,7 +572,7 @@ can be checked and under "Not building" otherwise:
 
 - AIBrix's gateway, StormService and RayClusterFleet; its InfiniStore KV cache, which needs RDMA
   (part 3 builds offloading to host memory and to a shared volume).
-- Kubeflow Pipelines' multi-user mode; Data Science Pipelines as a pipeline provider.
+- Kubeflow Pipelines' multi-user mode (part 3 builds Data Science Pipelines as a provider).
 - Kata's GPU and confidential classes (part 3 builds Firecracker).
 - Harbor's compose tasks and an in-cluster image builder (part 3 builds both in Kata sandboxes).
 - A Puter per tenant from a custom resource: AGPL would complicate a CNCF submission; it stays

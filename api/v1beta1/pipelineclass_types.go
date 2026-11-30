@@ -35,7 +35,11 @@ const (
 	PipelineProviderKueueJob = "kueue-job"
 )
 
-// PipelineClassKubeflow configures a kubeflow-pipelines class.
+// PipelineClassKubeflow configures a kubeflow-pipelines class: a standalone Kubeflow Pipelines by
+// endpoint, or Open Data Hub's or OpenShift AI's Data Science Pipelines by its application.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.endpoint) != has(self.dataSciencePipelinesApplication)",message="set exactly one of endpoint or dataSciencePipelinesApplication"
+// +kubebuilder:validation:XValidation:rule="has(self.dataSciencePipelinesApplication) == has(oldSelf.dataSciencePipelinesApplication)",message="dataSciencePipelinesApplication cannot be added or removed: builds find their runs there"
 type PipelineClassKubeflow struct {
 	// endpoint is the Kubeflow Pipelines API server's base URL, e.g.
 	// http://ml-pipeline.kubeflow.svc:8888. Standalone Kubeflow Pipelines has no authentication:
@@ -44,8 +48,18 @@ type PipelineClassKubeflow struct {
 	// +kubebuilder:validation:Pattern=`^https?://[^/]+(/.*)?$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="endpoint is immutable: builds find their runs there"
 	// +kubebuilder:validation:MaxLength=2048
-	// +required
-	Endpoint string `json:"endpoint"`
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// dataSciencePipelinesApplication names a DataSciencePipelinesApplication in namespace, whose
+	// pipeline server (Open Data Hub's or OpenShift AI's Data Science Pipelines) runs the class's
+	// builds. The operator calls its kube-rbac-proxy (https://ds-pipeline-<name>.<namespace>.svc:8443)
+	// with its own ServiceAccount's token, trusting OpenShift's service CA; its ClusterRole allows
+	// datasciencepipelinesapplications/api. Immutable.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="dataSciencePipelinesApplication is immutable: builds find their runs there"
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	DataSciencePipelinesApplication string `json:"dataSciencePipelinesApplication,omitempty"`
 
 	// namespace is where Kubeflow runs its pipelines' pods. The operator makes each tenant's Kueue
 	// LocalQueue there, and the fallback queue for builds with no tenant, so a build's pods are

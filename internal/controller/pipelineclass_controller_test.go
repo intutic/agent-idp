@@ -105,6 +105,25 @@ var _ = Describe("PipelineClass and the builds it runs (M62)", func() {
 		Expect(k8sClient.Update(ctx, argo)).To(MatchError(ContainSubstring("provider is immutable")))
 	})
 
+	It("takes a Data Science Pipelines application in place of an endpoint, and not both", func() {
+		k := func(endpoint, dspa string) *platformv1beta1.PipelineClass {
+			return &platformv1beta1.PipelineClass{ObjectMeta: metav1.ObjectMeta{Name: "dsp-" + randSuffix()},
+				Spec: platformv1beta1.PipelineClassSpec{Provider: platformv1beta1.PipelineProviderKubeflow,
+					KubeflowPipelines: &platformv1beta1.PipelineClassKubeflow{Endpoint: endpoint, DataSciencePipelinesApplication: dspa, Namespace: "team-a"}}}
+		}
+		Expect(k8sClient.Create(ctx, k("http://ml-pipeline.kubeflow.svc:8888", "dspa"))).To(MatchError(ContainSubstring("set exactly one of endpoint or dataSciencePipelinesApplication")))
+		Expect(k8sClient.Create(ctx, k("", ""))).To(MatchError(ContainSubstring("set exactly one of endpoint or dataSciencePipelinesApplication")))
+		class := k("", "dspa")
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, class) })
+		Expect(KubeflowEndpoint(class.Spec.KubeflowPipelines)).To(Equal("https://ds-pipeline-dspa.team-a.svc.cluster.local:8443"))
+		r := KubeflowRunner(class.Spec.KubeflowPipelines)
+		Expect(r.TokenFile).To(Equal(serviceAccountTokenFile), "the operator's own token, which its ClusterRole lets through kube-rbac-proxy")
+		Expect(r.CAFile).To(Equal(serviceCAFile))
+		class.Spec.KubeflowPipelines.DataSciencePipelinesApplication = "other"
+		Expect(k8sClient.Update(ctx, class)).To(MatchError(ContainSubstring("dataSciencePipelinesApplication is immutable")))
+	})
+
 	It("runs a build named to a kubeflow-pipelines class on its runner, waits for the class, and cancels there", func() {
 		createBase := &platformv1beta1.ModelArtifact{
 			ObjectMeta: metav1.ObjectMeta{Name: "qwen-0.5b", Namespace: testDefaultNamespace},

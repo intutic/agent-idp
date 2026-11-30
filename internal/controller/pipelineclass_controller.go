@@ -64,10 +64,32 @@ type PipelineClassReconciler struct {
 	MultiKueueCheck string
 }
 
-// KubeflowRunner is the runner for a kubeflow-pipelines class's builds.
+// The operator's own ServiceAccount token and, on OpenShift, the service CA kubelet mounts beside it.
+const (
+	serviceAccountTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	serviceCAFile           = "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt"
+)
+
+// KubeflowRunner is the runner for a kubeflow-pipelines class's builds: its endpoint, or a Data
+// Science Pipelines application's kube-rbac-proxy, called with the operator's token.
 func KubeflowRunner(k *platformv1beta1.PipelineClassKubeflow) *kfp.Runner {
-	return &kfp.Runner{Endpoint: k.Endpoint, Parameters: k.Parameters}
+	if k.DataSciencePipelinesApplication == "" {
+		return &kfp.Runner{Endpoint: k.Endpoint, Parameters: k.Parameters}
+	}
+	return &kfp.Runner{Endpoint: KubeflowEndpoint(k), Parameters: k.Parameters,
+		TokenFile: serviceAccountTokenFile, CAFile: serviceCAFile}
 }
+
+// KubeflowEndpoint is where a kubeflow-pipelines class's API answers.
+func KubeflowEndpoint(k *platformv1beta1.PipelineClassKubeflow) string {
+	if k.DataSciencePipelinesApplication == "" {
+		return k.Endpoint
+	}
+	return fmt.Sprintf("https://ds-pipeline-%s.%s.svc.cluster.local:8443", k.DataSciencePipelinesApplication,
+		cmp.Or(k.Namespace, defaultKubeflowNamespace))
+}
+
+// +kubebuilder:rbac:groups=datasciencepipelinesapplications.opendatahub.io,resources=datasciencepipelinesapplications/api,verbs=get;create;update;patch;delete
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=pipelineclasses,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=pipelineclasses/status,verbs=get;update;patch
@@ -185,7 +207,7 @@ func (r *PipelineClassReconciler) check(ctx context.Context, class *platformv1be
 			return "Invalid", "provider kubeflow-pipelines needs spec.kubeflowPipelines", nil
 		}
 		if err := r.kubeflow(k).Healthy(ctx); err != nil {
-			return "ProviderUnreachable", fmt.Sprintf("Kubeflow Pipelines at %s did not answer its health check: %v", k.Endpoint, err), nil
+			return "ProviderUnreachable", fmt.Sprintf("Kubeflow Pipelines at %s did not answer its health check: %v", KubeflowEndpoint(k), err), nil
 		}
 		return "ProviderReady", "", nil
 	}

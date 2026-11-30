@@ -26,6 +26,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -33,6 +35,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -53,8 +56,14 @@ type Runner struct {
 	// Parameters are the class's own run parameters, sent beside a run's where the pipeline
 	// declares them; a run's own win.
 	Parameters map[string]string
-	// HTTP is the client; nil uses one with a 30-second timeout.
+	// HTTP is the client; nil uses one with a 30-second timeout, trusting CAFile beside the
+	// system's roots.
 	HTTP *http.Client
+	// TokenFile, when set, is a bearer token sent on every call, read each time (a projected
+	// ServiceAccount token rotates): Data Science Pipelines' kube-rbac-proxy asks for one.
+	TokenFile string
+	// CAFile, when set, is a PEM bundle the client also trusts (OpenShift's service CA).
+	CAFile string
 }
 
 var _ pipelinerunner.Runner = (*Runner)(nil)
@@ -85,7 +94,19 @@ func (r *Runner) client() *http.Client {
 	if r.HTTP != nil {
 		return r.HTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	c := &http.Client{Timeout: 30 * time.Second}
+	if r.CAFile == "" {
+		return c
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	if pem, err := os.ReadFile(r.CAFile); err == nil {
+		pool.AppendCertsFromPEM(pem)
+	}
+	c.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	return c
 }
 
 // call sends body (if any) as JSON and decodes a JSON answer into out (if any).
@@ -108,6 +129,13 @@ func (r *Runner) call(ctx context.Context, method, path string, query url.Values
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if r.TokenFile != "" {
+		token, err := os.ReadFile(r.TokenFile)
+		if err != nil {
+			return fmt.Errorf("reading the API token: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	}
 	resp, err := r.client().Do(req)
 	if err != nil {

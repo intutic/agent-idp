@@ -55,6 +55,19 @@ spec:
               kubeflowPipelines:
                 description: kubeflowPipelines configures a kubeflow-pipelines class.
                 properties:
+                  dataSciencePipelinesApplication:
+                    description: |-
+                      dataSciencePipelinesApplication names a DataSciencePipelinesApplication in namespace, whose
+                      pipeline server (Open Data Hub's or OpenShift AI's Data Science Pipelines) runs the class's
+                      builds. The operator calls its kube-rbac-proxy (https://ds-pipeline-<name>.<namespace>.svc:8443)
+                      with its own ServiceAccount's token, trusting OpenShift's service CA; its ClusterRole allows
+                      datasciencepipelinesapplications/api. Immutable.
+                    maxLength: 63
+                    type: string
+                    x-kubernetes-validations:
+                    - message: 'dataSciencePipelinesApplication is immutable: builds
+                        find their runs there'
+                      rule: self == oldSelf
                   endpoint:
                     description: |-
                       endpoint is the Kubeflow Pipelines API server's base URL, e.g.
@@ -87,9 +100,13 @@ spec:
                       object_store_endpoint for the reference pipelines (hack/kfp). A build's own parameters win.
                     maxProperties: 64
                     type: object
-                required:
-                - endpoint
                 type: object
+                x-kubernetes-validations:
+                - message: set exactly one of endpoint or dataSciencePipelinesApplication
+                  rule: has(self.endpoint) != has(self.dataSciencePipelinesApplication)
+                - message: 'dataSciencePipelinesApplication cannot be added or removed:
+                    builds find their runs there'
+                  rule: has(self.dataSciencePipelinesApplication) == has(oldSelf.dataSciencePipelinesApplication)
               kueueJob:
                 description: kueueJob configures a kueue-job class.
                 properties:

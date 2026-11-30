@@ -117,9 +117,45 @@ standalone Kubeflow Pipelines at `KFP_VERSION` from its `cluster-scoped-resource
   under emulation.
 
 `PlatformInventory` lists `kubeflow-pipelines` (the `ml-pipeline` API server in `kubeflow`).
-Kubeflow Pipelines' multi-user mode and Open Data Hub's Data Science Pipelines are not providers
-([deferred](../roadmap/deferred.md)); beside Data Science Pipelines, set `argo.instanceID`
-([OpenShift](openshift.md)).
+Kubeflow Pipelines' multi-user mode is not a provider ([deferred](../roadmap/deferred.md)).
+
+## Data Science Pipelines on Open Data Hub or OpenShift AI
+
+A `kubeflow-pipelines` class can name a `DataSciencePipelinesApplication` (DSPA) in place of an
+endpoint. Data Science Pipelines is Kubeflow Pipelines as Open Data Hub ships it, one API server
+per DSPA:
+
+```yaml
+spec:
+  provider: kubeflow-pipelines
+  kubeflowPipelines:
+    dataSciencePipelinesApplication: dspa   # immutable; endpoint and this exclude each other
+    namespace: data-science                 # the DSPA's namespace, where its runs' pods go
+    parameters: {bucket: models, object_store_endpoint: "http://minio.agentidp-system.svc.cluster.local:9000", object_store_provider: Minio}
+```
+
+- **Access.** The operator calls the DSPA's kube-rbac-proxy,
+  `https://ds-pipeline-<name>.<namespace>.svc:8443`. It sends its ServiceAccount's token, read
+  for every call, and trusts the cluster's service CA. Its ClusterRole has the verbs the proxy
+  checks on `datasciencepipelinesapplications/api` (the chart's RBAC). Upload pipelines the same
+  way: a token whose Role allows that subresource in the DSPA's namespace.
+- **One Argo.** Set the DataScienceCluster's `aipipelines.argoWorkflowsControllers` to
+  `Removed`, and leave the chart's `argo.instanceID` empty: the platform's Argo then runs the
+  DSPA's Workflows too. Open Data Hub's own Argo takes over the cluster's Argo CRDs and the
+  ClusterRoles named `argo-cluster-role` and `argo-aggregate-to-*`. Beside another Argo it stops
+  at `ArgoResourcesNotOwned`, so two cannot share a cluster.
+- **The DSPA's namespace** needs, as `kubeflow` does here:
+  - the model store's Secret, which the build's steps read;
+  - an `artifact-repositories` ConfigMap. The controller's default repository is the platform's,
+    whose Secret is only in the pipelines namespace, so without this every pod of a run fails to
+    mount it.
+- **The model store** admits the DSPA's namespace and the DSP operator's, which checks the
+  DSPA's object store: `objectStore.extraClientNamespaces: [<dspa namespace>, opendatahub]`.
+- **Kueue.** The operator makes its fallback `default` LocalQueue in the DSPA's namespace, as in
+  `kubeflow`. Kueue sends any pod there that names no queue through it, the DSPA's own pods
+  included.
+
+`hack/lanes/okd-sno.sh dsp` sets all of this up on single-node OKD with Open Data Hub 3.6.
 
 ## Builds across the fleet: kueue-job and MultiKueue
 

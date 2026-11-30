@@ -17,6 +17,9 @@
 #   hack/lanes/okd-sno.sh platform          # cert-manager, agent-sandbox, the chart (with Substrate
 #                                           # sandbox services and metering, for M54)
 #   hack/lanes/okd-sno.sh kata              # kata-deploy, its SELinux policy and the runtime-rs shim
+#   hack/lanes/okd-sno.sh dsp               # instead of substrate and platform: Kueue, Argo, the chart
+#                                           # with pipelines, and Open Data Hub's Data Science Pipelines
+#                                           # (a DSPA in dsp-lane), for M62 with E2E_KFP_DSPA=dsp-lane/dspa
 #   hack/lanes/okd-sno.sh down              # deletes everything `up` created
 #   hack/lanes/okd-sno.sh ssh [cmd]         # a shell on the node, as core
 #
@@ -233,7 +236,9 @@ prepare)
   kubectl -n local-path-storage rollout status deploy/local-path-provisioner --timeout=300s
   kubectl annotate storageclass local-path storageclass.kubernetes.io/is-default-class=true --overwrite >/dev/null
   # Substrate needs PodCertificateRequest and ClusterTrustBundle (CustomNoUpgrade: this cluster can
-  # never be upgraded), and CRI-O must let a non-root container bind 443. Both reboot the node.
+  # never be upgraded), and CRI-O must let a non-root container bind 443. Both reboot the node, and
+  # the dsp step needs neither: OKD_SUBSTRATE=0 skips them.
+  if [ "${OKD_SUBSTRATE:-1}" = 1 ]; then
   kubectl patch featuregate cluster --type merge -p '{"spec":{"featureSet":"CustomNoUpgrade","customNoUpgrade":{"enabled":["PodCertificateRequest","ClusterTrustBundle","ClusterTrustBundleProjection"]}}}'
   kubectl patch kubeapiserver cluster --type merge -p '{"spec":{"unsupportedConfigOverrides":{"apiServerArguments":{"runtime-config":["certificates.k8s.io/v1beta1=true"]}}}}'
   conf=$(printf '[crio.runtime]\ndefault_sysctls = ["net.ipv4.ip_unprivileged_port_start=0"]\n' | base64 | tr -d '\n')
@@ -258,6 +263,7 @@ EOF
     sleep 30
   done
   kubectl get --raw /apis/certificates.k8s.io/v1beta1 >/dev/null && kubectl wait mcp/master --for=condition=Updated --timeout=60s
+  fi
   # The lane registry: atelet pulls actor images by digest, as kind's kind-registry serves them.
   kubectl create namespace agentidp-lane-registry --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl apply -f - <<EOF >/dev/null
@@ -287,13 +293,15 @@ EOF
   ;;
 images)
   use_lane
-  # Our images, built on the node from this checkout's HEAD by root's podman, whose storage CRI-O
+  # Our images, built on the node from this checkout's HEAD (or OKD_TREE) by root's podman, whose storage CRI-O
   # shares (the chart pulls IfNotPresent). The build runs detached and is polled: a long silent SSH
   # session through IAP is dropped. podman reads the repository's re-include .dockerignore
   # differently from Docker (it left cmd/ out of the context), so the archive drops it.
-  dir="idp-$(git rev-parse --short HEAD)"
+  # OKD_TREE: the tree to build, HEAD by default (`git stash create` names the working tree's).
+  tree="${OKD_TREE:-HEAD}"
+  dir="idp-$(git rev-parse --short "${tree}")"
   ssh_node "mkdir -p ~/${dir}"
-  git archive HEAD | ssh_node "tar -x -C ~/${dir} && rm -f ~/${dir}/.dockerignore"
+  git archive "${tree}" | ssh_node "tar -x -C ~/${dir} && rm -f ~/${dir}/.dockerignore"
   ssh_node "cd ~/${dir} && nohup bash -c '
     set -e
     b() { sudo podman build -q -t ghcr.io/intutic/\$1:dev \"\${@:2}\"; echo built \$1; }
@@ -303,6 +311,7 @@ images)
     b usage-ingest -f Dockerfile.usage-ingest .
     b arc-kagent-bridge -f sdk/go/arc/cmd/arc-kagent-bridge/Dockerfile .
     b harness-echo -f images/harness-echo/Dockerfile --build-arg BRIDGE_IMAGE=ghcr.io/intutic/arc-kagent-bridge:dev .
+    b model-onboard --build-arg HUGGINGFACE_HUB_VERSION=${HUGGINGFACE_HUB_VERSION} --build-arg BOTO3_VERSION=${BOTO3_VERSION} --build-arg REQUESTS_VERSION=${REQUESTS_VERSION} images/model-onboard
     echo IMAGES-DONE' > ~/images.log 2>&1 &"
   for _ in $(seq 1 120); do
     sleep 30
@@ -384,6 +393,144 @@ kata)
   kubectl wait node --all --for=jsonpath='{.metadata.labels.katacontainers\.io/kata-runtime}'=true --timeout=5m >/dev/null
   kubectl get runtimeclass kata-qemu-runtime-rs
   ;;
+dsp)
+  use_lane
+  # M62 against Open Data Hub's Data Science Pipelines (docs/guides/pipeline-classes.md): upstream
+  # Kueue and the platform's cluster-wide Argo, the chart with its pipelines, Open Data Hub with only
+  # Data Science Pipelines on that Argo (argoWorkflowsControllers Removed: its own Argo would take
+  # over the cluster's Argo CRDs and ClusterRoles, found 2026-11-30), and a DSPA whose object store
+  # is the chart's MinIO.
+  DSPA_NS=dsp-lane
+  log "Kueue ${KUEUE_VERSION}"
+  kubectl apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml" >/dev/null
+  kubectl -n kueue-system wait --for=condition=Available --timeout=600s deployment --all
+  until [ -n "$(kubectl -n kueue-system get endpoints kueue-webhook-service -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null)" ]; do sleep 5; done
+  log "Argo Workflows ${ARGO_WORKFLOWS_VERSION}"
+  kubectl create ns argo --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply --server-side --force-conflicts -n argo -f \
+    "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml" >/dev/null
+  kubectl -n argo delete deployment,service minio httpbin --ignore-not-found >/dev/null
+  kubectl -n argo wait --for=condition=Available --timeout=600s deployment --all
+  # MinIO admits the DSPA's namespace and the DSP operator's (opendatahub), which checks the store.
+  log "the chart, with pipelines, MinIO and Kueue"
+  OKD_KUBECONFIG="${KUBECONFIG_FILE}" hack/lanes/okd-crc.sh platform \
+    --set workflowTemplates.enabled=true --set minio.enabled=true --set kueue.enabled=true \
+    --set operator.env.kueueEnabled=true --set "objectStore.extraClientNamespaces={${DSPA_NS},opendatahub}"
+  # The platform's Argo settings, after every apply of Argo's manifest (which resets them): the
+  # artifact repository on the chart's MinIO, and one controller for every Workflow, the DSPA's too,
+  # so no instance ID (an earlier run's goes).
+  argo_settings() {
+    kubectl create secret generic minio-artifact-cred -n agentidp-pipelines \
+      --from-literal=accesskey=minioadmin --from-literal=secretkey=minioadmin123 --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+    kubectl patch configmap workflow-controller-configmap -n argo --type merge -p \
+      '{"data":{"artifactRepository":"archiveLogs: true\ns3:\n  bucket: models\n  endpoint: minio.agentidp-system.svc.cluster.local:9000\n  insecure: true\n  accessKeySecret:\n    name: minio-artifact-cred\n    key: accesskey\n  secretKeySecret:\n    name: minio-artifact-cred\n    key: secretkey\n"}}' >/dev/null
+    kubectl -n argo patch configmap workflow-controller-configmap --type json -p '[{"op":"remove","path":"/data/instanceID"}]' >/dev/null 2>&1 || true
+    kubectl -n argo rollout restart deployment/workflow-controller >/dev/null
+    kubectl -n argo rollout status deployment/workflow-controller --timeout=300s
+  }
+  argo_settings
+  log "Open Data Hub (${ODH_CATALOG_IMAGE})"
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata: {name: agentidp-lane-odh, namespace: openshift-marketplace}
+spec: {sourceType: grpc, image: "${ODH_CATALOG_IMAGE}", displayName: Open Data Hub (lane)}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata: {name: opendatahub-operator, namespace: openshift-operators}
+spec: {channel: fast, name: opendatahub-operator, source: agentidp-lane-odh, sourceNamespace: openshift-marketplace}
+EOF
+  for _ in $(seq 1 60); do
+    kubectl get crd datascienceclusters.datasciencecluster.opendatahub.io dscinitializations.dscinitialization.opendatahub.io >/dev/null 2>&1 && break
+    sleep 10
+  done
+  kubectl -n openshift-operators wait --for=condition=Available --timeout=600s deployment/opendatahub-operator-controller-manager
+  served() { kubectl get crd "$1" -o jsonpath='{.spec.versions[?(@.storage==true)].name}'; }
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: dscinitialization.opendatahub.io/$(served dscinitializations.dscinitialization.opendatahub.io)
+kind: DSCInitialization
+metadata: {name: default-dsci}
+spec: {applicationsNamespace: opendatahub, monitoring: {managementState: Removed}}
+---
+apiVersion: datasciencecluster.opendatahub.io/$(served datascienceclusters.datasciencecluster.opendatahub.io)
+kind: DataScienceCluster
+metadata: {name: default-dsc}
+spec:
+  components:
+    aipipelines: {managementState: Managed, argoWorkflowsControllers: {managementState: Removed}}
+EOF
+  kubectl wait datasciencecluster/default-dsc --for=condition=Ready --timeout=900s
+  # Argo's CRDs and ClusterRoles back to the platform's release, should Open Data Hub have taken
+  # them before it was told Removed.
+  kubectl apply --server-side --force-conflicts -n argo -f \
+    "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml" >/dev/null
+  kubectl -n argo delete deployment,service minio httpbin --ignore-not-found >/dev/null
+  argo_settings
+  # Two of the DSPA's images are on registry.redhat.io, which needs a Red Hat pull secret OKD does
+  # not have: the lane takes OKD's and Software Collections' public builds of the same (a reboot).
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: config.openshift.io/v1
+kind: ImageTagMirrorSet
+metadata: {name: agentidp-lane-dsp}
+spec:
+  imageTagMirrors:
+  - {source: registry.redhat.io/openshift4/ose-kube-rbac-proxy-rhel9, mirrors: [quay.io/openshift/origin-kube-rbac-proxy]}
+  - {source: registry.redhat.io/rhel9/mariadb-105, mirrors: [quay.io/sclorg/mariadb-105-c9s]}
+EOF
+  sleep 60
+  for _ in $(seq 1 90); do kubectl wait mcp/master --for=condition=Updated --timeout=10s >/dev/null 2>&1 && break; sleep 30; done
+  kubectl wait mcp/master --for=condition=Updated --timeout=60s
+  log "a DataSciencePipelinesApplication in ${DSPA_NS}, its artifacts in the chart's MinIO"
+  kubectl create ns "${DSPA_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # The model store's Secret, which the build's steps read (as install-kfp.sh copies it into kubeflow).
+  kubectl -n agentidp-pipelines get secret agentidp-object-store -o json | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print(json.dumps({"apiVersion": "v1", "kind": "Secret", "type": s.get("type", "Opaque"),
+                  "metadata": {"name": s["metadata"]["name"], "namespace": sys.argv[1]}, "data": s["data"]}))' "${DSPA_NS}" | kubectl apply -f - >/dev/null
+  # The DSPA's bucket, with the chart's S3 client (rclone; the lane's MinIO keeps the dev credentials).
+  kubectl -n agentidp-system run dsp-bucket --rm -i --restart=Never --image="$(helm get values agentidp -n agentidp-system -a -o json |
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["objectStore"]["clientImage"])')" \
+    --env RCLONE_CONFIG_M_TYPE=s3 --env RCLONE_CONFIG_M_PROVIDER=Minio --env RCLONE_CONFIG_M_ACCESS_KEY_ID=minioadmin \
+    --env RCLONE_CONFIG_M_SECRET_ACCESS_KEY=minioadmin123 --env RCLONE_CONFIG_M_ENDPOINT=http://minio.agentidp-system.svc.cluster.local:9000 \
+    -- mkdir m:dsp >/dev/null
+  # One Argo runs the DSPA's Workflows too, and its default artifact repository (the platform's,
+  # whose Secret is in agentidp-pipelines) would apply to them: the namespace gets its own.
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: artifact-repositories
+  namespace: ${DSPA_NS}
+  annotations: {workflows.argoproj.io/default-artifact-repository: dsp}
+data:
+  dsp: |
+    archiveLogs: true
+    s3:
+      bucket: dsp
+      endpoint: minio.agentidp-system.svc.cluster.local:9000
+      insecure: true
+      accessKeySecret: {name: agentidp-object-store, key: accessKeyId}
+      secretKeySecret: {name: agentidp-object-store, key: secretAccessKey}
+EOF
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: datasciencepipelinesapplications.opendatahub.io/v1
+kind: DataSciencePipelinesApplication
+metadata: {name: dspa, namespace: ${DSPA_NS}}
+spec:
+  dspVersion: v2
+  objectStorage:
+    externalStorage:
+      host: minio.agentidp-system.svc.cluster.local
+      port: "9000"
+      scheme: http
+      bucket: dsp
+      s3CredentialsSecret: {secretName: agentidp-object-store, accessKey: accessKeyId, secretKey: secretAccessKey}
+EOF
+  kubectl -n "${DSPA_NS}" wait dspa/dspa --for=condition=Ready --timeout=900s
+  echo "Data Science Pipelines up: E2E_KFP_DSPA=${DSPA_NS}/dspa go test -tags=e2e ./test/e2e/ -ginkgo.focus=M62:"
+  ;;
 ssh)
   shift; ssh_node "$@"
   ;;
@@ -408,5 +555,5 @@ down)
   echo "Deleted the lane. ${STATE} keeps the installer and the live ISO for the next run."
   ;;
 *)
-  echo "usage: $0 up|tunnel|wait|prepare|images|substrate|platform|kata|ssh [cmd]|down" >&2; exit 1 ;;
+  echo "usage: $0 up|tunnel|wait|prepare|images|substrate|platform|kata|dsp|ssh [cmd]|down" >&2; exit 1 ;;
 esac
