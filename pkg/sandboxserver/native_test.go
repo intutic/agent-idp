@@ -192,3 +192,39 @@ func TestNativeRefusals(t *testing.T) {
 		t.Errorf("TrueForge's route on a Native service = %d", code)
 	}
 }
+
+// A Docker sandbox (native.docker) is refused where the service does not allow one, and otherwise
+// runs privileged, labelled for the admission policy that admits it only under a VM RuntimeClass.
+func TestNativeDockerSandbox(t *testing.T) {
+	_, srv, kube := nativeHarness(t)
+	resp, err := http.Post(srv.URL+"/v1/sandboxes", "application/json", bytes.NewBufferString(`{"image":"docker.io/alexgshaw/dind:1","docker":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("docker sandbox on a service without native.docker: status %d, want 403", resp.StatusCode)
+	}
+
+	s := &Server{Kube: kube, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Namespace: ns, Service: "h",
+		WarmPool: "h-sandboxes", MaxSandboxes: 2, IdleTTL: time.Minute, Native: true, Docker: true}
+	const id = "0b8f4c1e-8a3e-4c55-9f0a-7d2f3c1b9a10"
+	if err := s.nativeMake(context.Background(), id, "docker.io/alexgshaw/dind:1", nil, time.Minute, true); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := nativeName(id)
+	sb := &unstructured.Unstructured{}
+	sb.SetGroupVersionKind(sandbox.SandboxGVK)
+	if err := kube.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, sb); err != nil {
+		t.Fatal(err)
+	}
+	labels, _, _ := unstructured.NestedStringMap(sb.Object, "spec", "podTemplate", "metadata", "labels")
+	if labels[LabelDockerSandbox] != "true" || labels[LabelSandboxService] != "h" {
+		t.Errorf("pod labels = %v, want the service's and %s", labels, LabelDockerSandbox)
+	}
+	containers, _, _ := unstructured.NestedSlice(sb.Object, "spec", "podTemplate", "spec", "containers")
+	sc, _ := containers[0].(map[string]any)["securityContext"].(map[string]any)
+	if sc["privileged"] != true {
+		t.Errorf("securityContext = %v, want privileged", sc)
+	}
+}

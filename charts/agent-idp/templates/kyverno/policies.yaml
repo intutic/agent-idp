@@ -144,9 +144,10 @@ spec:
       !variables.inWorkspace || (
         !object.spec.?hostNetwork.orValue(false) &&
         object.spec.?volumes.orValue([]).all(v, !has(v.hostPath)) &&
-        object.spec.containers.all(c, !c.?securityContext.?privileged.orValue(false))
+        (object.spec.?runtimeClassName.orValue("") in {{ .Values.kyverno.vmRuntimeClasses | toJson }} ||
+          object.spec.containers.all(c, !c.?securityContext.?privileged.orValue(false)))
       )
-    message: "privileged containers, hostNetwork, and hostPath volumes are not permitted in a Workspace-bound namespace"
+    message: "privileged containers (outside a VM RuntimeClass, kyverno.vmRuntimeClasses), hostNetwork, and hostPath volumes are not permitted in a Workspace-bound namespace"
 ---
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy

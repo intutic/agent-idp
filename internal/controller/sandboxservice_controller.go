@@ -21,11 +21,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -150,6 +152,9 @@ func (r *SandboxServiceReconciler) render(ctx context.Context, ss *platformv1bet
 	}
 	if msg := r.refuseRoot(ss, class); msg != "" {
 		return false, reasonSandboxServiceInvalid, msg, nil
+	}
+	if msg, err := r.refuseDocker(ctx, ss, o); err != nil || msg != "" {
+		return false, reasonSandboxServiceInvalid, msg, err
 	}
 	objs, err := sandboxserver.Build(ss, o)
 	if err != nil {
@@ -333,6 +338,37 @@ func (r *SandboxServiceReconciler) refuseRoot(ss *platformv1beta1.SandboxService
 		return "native.user Root: runtime runc shares the host kernel, where root in the sandbox is root on the node"
 	}
 	return ""
+}
+
+// refuseDocker says why a Native service's Docker sandboxes cannot run here ("" when they can):
+// they run privileged, which is contained only by a VM per pod, so they need root and a Kata
+// RuntimeClass (kata-deploy and OpenShift sandboxed containers give a privileged container the
+// guest's devices, not the node's). Substrate and external classes run no pods of the service's.
+func (r *SandboxServiceReconciler) refuseDocker(ctx context.Context, ss *platformv1beta1.SandboxService, o sandboxserver.Options) (string, error) {
+	if ss.Spec.Native == nil || !ss.Spec.Native.Docker {
+		return "", nil
+	}
+	if ss.Spec.Native.User != platformv1beta1.SandboxUserRoot {
+		return "native.docker: a Docker daemon runs as root; set native.user Root", nil
+	}
+	if o.Substrate != nil || o.External != nil {
+		return "native.docker: runs only on an agent-sandbox class or runtime, whose sandboxes are pods under a Kata RuntimeClass", nil
+	}
+	name := o.RuntimeClass(ss.Spec.Runtime)
+	if name == nil {
+		return "native.docker: runtime runc shares the host kernel; Docker sandboxes need a Kata RuntimeClass", nil
+	}
+	rc := &nodev1.RuntimeClass{}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: *name}, rc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "native.docker: RuntimeClass " + *name + " not found", nil
+		}
+		return "", err
+	}
+	if !strings.HasPrefix(rc.Handler, "kata") {
+		return fmt.Sprintf("native.docker: RuntimeClass %s runs handler %s, not Kata: a privileged container is contained only by a VM per pod", rc.Name, rc.Handler), nil
+	}
+	return "", nil
 }
 
 // active counts the service's sandboxes.

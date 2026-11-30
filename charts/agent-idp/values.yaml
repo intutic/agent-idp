@@ -1284,6 +1284,11 @@ testDoubles:
     workspace: e2e-workspace
 
 kyverno:
+  # RuntimeClasses that run each pod in a VM of its own, whose runtime gives a privileged container
+  # the guest's devices and none of the node's (privileged_without_host_devices; kata-deploy and
+  # OpenShift sandboxed containers set it): a Docker sandbox (SandboxService native.docker) may run
+  # privileged under them. Pods under any other RuntimeClass may not.
+  vmRuntimeClasses: [kata, kata-qemu, kata-qemu-runtime-rs, kata-clh, kata-clh-runtime-rs, kata-fc]
   # Requires Kyverno itself installed separately (hack/kind/bootstrap.sh) — a genuine
   # third-party upstream, not something this chart installs. See
   # templates/kyverno/policies.yaml's doc for the label-selector ground truth (verified

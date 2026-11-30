@@ -205,6 +205,7 @@ func run(log *slog.Logger) error {
 	}
 	if native {
 		s.Native, s.DefaultImage = true, os.Getenv("SANDBOX_DEFAULT_IMAGE")
+		s.Docker = os.Getenv("SANDBOX_NATIVE_DOCKER") == "true"
 		for p := range strings.SplitSeq(os.Getenv("SANDBOX_NATIVE_IMAGES"), ",") {
 			if p = strings.TrimSpace(p); p != "" {
 				s.Images = append(s.Images, p)

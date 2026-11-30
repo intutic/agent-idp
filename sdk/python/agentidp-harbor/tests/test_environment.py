@@ -169,3 +169,51 @@ async def test_a_full_service_is_waited_out(env, monkeypatch):
     monkeypatch.setattr("agentidp_harbor.environment.asyncio.sleep", fast)
     await e.start(force_build=False)
     assert len(service.sandboxes) == 1 and not answers
+
+
+async def test_a_compose_task_runs_in_a_docker_sandbox(tmp_path):
+    """A docker-compose.yaml (or a Dockerfile and no image) makes one Docker sandbox: its daemon
+    is started, the task's services built and started with Harbor's compose files, and the
+    trial's commands and files go into the main service."""
+    service = FakeService()
+    envdir = tmp_path / "environment"
+    envdir.mkdir()
+    (envdir / "Dockerfile").write_text("FROM busybox\n")
+    (envdir / "docker-compose.yaml").write_text("services:\n  db: {image: redis}\n")
+    e = AgentIDPEnvironment(
+        environment_dir=envdir, environment_name="task", session_id="Task__abc.env",
+        trial_paths=TrialPaths(tmp_path / "trial"), task_env_config=EnvironmentConfig(),
+        logger=logging.getLogger("test"), url="http://sandboxes.example", ttl_seconds=600)
+    e._client = httpx.AsyncClient(base_url="http://sandboxes.example", transport=httpx.MockTransport(service.handler))
+    assert e.capabilities.docker_compose
+
+    await e.start(force_build=False)
+    (created,) = service.sandboxes.values()
+    assert created == {"image": "docker:28.3.3-dind", "docker": True, "ttlSeconds": 600}
+    commands = [x["command"] for x in service.execs]
+    assert any("dockerd-entrypoint.sh dockerd" in c and "setsid" in c for c in commands)
+    assert all(c.startswith("sh -c ") for c in commands), "the Docker host (Alpine) has no bash"
+    compose = [c for c in commands if "docker compose" in c]
+    build = next(c for c in compose if " build" in c)
+    assert "-p task--abc-env" in build
+    assert "-f /harbor/compose/docker-compose-build.yaml" in build, "no docker_image: the main service is built"
+    assert "-f /harbor/environment/docker-compose.yaml" in build
+    assert any(" up -d" in c for c in compose)
+    assert "/harbor/environment/" in " ".join(service.files) or any("/harbor/environment" in c for c in commands)
+
+    await e.exec("echo hi", cwd="/app")
+    last = service.execs[-1]["command"]
+    assert "exec -T -w /app main bash -lc" in last and "echo hi" in last
+
+    await e.stop(delete=True)
+    assert any("down --remove-orphans" in x["command"] for x in service.execs)
+    assert service.sandboxes == {}
+
+
+def test_a_task_without_an_image_or_a_dockerfile_is_refused(tmp_path):
+    (tmp_path / "environment").mkdir()
+    with pytest.raises(ValueError, match="needs a task image"):
+        AgentIDPEnvironment(
+            environment_dir=tmp_path / "environment", environment_name="task", session_id="s",
+            trial_paths=TrialPaths(tmp_path / "trial"), task_env_config=EnvironmentConfig(),
+            logger=logging.getLogger("test"), url="http://sandboxes.example")

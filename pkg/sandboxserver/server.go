@@ -64,6 +64,9 @@ const LabelSandboxService = "platform.agentidp.io/sandbox-service"
 // twice.
 const LabelNativeSandbox = "platform.agentidp.io/native-sandbox"
 
+// LabelDockerSandbox marks a Native Docker sandbox's pod (native.docker), privileged in its VM.
+const LabelDockerSandbox = "platform.agentidp.io/docker-sandbox"
+
 // AnnotationSandboxID is the product's own id for a sandbox, on its claim.
 const AnnotationSandboxID = "platform.agentidp.io/sandbox-id"
 
@@ -128,7 +131,9 @@ type Server struct {
 	Native       bool
 	DefaultImage string
 	Images       []string
-	Clock        func() time.Time
+	// Docker lets a Native caller start a Docker sandbox, privileged in its VM (native.docker).
+	Docker bool
+	Clock  func() time.Time
 
 	mu     sync.Mutex
 	pods   map[string]string    // claim → its daemon's address

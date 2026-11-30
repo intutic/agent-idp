@@ -219,6 +219,14 @@ type SandboxServiceNative struct {
 	// only (Cilium).
 	// +optional
 	Gateway bool `json:"gateway,omitempty"`
+
+	// docker lets a caller start a Docker sandbox ("docker": true when it creates one): its
+	// container runs privileged inside its VM, for a Docker daemon of its own (Harbor's compose
+	// tasks and image builds). Needs user Root and sandboxes under a Kata RuntimeClass (handler
+	// kata*), whose runtime gives a privileged container the guest's devices and none of the
+	// node's (privileged_without_host_devices, as kata-deploy configures it).
+	// +optional
+	Docker bool `json:"docker,omitempty"`
 }
 
 // SandboxServiceStatus defines the observed state of SandboxService.

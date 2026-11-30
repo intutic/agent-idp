@@ -72,8 +72,10 @@ spec:
 then prints the summary. The trials' directories (trajectories, verifier output) are under
 `/work/jobs` in the runner's pod; mount a volume there to keep them.
 
-- **Tasks must name a prebuilt `docker_image`**: the plug-in never builds. Terminal-Bench 2.0's
-  tasks do (checked on one of its 89 tasks: `docker_image = "alexgshaw/<task>:<date>"`).
+- **A task with a prebuilt `docker_image`** runs in a sandbox from that image. Terminal-Bench
+  2.0's tasks name one (checked on one of its 89 tasks: `docker_image = "alexgshaw/<task>:<date>"`).
+  A task with a `docker-compose.yaml`, or with only a Dockerfile, needs a Docker sandbox:
+  [Compose tasks and image builds](#compose-tasks-and-image-builds).
 - **The runner needs internet egress** to fetch a dataset by name from Harbor's registry; a
   dataset already in the image or a volume (`-p <path>`) needs none.
 - **Model calls.** An agent that calls a model reads its base URL and key from the runner's
@@ -139,6 +141,53 @@ Substrate actor. What differs from pod sandboxes:
 - **TTL.** Each sandbox's TTL is kept in its actor's name, so a restarted server keeps it. An idle
   actor is suspended after a quarter of it (at most five minutes) and resumed by its next call.
 - Downloads go through the operator's relay, which carries the daemon's `GET /files` too.
+
+## Compose tasks and image builds
+
+A task whose environment is a `docker-compose.yaml` (a main service beside a database, say), or a
+Dockerfile with no `docker_image`, runs in one **Docker sandbox**: a VM whose container is
+privileged inside it and runs a Docker daemon of its own. The plug-in starts the daemon, builds
+the task's images and starts its services there with Harbor's own compose files (as Harbor's GKE
+environment does in a privileged pod), and runs the trial's commands and file transfers in the
+`main` service. The service allows it with `native.docker`:
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: SandboxClass
+metadata: {name: kata}
+spec: {provider: agent-sandbox, isolation: Sandboxed, agentSandbox: {runtimeClassName: kata-qemu-runtime-rs}}
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: SandboxService
+metadata: {name: docker, namespace: team-a}
+spec:
+  flavor: Native
+  className: kata
+  native:
+    user: Root                               # the daemon runs as root
+    egress: Internet                         # it pulls the services' images
+    docker: true
+    images: ["docker.io/library/docker:"]    # the Docker sandbox's own image
+  resources: {limits: {cpu: "4", memory: 8Gi}}  # the whole compose stack lives in it
+  auth: {serviceAccounts: [{namespace: team-a, name: harbor}]}
+  tenantRef: team-a
+```
+
+- **Only on Kata.** A privileged container is contained only by a VM per pod, whose runtime hands
+  it the guest's devices and none of the node's (`privileged_without_host_devices`, which
+  kata-deploy and OpenShift sandboxed containers set). The service reports `Invalid` for
+  `native.docker` under any RuntimeClass whose handler is not Kata's (gVisor, runc), without
+  `native.user: Root`, or on a Substrate or external class. With the chart's Kyverno policies on,
+  `kyverno.vmRuntimeClasses` lists the RuntimeClasses under which a privileged pod is admitted.
+- **The image** is `docker:28.3.3-dind` unless the runner passes `--ek dind_image=<image>`; it must
+  carry `dockerd-entrypoint.sh` and the compose plug-in.
+- **Storage.** Under Kata's QEMU and Cloud Hypervisor shims the guest's root filesystem is
+  virtio-fs, so the daemon stores images with the `vfs` driver: correct, slower and larger than
+  overlay2. Give the service room (`resources`), or use Firecracker (`kata-fc`), whose block-device
+  root filesystem takes overlay2.
+- The runner image carries one compose task, `/opt/agentidp-harbor/compose-tasks/kv-ping` (main
+  built from a Dockerfile, a Redis service beside it), which M60d runs with the oracle on the GCE
+  KVM lane.
 
 ## Run evaluations from a PipelineBinding
 

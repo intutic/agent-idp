@@ -48,7 +48,7 @@ func TestIDs(t *testing.T) {
 func TestRuntimeClass(t *testing.T) {
 	o := Options{RuntimeClassNames: map[string]string{"kata": "kata-qemu-runtime-rs"}}
 	for runtime, want := range map[string]string{"": "", "runc": "", "gvisor": "gvisor", "kata": "kata-qemu-runtime-rs"} {
-		got := o.runtimeClass(runtime)
+		got := o.RuntimeClass(runtime)
 		if (got == nil) != (want == "") || (got != nil && *got != want) {
 			t.Errorf("runtime %q: RuntimeClass %v, want %q", runtime, got, want)
 		}
@@ -56,7 +56,7 @@ func TestRuntimeClass(t *testing.T) {
 	// An agent-sandbox SandboxClass's RuntimeClass is used as written, whatever runtime says.
 	o.RuntimeClassName = "kata-clh"
 	for _, runtime := range []string{"", "runc", "gvisor", "kata"} {
-		if got := o.runtimeClass(runtime); got == nil || *got != "kata-clh" {
+		if got := o.RuntimeClass(runtime); got == nil || *got != "kata-clh" {
 			t.Errorf("with a class, runtime %q: RuntimeClass %v, want kata-clh", runtime, got)
 		}
 	}

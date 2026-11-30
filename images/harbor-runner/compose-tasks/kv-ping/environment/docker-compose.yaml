@@ -1,0 +1,3 @@
+services:
+  kv:
+    image: redis:7.4-alpine

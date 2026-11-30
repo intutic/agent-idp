@@ -43,7 +43,7 @@ import (
 // deletes it. Each sandbox is a Sandbox object of its own, made from the service's SandboxTemplate
 // with the caller's image; it is deleted after its TTL of no use.
 //
-//	POST   /v1/sandboxes                     {image?, env?, ttlSeconds?}  → 201 {id}
+//	POST   /v1/sandboxes                     {image?, env?, ttlSeconds?, docker?}  → 201 {id}
 //	GET    /v1/sandboxes/{id}                                             → {id, image, ready}
 //	DELETE /v1/sandboxes/{id}                                             → 204
 //	POST   /v1/sandboxes/{id}/exec           {command, cwd?, env?, timeoutSeconds?}
@@ -138,6 +138,8 @@ type nativeCreateRequest struct {
 	Image      string            `json:"image"`
 	Env        map[string]string `json:"env"`
 	TTLSeconds int               `json:"ttlSeconds"`
+	// Docker asks for a Docker sandbox: privileged inside its VM (native.docker).
+	Docker bool `json:"docker"`
 }
 
 func (s *Server) nativeCreate(w http.ResponseWriter, r *http.Request) {
@@ -161,8 +163,14 @@ func (s *Server) nativeCreate(w http.ResponseWriter, r *http.Request) {
 	if req.TTLSeconds > 0 {
 		ttl = min(time.Duration(req.TTLSeconds)*time.Second, maxNativeTTL)
 	}
+	if req.Docker && !s.Docker {
+		nativeFail(w, http.StatusForbidden, "this sandbox service does not start Docker sandboxes (native.docker)")
+		return
+	}
 	id := newUUID()
-	create := s.nativeMake
+	create := func(ctx context.Context, id, image string, env map[string]string, ttl time.Duration) error {
+		return s.nativeMake(ctx, id, image, env, ttl, req.Docker)
+	}
 	if s.External != nil {
 		create = s.externalMake
 	}
@@ -204,8 +212,10 @@ func sandboxEnvProblem(env map[string]string) string {
 	return ""
 }
 
-// nativeMake creates sandbox id's Sandbox from the service's template, with image and env.
-func (s *Server) nativeMake(ctx context.Context, id, image string, env map[string]string, ttl time.Duration) error {
+// nativeMake creates sandbox id's Sandbox from the service's template, with image and env; a
+// Docker sandbox's container runs privileged (the operator allows native.docker only under Kata,
+// where that is the guest's, not the node's).
+func (s *Server) nativeMake(ctx context.Context, id, image string, env map[string]string, ttl time.Duration, docker bool) error {
 	s.create.Lock()
 	defer s.create.Unlock()
 	list := &unstructured.UnstructuredList{}
@@ -232,6 +242,9 @@ func (s *Server) nativeMake(ctx context.Context, id, image string, env map[strin
 			continue
 		}
 		cm["image"] = image
+		if docker {
+			cm["securityContext"] = map[string]any{"privileged": true, "allowPrivilegeEscalation": true}
+		}
 		vars, _ := cm["env"].([]any)
 		for _, k := range sortedKeys(env) {
 			vars = append(vars, map[string]any{"name": k, "value": env[k]})
@@ -241,6 +254,18 @@ func (s *Server) nativeMake(ctx context.Context, id, image string, env map[strin
 	}
 	if err := unstructured.SetNestedSlice(podTemplate, containers, "spec", "containers"); err != nil {
 		return err
+	}
+	if docker {
+		// Admission (the chart's Kyverno policy) admits a privileged container only under a VM
+		// RuntimeClass; the label says which sandboxes asked for it.
+		labels, _, _ := unstructured.NestedStringMap(podTemplate, "metadata", "labels")
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[LabelDockerSandbox] = "true"
+		if err := unstructured.SetNestedStringMap(podTemplate, labels, "metadata", "labels"); err != nil {
+			return err
+		}
 	}
 	sb := &unstructured.Unstructured{}
 	sb.SetGroupVersionKind(sandbox.SandboxGVK)

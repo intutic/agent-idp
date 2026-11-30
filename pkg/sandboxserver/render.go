@@ -129,9 +129,9 @@ type ExternalOptions struct {
 	Resource string
 }
 
-// runtimeClass is the sandboxes' RuntimeClass for rt: the class's when the service names one,
+// RuntimeClass is the sandboxes' RuntimeClass for rt: the class's when the service names one,
 // else none for runc, else the cluster's name for rt.
-func (o Options) runtimeClass(rt string) *string {
+func (o Options) RuntimeClass(rt string) *string {
 	if o.RuntimeClassName != "" {
 		return ptr.To(o.RuntimeClassName)
 	}
@@ -343,8 +343,12 @@ func nativeEnv(ss *platformv1beta1.SandboxService) []corev1.EnvVar {
 	if ss.Spec.Native == nil {
 		return nil
 	}
-	return []corev1.EnvVar{{Name: "SANDBOX_DEFAULT_IMAGE", Value: ss.Spec.Image},
+	env := []corev1.EnvVar{{Name: "SANDBOX_DEFAULT_IMAGE", Value: ss.Spec.Image},
 		{Name: "SANDBOX_NATIVE_IMAGES", Value: strings.Join(ss.Spec.Native.Images, ",")}}
+	if ss.Spec.Native.Docker {
+		env = append(env, corev1.EnvVar{Name: "SANDBOX_NATIVE_DOCKER", Value: "true"})
+	}
+	return env
 }
 
 // substrateServer is a server's settings on a Substrate class: the actors' template, Substrate's
@@ -510,7 +514,7 @@ func Build(ss *platformv1beta1.SandboxService, o Options) (Objects, error) {
 				SecretName: TokenSecretName(ss.Name), DefaultMode: ptr.To(int32(0o440))}}},
 		},
 	}
-	pod.RuntimeClassName = o.runtimeClass(ss.Spec.Runtime)
+	pod.RuntimeClassName = o.RuntimeClass(ss.Spec.Runtime)
 	if ss.Spec.CodeMode {
 		// The trailing dot makes the name absolute: GKE's resolv.conf (ndots:5, six search domains,
 		// two answered by the metadata server) made the relay's lookup outlast its dial timeout.
