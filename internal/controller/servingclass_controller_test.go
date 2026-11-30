@@ -35,6 +35,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/aibrix"
+	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
@@ -194,6 +195,54 @@ var _ = Describe("ServingClass and the pools it serves (M61)", func() {
 		c := apimeta.FindStatusCondition(other.Status.Conditions, conditionServingClassReady)
 		Expect(c).NotTo(BeNil())
 		Expect(c.Reason).To(Equal("AdaptersUnsupported"))
+	})
+
+	It("offloads a pool's KV cache to host memory with AIBrix's connector, and stops when the class does", func() {
+		class := newClass("aibrix-"+randSuffix(), &platformv1beta1.ServingClassAIBrix{KVCache: &platformv1beta1.ServingClassAIBrixKVCache{
+			EngineImage: "aibrix/vllm-openai:kv", HostMemoryGiB: 4}})
+		Expect(apimeta.IsStatusConditionTrue(class.Status.Conditions, "Ready")).To(BeTrue(), "host-memory offload needs no AIBrix API")
+		base := newVerifiedArtifactNamed("base-" + randSuffix())
+		name := "kv-pool-" + randSuffix()
+		pool := &platformv1beta1.ModelPool{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testDefaultNamespace},
+			Spec: platformv1beta1.ModelPoolSpec{BaseModel: "qwen-0.5b", ArtifactRef: base.Name,
+				Autoscaling: platformv1beta1.ModelPoolAutoscaling{MinReplicas: 1, MaxReplicas: 1, TargetQueueDepth: 4},
+				Serving:     platformv1beta1.ModelPoolServing{Mode: "Standalone", ClassName: class.Name}},
+		}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: newTestApplier()}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req)
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		var engine *corev1.Container
+		for i := range dep.Spec.Template.Spec.Containers {
+			if dep.Spec.Template.Spec.Containers[i].Name == vllmstandalone.ContainerName {
+				engine = &dep.Spec.Template.Spec.Containers[i]
+			}
+		}
+		Expect(engine).NotTo(BeNil())
+		Expect(engine.Image).To(Equal("aibrix/vllm-openai:kv"))
+		Expect(engine.Args).To(ContainElement("--kv-transfer-config"))
+		Expect(engine.Env).To(ContainElement(corev1.EnvVar{Name: "AIBRIX_KV_CACHE_OL_L1_CACHE_CAPACITY_GB", Value: "4"}))
+
+		By("the class dropping kvCache")
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: class.Name}, class)).To(Succeed())
+		class.Spec.AIBrix.KVCache = nil
+		Expect(k8sClient.Update(ctx, class)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+		for _, c := range dep.Spec.Template.Spec.Containers {
+			if c.Name == vllmstandalone.ContainerName {
+				Expect(c.Image).NotTo(Equal("aibrix/vllm-openai:kv"), "the operator's vLLM image again")
+				Expect(c.Args).NotTo(ContainElement("--kv-transfer-config"))
+			}
+		}
 	})
 
 	It("refuses a class on a pool that is not Standalone vLLM, and a class change", func() {

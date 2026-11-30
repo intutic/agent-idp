@@ -61,6 +61,38 @@ class back to `None` deletes the PodAutoscaler.
 The pool's NetworkPolicy admits AIBrix's controllers (namespace `aibrix-system`, the chart's
 `operator.env.aibrixNamespace`) to the sidecar and to vLLM's metrics.
 
+## KV cache offloading
+
+`aibrix.kvCache` moves a pool's KV cache past GPU memory with AIBrix's offloading connector in
+vLLM (`AIBrixOffloadingConnectorV1Type3`): blocks evicted from the GPU stay in host memory, and a
+prompt prefix seen before is loaded from there rather than computed again.
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: ServingClass
+metadata: {name: kv-offload}
+spec:
+  provider: aibrix
+  aibrix:
+    kvCache:
+      engineImage: aibrix/vllm-openai:v0.10.2-aibrix-v0.5.0-nixl-0.7.1-20251123
+      hostMemoryGiB: 8        # each replica's cache; its memory request and limit grow by it
+```
+
+- **The engine image** must carry AIBrix's `aibrix_kvcache` package and its vLLM connector; the
+  operator's own vLLM image has neither, so the class names one (AIBrix publishes them on Docker
+  Hub as `aibrix/vllm-openai:<vllm>-aibrix-...`). The operator sets `LD_LIBRARY_PATH` to the
+  paths NVIDIA's images use, because AIBrix's images search only `/usr/local/cuda/lib64` and so
+  miss the driver GKE mounts under `/usr/local/nvidia` (`libcuda.so.1: cannot open shared object
+  file`, found 2026-11-30).
+- **GPU only:** the connector moves blocks with CUDA. Needs no AIBrix controller or API.
+- **Checked on one L4** (GKE, Qwen2.5-0.5B, 2026-11-30): with the GPU cache held to 300 blocks, a
+  2,890-token prompt evicted by two others came back from host memory (the connector received its
+  blocks; 0.08 s against 0.98 s computed), with no GPU prefix-cache hit. M61b runs a pool on such
+  a class there.
+- **AIBrix's shared cache** (its L2: an InfiniStore cluster the replicas share) is not offered:
+  InfiniStore needs RDMA end to end ([deferred.md](../roadmap/deferred.md)).
+
 ## Agents on an adapter
 
 An agent picks one of its pool's adapters:

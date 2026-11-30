@@ -90,6 +90,30 @@ type ServingClassAIBrix struct {
 	// +kubebuilder:default=None
 	// +optional
 	Autoscaler string `json:"autoscaler,omitempty"`
+
+	// kvCache moves a pool's KV cache past GPU memory with AIBrix's offloading connector in vLLM:
+	// blocks evicted from the GPU are kept in host memory, so a prompt prefix seen before is not
+	// computed again. (AIBrix's shared cache across replicas needs RDMA end to end:
+	// docs/roadmap/deferred.md.)
+	// +optional
+	KVCache *ServingClassAIBrixKVCache `json:"kvCache,omitempty"`
+}
+
+// ServingClassAIBrixKVCache configures AIBrix's KV cache offloading for a class's pools.
+type ServingClassAIBrixKVCache struct {
+	// engineImage is a vLLM image carrying AIBrix's KV cache package (aibrix_kvcache) and its vLLM
+	// connector (AIBrixOffloadingConnectorV1Type3), such as AIBrix's
+	// aibrix/vllm-openai:v0.10.2-aibrix-v0.5.0-nixl-0.7.1-20251123. It replaces the operator's vLLM
+	// image for the class's pools, which has neither.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	EngineImage string `json:"engineImage"`
+
+	// hostMemoryGiB is each replica's KV cache in host memory (AIBrix's L1); the pool's memory
+	// request and limit grow by it.
+	// +kubebuilder:validation:Minimum=1
+	// +required
+	HostMemoryGiB int32 `json:"hostMemoryGiB"`
 }
 
 // ServingClassSpec names a serving provider and its parameters.

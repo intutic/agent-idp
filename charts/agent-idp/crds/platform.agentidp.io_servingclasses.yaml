@@ -72,6 +72,32 @@ spec:
                     - KPA
                     - APA
                     type: string
+                  kvCache:
+                    description: |-
+                      kvCache moves a pool's KV cache past GPU memory with AIBrix's offloading connector in vLLM:
+                      blocks evicted from the GPU are kept in host memory, so a prompt prefix seen before is not
+                      computed again. (AIBrix's shared cache across replicas needs RDMA end to end:
+                      docs/roadmap/deferred.md.)
+                    properties:
+                      engineImage:
+                        description: |-
+                          engineImage is a vLLM image carrying AIBrix's KV cache package (aibrix_kvcache) and its vLLM
+                          connector (AIBrixOffloadingConnectorV1Type3), such as AIBrix's
+                          aibrix/vllm-openai:v0.10.2-aibrix-v0.5.0-nixl-0.7.1-20251123. It replaces the operator's vLLM
+                          image for the class's pools, which has neither.
+                        minLength: 1
+                        type: string
+                      hostMemoryGiB:
+                        description: |-
+                          hostMemoryGiB is each replica's KV cache in host memory (AIBrix's L1); the pool's memory
+                          request and limit grow by it.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                    required:
+                    - engineImage
+                    - hostMemoryGiB
+                    type: object
                 type: object
               nim:
                 description: nim configures a nim class.

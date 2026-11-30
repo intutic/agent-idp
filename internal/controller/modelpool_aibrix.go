@@ -58,6 +58,8 @@ type poolClass struct {
 	// adapters: the class serves the pool's spec.adapters; autoscaler: an AIBrix strategy, or "".
 	adapters   bool
 	autoscaler string
+	// kvCache: the class's KV cache offloading, or nil.
+	kvCache *platformv1beta1.ServingClassAIBrixKVCache
 }
 
 // servingClass resolves pool's class, or reports in ServingClassReady why it does not serve the
@@ -93,6 +95,7 @@ func (r *ModelPoolReconciler) servingClass(ctx context.Context, pool *platformv1
 		if a.Autoscaler != "" && a.Autoscaler != platformv1beta1.AIBrixAutoscalerNone {
 			pc.autoscaler = a.Autoscaler
 		}
+		pc.kvCache = a.KVCache
 	}
 	switch {
 	case len(pool.Spec.Adapters) > 0 && !pc.adapters:
@@ -135,6 +138,14 @@ func (r *ModelPoolReconciler) wireClass(pool *platformv1beta1.ModelPool, pc pool
 	if pc.autoscaler != "" {
 		dep.Spec.Replicas = nil // the PodAutoscaler owns it
 	}
+	if kv := pc.kvCache; kv != nil {
+		aibrix.OffloadKVCache(dep, vllmstandalone.ContainerName, aibrixKVCache(kv))
+	}
+}
+
+// aibrixKVCache is a class's KV cache settings for pool's engines.
+func aibrixKVCache(kv *platformv1beta1.ServingClassAIBrixKVCache) aibrix.KVCache {
+	return aibrix.KVCache{EngineImage: kv.EngineImage, HostMemoryGiB: kv.HostMemoryGiB}
 }
 
 // reconcileClassObjects applies the pool's ModelAdapters and PodAutoscaler and removes the ones it

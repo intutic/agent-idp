@@ -553,7 +553,7 @@ The user asked which "Not building" rows could be built, then to build them.
 | 26 | M60c | Evaluations from a `PipelineBinding`: `spec.eval` and the `EvalRun` kind, started by hand, per event or on an agent's change. Done 2026-11-30: envtest; M60c 3/3 on the GCE kind lab, M60 and M19b beside it | envtest; kind |
 | 27 | M58 | Kata on Firecracker: `KATA_FC=1 hack/kind/install-kata.sh` (a devmapper thin-pool per node; containerd's own release, which has the snapshotter kind's lacks). Done 2026-11-30: M58 2/2 under `kata-fc`, conformance 14/14 (docs/conformance/sandbox/kata-fc.yaml) | GCE KVM lane |
 | 28 | M60d | Harbor compose tasks and image builds in Docker sandboxes: `native.docker` (privileged in its VM, only as root under a Kata RuntimeClass; the chart's Kyverno policy admits it only under `kyverno.vmRuntimeClasses`), and the plug-in's compose mode on Harbor's `DinDComposeOps`. Done 2026-11-30: M60d 2/2 on the GCE KVM lane (`kata-qemu-runtime-rs`), M60 and M60c beside it | GCE KVM lane |
-| 29 | M61b | AIBrix KVCache: KV offload to host memory, and a shared cache over TCP | GKE GPU lane |
+| 29 | M61b | AIBrix KV cache offloading to host memory (`aibrix.kvCache`). Its shared cache across replicas needs RDMA end to end (deferred.md) | GKE GPU lane |
 
 Checked on GCE, 2026-11-30, and kept out: a TDX Confidential VM with nested virtualization on has
 no VMX in the guest (no `/dev/kvm`), so no Kata, confidential or not, runs in a confidential VM;
@@ -569,7 +569,8 @@ location per class, changing an agent's class) was superseded on 2026-11-14 (Dec
 part 2 leaves out is recorded in [deferred.md](deferred.md), as a trigger row where a condition
 can be checked and under "Not building" otherwise:
 
-- AIBrix's gateway, StormService and RayClusterFleet (part 3 builds KVCache).
+- AIBrix's gateway, StormService and RayClusterFleet; its shared KV cache, which needs RDMA (part 3
+  builds host-memory offloading).
 - Kubeflow Pipelines' multi-user mode; Data Science Pipelines as a pipeline provider.
 - Kata's GPU and confidential classes (part 3 builds Firecracker).
 - Harbor's compose tasks and an in-cluster image builder (part 3 builds both in Kata sandboxes).
