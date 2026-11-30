@@ -551,7 +551,7 @@ The user asked which "Not building" rows could be built, then to build them.
 |---|---|---|---|
 | 25 | | Per-sandbox images on Substrate: already built on 2026-11-15 (Native services make an ActorTemplate per image); the stale rows corrected | Documents |
 | 26 | M60c | Evaluations from a `PipelineBinding`: `spec.eval` and the `EvalRun` kind, started by hand, per event or on an agent's change. Done 2026-11-30: envtest; M60c 3/3 on the GCE kind lab, M60 and M19b beside it | envtest; kind |
-| 27 | M58b | Kata on Firecracker | GCE KVM lane |
+| 27 | M58 | Kata on Firecracker: `KATA_FC=1 hack/kind/install-kata.sh` (a devmapper thin-pool per node; containerd's own release, which has the snapshotter kind's lacks). Done 2026-11-30: M58 2/2 under `kata-fc`, conformance 14/14 (docs/conformance/sandbox/kata-fc.yaml) | GCE KVM lane |
 | 28 | M60d | Harbor compose tasks and image builds in Kata sandboxes | GCE KVM lane |
 | 29 | M61b | AIBrix KVCache: KV offload to host memory, and a shared cache over TCP | GKE GPU lane |
 

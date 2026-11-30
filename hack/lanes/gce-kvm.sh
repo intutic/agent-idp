@@ -67,7 +67,7 @@ kubevirt)
   ssh_vm "cd ~/idp && export PATH=\$PATH:/usr/local/go/bin KUBECONFIG=~/kind.yaml && sg docker -c 'hack/kind/install-kubevirt.sh'"
   ;;
 kata)
-  ssh_vm "cd ~/idp && KUBECONFIG=~/kind.yaml sg docker -c 'hack/kind/install-kata.sh'"
+  ssh_vm "cd ~/idp && KATA_FC=${KATA_FC:-0} KUBECONFIG=~/kind.yaml sg docker -c 'hack/kind/install-kata.sh'"
   ;;
 fetch)
   # Into a temporary file first: a failed copy must not leave an empty file in the tree.

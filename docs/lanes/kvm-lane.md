@@ -52,6 +52,10 @@ hack/lanes/gce-kvm.sh e2e 'M53:|M54:'     # specs inside the VM
 hack/lanes/gce-kvm.sh down                # VM, disk, and the NAT once no lane VM is left
 ```
 
+`hack/lanes/gce-kvm.sh kata` installs kata-deploy with every shim; `KATA_FC=1` adds Firecracker,
+with a devmapper thin-pool per kind node ([sandbox classes](../guides/sandbox-classes.md)). Checked
+2026-11-30 on an n2-standard-16: M58 2/2 under `kata-fc`, and its class's conformance 14/14.
+
 Run on 2026-11-15 (x86_64, 6 vCPU, 48 GiB): the worker node advertised `ate.dev/kvm`; **M53 9/9**,
 including the microvm class (a Declarative agent in a Substrate microVM, Kata on Cloud Hypervisor,
 answering through the gateway), and **M54 5/5 with `E2E_LONG_EXEC=1`** (the 59-minute command in an

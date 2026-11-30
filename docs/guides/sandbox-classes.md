@@ -249,10 +249,20 @@ use `sandbox.runtime: kata` instead map it with `operator.env.runtimeClassNames`
   Then every shim runs: M58 passed under `kata-qemu-runtime-rs`, `kata-qemu` and `kata-clh` on the
   GCE KVM lane (kata-deploy 4.3.1, 2026-11-29), and under `kata-qemu-runtime-rs` again with
   kata-deploy 4.4.0 the same day.
-- On arm64, kata-deploy enables only its QEMU shims. Firecracker (`kata-fc`) is amd64-only and
-  needs containerd's devmapper snapshotter; Kata's GPU and confidential-computing classes need
-  their own hardware. A class can name any of their RuntimeClasses, and the platform does not
-  test them.
+- **Firecracker** (`kata-fc`, amd64 only) shares no filesystem with its guest, so images reach it
+  as block devices through containerd's devmapper snapshotter, which kata-deploy leaves to you
+  (its `try-kata-fc.values.yaml`): a thin-pool per node and the snapshotter in containerd's
+  config. `KATA_FC=1 hack/kind/install-kata.sh` does it for kind, where three more things were
+  missing: kind builds containerd without the devmapper snapshotter (the script swaps in
+  containerd's own release of the same version), a node has no `/dev/dm-N` nodes and no udev to
+  make them, and kind's containerd discards image layers once unpacked for overlayfs, leaving
+  devmapper nothing to unpack. M58 passed under `kata-fc` and its class passes all 13 checks and
+  the images profile (GCE KVM lane, 2026-11-30). Its sandboxes' root filesystem is a block device,
+  so a Docker daemon in one uses overlay2 rather than vfs.
+- On arm64, kata-deploy enables only its QEMU shims. Kata's GPU and confidential-computing classes
+  need hardware GCE does not offer to a VM (checked 2026-11-30: a TDX Confidential VM exposes no
+  VMX to its guest, and an L4 VM with nested virtualization has no IOMMU groups for `vfio-pci`). A
+  class can name their RuntimeClasses; the platform does not test them.
 
 ## Conformance
 
@@ -269,6 +279,7 @@ image needs `sh` and `python3`.
 | `substrate-microvm` | [substrate-microvm.yaml](../conformance/sandbox/substrate-microvm.yaml) | all 13 checks with KVM (GCE KVM lane), 2026-11-16 |
 | `kata` (agent-sandbox, `kata-clh`) | [kata.yaml](../conformance/sandbox/kata.yaml) | all 13 checks and the images profile with KVM (GCE KVM lane, kata-deploy 4.3.1), 2026-11-16 |
 | `kata-qemu-runtime-rs` (agent-sandbox, Kata's default shim) | [kata-qemu-runtime-rs.yaml](../conformance/sandbox/kata-qemu-runtime-rs.yaml) | all 13 checks and the images profile, in kind with KVM (GCE KVM lane, `hack/kind/install-kata.sh`), 2026-11-29, kata-deploy 4.4.0 |
+| `kata-fc` (agent-sandbox, Firecracker) | [kata-fc.yaml](../conformance/sandbox/kata-fc.yaml) | all 13 checks and the images profile, in kind with KVM and devmapper (GCE KVM lane, `KATA_FC=1 hack/kind/install-kata.sh`), 2026-11-30, kata-deploy 4.4.0 |
 | `kubevirt-ubuntu` (external, [KubeVirt](../../providers/kubevirt/README.md)) | [kubevirt-ubuntu.yaml](../conformance/sandbox/kubevirt-ubuntu.yaml) | all 13 checks with KVM (GCE KVM lane, M64), 2026-11-16; the images profile does not apply (a VM boots its template's disk) |
 | `kubevirt-ubuntu`, arm64 without KVM | [kubevirt-ubuntu-arm64-emulated.yaml](../conformance/sandbox/kubevirt-ubuntu-arm64-emulated.yaml) | all 13 checks by emulation on kind on Apple silicon (Docker Desktop, M64 with `E2E_KUBEVIRT_EMULATION=1`, 35 minutes), with the provider's emulated CPU, 2026-11-29 |
 

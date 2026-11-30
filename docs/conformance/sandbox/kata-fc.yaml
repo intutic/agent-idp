@@ -1,0 +1,62 @@
+class: kata-fc
+date: "2026-11-30"
+isolation: Sandboxed
+provider: agent-sandbox
+results:
+- id: start
+  passed: true
+  seconds: 19
+  title: a sandbox is ready within the timeout
+- id: exec
+  passed: true
+  seconds: 6
+  title: a command's exit code, stdout and stderr come back
+- id: workdir-env
+  passed: true
+  seconds: 6
+  title: the working directory and the request's environment apply
+- id: timeout
+  passed: true
+  seconds: 9
+  title: a command over its timeout is stopped and says so
+- id: files
+  passed: true
+  seconds: 6
+  title: a 1 MiB file goes in and comes back byte for byte
+- id: output-cap
+  passed: true
+  seconds: 10
+  title: output past the cap is cut and marked truncated
+- id: kernel
+  passed: true
+  seconds: 5
+  title: a Sandboxed class's kernel release differs from its nodes'
+- id: egress
+  passed: true
+  seconds: 34
+  title: with egress None nothing outside answers; with Internet a public address
+    does
+- id: isolation
+  passed: true
+  seconds: 30
+  title: two sandboxes cannot reach each other
+- id: concurrency
+  passed: true
+  seconds: 7
+  title: five sandboxes start and run at once
+- id: max-sandboxes
+  passed: true
+  seconds: 0
+  title: one sandbox over maxSandboxes is refused with 429
+- id: delete
+  passed: true
+  seconds: 7
+  title: a deleted sandbox is gone
+- id: ttl
+  passed: true
+  seconds: 65
+  title: an idle sandbox is gone after its TTL
+- id: profile:images
+  passed: true
+  seconds: 46
+  title: a sandbox from a caller's image runs (optional)
