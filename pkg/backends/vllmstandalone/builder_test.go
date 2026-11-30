@@ -88,6 +88,31 @@ func TestBuildDeployment_SetsResourceLimitsAndKVCacheBudget(t *testing.T) {
 	}
 }
 
+// On a time-sliced or MPS GPU nothing caps a pod's memory: with gpuFraction each replica claims
+// only its share, or the second engine on the GPU fails vLLM's free-memory check at start.
+func TestBuildDeployment_TimesliceShare(t *testing.T) {
+	for _, mode := range []string{"timeslice", "mps"} {
+		pool := testPool()
+		pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: mode, GPUFraction: "0.45", Count: 1}
+		dep := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
+		c := dep.Spec.Template.Spec.Containers[0]
+		if got := argAfter(c, "--gpu-memory-utilization"); got != "0.45" {
+			t.Errorf("%s: --gpu-memory-utilization = %q in %v", mode, got, c.Args)
+		}
+		if a := dep.Spec.Template.Annotations["gpu-fraction"]; a != "" {
+			t.Errorf("%s: KAI's gpu-fraction annotation %q on a node-shared GPU", mode, a)
+		}
+		if _, ok := c.Resources.Limits[hardware.GPUResourceName]; !ok {
+			t.Errorf("%s: limits %v, want one shared GPU", mode, c.Resources.Limits)
+		}
+		pool.Spec.Hardware.GPUFraction = ""
+		bare := BuildDeployment(pool, "vllm/vllm-openai:v0.31.0", modelsync.Plan(pool, "artifact", "", "Qwen/Qwen2.5-0.5B-Instruct", modelsync.Options{}), false)
+		if got := argAfter(bare.Spec.Template.Spec.Containers[0], "--gpu-memory-utilization"); got != "" {
+			t.Errorf("%s without gpuFraction: --gpu-memory-utilization = %q", mode, got)
+		}
+	}
+}
+
 // A KAI share claims only its share of the GPU: the annotation KAI places it by, no whole GPU,
 // and --gpu-memory-utilization at the share (vLLM checks free memory against it at start).
 func TestBuildDeployment_KAIShare(t *testing.T) {

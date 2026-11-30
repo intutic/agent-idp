@@ -8,7 +8,7 @@ hardware:
   accelerator: gpu-l4   # none, gpu-l4, gpu-a100, gpu-h100, gpu-b200
   count: 1
   fractional: none      # none, timeslice, mps, mig, kai
-  gpuFraction: "0.5"    # with fractional kai only: the share of one GPU
+  gpuFraction: "0.5"    # the share of one GPU: kai (required), timeslice or mps (optional)
 ```
 
 ## The GPU model
@@ -33,7 +33,11 @@ sharing; the field selects nodes that have it:
 
 - `timeslice`: GKE node pools with `gpu-sharing-strategy=time-sharing`, or GPU Operator nodes
   with time-slicing (`nvidia.com/gpu.sharing-strategy=time-slicing`). No memory isolation between
-  the pods on a GPU.
+  the pods on a GPU: an engine claims the whole GPU unless given `gpuFraction`, and vLLM then
+  refuses to start beside another (its free-memory check against `--gpu-memory-utilization`,
+  0.9 by default). With `gpuFraction`, vLLM gets it as `--gpu-memory-utilization` and SGLang
+  scales its memory fraction by it; a NIM cannot be told a share and is refused. The same applies
+  to `mps`.
 - `mps`: GKE's `gpu-sharing-strategy=mps`, or the GPU Operator's MPS. The pod gets `hostIPC`,
   which MPS clients need (and which OpenShift's restricted SCC does not allow).
 - `mig`: a MIG slice. GKE nodes with a `gpu-partition-size`, or GPU Operator nodes on the

@@ -144,6 +144,13 @@ fi
 # Part 1 S7: WITH_SUBSTRATE=1 also runs kagent 1.0 on Agent Substrate here, which needs the
 # PodCertificateRequest and ClusterTrustBundle APIs — unstable on GKE, so they are enabled when
 # the cluster is created (an existing cluster without them stops the lane at step 4b).
+# WITH_FILESTORE=1 (M61c): GKE's Filestore CSI driver, whose standard-rwx StorageClass gives
+# ReadWriteMany volumes, for a KV cache shared across replicas and machines. Each claim is a
+# Filestore instance (Basic HDD, 1 TiB at least, about US$0.22 an hour); teardown deletes it.
+FILESTORE_CLUSTER_FLAGS=()
+if [[ "${WITH_FILESTORE:-0}" == "1" ]]; then
+  FILESTORE_CLUSTER_FLAGS=(--addons GcpFilestoreCsiDriver)
+fi
 SUBSTRATE_CLUSTER_FLAGS=()
 if [[ "${WITH_SUBSTRATE:-0}" == "1" ]]; then
   SUBSTRATE_CLUSTER_FLAGS=(--enable-kubernetes-unstable-apis=certificates.k8s.io/v1beta1/podcertificaterequests,certificates.k8s.io/v1beta1/clustertrustbundles)
@@ -159,7 +166,10 @@ if ! gcloud container clusters describe "${CLUSTER}" --zone "${ZONE}" --project 
     --enable-ip-alias --enable-private-nodes --master-ipv4-cidr "${MASTER_CIDR:-172.16.8.0/28}" \
     --enable-master-authorized-networks --master-authorized-networks "${AUTHORIZED_CIDR:-$(curl -fsS -m 10 https://ifconfig.me)/32}" \
     --no-enable-basic-auth ${SUBSTRATE_CLUSTER_FLAGS[@]+"${SUBSTRATE_CLUSTER_FLAGS[@]}"} \
-    ${POD_SNAPSHOT_CLUSTER_FLAGS[@]+"${POD_SNAPSHOT_CLUSTER_FLAGS[@]}"} --quiet
+    ${POD_SNAPSHOT_CLUSTER_FLAGS[@]+"${POD_SNAPSHOT_CLUSTER_FLAGS[@]}"} \
+    ${FILESTORE_CLUSTER_FLAGS[@]+"${FILESTORE_CLUSTER_FLAGS[@]}"} --quiet
+elif [[ "${WITH_FILESTORE:-0}" == "1" ]]; then
+  gcloud container clusters update "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT}" --update-addons GcpFilestoreCsiDriver=ENABLED --quiet
 fi
 
 SNAPSHOT_VALUES=()

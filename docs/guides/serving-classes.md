@@ -107,13 +107,23 @@ spec:
   logging configuration (`VLLM_LOGGING_CONFIG_PATH`) that prints its lines beside vLLM's. That
   includes its `SEND`/`RECV` counters. `VLLM_LOGGING_LEVEL` no longer applies: edit the file.
 - **Replicas on several nodes** need a `ReadWriteMany` class (Filestore, NFS, CephFS). With
-  `ReadWriteOnce`, every replica must share a node.
+  `ReadWriteOnce`, every replica must share a node. Several replicas on one shared GPU
+  (`hardware.fractional: timeslice` or `mps`) each need `hardware.gpuFraction`, or the second
+  engine refuses to start ([GPUs](gpu-hardware.md)).
 - **GPU only:** the connector moves blocks with CUDA. Needs no AIBrix controller or API.
 - **Checked on one L4** (GKE, Qwen2.5-0.5B, 2026-11-30), M61b, two cases:
   - A long prompt's blocks went to host memory.
   - With `shared` on a `ReadWriteOnce` `standard-rwo` claim, they were written to the volume
     with `ingestion: All`. A restarted engine, with an empty host-memory cache, then received
     them from the volume.
+
+  M61c, on Filestore (`standard-rwx`, ReadWriteMany, NFS):
+  - Two replicas shared one time-sliced L4, each at `gpuFraction: "0.45"`. The second received
+    from the volume a prompt's blocks only the first had computed.
+  - The GPU node's VM was then recreated. An engine on the new machine received the blocks the
+    old one wrote.
+
+  Two replicas on two GPU nodes at once is not checked: the project's GPU quota is one.
 
   An earlier check on AIBrix's own v0.5 image measured the benefit: a 2,890-token prefix evicted
   from the GPU came back from host memory in 0.08 s, against 0.98 s to compute it.

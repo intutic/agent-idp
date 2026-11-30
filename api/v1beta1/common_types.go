@@ -206,7 +206,8 @@ var AllowedProviders = []string{
 // engine here runs on them.
 // +kubebuilder:validation:XValidation:rule="!has(self.accelerator) || !self.accelerator.startsWith('tpu-')",message="no serving engine here runs on TPUs: use a gpu-* accelerator, or none"
 // +kubebuilder:validation:XValidation:rule="!has(self.fractional) || self.fractional == 'none' || (has(self.accelerator) && self.accelerator.startsWith('gpu-') && (!has(self.count) || self.count == 1))",message="fractional GPU sharing needs a gpu-* accelerator and count 1: a workload gets one share of one GPU"
-// +kubebuilder:validation:XValidation:rule="(has(self.fractional) && self.fractional == 'kai') == has(self.gpuFraction)",message="gpuFraction is the share of a GPU KAI Scheduler gives: set it exactly when fractional is kai"
+// +kubebuilder:validation:XValidation:rule="!(has(self.fractional) && self.fractional == 'kai') || has(self.gpuFraction)",message="fractional kai needs gpuFraction, the share of a GPU KAI Scheduler gives"
+// +kubebuilder:validation:XValidation:rule="!has(self.gpuFraction) || (has(self.fractional) && self.fractional in ['kai', 'timeslice', 'mps'])",message="gpuFraction needs fractional kai, timeslice or mps"
 type HardwareSpec struct {
 	// accelerator selects the compute class backing this workload: a gpu-* value requests count
 	// NVIDIA GPUs of that model, matched to nodes by the GKE accelerator label or the GPU
@@ -227,10 +228,11 @@ type HardwareSpec struct {
 	// +optional
 	Fractional string `json:"fractional,omitempty"`
 
-	// gpuFraction is the share of one GPU KAI Scheduler reserves for each pod, from 0.001 to
-	// 0.999 ("0.5": half the GPU's memory), when fractional is kai. KAI places pods by it; it
-	// caps each pod's GPU memory at its share only in its HamiCore sharing mode, and otherwise
-	// an engine must keep to its share.
+	// gpuFraction is the share of one GPU each pod uses, from 0.001 to 0.999 ("0.5": half the
+	// GPU's memory). With kai (required) KAI Scheduler reserves it and places pods by it; it caps
+	// each pod's GPU memory at its share only in its HamiCore sharing mode. With timeslice or mps
+	// (optional) nothing caps a pod's memory, and an engine claims the whole GPU unless given its
+	// share: set it when several engines share a GPU (vLLM and SGLang keep to it; a NIM cannot).
 	// +kubebuilder:validation:Pattern=`^0\.[0-9]{0,2}[1-9]$`
 	// +optional
 	GPUFraction string `json:"gpuFraction,omitempty"`

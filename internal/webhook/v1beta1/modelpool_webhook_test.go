@@ -74,8 +74,13 @@ var _ = Describe("ModelPool Webhook", func() {
 			Expect(k8sClient.Create(ctx, half)).To(Succeed())
 			DeferCleanup(func() { deleteAndWait(half) })
 
-			Expect(k8sClient.Create(ctx, kaiShare("pool-kai-nofrac", "kai", ""))).To(MatchError(ContainSubstring("exactly when fractional is kai")))
-			Expect(k8sClient.Create(ctx, kaiShare("pool-mps-frac", "mps", "0.5"))).To(MatchError(ContainSubstring("exactly when fractional is kai")))
+			Expect(k8sClient.Create(ctx, kaiShare("pool-kai-nofrac", "kai", ""))).To(MatchError(ContainSubstring("fractional kai needs gpuFraction")))
+			Expect(k8sClient.Create(ctx, kaiShare("pool-none-frac", "none", "0.5"))).To(MatchError(ContainSubstring("gpuFraction needs fractional kai, timeslice or mps")))
+			for _, mode := range []string{"timeslice", "mps"} {
+				shared := kaiShare("pool-"+mode+"-frac", mode, "0.45")
+				Expect(k8sClient.Create(ctx, shared)).To(Succeed(), mode+": each replica keeps to its share of a node-shared GPU")
+				DeferCleanup(func() { deleteAndWait(shared) })
+			}
 			for _, bad := range []string{"1", "0.0", "1.5", "0.5000", ".5"} {
 				Expect(k8sClient.Create(ctx, kaiShare("pool-kai-bad", "kai", bad))).To(MatchError(ContainSubstring("gpuFraction")), bad)
 			}

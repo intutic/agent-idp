@@ -194,11 +194,11 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 	}
 	load.Attach(&podSpec)
 	hardware.Apply(&podSpec, &podSpec.Containers[0], pool.Spec.Hardware)
-	// On a KAI share whose memory nothing caps, vLLM must claim only its share: at start it checks
-	// that free GPU memory covers --gpu-memory-utilization of the whole GPU (0.9 by default), which
-	// a second pod would fail.
-	if hardware.KAIShare(pool.Spec.Hardware) && !memoryIsolated {
-		podSpec.Containers[0].Args = append(podSpec.Containers[0].Args, "--gpu-memory-utilization", pool.Spec.Hardware.GPUFraction)
+	// On a share whose memory nothing caps (KAI's without HamiCore, a time-sliced or MPS GPU with a
+	// gpuFraction), vLLM must claim only its share: at start it checks that free GPU memory covers
+	// --gpu-memory-utilization of the whole GPU (0.9 by default), which a second pod would fail.
+	if share := hardware.MemoryShare(pool.Spec.Hardware, memoryIsolated); share != "" {
+		podSpec.Containers[0].Args = append(podSpec.Containers[0].Args, "--gpu-memory-utilization", share)
 	}
 	// Where the share's memory is capped, the fixed KV budget can exceed it (0.15 of an L4 is
 	// 3.4 GiB, which the weights and 2 GiB of cache overflow): vLLM sizes the cache from what it

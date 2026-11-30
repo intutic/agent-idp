@@ -140,10 +140,10 @@ func BuildDeployment(pool *platformv1beta1.ModelPool, image string, load modelsy
 	if gpu {
 		cpuLimit, memoryLimit, memFraction = gpuCPULimit, gpuMemoryLimit, memFractionGPU
 	}
-	// SGLang sizes itself as a share of the whole GPU it sees: on a KAI share whose memory nothing
-	// caps, of that share only, since nothing isolates the memory the pods beside it use.
-	if hardware.KAIShare(pool.Spec.Hardware) && !memoryIsolated {
-		share, _ := strconv.ParseFloat(pool.Spec.Hardware.GPUFraction, 64) // the CRD's pattern makes it 0.001-0.999
+	// SGLang sizes itself as a share of the whole GPU it sees: on a share whose memory nothing caps
+	// (MemoryShare), of that share only, since nothing isolates the memory the pods beside it use.
+	if s := hardware.MemoryShare(pool.Spec.Hardware, memoryIsolated); s != "" {
+		share, _ := strconv.ParseFloat(s, 64) // the CRD's pattern makes it 0.001-0.999
 		gpuShare, _ := strconv.ParseFloat(memFractionGPU, 64)
 		memFraction = strconv.FormatFloat(gpuShare*share, 'f', 3, 64)
 	}

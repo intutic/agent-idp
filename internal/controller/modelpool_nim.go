@@ -58,9 +58,12 @@ func (r *ModelPoolReconciler) nimRefusal(pool *platformv1beta1.ModelPool, artifa
 	if msg := nim.Refusal(&pool.Spec); msg != "" {
 		return msg
 	}
-	if hardware.KAIShare(pool.Spec.Hardware) && !r.kaiMemoryIsolated() {
-		return "a NIM sizes its engine to the whole GPU it sees: a KAI share needs KAI's HamiCore mode (the chart's kai.gpuSharingMode), " +
-			"which caps the GPU memory a shared pod sees at its share; drop hardware.fractional kai otherwise"
+	if hardware.MemoryShare(pool.Spec.Hardware, r.kaiMemoryIsolated()) != "" {
+		if hardware.KAIShare(pool.Spec.Hardware) {
+			return "a NIM sizes its engine to the whole GPU it sees: a KAI share needs KAI's HamiCore mode (the chart's kai.gpuSharingMode), " +
+				"which caps the GPU memory a shared pod sees at its share; drop hardware.fractional kai otherwise"
+		}
+		return "a NIM sizes its engine to the whole GPU it sees and cannot keep to hardware.gpuFraction: drop it"
 	}
 	if artifact.Spec.Format != "image" {
 		return fmt.Sprintf("ModelArtifact %s is %s, not a NIM image (source type oci, format image)", artifact.Name, artifact.Spec.Format)

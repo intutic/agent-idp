@@ -115,6 +115,24 @@ func KAIShare(h *platformv1beta1.HardwareSpec) bool {
 	return Accelerated(h) && h.Fractional == FractionalKAI && h.GPUFraction != ""
 }
 
+// MemoryShare is the share of one GPU's memory an engine on h must keep to, as "0.5", or "" when
+// it may size itself to what it sees: a KAI share whose memory KAI does not cap, or a time-sliced
+// or MPS GPU given a gpuFraction (nothing caps a pod's memory on either).
+func MemoryShare(h *platformv1beta1.HardwareSpec, kaiMemoryIsolated bool) string {
+	if !Accelerated(h) || h.GPUFraction == "" {
+		return ""
+	}
+	switch h.Fractional {
+	case FractionalKAI:
+		if !kaiMemoryIsolated {
+			return h.GPUFraction
+		}
+	case "timeslice", "mps":
+		return h.GPUFraction
+	}
+	return ""
+}
+
 // PodAnnotations are the pod annotations h needs: KAI's gpu-fraction for a KAI share, else none.
 func PodAnnotations(h *platformv1beta1.HardwareSpec) map[string]string {
 	if !KAIShare(h) {
