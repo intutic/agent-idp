@@ -64,8 +64,10 @@ The pool's NetworkPolicy admits AIBrix's controllers (namespace `aibrix-system`,
 ## KV cache offloading
 
 `aibrix.kvCache` moves a pool's KV cache past GPU memory with AIBrix's offloading connector in
-vLLM (`AIBrixOffloadingConnectorV1Type3`): blocks evicted from the GPU stay in host memory, and a
-prompt prefix seen before is loaded from there rather than computed again.
+vLLM: blocks evicted from the GPU stay in host memory, and a prompt prefix seen before is loaded
+from there rather than computed again. With `shared`, the pool's engines also keep the blocks as
+files on one volume (AIBrix's SHFS backend), which outlives an engine and which every replica
+reads.
 
 ```yaml
 apiVersion: platform.agentidp.io/v1beta1
@@ -75,23 +77,47 @@ spec:
   provider: aibrix
   aibrix:
     kvCache:
-      engineImage: aibrix/vllm-openai:v0.10.2-aibrix-v0.5.0-nixl-0.7.1-20251123
+      engineImage: registry.example.com/vllm-aibrix-kvcache:v0.19.1-0.8.0   # images/vllm-aibrix-kvcache
       hostMemoryGiB: 8        # each replica's cache; its memory request and limit grow by it
+      shared:                 # optional
+        size: 100Gi
+        storageClassName: standard-rwx
+        accessMode: ReadWriteMany   # default; ReadWriteOnce for one node
+        ingestion: Hot              # Hot (default), All or Evicted: which blocks go to the volume
 ```
 
-- **The engine image** must carry AIBrix's `aibrix_kvcache` package and its vLLM connector; the
-  operator's own vLLM image has neither, so the class names one (AIBrix publishes them on Docker
-  Hub as `aibrix/vllm-openai:<vllm>-aibrix-...`). The operator sets `LD_LIBRARY_PATH` to the
-  paths NVIDIA's images use, because AIBrix's images search only `/usr/local/cuda/lib64` and so
-  miss the driver GKE mounts under `/usr/local/nvidia` (`libcuda.so.1: cannot open shared object
-  file`, found 2026-11-30).
+- **The engine image** is `images/vllm-aibrix-kvcache`: vLLM `AIBRIX_KVCACHE_VLLM_VERSION`
+  (v0.19.1) with AIBrix's `aibrix-kvcache` `AIBRIX_KVCACHE_VERSION` (0.8.0), compiled against
+  that vLLM's torch. Build and push it yourself: the operator's own vLLM image has no connector.
+  Three things decide the pins (found 2026-11-30):
+  - The connector needs a vLLM that keeps the attention backends' `get_kv_cache_shape`, which
+    v0.29 removed.
+  - It patches vLLM's model runner when it loads. That patch works on v0.19, the line AIBrix
+    verified. On v0.28 the patched hook never runs, and the first request fails with a
+    `KeyError` on its id.
+  - The PyPI wheel's CUDA ops are built against another torch and do not load into vLLM's, and
+    the package has no fallback without them.
+- **What the operator sets:** the connector (vLLM loads it through `kv_connector_module_path`),
+  the host-memory cache, and `LD_LIBRARY_PATH` with the paths NVIDIA's images use, so the driver
+  GKE mounts under `/usr/local/nvidia` is found. For `shared`, it also makes a claim
+  `<pool>-kvcache`, owned by the pool, and mounts it at `/aibrix-kvcache`. It deletes that claim
+  once the class drops `shared`.
+- **Logs:** the connector logs through a logger vLLM does not configure, so the image ships a
+  logging configuration (`VLLM_LOGGING_CONFIG_PATH`) that prints its lines beside vLLM's. That
+  includes its `SEND`/`RECV` counters. `VLLM_LOGGING_LEVEL` no longer applies: edit the file.
+- **Replicas on several nodes** need a `ReadWriteMany` class (Filestore, NFS, CephFS). With
+  `ReadWriteOnce`, every replica must share a node.
 - **GPU only:** the connector moves blocks with CUDA. Needs no AIBrix controller or API.
-- **Checked on one L4** (GKE, Qwen2.5-0.5B, 2026-11-30): with the GPU cache held to 300 blocks, a
-  2,890-token prompt evicted by two others came back from host memory (the connector received its
-  blocks; 0.08 s against 0.98 s computed), with no GPU prefix-cache hit. M61b runs a pool on such
-  a class there.
-- **AIBrix's shared cache** (its L2: an InfiniStore cluster the replicas share) is not offered:
-  InfiniStore needs RDMA end to end ([deferred.md](../roadmap/deferred.md)).
+- **Checked on one L4** (GKE, Qwen2.5-0.5B, 2026-11-30), M61b, two cases:
+  - A long prompt's blocks went to host memory.
+  - With `shared` on a `ReadWriteOnce` `standard-rwo` claim, they were written to the volume
+    with `ingestion: All`. A restarted engine, with an empty host-memory cache, then received
+    them from the volume.
+
+  An earlier check on AIBrix's own v0.5 image measured the benefit: a 2,890-token prefix evicted
+  from the GPU came back from host memory in 0.08 s, against 0.98 s to compute it.
+- **AIBrix's other shared backend**, an InfiniStore cluster, is not offered: it needs RDMA end to
+  end ([deferred.md](../roadmap/deferred.md)).
 
 ## Agents on an adapter
 

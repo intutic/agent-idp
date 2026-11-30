@@ -27,6 +27,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -199,7 +200,8 @@ var _ = Describe("ServingClass and the pools it serves (M61)", func() {
 
 	It("offloads a pool's KV cache to host memory with AIBrix's connector, and stops when the class does", func() {
 		class := newClass("aibrix-"+randSuffix(), &platformv1beta1.ServingClassAIBrix{KVCache: &platformv1beta1.ServingClassAIBrixKVCache{
-			EngineImage: "aibrix/vllm-openai:kv", HostMemoryGiB: 4}})
+			EngineImage: "aibrix/vllm-openai:kv", HostMemoryGiB: 4,
+			Shared: &platformv1beta1.ServingClassAIBrixSharedKVCache{Size: resource.MustParse("20Gi"), AccessMode: "ReadWriteOnce", Ingestion: "All"}}})
 		Expect(apimeta.IsStatusConditionTrue(class.Status.Conditions, "Ready")).To(BeTrue(), "host-memory offload needs no AIBrix API")
 		base := newVerifiedArtifactNamed("base-" + randSuffix())
 		name := "kv-pool-" + randSuffix()
@@ -228,7 +230,13 @@ var _ = Describe("ServingClass and the pools it serves (M61)", func() {
 		Expect(engine).NotTo(BeNil())
 		Expect(engine.Image).To(Equal("aibrix/vllm-openai:kv"))
 		Expect(engine.Args).To(ContainElement("--kv-transfer-config"))
-		Expect(engine.Env).To(ContainElement(corev1.EnvVar{Name: "AIBRIX_KV_CACHE_OL_L1_CACHE_CAPACITY_GB", Value: "4"}))
+		Expect(engine.Env).To(ContainElements(corev1.EnvVar{Name: "AIBRIX_KV_CACHE_OL_L1_CACHE_CAPACITY_GB", Value: "4"},
+			corev1.EnvVar{Name: "AIBRIX_KV_CACHE_OL_L2_CACHE_BACKEND", Value: "SHFS"}))
+		claim := &corev1.PersistentVolumeClaim{}
+		claimKey := types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-kvcache"}
+		Expect(k8sClient.Get(ctx, claimKey, claim)).To(Succeed(), "the pool's shared cache claim")
+		Expect(claim.Spec.AccessModes).To(Equal([]corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}))
+		Expect(metav1.IsControlledBy(claim, pool) || len(claim.OwnerReferences) == 1).To(BeTrue(), "the pool owns it")
 
 		By("the class dropping kvCache")
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: class.Name}, class)).To(Succeed())
@@ -236,6 +244,8 @@ var _ = Describe("ServingClass and the pools it serves (M61)", func() {
 		Expect(k8sClient.Update(ctx, class)).To(Succeed())
 		_, err = r.Reconcile(ctx, req)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, claimKey, claim)) || !claim.DeletionTimestamp.IsZero()).To(BeTrue(),
+			"the claim goes with the class's shared cache")
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
 		for _, c := range dep.Spec.Template.Spec.Containers {
 			if c.Name == vllmstandalone.ContainerName {

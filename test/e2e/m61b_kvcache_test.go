@@ -20,7 +20,6 @@ limitations under the License.
 package e2e
 
 import (
-	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,8 +34,10 @@ import (
 )
 
 // M61b (provider hub, part 3): a ModelPool on an aibrix ServingClass with kvCache offloads its KV
-// cache to host memory through AIBrix's connector in vLLM. GPU only (the connector's transfers
-// are CUDA's): run on the GKE serving lane with E2E_SERVING_ACCELERATOR=gpu-l4.
+// cache to host memory through AIBrix's connector in vLLM, and with kvCache.shared to a volume the
+// pool's engines share, which outlives an engine. GPU only (the connector's transfers are CUDA's):
+// run on the GKE serving lane with E2E_SERVING_ACCELERATOR=gpu-l4 and E2E_KVCACHE_ENGINE_IMAGE set
+// to images/vllm-aibrix-kvcache, built and pushed where the lane pulls from.
 var _ = Describe("M61b: [nightly] KV cache offloading on an aibrix ServingClass", Ordered, func() {
 	const (
 		ns    = "e2e-m61b"
@@ -45,7 +46,7 @@ var _ = Describe("M61b: [nightly] KV cache offloading on an aibrix ServingClass"
 		curl  = "e2e-m61b-curl"
 	)
 	accelerator := os.Getenv("E2E_SERVING_ACCELERATOR")
-	engineImage := cmp.Or(os.Getenv("E2E_KVCACHE_ENGINE_IMAGE"), "aibrix/vllm-openai:v0.10.2-aibrix-v0.5.0-nixl-0.7.1-20251123")
+	engineImage := os.Getenv("E2E_KVCACHE_ENGINE_IMAGE")
 	get := func(kind, name, path string) string {
 		out, _ := utils.Run(exec.Command("kubectl", "-n", ns, "get", kind, name, "--ignore-not-found", "-o", "jsonpath="+path))
 		return strings.TrimSpace(out)
@@ -54,10 +55,42 @@ var _ = Describe("M61b: [nightly] KV cache offloading on an aibrix ServingClass"
 		out, _ := utils.Run(exec.Command("kubectl", "-n", ns, "logs", "deploy/"+pool+"-standalone", "-c", "vllm", "--tail=-1"))
 		return out
 	}
+	// applyPool makes the pool: one replica, so on a one-GPU lane a class change means a new pool
+	// (a rolling update's surge replica would wait for the GPU).
+	applyPool := func() {
+		applyManifestM15(fmt.Sprintf(`
+apiVersion: platform.agentidp.io/v1beta1
+kind: ModelPool
+metadata: {name: %[2]s, namespace: %[1]s}
+spec:
+  baseModel: qwen-0.5b
+  artifactRef: qwen-base
+  hardware: {accelerator: %[4]s, count: 1}
+  autoscaling: {minReplicas: 1, maxReplicas: 1, targetQueueDepth: 4}
+  serving: {mode: Standalone, engine: vllm, className: %[3]s}
+`, ns, pool, class, accelerator))
+	}
+	prompt := strings.Repeat("the quick brown fox jumps over the lazy dog ", 120)
+	complete := func() {
+		endpoint := get("modelpool", pool, "{.status.servingEndpoint}")
+		Expect(endpoint).NotTo(BeEmpty())
+		body := fmt.Sprintf(`{"model":"qwen-0.5b","prompt":%q,"max_tokens":4}`, prompt)
+		out, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", curl, "--", "curl", "-sS", "-m", "120",
+			strings.TrimSuffix(endpoint, "/")+"/completions", "-H", "Content-Type: application/json", "-d", body))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(ContainSubstring(`"prompt_tokens"`), out)
+	}
+	// hasOps is whether the connector's periodic counters show ops of kind (SEND or RECV).
+	hasOps := func(kind string) bool {
+		return regexp.MustCompile(kind + `: Num\. of ops: [1-9][0-9]*, Total num\. of tokens: [1-9][0-9]*`).MatchString(engineLogs())
+	}
+	counted := func(kind string) func(g Gomega) {
+		return func(g Gomega) { g.Expect(hasOps(kind)).To(BeTrue(), kind+" ops in the connector's counters") }
+	}
 
 	BeforeAll(func() {
-		if accelerator == "" {
-			Skip("AIBrix's KV cache connector runs on a GPU: set E2E_SERVING_ACCELERATOR on a GPU lane (hack/serving/bootstrap-serving-gke.sh)")
+		if accelerator == "" || engineImage == "" {
+			Skip("AIBrix's KV cache connector runs on a GPU: set E2E_SERVING_ACCELERATOR and E2E_KVCACHE_ENGINE_IMAGE on a GPU lane (hack/serving/bootstrap-serving-gke.sh)")
 		}
 		_, _ = utils.Run(exec.Command("kubectl", "wait", "--for=delete", "ns/"+ns, "--timeout=240s"))
 		_, err := utils.Run(exec.Command("kubectl", "create", "ns", ns))
@@ -99,17 +132,7 @@ spec:
 	})
 
 	It("serves the pool on AIBrix's engine and sends its KV blocks to host memory", func() {
-		applyManifestM15(fmt.Sprintf(`
-apiVersion: platform.agentidp.io/v1beta1
-kind: ModelPool
-metadata: {name: %[2]s, namespace: %[1]s}
-spec:
-  baseModel: qwen-0.5b
-  artifactRef: qwen-base
-  hardware: {accelerator: %[4]s, count: 1}
-  autoscaling: {minReplicas: 1, maxReplicas: 1, targetQueueDepth: 4}
-  serving: {mode: Standalone, engine: vllm, className: %[3]s}
-`, ns, pool, class, accelerator))
+		applyPool()
 		Eventually(func(g Gomega) {
 			g.Expect(get("modelpool", pool, `{.status.conditions[?(@.type=="Serving")].status}`)).To(Equal("True"))
 		}, 25*time.Minute, 15*time.Second).Should(Succeed())
@@ -117,17 +140,44 @@ spec:
 		Expect(engineLogs()).To(ContainSubstring("AIBrixOffloadingConnector is initialized"))
 
 		By("a long prompt's blocks reaching the host-memory cache")
-		endpoint := get("modelpool", pool, "{.status.servingEndpoint}")
-		Expect(endpoint).NotTo(BeEmpty())
-		prompt := strings.Repeat("the quick brown fox jumps over the lazy dog ", 120)
-		body := fmt.Sprintf(`{"model":"qwen-0.5b","prompt":%q,"max_tokens":4}`, prompt)
-		out, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", curl, "--", "curl", "-sS", "-m", "120",
-			strings.TrimSuffix(endpoint, "/")+"/completions", "-H", "Content-Type: application/json", "-d", body))
+		complete()
+		Eventually(counted("SEND"), 2*time.Minute, 10*time.Second).Should(Succeed())
+	})
+
+	It("keeps a shared cache on the pool's volume, which a restarted engine reads", func() {
+		_, err := utils.Run(exec.Command("kubectl", "-n", ns, "delete", "modelpool", pool, "--wait=true", "--timeout=5m"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(out).To(ContainSubstring(`"prompt_tokens"`), out)
-		sent := regexp.MustCompile(`SEND: Num\. of ops: ([1-9][0-9]*), Total num\. of tokens: ([1-9][0-9]*)`)
+		Eventually(func() string { return get("deployment", pool+"-standalone", "{.metadata.name}") }, 5*time.Minute, 5*time.Second).Should(BeEmpty())
+		_, err = utils.Run(exec.Command("kubectl", "patch", "servingclass", class, "--type", "merge", "-p",
+			`{"spec":{"aibrix":{"kvCache":{"shared":{"size":"10Gi","accessMode":"ReadWriteOnce","ingestion":"All"}}}}}`))
+		Expect(err).NotTo(HaveOccurred())
+		applyPool()
 		Eventually(func(g Gomega) {
-			g.Expect(sent.MatchString(engineLogs())).To(BeTrue(), "the connector's periodic counters show blocks sent to host memory")
+			g.Expect(get("modelpool", pool, `{.status.conditions[?(@.type=="Serving")].status}`)).To(Equal("True"))
+			g.Expect(get("persistentvolumeclaim", pool+"-kvcache", "{.status.phase}")).To(Equal("Bound"))
+			g.Expect(get("deployment", pool+"-standalone", `{.spec.template.spec.volumes[?(@.name=="aibrix-kvcache")].persistentVolumeClaim.claimName}`)).
+				To(Equal(pool + "-kvcache"))
+		}, 25*time.Minute, 15*time.Second).Should(Succeed())
+
+		By("a long prompt's blocks reaching the shared volume")
+		complete()
+		Eventually(counted("SEND"), 2*time.Minute, 10*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", ns, "exec", "deploy/"+pool+"-standalone", "-c", "vllm", "--",
+				"sh", "-c", "find /aibrix-kvcache -type f | wc -l"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).NotTo(Equal("0"), "blocks written as files on the volume")
 		}, 2*time.Minute, 10*time.Second).Should(Succeed())
+
+		By("a new engine, with an empty host-memory cache, receiving them from the volume")
+		_, err = utils.Run(exec.Command("kubectl", "-n", ns, "delete", "pod", "-l", "app="+pool+"-standalone", "--wait=true"))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			g.Expect(get("deployment", pool+"-standalone", "{.status.readyReplicas}")).To(Equal("1"))
+			g.Expect(get("modelpool", pool, `{.status.conditions[?(@.type=="Serving")].status}`)).To(Equal("True"))
+		}, 25*time.Minute, 15*time.Second).Should(Succeed())
+		Expect(hasOps("RECV")).To(BeFalse(), "the new engine has received nothing yet")
+		complete()
+		Eventually(counted("RECV"), 2*time.Minute, 10*time.Second).Should(Succeed())
 	})
 })

@@ -92,19 +92,18 @@ type ServingClassAIBrix struct {
 	Autoscaler string `json:"autoscaler,omitempty"`
 
 	// kvCache moves a pool's KV cache past GPU memory with AIBrix's offloading connector in vLLM:
-	// blocks evicted from the GPU are kept in host memory, so a prompt prefix seen before is not
-	// computed again. (AIBrix's shared cache across replicas needs RDMA end to end:
-	// docs/roadmap/deferred.md.)
+	// blocks evicted from the GPU are kept in host memory, and optionally on a volume the pool's
+	// replicas share, so a prompt prefix seen before is not computed again.
 	// +optional
 	KVCache *ServingClassAIBrixKVCache `json:"kvCache,omitempty"`
 }
 
 // ServingClassAIBrixKVCache configures AIBrix's KV cache offloading for a class's pools.
 type ServingClassAIBrixKVCache struct {
-	// engineImage is a vLLM image carrying AIBrix's KV cache package (aibrix_kvcache) and its vLLM
-	// connector (AIBrixOffloadingConnectorV1Type3), such as AIBrix's
-	// aibrix/vllm-openai:v0.10.2-aibrix-v0.5.0-nixl-0.7.1-20251123. It replaces the operator's vLLM
-	// image for the class's pools, which has neither.
+	// engineImage is a vLLM image with AIBrix's KV cache package installed (aibrix-kvcache
+	// 0.8 or later, whose connector vLLM loads by module path), such as the one
+	// images/vllm-aibrix-kvcache builds. It replaces the operator's vLLM image for the class's
+	// pools, which has no such package.
 	// +kubebuilder:validation:MinLength=1
 	// +required
 	EngineImage string `json:"engineImage"`
@@ -114,6 +113,38 @@ type ServingClassAIBrixKVCache struct {
 	// +kubebuilder:validation:Minimum=1
 	// +required
 	HostMemoryGiB int32 `json:"hostMemoryGiB"`
+
+	// shared adds a KV cache on a volume each of the pool's replicas mounts (AIBrix's shared
+	// file system backend, SHFS): blocks one replica computed are read by the others, and survive
+	// a replica's restart. The operator makes the volume's claim, one per pool.
+	// +optional
+	Shared *ServingClassAIBrixSharedKVCache `json:"shared,omitempty"`
+}
+
+// ServingClassAIBrixSharedKVCache is a pool's shared KV cache volume.
+type ServingClassAIBrixSharedKVCache struct {
+	// size is each pool's volume.
+	// +required
+	Size resource.Quantity `json:"size"`
+
+	// storageClassName is the volume's StorageClass; unset is the cluster's default.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+
+	// accessMode is the claim's: ReadWriteMany (replicas on several nodes share it; a file store
+	// such as GKE's Filestore or NFS) or ReadWriteOnce (one node's replicas).
+	// +kubebuilder:validation:Enum=ReadWriteMany;ReadWriteOnce
+	// +kubebuilder:default=ReadWriteMany
+	// +optional
+	AccessMode string `json:"accessMode,omitempty"`
+
+	// ingestion is which blocks of host memory go to the volume: Hot (read more than once,
+	// AIBrix's default), All (every block, so a replica finds what another computed once), or
+	// Evicted (only what host memory evicts).
+	// +kubebuilder:validation:Enum=Hot;All;Evicted
+	// +kubebuilder:default=Hot
+	// +optional
+	Ingestion string `json:"ingestion,omitempty"`
 }
 
 // ServingClassSpec names a serving provider and its parameters.

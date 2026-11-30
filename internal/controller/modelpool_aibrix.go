@@ -17,12 +17,14 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -139,13 +141,20 @@ func (r *ModelPoolReconciler) wireClass(pool *platformv1beta1.ModelPool, pc pool
 		dep.Spec.Replicas = nil // the PodAutoscaler owns it
 	}
 	if kv := pc.kvCache; kv != nil {
-		aibrix.OffloadKVCache(dep, vllmstandalone.ContainerName, aibrixKVCache(kv))
+		aibrix.OffloadKVCache(dep, vllmstandalone.ContainerName, aibrixKVCache(pool, kv))
 	}
 }
 
+// kvCacheClaim is a pool's shared KV cache claim, one per pool.
+func kvCacheClaim(pool *platformv1beta1.ModelPool) string { return pool.Name + "-kvcache" }
+
 // aibrixKVCache is a class's KV cache settings for pool's engines.
-func aibrixKVCache(kv *platformv1beta1.ServingClassAIBrixKVCache) aibrix.KVCache {
-	return aibrix.KVCache{EngineImage: kv.EngineImage, HostMemoryGiB: kv.HostMemoryGiB}
+func aibrixKVCache(pool *platformv1beta1.ModelPool, kv *platformv1beta1.ServingClassAIBrixKVCache) aibrix.KVCache {
+	out := aibrix.KVCache{EngineImage: kv.EngineImage, HostMemoryGiB: kv.HostMemoryGiB}
+	if s := kv.Shared; s != nil {
+		out.Shared = &aibrix.SharedKVCache{ClaimName: kvCacheClaim(pool), Ingestion: cmp.Or(s.Ingestion, "Hot")}
+	}
+	return out
 }
 
 // reconcileClassObjects applies the pool's ModelAdapters and PodAutoscaler and removes the ones it
@@ -179,6 +188,9 @@ func (r *ModelPoolReconciler) reconcileClassObjects(ctx context.Context, pool *p
 	if err := r.pruneAdapters(ctx, pool, want); err != nil {
 		return nil, err
 	}
+	if err := r.reconcileKVCacheClaim(ctx, pool, pc); err != nil {
+		return nil, err
+	}
 	pa := &unstructured.Unstructured{}
 	pa.SetGroupVersionKind(aibrix.PodAutoscalerGVK)
 	pa.SetNamespace(pool.Namespace)
@@ -202,6 +214,30 @@ func (r *ModelPoolReconciler) reconcileClassObjects(ctx context.Context, pool *p
 		}
 	}
 	return loaded, nil
+}
+
+// reconcileKVCacheClaim applies the pool's shared KV cache claim when its class has a shared
+// cache, and removes it when the class no longer does. The pool owns it.
+func (r *ModelPoolReconciler) reconcileKVCacheClaim(ctx context.Context, pool *platformv1beta1.ModelPool, pc poolClass) error {
+	if kv := pc.kvCache; kv != nil && kv.Shared != nil {
+		s := kv.Shared
+		pvc := aibrix.BuildSharedKVCacheClaim(pool.Namespace, kvCacheClaim(pool), s.Size, s.StorageClassName, cmp.Or(s.AccessMode, "ReadWriteMany"))
+		if err := r.Applier.Apply(ctx, pvc, pool); err != nil {
+			return fmt.Errorf("applying the pool's shared KV cache claim: %w", err)
+		}
+		return nil
+	}
+	old := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: pool.Namespace, Name: kvCacheClaim(pool)}}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(old), old); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(old, pool) {
+		return nil // not the operator's: leave it
+	}
+	if err := r.Delete(ctx, old); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("deleting the shared KV cache claim the class no longer asks for: %w", err)
+	}
+	return nil
 }
 
 // adapterArtifact is adapter's artifact URL for AIBrix's runtime (a directory, so with a trailing

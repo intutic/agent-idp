@@ -71,6 +71,9 @@ The totals below are the 2026-11-13 scan's; with harbor-runner, puter-model-adap
   - The eight build-it-yourself images. SWE-agent and Cline were scanned before they were taken
     out of the published set; their findings are below.
   - `images/unsloth-finetune`: the chart's `unslothReal` is off and has no image, so you build it.
+  - `images/vllm-aibrix-kvcache`: a ServingClass's `kvCache.engineImage`, which the chart does not
+    set, so you build it: vLLM's image (Apache-2.0) plus AIBrix's `aibrix-kvcache` (Apache-2.0),
+    compiled from its source.
   - The third-party images the chart installs, which are pulled unmodified from their publishers:
     LiteLLM, Dex, Milvus, the OpenTelemetry Collector, Presidio, Postgres with pgvector, rclone.
     Their licences are in [the application draft](cncf-sandbox-application.md).
