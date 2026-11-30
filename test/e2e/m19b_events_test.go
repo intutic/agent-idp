@@ -170,6 +170,16 @@ spec:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(out)).To(Equal("true"))
 		}, 120*time.Second, 3*time.Second).Should(Succeed())
+		// Ready is not subscribed: the Sensor's JetStream consumer is created after the container
+		// is ready, with DeliverNew, so a POST in between is accepted and dropped (found in
+		// e2e-fast, 2026-11-29). The Sensor logs this line just before it subscribes.
+		Eventually(func(g Gomega) {
+			out, err := utils.Run(exec.Command("kubectl", "-n", pipelinesNS, "logs",
+				"-l", "sensor-name=pb-"+testNamespace+"-"+binding, "--tail=-1"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(ContainSubstring("Subscribing to subject"))
+		}, 60*time.Second, 2*time.Second).Should(Succeed())
+		time.Sleep(2 * time.Second) // the consumer exists a moment after that line
 	}
 
 	It("starts a governed AgentWorkflow on every calendar tick, with the tick time as the step input", func() {

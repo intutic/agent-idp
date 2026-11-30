@@ -25,13 +25,15 @@ hack/lanes/kvm-down.sh    # stop and delete the VM
 - The guest has `/dev/kvm`; a pod under `kata-qemu` and under `kata-qemu-runtime-rs` boots in its
   own kernel (6.18.56, on a 6.8 node). M58 passes 2/2: a sandboxed harness on a Kata class runs,
   and a pod under the same RuntimeClass reports its own kernel.
+- Again with kata-deploy 4.4.0 on 2026-11-29: both QEMU shims boot their pods (guest 6.18.62 on a
+  6.8 node) with the same two drop-ins.
 - Two Kata settings are needed under Apple's nested virtualization, which `kvm-up.sh` writes as
   `config.d` drop-ins for both QEMU shims:
   - `cpu_features = ""`: the virtual CPU has no PMU, and QEMU refuses Kata's arm64 default
     `pmu=off` (`can't apply global host-arm-cpu.pmu=off: Property 'host-arm-cpu.pmu' not found`);
   - `reconnect_timeout_ms = 45000` for the Rust shim: a nested guest boots slower than its
     default wait for the in-VM agent (vsock `ECONNRESET` after ~10 s); the Go shim waits 45 s.
-- `kata-deploy` 4.3.1 also creates the Cloud Hypervisor, Dragonball and OpenVMM RuntimeClasses on
+- `kata-deploy` (4.3.1 and 4.4.0) also creates the Cloud Hypervisor, Dragonball and OpenVMM RuntimeClasses on
   arm64, though their shims are amd64-only: a pod under one fails with
   `no runtime for "kata-clh-runtime-rs"`.
 

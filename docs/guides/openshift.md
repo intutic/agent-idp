@@ -113,12 +113,13 @@ sandbox under `kata-qemu-runtime-rs` (guest kernel 6.18 on a 6.12 host), under `
 with the namespace's user, `/workspace` writable. On OKD, kata-deploy needs care that OpenShift
 sandboxed containers handles itself:
 
-- its service accounts need the `privileged` SCC and the chart's `selinux.enabled: true`;
-- its installer runs unprivileged in both of its modes, so an enforcing node needs its SELinux
-  policy, and that policy's CRI stage cannot write `/etc/crio/crio.conf.d` (OKD labels it
-  `container_config_t`): the stage fails, and with it the Helm release's hook, after the shim is
-  installed. Add the handler by hand (`/etc/crio/crio.conf.d/99-kata-deploy`) and restart CRI-O,
-  as `hack/lanes/okd-sno.sh kata` does (checked again on 2026-11-29);
+- its service accounts need the `privileged` SCC and the chart's `selinux.enabled: true`: its
+  installer runs unprivileged in both of its modes, so an enforcing node needs its SELinux policy;
+- use kata-deploy 4.4.0 or later. 4.3.1's policy let its CRI stage create CRI-O's drop-in under
+  `/etc/crio/crio.conf.d` (labelled `container_config_t` on OKD) but not append to it, so the stage
+  failed and the Helm release with it (kata-containers#14139, fixed in 4.4.0). With 4.4.0 the
+  release deploys, writes `99-kata-deploy` and labels the node on its own, as
+  `hack/lanes/okd-sno.sh kata` checks (2026-11-29);
 - the Go shim's pods were killed as soon as they started (CRI-O 1.35 reported the sandbox not
   ready); the Rust shim (`kata-qemu-runtime-rs`) works.
 

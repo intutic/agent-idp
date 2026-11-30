@@ -247,7 +247,8 @@ use `sandbox.runtime: kata` instead map it with `operator.env.runtimeClassNames`
     error ... No such file or directory".
 
   Then every shim runs: M58 passed under `kata-qemu-runtime-rs`, `kata-qemu` and `kata-clh` on the
-  GCE KVM lane (kata-deploy 4.3.1, 2026-11-29).
+  GCE KVM lane (kata-deploy 4.3.1, 2026-11-29), and under `kata-qemu-runtime-rs` again with
+  kata-deploy 4.4.0 the same day.
 - On arm64, kata-deploy enables only its QEMU shims. Firecracker (`kata-fc`) is amd64-only and
   needs containerd's devmapper snapshotter; Kata's GPU and confidential-computing classes need
   their own hardware. A class can name any of their RuntimeClasses, and the platform does not
@@ -267,7 +268,7 @@ image needs `sh` and `python3`.
 | `substrate-gvisor` | [substrate-gvisor.yaml](../conformance/sandbox/substrate-gvisor.yaml) | all 13 checks and the images profile, kind, 2026-11-16 |
 | `substrate-microvm` | [substrate-microvm.yaml](../conformance/sandbox/substrate-microvm.yaml) | all 13 checks with KVM (GCE KVM lane), 2026-11-16 |
 | `kata` (agent-sandbox, `kata-clh`) | [kata.yaml](../conformance/sandbox/kata.yaml) | all 13 checks and the images profile with KVM (GCE KVM lane, kata-deploy 4.3.1), 2026-11-16 |
-| `kata-qemu-runtime-rs` (agent-sandbox, Kata's default shim) | [kata-qemu-runtime-rs.yaml](../conformance/sandbox/kata-qemu-runtime-rs.yaml) | all 13 checks and the images profile, in kind with KVM (GCE KVM lane, `hack/kind/install-kata.sh`), 2026-11-29 |
+| `kata-qemu-runtime-rs` (agent-sandbox, Kata's default shim) | [kata-qemu-runtime-rs.yaml](../conformance/sandbox/kata-qemu-runtime-rs.yaml) | all 13 checks and the images profile, in kind with KVM (GCE KVM lane, `hack/kind/install-kata.sh`), 2026-11-29, kata-deploy 4.4.0 |
 | `kubevirt-ubuntu` (external, [KubeVirt](../../providers/kubevirt/README.md)) | [kubevirt-ubuntu.yaml](../conformance/sandbox/kubevirt-ubuntu.yaml) | all 13 checks with KVM (GCE KVM lane, M64), 2026-11-16; the images profile does not apply (a VM boots its template's disk) |
 | `kubevirt-ubuntu`, arm64 without KVM | [kubevirt-ubuntu-arm64-emulated.yaml](../conformance/sandbox/kubevirt-ubuntu-arm64-emulated.yaml) | all 13 checks by emulation on kind on Apple silicon (Docker Desktop, M64 with `E2E_KUBEVIRT_EMULATION=1`, 35 minutes), with the provider's emulated CPU, 2026-11-29 |
 

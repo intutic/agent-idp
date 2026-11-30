@@ -266,24 +266,29 @@ func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, detector
 	if err != nil {
 		return nil, err
 	}
+	// The seasonal model fits the SeasonDays of complete hours before each judged bucket's own
+	// hour. The judged buckets can straddle an hour boundary (a pass just after it re-judges the
+	// previous hour's last minutes), so the hours are fetched once for the earliest judged hour
+	// and each bucket takes its own window: a window ending at the current hour would fit a
+	// minute against its own, still-moving hour (found live, M24b: baseline 8 for a seeded 12).
+	nh := analytics.SeasonDays * analytics.SeasonPeriod
+	firstJudged := from.Add(time.Duration(analyticsHistory) * analyticsBucket)
+	hourBase := firstJudged.Truncate(time.Hour).Add(-time.Duration(nh) * time.Hour)
 	hourly := map[string][]float64{}
-	hourlyStart := 0
 	if detector.Name() == analytics.ModelSeasonal {
-		hourEnd := end.Truncate(time.Hour) // the current hour is incomplete
-		hourFrom := hourEnd.Add(-analytics.SeasonDays * analytics.SeasonPeriod * time.Hour)
-		hourlyStart = hourFrom.UTC().Hour()
-		hours, err := r.Store.Buckets(ctx, agent, hourFrom, hourEnd, time.Hour)
+		hourEnd := end.Add(-analyticsBucket).Truncate(time.Hour) // the last judged bucket's hour
+		hours, err := r.Store.Buckets(ctx, agent, hourBase, hourEnd, time.Hour)
 		if err != nil {
 			return nil, err
 		}
-		nh := analytics.SeasonDays * analytics.SeasonPeriod
+		total := int(hourEnd.Sub(hourBase) / time.Hour)
 		for _, m := range analytics.Metrics {
-			hourly[m.Name] = make([]float64, nh)
+			hourly[m.Name] = make([]float64, total)
 		}
 		perMinute := float64(time.Hour / analyticsBucket)
 		for _, b := range hours {
-			i := int(b.Start.Sub(hourFrom) / time.Hour)
-			if i < 0 || i >= nh {
+			i := int(b.Start.Sub(hourBase) / time.Hour)
+			if i < 0 || i >= total {
 				continue
 			}
 			hourly[analytics.MetricCalls.Name][i] = float64(b.Calls) / perMinute
@@ -311,9 +316,16 @@ func (r *AnalyticsReconciler) detect(ctx context.Context, agent string, detector
 	var out []detectedAnomaly
 	for i := analyticsHistory; i < n; i++ {
 		start := from.Add(time.Duration(i) * analyticsBucket)
+		// This bucket's seasonal window: the nh complete hours before its own hour.
+		k := int(start.Truncate(time.Hour).Sub(hourBase)/time.Hour) - nh
+		hourlyStart := hourBase.Add(time.Duration(k) * time.Hour).UTC().Hour()
 		for _, m := range analytics.Metrics {
 			s := series[m.Name]
-			res := detector.Detect(m, analytics.Series{History: s[i-analyticsHistory : i], Hourly: hourly[m.Name],
+			var h []float64
+			if hs := hourly[m.Name]; hs != nil {
+				h = hs[k : k+nh]
+			}
+			res := detector.Detect(m, analytics.Series{History: s[i-analyticsHistory : i], Hourly: h,
 				HourOfDay: start.UTC().Hour(), HourlyStart: hourlyStart}, s[i], cfg)
 			if !res.Anomalous {
 				continue

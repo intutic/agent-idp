@@ -79,7 +79,7 @@ hack/lanes/okd-sno.sh prepare            # storage, CustomNoUpgrade gates, CRI-O
 hack/lanes/okd-sno.sh images             # the platform's images, built on the node
 hack/lanes/okd-sno.sh substrate          # SCCs, then kagent 1.0 with Agent Substrate
 hack/lanes/okd-sno.sh platform           # cert-manager, agent-sandbox, the chart
-hack/lanes/okd-sno.sh kata               # kata-deploy and CRI-O's runtime-rs handler
+hack/lanes/okd-sno.sh kata               # kata-deploy 4.4.0 with its SELinux policy, runtime-rs only
 hack/lanes/okd-sno.sh down               # deletes everything up created
 ```
 
@@ -115,6 +115,10 @@ Sandbox conformance (`docs/conformance/sandbox/okd/`): Kata 14/14, the images pr
 Substrate's gVisor 13/13 (a Substrate class takes no per-sandbox image, so its images profile is
 not run).
 
+Run again the same evening from a fresh VM with kata-deploy 4.4.0 and the scripted `kata` step
+unaltered: the release deployed, **M59 4/4, M58 2/2**, Kata conformance 14/14 (the report in
+`docs/conformance/sandbox/okd/` is that run's).
+
 What the run found and fixed:
 
 - **Postgres did not start under `restricted-v2`.** The chart's three Postgres Deployments (metering,
@@ -132,11 +136,11 @@ What the run found and fixed:
   (sshd is not up for minutes after the install reboots, and `prepare` reboots again) and reads the
   registry's address from a file, since the API is reachable only through that tunnel; `wait` also
   waits for the ClusterVersion, which trails the operators.
-- **kata-deploy 4.3.1 cannot finish on OKD.** Its installer runs unprivileged in both of its modes,
-  so an enforcing node needs its SELinux policy; that policy's CRI stage cannot write
-  `/etc/crio/crio.conf.d`, which OKD labels `container_config_t`, and the release's hook fails.
-  The stages that matter succeed (the policy, the shim under `/opt/kata`), so the script installs
-  only the runtime-rs shim, writes CRI-O's handler itself and treats the failed release as expected.
-  Lane D hit the same wall by hand on 2026-11-13.
+- **kata-deploy 4.3.1 could not finish on OKD.** Its SELinux policy let the CRI stage create CRI-O's
+  drop-in (`/etc/crio/crio.conf.d`, `container_config_t`) but not append to it, so the stage and
+  the release's hook failed; lane D hit the same wall by hand on 2026-11-13. Upstream fixed the
+  policy in 4.4.0 (kata-containers#14139, #14140), and the lane now pins 4.4.0: on the second run
+  that day the release deployed, wrote `99-kata-deploy` itself and labelled the node, with no
+  hand-written handler.
 
 Delete the VM, its disks, the image, the DNS zone and the lane NAT the same day (`down`).

@@ -14,8 +14,9 @@ source "${ROOT_DIR}/hack/versions.env"
 NS="${SUBSTRATE_NAMESPACE:-ate-system}"
 BUCKET="${MICROVM_ASSET_BUCKET:-ate-snapshots}"
 ARCH="${MICROVM_ARCH:-amd64}"
-# Substrate's ate-setup pins these beside its template (cmd/ate-setup/internal/steps/microvm.go).
-KATA_VERSION="${KATA_VERSION:-4.3.1}"
+# Substrate's ate-setup pins these beside its template (cmd/ate-setup/internal/steps/microvm.go):
+# its Kata, not the platform's kata-deploy (KATA_VERSION), or the template's digests do not match.
+KATA_VERSION="${SUBSTRATE_KATA_VERSION}"
 CLOUD_HYPERVISOR_VERSION="${CLOUD_HYPERVISOR_VERSION:-v53.0}"
 TEMPLATE_URL="https://raw.githubusercontent.com/agent-substrate/substrate/v${SUBSTRATE_VERSION}/manifests/ate-install/sandboxconfig-microvm.yaml.tmpl"
 

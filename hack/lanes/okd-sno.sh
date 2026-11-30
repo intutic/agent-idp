@@ -16,7 +16,7 @@
 #   hack/lanes/okd-sno.sh substrate         # SCC grants, then kagent 1.0 with Substrate
 #   hack/lanes/okd-sno.sh platform          # cert-manager, agent-sandbox, the chart (with Substrate
 #                                           # sandbox services and metering, for M54)
-#   hack/lanes/okd-sno.sh kata              # kata-deploy, and the runtime-rs handler for CRI-O
+#   hack/lanes/okd-sno.sh kata              # kata-deploy, its SELinux policy and the runtime-rs shim
 #   hack/lanes/okd-sno.sh down              # deletes everything `up` created
 #   hack/lanes/okd-sno.sh ssh [cmd]         # a shell on the node, as core
 #
@@ -371,33 +371,17 @@ platform)
   ;;
 kata)
   use_lane
-  # kata-deploy 4.3.1 in its default job mode, with its SELinux policy (its installer runs
-  # unprivileged in either mode, so it needs the policy on an enforcing node) and only the Rust
-  # shim, the one whose pods live under CRI-O 1.35. Its stages load the policy and put the shim in
-  # /opt/kata, but the cri stage's domain cannot write OKD's /etc/crio/crio.conf.d (labelled
-  # container_config_t), so that stage fails and fails the release's hook: the handler is written
-  # here, and the node labelled as kata-deploy would. The release then reads failed; the shim's
-  # binary is what counts.
+  # kata-deploy in its default job mode with its SELinux policy (its installer runs unprivileged,
+  # so an enforcing node needs the policy; KATA_VERSION 4.4.0 is the first whose policy lets the CRI
+  # stage append to CRI-O's drop-in, kata-containers#14139) and only the Rust shim, the one whose
+  # pods live under CRI-O 1.35. kata-deploy writes CRI-O's handler and labels the node itself.
   kubectl create namespace kata-deploy --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   oc_scc() { kubectl create clusterrolebinding "agentidp-lane-scc-$1-$(echo "$2" | tr ':/' '--')" --clusterrole "system:openshift:scc:$1" "--$3=$2" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; }
   oc_scc privileged system:serviceaccounts:kata-deploy group
   helm upgrade --install kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy \
     --version "${KATA_VERSION}" --namespace kata-deploy --set selinux.enabled=true \
-    --set shims.disableAll=true --set shims.qemu-runtime-rs.enabled=true --wait --timeout 20m ||
-    echo "kata-deploy's release failed (its cri stage, expected on OKD): checking the shim it installed" >&2
-  ssh_node "test -x /opt/kata/runtime-rs/bin/containerd-shim-kata-v2" ||
-    { echo "no runtime-rs shim on the node: kubectl -n kata-deploy logs -l kata-deploy-job-dispatcher/owner=kata-deploy-install --all-containers" >&2; exit 1; }
-  ssh_node "sudo tee /etc/crio/crio.conf.d/99-kata-deploy >/dev/null <<'EOF'
-[crio.runtime.runtimes.kata-qemu-runtime-rs]
-runtime_path = \"/opt/kata/runtime-rs/bin/containerd-shim-kata-v2\"
-runtime_type = \"vm\"
-runtime_root = \"/run/vc\"
-runtime_config_path = \"/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml\"
-privileged_without_host_devices = true
-EOF
-sudo systemctl restart crio"
-  node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
-  kubectl label node "${node}" katacontainers.io/kata-runtime=true kata-deploy.katacontainers.io/default=true --overwrite >/dev/null
+    --set shims.disableAll=true --set shims.qemu-runtime-rs.enabled=true --wait --timeout 20m
+  kubectl wait node --all --for=jsonpath='{.metadata.labels.katacontainers\.io/kata-runtime}'=true --timeout=5m >/dev/null
   kubectl get runtimeclass kata-qemu-runtime-rs
   ;;
 ssh)

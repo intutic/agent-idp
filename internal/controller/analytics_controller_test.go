@@ -189,6 +189,32 @@ var _ = Describe("AnalyticsReconciler", func() {
 		Expect(drain(rec)).To(ContainElement(ContainSubstring("model seasonal)")))
 	})
 
+	It("fits a minute judged after the hour turns against the hours before its own, not its own hour (M24b)", func() {
+		ns := newNamespace()
+		Expect(k8sClient.Create(ctx, &platformv1beta1.TelemetryPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "rhythm", Namespace: ns},
+			Spec:       platformv1beta1.TelemetryPolicySpec{Default: true, Analytics: platformv1beta1.TelemetryAnalyticsSpec{Model: "seasonal"}},
+		})).To(Succeed())
+		ma := newAgent(ns, nil)
+		// Twenty seconds into 13:00, the pass still re-judges 12:59. 12:00's hour is fifty calls a
+		// minute: a fit that included it would expect far more than the steady two at 12:00.
+		afterHour := time.Date(2026, 9, 18, 13, 0, 20, 0, time.UTC)
+		lastOfHour := afterHour.Truncate(time.Hour).Add(-time.Minute)
+		ownHour := lastOfHour.Truncate(time.Hour)
+		store := &fakeAnalyticsStore{anomalies: map[string]metering.Anomaly{}, override: map[time.Time]metering.Bucket{
+			ownHour:    {Start: ownHour, Calls: 50 * 60, Tokens: 300 * 60},
+			lastOfHour: {Start: lastOfHour, Calls: 40, Tokens: 6000},
+		}}
+		r := &AnalyticsReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Store: store, Recorder: record.NewFakeRecorder(10),
+			Now: func() time.Time { return afterHour }}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: ma.Name}})
+		Expect(err).NotTo(HaveOccurred())
+		a, ok := store.anomalies[fmt.Sprintf("%s/calls/%s", litellm.KeyAlias(ns, ma.Name), lastOfHour)]
+		Expect(ok).To(BeTrue(), "12:59's burst should be recorded: %v", store.anomalies)
+		Expect(a.Model).To(Equal("seasonal"))
+		Expect(a.Baseline).To(BeNumerically("~", 2, 0.5), "the baseline is the steady week's two a minute")
+	})
+
 	It("judges a minute's shape with an isolation forest fitted to the agent's week, explaining the verdict", func() {
 		ns := newNamespace()
 		Expect(k8sClient.Create(ctx, &platformv1beta1.TelemetryPolicy{

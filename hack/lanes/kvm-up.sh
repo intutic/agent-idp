@@ -8,7 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 VM="${KVM_VM:-agentidp-kvm}"
 KUBECONFIG_OUT="${KVM_KUBECONFIG:-/tmp/agentidp-kvm-kubeconfig.yaml}"
-KATA_VERSION="${KATA_VERSION:-4.3.1}"
+# shellcheck source=/dev/null
+. hack/versions.env
 
 command -v limactl >/dev/null || { echo "install Lima first: brew install lima" >&2; exit 1; }
 if ! limactl list -q 2>/dev/null | grep -qx "${VM}"; then
