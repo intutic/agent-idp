@@ -88,7 +88,8 @@ spec:
 
 - **The engine image** is `images/vllm-aibrix-kvcache`: vLLM `AIBRIX_KVCACHE_VLLM_VERSION`
   (v0.19.1) with AIBrix's `aibrix-kvcache` `AIBRIX_KVCACHE_VERSION` (0.8.0), compiled against
-  that vLLM's torch. Build and push it yourself: the operator's own vLLM image has no connector.
+  that vLLM's torch. Build and push it yourself: the operator's own vLLM image has no connector. CI
+  builds it (`.github/workflows/kvcache-image.yml`) whenever it or its pins change, and does not publish it.
   Three things decide the pins (found 2026-11-30):
   - The connector needs a vLLM that keeps the attention backends' `get_kv_cache_shape`, which
     v0.29 removed.

@@ -1,0 +1,72 @@
+name: KV cache engine image
+
+# images/vllm-aibrix-kvcache, the engine image of a ServingClass's aibrix.kvCache: built (not
+# pushed) whenever it or its pins change. The build compiles aibrix-kvcache against the vLLM
+# image's torch, and its last step fails unless the compiled CUDA ops load into that torch. The
+# connector itself needs a GPU: M61b runs it on the GKE serving lane.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - images/vllm-aibrix-kvcache/**
+      - hack/versions.env
+      - .github/workflows/kvcache-image.yml
+  pull_request:
+    paths:
+      - images/vllm-aibrix-kvcache/**
+      - hack/versions.env
+      - .github/workflows/kvcache-image.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    name: Build vllm-aibrix-kvcache
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # vLLM's CUDA image is about 25 GB unpacked: room for it, by removing toolchains this job
+      # does not use.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker system prune -af >/dev/null
+          df -h /
+
+      - name: Read the pins
+        id: pins
+        run: |
+          . hack/versions.env
+          test -n "${AIBRIX_KVCACHE_VLLM_VERSION}" && test -n "${AIBRIX_KVCACHE_VERSION}"
+          echo "vllm=${AIBRIX_KVCACHE_VLLM_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "kvcache=${AIBRIX_KVCACHE_VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build
+        env:
+          VLLM_VERSION: ${{ steps.pins.outputs.vllm }}
+          AIBRIX_KVCACHE_VERSION: ${{ steps.pins.outputs.kvcache }}
+        run: |
+          DOCKER_BUILDKIT=1 docker build --progress=plain \
+            --build-arg "VLLM_VERSION=${VLLM_VERSION}" --build-arg "AIBRIX_KVCACHE_VERSION=${AIBRIX_KVCACHE_VERSION}" \
+            -t vllm-aibrix-kvcache:ci images/vllm-aibrix-kvcache
+
+      - name: Check the logging configuration
+        run: |
+          docker run --rm --entrypoint python3 vllm-aibrix-kvcache:ci -c '
+          import json, os
+          cfg = json.load(open(os.environ["VLLM_LOGGING_CONFIG_PATH"]))
+          assert "aibrix_kvcache" in cfg["loggers"], cfg["loggers"]
+          print("the connector logs through", os.environ["VLLM_LOGGING_CONFIG_PATH"])'
