@@ -543,6 +543,25 @@ Each slice has a live gate and waits for a go-ahead before the next.
   kind (Docker Desktop, 13/13 conformance checks); M58 2/2 and kata-qemu-runtime-rs conformance
   14/14 on the GCE KVM lane. Kata still needs `/dev/kvm`.
 
+## Part 3: what part 2 left out, reviewed — 2026-11-30
+
+The user asked which "Not building" rows could be built, then to build them.
+
+| # | Milestone | Slice | Gate |
+|---|---|---|---|
+| 25 | | Per-sandbox images on Substrate: already built on 2026-11-15 (Native services make an ActorTemplate per image); the stale rows corrected | Documents |
+| 26 | M60c | Evaluations from a `PipelineBinding`: `spec.eval` and the `EvalRun` kind, started by hand, per event or on an agent's change. Done 2026-11-30: envtest; M60c 3/3 on the GCE kind lab, M60 and M19b beside it | envtest; kind |
+| 27 | M58b | Kata on Firecracker | GCE KVM lane |
+| 28 | M60d | Harbor compose tasks and image builds in Kata sandboxes | GCE KVM lane |
+| 29 | M61b | AIBrix KVCache: KV offload to host memory, and a shared cache over TCP | GKE GPU lane |
+
+Checked on GCE, 2026-11-30, and kept out: a TDX Confidential VM with nested virtualization on has
+no VMX in the guest (no `/dev/kvm`), so no Kata, confidential or not, runs in a confidential VM;
+an L4 VM with nested virtualization has `/dev/kvm` but no IOMMU groups, so `vfio-pci` cannot take
+the GPU (error -22) and Kata GPU classes cannot run on GCE; Google's only bare-metal machines with
+GPUs are Arm. Per-sandbox images on KubeVirt stay out: a VM sandbox from a caller's image is a Kata
+class.
+
 ## Not building
 
 Part 1's list (an out-of-tree contract, KubeVirt, NIM, KAI Scheduler, MultiKueue, a snapshot
@@ -550,11 +569,11 @@ location per class, changing an agent's class) was superseded on 2026-11-14 (Dec
 part 2 leaves out is recorded in [deferred.md](deferred.md), as a trigger row where a condition
 can be checked and under "Not building" otherwise:
 
-- AIBrix's gateway, StormService, KVCache and RayClusterFleet.
+- AIBrix's gateway, StormService and RayClusterFleet (part 3 builds KVCache).
 - Kubeflow Pipelines' multi-user mode; Data Science Pipelines as a pipeline provider.
-- Kata's Firecracker, GPU and confidential classes.
-- Harbor's compose tasks and an in-cluster image builder; an eval submit path on
-  `PipelineBinding`.
+- Kata's GPU and confidential classes (part 3 builds Firecracker).
+- Harbor's compose tasks and an in-cluster image builder (part 3 builds both in Kata sandboxes).
 - A Puter per tenant from a custom resource.
 - An operator that installs any of these upstreams: bootstrap and the adopter do (D7).
-- External classes for ManagedAgent harnesses; per-sandbox images on Substrate and KubeVirt.
+- External classes for ManagedAgent harnesses; per-sandbox images on KubeVirt (Substrate classes
+  take them since 2026-11-15, above).

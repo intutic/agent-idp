@@ -112,8 +112,8 @@ the VM to an installed cluster in an hour, the boot-disk swap scripted. **M59 4/
 sandbox on guest kernel 6.18 over the node's 6.12), M54 4/4** (the hour-long `[long]` spec left
 out): commands, uploads, suspend and resume, billing and clean-up of Substrate actors on OKD.
 Sandbox conformance (`docs/conformance/sandbox/okd/`): Kata 14/14, the images profile included;
-Substrate's gVisor 13/13 (a Substrate class takes no per-sandbox image, so its images profile is
-not run).
+Substrate's gVisor 13/13 (the run gave no `--caller-image`, so its images profile was skipped; on
+kind it passes).
 
 Run again the same evening from a fresh VM with kata-deploy 4.4.0 and the scripted `kata` step
 unaltered: the release deployed, **M59 4/4, M58 2/2**, Kata conformance 14/14 (the report in

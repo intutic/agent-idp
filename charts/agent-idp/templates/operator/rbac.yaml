@@ -278,6 +278,7 @@ rules:
   - delete
   - get
   - list
+  - watch
 - apiGroups:
   - cilium.io
   resources:
@@ -468,6 +469,7 @@ rules:
   - agentcards
   - agentsessions
   - agentworkflows
+  - evalruns
   - managedagents
   - memorybindings
   - modelartifacts
@@ -492,6 +494,7 @@ rules:
   - agentsessions/status
   - agentworkflows/status
   - approvalrequests/status
+  - evalruns/status
   - fleetclusters/status
   - managedagents/status
   - memorybindings/status
@@ -519,6 +522,7 @@ rules:
   resources:
   - agentsessions/finalizers
   - agentworkflows/finalizers
+  - evalruns/finalizers
   - managedagents/finalizers
   - memorybindings/finalizers
   - modelartifacts/finalizers

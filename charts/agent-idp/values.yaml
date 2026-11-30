@@ -225,6 +225,13 @@ runtimeConnector:
     repository: ghcr.io/intutic/connector
     tag: dev
 
+evalRunner:
+  # images/harbor-runner: the Job an EvalRun runs, a PipelineBinding's evaluation
+  # (spec.eval, docs/guides/harbor.md). spec.eval.image overrides it per binding.
+  image:
+    repository: ghcr.io/intutic/harbor-runner
+    tag: dev
+
 sandboxService:
   # cmd/sandbox-server image: one Deployment per SandboxService, serving TrueForge's sandbox
   # provider contract from the platform's sandboxes (docs/guides/trueforge.md).

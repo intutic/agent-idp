@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
@@ -63,6 +64,7 @@ const (
 // +kubebuilder:rbac:groups=argoproj.io,resources=eventsources;sensors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=argoproj.io,resources=clusterworkflowtemplates;workflowtemplates,verbs=get;list;watch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=platform.agentidp.io,resources=evalruns,verbs=create
 
 // PipelineBindingReconciler gives PipelineBinding a controller (row 6, M19b). Until
 // 2026-09-25 the kind had none: spec.trigger's "argo-events" value was reserved and
@@ -138,6 +140,9 @@ func (r *PipelineBindingReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		r.reconcileTemplates(ctx, pb)
 		r.reconcileOnboarding(ctx, pb)
 		pb.Status.EventSource, pb.Status.Sensor, pb.Status.WebhookURL = "", "", ""
+	}
+	if err := r.reconcileEvalOnChange(ctx, pb); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := r.Status().Update(ctx, pb); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -233,7 +238,9 @@ func (r *PipelineBindingReconciler) reconcileEvents(ctx context.Context, pb *pla
 		return nil
 	}
 	target := &platformv1beta1.AgentWorkflow{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: pb.Namespace, Name: pb.Spec.Events.Target.WorkflowRef}, target); err != nil {
+	if pb.Spec.Events.Target.Eval {
+		target = nil
+	} else if err := r.Get(ctx, client.ObjectKey{Namespace: pb.Namespace, Name: pb.Spec.Events.Target.WorkflowRef}, target); err != nil {
 		if apierrors.IsNotFound(err) {
 			setCondition(&pb.Status.Conditions, pb.Generation, conditionPipelineBindingEventsReady, metav1.ConditionFalse, "TargetWorkflowNotFound",
 				fmt.Sprintf("AgentWorkflow %q not found in %s", pb.Spec.Events.Target.WorkflowRef, pb.Namespace))
@@ -256,7 +263,14 @@ func (r *PipelineBindingReconciler) reconcileEvents(ctx context.Context, pb *pla
 	if err := r.Applier.Apply(ctx, source, nil); err != nil {
 		return fmt.Errorf("applying EventSource: %w", err)
 	}
-	sensor, err := argoevents.BuildSensor(pb, target, r.pipelinesNamespace(), r.sensorServiceAccount())
+	var sensor *unstructured.Unstructured
+	runs := "EvalRun of the binding's eval"
+	if target == nil {
+		sensor, err = argoevents.BuildEvalSensor(pb, r.pipelinesNamespace(), r.sensorServiceAccount())
+	} else {
+		sensor, err = argoevents.BuildSensor(pb, target, r.pipelinesNamespace(), r.sensorServiceAccount())
+		runs = "AgentWorkflow " + target.Name
+	}
 	if err != nil {
 		return err
 	}
@@ -269,11 +283,43 @@ func (r *PipelineBindingReconciler) reconcileEvents(ctx context.Context, pb *pla
 		pb.Status.WebhookURL = argoevents.WebhookURL(pb, r.pipelinesNamespace())
 	}
 	setCondition(&pb.Status.Conditions, pb.Generation, conditionPipelineBindingEventsReady, metav1.ConditionTrue, "EventsApplied",
-		fmt.Sprintf("EventSource and Sensor %s in %s start AgentWorkflow %s per event", source.GetName(), r.pipelinesNamespace(), target.Name))
+		fmt.Sprintf("EventSource and Sensor %s in %s start an %s per event", source.GetName(), r.pipelinesNamespace(), runs))
 	// The trigger runs a snapshot of the target; the templates condition is about the
 	// reconciler path and reads True here so the aggregate is honest.
 	setCondition(&pb.Status.Conditions, pb.Generation, conditionPipelineBindingTemplatesResolved, metav1.ConditionTrue, "EventDriven", "")
 	setCondition(&pb.Status.Conditions, pb.Generation, conditionPipelineBindingOnboardingSubmitted, metav1.ConditionTrue, "EventDriven", "")
+	return nil
+}
+
+// reconcileEvalOnChange starts an EvalRun when spec.eval.agent.runOnChange is set and the
+// agent, Ready, has a generation no run was started for. The generation is recorded in the
+// binding's status in the same update that follows, so a failed status write repeats at most
+// one run.
+func (r *PipelineBindingReconciler) reconcileEvalOnChange(ctx context.Context, pb *platformv1beta1.PipelineBinding) error {
+	ev := pb.Spec.Eval
+	if ev == nil || ev.Agent == nil || !ev.Agent.RunOnChange {
+		return nil
+	}
+	agent := &platformv1beta1.ManagedAgent{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: pb.Namespace, Name: ev.Agent.Name}, agent); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if agent.Generation == pb.Status.EvalAgentGeneration || !conditionTrue(agent.Status.Conditions, platformv1beta1.ConditionReady) {
+		return nil
+	}
+	run := &platformv1beta1.EvalRun{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: pb.Name + "-",
+			Namespace:    pb.Namespace,
+			Labels:       map[string]string{argoevents.LabelBinding: pb.Namespace + "." + pb.Name},
+		},
+		Spec: platformv1beta1.EvalRunSpec{PipelineBindingRef: pb.Name},
+	}
+	if err := r.Create(ctx, run); err != nil {
+		return fmt.Errorf("creating EvalRun for %s generation %d: %w", agent.Name, agent.Generation, err)
+	}
+	logf.FromContext(ctx).Info("Created EvalRun for a changed agent", "evalRun", run.Name, "agent", agent.Name, "generation", agent.Generation)
+	pb.Status.EvalAgentGeneration, pb.Status.LastEvalRun = agent.Generation, run.Name
 	return nil
 }
 
@@ -308,12 +354,16 @@ func (r *PipelineBindingReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&platformv1beta1.PipelineBinding{}).
 		Named("pipelinebinding").
-		Watches(&platformv1beta1.ManagedAgent{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		Watches(&platformv1beta1.ManagedAgent{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 			ma, ok := obj.(*platformv1beta1.ManagedAgent)
-			if !ok || ma.Spec.PipelineBindingRef == "" {
+			if !ok {
 				return nil
 			}
-			return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: ma.Namespace, Name: ma.Spec.PipelineBindingRef}}}
+			out := r.bindingsEvaluating(ctx, ma)
+			if ma.Spec.PipelineBindingRef != "" {
+				out = append(out, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: ma.Namespace, Name: ma.Spec.PipelineBindingRef}})
+			}
+			return out
 		})).
 		Watches(&platformv1beta1.AgentWorkflow{}, handler.EnqueueRequestsFromMapFunc(r.bindingsTargeting)).
 		Complete(r)
@@ -331,6 +381,22 @@ func (r *PipelineBindingReconciler) bindingsTargeting(ctx context.Context, obj c
 		pb := &list.Items[i]
 		if pb.Spec.Events != nil && pb.Spec.Events.Target.WorkflowRef == obj.GetName() {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pb)})
+		}
+	}
+	return out
+}
+
+// bindingsEvaluating maps a ManagedAgent to the bindings in its namespace that evaluate it on
+// change, so a new generation starts a run without waiting for the requeue.
+func (r *PipelineBindingReconciler) bindingsEvaluating(ctx context.Context, ma *platformv1beta1.ManagedAgent) []reconcile.Request {
+	var list platformv1beta1.PipelineBindingList
+	if err := r.List(ctx, &list, client.InNamespace(ma.Namespace)); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range list.Items {
+		if ev := list.Items[i].Spec.Eval; ev != nil && ev.Agent != nil && ev.Agent.RunOnChange && ev.Agent.Name == ma.Name {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 		}
 	}
 	return out

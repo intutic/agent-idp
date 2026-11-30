@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -30,7 +31,8 @@ type PipelineBindingWorkflowTemplates struct {
 	// finetune names the fine-tune/export WorkflowTemplate.
 	// +optional
 	Finetune string `json:"finetune,omitempty"`
-	// eval names an evaluation-harness WorkflowTemplate.
+	// eval names an evaluation-harness WorkflowTemplate. It is only checked to exist; the
+	// binding's own evaluation, which the platform runs, is spec.eval.
 	// +optional
 	Eval string `json:"eval,omitempty"`
 }
@@ -81,18 +83,110 @@ type PipelineBindingWebhookEvent struct {
 	BodyKey string `json:"bodyKey,omitempty"`
 }
 
-// PipelineBindingEventTarget names the AgentWorkflow (in this binding's namespace) each
-// event runs a copy of.
+// PipelineBindingEventTarget names what each event runs: a copy of an AgentWorkflow (in this
+// binding's namespace), or the binding's evaluation (spec.eval) as an EvalRun.
+//
+// +kubebuilder:validation:XValidation:rule="has(self.workflowRef) != (has(self.eval) && self.eval)",message="exactly one of target.workflowRef or target.eval: true must be set"
 type PipelineBindingEventTarget struct {
 	// workflowRef is the AgentWorkflow whose spec is snapshotted into every run.
+	// +optional
+	WorkflowRef string `json:"workflowRef,omitempty"`
+
+	// eval starts an EvalRun of the binding's spec.eval per event.
+	// +optional
+	Eval bool `json:"eval,omitempty"`
+}
+
+// PipelineBindingEval is the binding's evaluation: a Harbor run (images/harbor-runner) as a Job
+// in the binding's namespace, its trials in a Native SandboxService's sandboxes. Each run is an
+// EvalRun, made by hand, per event (events.target.eval), or when the evaluated agent changes
+// (agent.runOnChange). It is a Job in the tenant's namespace rather than an Argo pipeline: the
+// pipelines of every tenant share one namespace and one ServiceAccount.
+type PipelineBindingEval struct {
+	// sandboxServiceRef names the Native SandboxService in this namespace whose sandboxes the
+	// trials run in. Its auth.serviceAccounts must list serviceAccountName.
+	// +kubebuilder:validation:MinLength=1
 	// +required
-	WorkflowRef string `json:"workflowRef"`
+	SandboxServiceRef string `json:"sandboxServiceRef"`
+
+	// serviceAccountName is the runner's ServiceAccount in this namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	ServiceAccountName string `json:"serviceAccountName"`
+
+	// args are `harbor run`'s arguments: the dataset or task path, the agent, the concurrency.
+	// Each run's Harbor job is named after its EvalRun unless args name one (--job-name).
+	// +kubebuilder:validation:MinItems=1
+	// +required
+	Args []string `json:"args"`
+
+	// agent evaluates a ManagedAgent in this namespace in place of a Harbor agent named in args.
+	// +optional
+	Agent *PipelineBindingEvalAgent `json:"agent,omitempty"`
+
+	// results uploads each run's trials and summary under url/<namespace>/<run>/.
+	// +optional
+	Results *PipelineBindingEvalResults `json:"results,omitempty"`
+
+	// env is added to the runner's environment: a model key for Harbor's own agents, a replay
+	// budget (AGENTIDP_REPLAY_BUDGET_USD).
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
+	// image overrides the operator's runner image.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// historyLimit is how many finished EvalRuns of this binding are kept; older ones are deleted.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=10
+	// +optional
+	HistoryLimit int32 `json:"historyLimit,omitempty"`
+}
+
+// PipelineBindingEvalAgent names the ManagedAgent an evaluation runs.
+type PipelineBindingEvalAgent struct {
+	// name is the ManagedAgent, in this namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	Name string `json:"name"`
+
+	// method is how the agent is evaluated: Replay runs the coding CLI its harness wraps with its
+	// model and instructions; Bridge sends each trial to the agent itself (docs/guides/harbor.md).
+	// +kubebuilder:validation:Enum=Replay;Bridge
+	// +kubebuilder:default=Replay
+	// +optional
+	Method string `json:"method,omitempty"`
+
+	// runOnChange starts an EvalRun whenever the agent's spec changes (its generation), once the
+	// agent is Ready, the first time included.
+	// +optional
+	RunOnChange bool `json:"runOnChange,omitempty"`
+}
+
+// PipelineBindingEvalResults is where a run's results go: any S3 API.
+type PipelineBindingEvalResults struct {
+	// url is s3://<bucket>/<prefix>.
+	// +kubebuilder:validation:Pattern=`^s3://[^/]+`
+	// +required
+	URL string `json:"url"`
+
+	// endpoint is the S3 API's URL, for a store other than AWS S3.
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// credentialsSecretRef names a Secret in this namespace with keys accessKeyId and
+	// secretAccessKey.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	CredentialsSecretRef string `json:"credentialsSecretRef"`
 }
 
 // PipelineBindingSpec defines the desired state of PipelineBinding — links a
 // ManagedAgent/ModelPool to Argo WorkflowTemplates and their trigger source.
 //
 // +kubebuilder:validation:XValidation:rule="(has(self.trigger) && self.trigger == 'argo-events') == has(self.events)",message="events is required with trigger argo-events, and only then"
+// +kubebuilder:validation:XValidation:rule="!has(self.events) || !has(self.events.target.eval) || !self.events.target.eval || has(self.eval)",message="events.target.eval needs spec.eval"
 type PipelineBindingSpec struct {
 	// workflowTemplates names the WorkflowTemplates this binding wires up.
 	// +required
@@ -109,6 +203,10 @@ type PipelineBindingSpec struct {
 	// events is the Argo Events wiring for trigger argo-events.
 	// +optional
 	Events *PipelineBindingEvents `json:"events,omitempty"`
+
+	// eval is the binding's evaluation, run as EvalRuns.
+	// +optional
+	Eval *PipelineBindingEval `json:"eval,omitempty"`
 
 	// artifactRepoRef optionally overrides the platform-default artifact repository
 	// (S3/GCS bucket reference) used by triggered pipeline runs.
@@ -138,6 +236,15 @@ type PipelineBindingStatus struct {
 	// workflowTemplates.onboarding, when that template is named.
 	// +optional
 	OnboardingRun string `json:"onboardingRun,omitempty"`
+
+	// evalAgentGeneration is the evaluated agent's generation the last runOnChange EvalRun was
+	// started for.
+	// +optional
+	EvalAgentGeneration int64 `json:"evalAgentGeneration,omitempty"`
+
+	// lastEvalRun is the EvalRun this controller started last.
+	// +optional
+	LastEvalRun string `json:"lastEvalRun,omitempty"`
 
 	// conditions represent the current state of the PipelineBinding resource.
 	// +listType=map

@@ -1,0 +1,10 @@
+apiVersion: platform.agentidp.io/v1beta1
+kind: EvalRun
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: evalrun-sample
+spec:
+  # A PipelineBinding with spec.eval (docs/guides/harbor.md#run-evaluations-from-a-pipelinebinding).
+  pipelineBindingRef: pipelinebinding-sample

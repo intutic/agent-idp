@@ -17,4 +17,5 @@ resources:
 - platform_v1beta1_platforminventory.yaml
 - platform_v1beta1_servingclass.yaml
 - platform_v1beta1_pipelineclass.yaml
+- platform_v1beta1_evalrun.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

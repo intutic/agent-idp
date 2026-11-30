@@ -140,6 +140,58 @@ Substrate actor. What differs from pod sandboxes:
   actor is suspended after a quarter of it (at most five minutes) and resumed by its next call.
 - Downloads go through the operator's relay, which carries the daemon's `GET /files` too.
 
+## Run evaluations from a PipelineBinding
+
+A `PipelineBinding` can carry the run as `spec.eval`, and the operator renders the Job above for
+each `EvalRun` of it: the sandbox service's URL and a token for it, the results store, the agent
+under test, then your `env`. An `EvalRun` starts by hand, per event of the binding's Argo Events
+source, or whenever the evaluated agent's spec changes:
+
+```yaml
+apiVersion: platform.agentidp.io/v1beta1
+kind: PipelineBinding
+metadata: {name: nightly, namespace: team-a}
+spec:
+  workflowTemplates: {}
+  trigger: argo-events
+  events:
+    calendar: {schedule: "0 3 * * *"}
+    target: {eval: true}                 # each tick creates an EvalRun
+  eval:
+    sandboxServiceRef: evals             # Native, and its auth lists the ServiceAccount below
+    serviceAccountName: harbor
+    args: ["-d", "terminal-bench@2.0", "-n", "4"]
+    agent: {name: coder, method: Replay, runOnChange: true}   # optional; or -a <agent> in args
+    results:
+      url: s3://models/evals
+      endpoint: http://minio.agentidp-system.svc.cluster.local:9000
+      credentialsSecretRef: object-store   # keys accessKeyId, secretAccessKey
+    historyLimit: 10                     # finished runs kept
+---
+apiVersion: platform.agentidp.io/v1beta1
+kind: EvalRun
+metadata: {name: by-hand, namespace: team-a}
+spec: {pipelineBindingRef: nightly}
+```
+
+```
+$ kubectl -n team-a get evalruns
+NAME      BINDING   PHASE       MEAN REWARD   AGE
+by-hand   nightly   Succeeded   0.75          9m
+```
+
+- **Status.** `status.summary` holds the runner's summary (trials, rewarded, errors, mean reward
+  and its standard error, where the results went); `status.agentGeneration` is the agent's
+  generation the run evaluated. The Job keeps its logs until `historyLimit` prunes the run.
+- **Pending runs say why.** A run waits, with the `Started` condition's reason, for the binding,
+  a Native service whose `auth.serviceAccounts` lists the runner's ServiceAccount, the agent and
+  the results Secret.
+- **The runner image** is the chart's `evalRunner.image`; `spec.eval.image` overrides it.
+- **Each Harbor job is named after its run** (`--job-name <run>`) unless `args` name one, so
+  results land under `<url>/<namespace>/<run>/`.
+- **Run on change** starts a run for each new generation of the agent once it is Ready, the first
+  included; the binding records the generation in `status.evalAgentGeneration`.
+
 ## Results in the object store
 
 With `AGENTIDP_RESULTS_URL` set to `s3://<bucket>/<prefix>`, the runner uploads each Harbor job's

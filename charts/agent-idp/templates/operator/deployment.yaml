@@ -144,6 +144,7 @@ spec:
         - {name: A2ACALLER_IMAGE, value: "{{ .Values.agentWorkflow.image.repository }}:{{ .Values.agentWorkflow.image.tag }}"}
         - {name: CONNECTOR_IMAGE, value: "{{ .Values.runtimeConnector.image.repository }}:{{ .Values.runtimeConnector.image.tag }}"}
         - {name: SANDBOX_SERVER_IMAGE, value: "{{ .Values.sandboxService.image.repository }}:{{ .Values.sandboxService.image.tag }}"}
+        - {name: HARBOR_RUNNER_IMAGE, value: "{{ .Values.evalRunner.image.repository }}:{{ .Values.evalRunner.image.tag }}"}
         - {name: SANDBOX_EXEC_IMAGE, value: "{{ .Values.sandboxService.execImage.repository }}:{{ .Values.sandboxService.execImage.tag }}"}
         - {name: SANDBOX_EXEC_SUBSTRATE_IMAGE, value: {{ .Values.sandboxService.substrateExecImage | quote }}}
         - {name: SANDBOX_NATS_IMAGE, value: {{ .Values.sandboxService.natsImage | quote }}}

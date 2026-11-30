@@ -48,6 +48,250 @@ spec:
                   artifactRepoRef optionally overrides the platform-default artifact repository
                   (S3/GCS bucket reference) used by triggered pipeline runs.
                 type: string
+              eval:
+                description: eval is the binding's evaluation, run as EvalRuns.
+                properties:
+                  agent:
+                    description: agent evaluates a ManagedAgent in this namespace
+                      in place of a Harbor agent named in args.
+                    properties:
+                      method:
+                        default: Replay
+                        description: |-
+                          method is how the agent is evaluated: Replay runs the coding CLI its harness wraps with its
+                          model and instructions; Bridge sends each trial to the agent itself (docs/guides/harbor.md).
+                        enum:
+                        - Replay
+                        - Bridge
+                        type: string
+                      name:
+                        description: name is the ManagedAgent, in this namespace.
+                        minLength: 1
+                        type: string
+                      runOnChange:
+                        description: |-
+                          runOnChange starts an EvalRun whenever the agent's spec changes (its generation), once the
+                          agent is Ready, the first time included.
+                        type: boolean
+                    required:
+                    - name
+                    type: object
+                  args:
+                    description: |-
+                      args are `harbor run`'s arguments: the dataset or task path, the agent, the concurrency.
+                      Each run's Harbor job is named after its EvalRun unless args name one (--job-name).
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                  env:
+                    description: |-
+                      env is added to the runner's environment: a model key for Harbor's own agents, a replay
+                      budget (AGENTIDP_REPLAY_BUDGET_USD).
+                    items:
+                      description: EnvVar represents an environment variable present
+                        in a Container.
+                      properties:
+                        name:
+                          description: |-
+                            Name of the environment variable.
+                            May consist of any printable ASCII characters except '='.
+                          type: string
+                        value:
+                          description: |-
+                            Variable references $(VAR_NAME) are expanded
+                            using the previously defined environment variables in the container and
+                            any service environment variables. If a variable cannot be resolved,
+                            the reference in the input string will be unchanged. Double $$ are reduced
+                            to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                            "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                            Escaped references will never be expanded, regardless of whether the variable
+                            exists or not.
+                            Defaults to "".
+                          type: string
+                        valueFrom:
+                          description: Source for the environment variable's value.
+                            Cannot be used if value is not empty.
+                          properties:
+                            configMapKeyRef:
+                              description: Selects a key of a ConfigMap.
+                              properties:
+                                key:
+                                  description: The key to select.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the ConfigMap or its
+                                    key must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fieldRef:
+                              description: |-
+                                Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                                spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                              properties:
+                                apiVersion:
+                                  description: Version of the schema the FieldPath
+                                    is written in terms of, defaults to "v1".
+                                  type: string
+                                fieldPath:
+                                  description: Path of the field to select in the
+                                    specified API version.
+                                  type: string
+                              required:
+                              - fieldPath
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            fileKeyRef:
+                              description: |-
+                                FileKeyRef selects a key of the env file.
+                                Requires the EnvFiles feature gate to be enabled.
+                              properties:
+                                key:
+                                  description: |-
+                                    The key within the env file. An invalid key will prevent the pod from starting.
+                                    The keys defined within a source may consist of any printable ASCII characters except '='.
+                                    During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
+                                  type: string
+                                optional:
+                                  default: false
+                                  description: |-
+                                    Specify whether the file or its key must be defined. If the file or key
+                                    does not exist, then the env var is not published.
+                                    If optional is set to true and the specified key does not exist,
+                                    the environment variable will not be set in the Pod's containers.
+
+                                    If optional is set to false and the specified key does not exist,
+                                    an error will be returned during Pod creation.
+                                  type: boolean
+                                path:
+                                  description: |-
+                                    The path within the volume from which to select the file.
+                                    Must be relative and may not contain the '..' path or start with '..'.
+                                  type: string
+                                volumeName:
+                                  description: The name of the volume mount containing
+                                    the env file.
+                                  type: string
+                              required:
+                              - key
+                              - path
+                              - volumeName
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            resourceFieldRef:
+                              description: |-
+                                Selects a resource of the container: only resources limits and requests
+                                (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                              properties:
+                                containerName:
+                                  description: 'Container name: required for volumes,
+                                    optional for env vars'
+                                  type: string
+                                divisor:
+                                  anyOf:
+                                  - type: integer
+                                  - type: string
+                                  description: Specifies the output format of the
+                                    exposed resources, defaults to "1"
+                                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                  x-kubernetes-int-or-string: true
+                                resource:
+                                  description: 'Required: resource to select'
+                                  type: string
+                              required:
+                              - resource
+                              type: object
+                              x-kubernetes-map-type: atomic
+                            secretKeyRef:
+                              description: Selects a key of a secret in the pod's
+                                namespace
+                              properties:
+                                key:
+                                  description: The key of the secret to select from.  Must
+                                    be a valid secret key.
+                                  type: string
+                                name:
+                                  default: ""
+                                  description: |-
+                                    Name of the referent.
+                                    This field is effectively required, but due to backwards compatibility is
+                                    allowed to be empty. Instances of this type with an empty value here are
+                                    almost certainly wrong.
+                                    More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                  type: string
+                                optional:
+                                  description: Specify whether the Secret or its key
+                                    must be defined
+                                  type: boolean
+                              required:
+                              - key
+                              type: object
+                              x-kubernetes-map-type: atomic
+                          type: object
+                      required:
+                      - name
+                      type: object
+                    type: array
+                  historyLimit:
+                    default: 10
+                    description: historyLimit is how many finished EvalRuns of this
+                      binding are kept; older ones are deleted.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  image:
+                    description: image overrides the operator's runner image.
+                    type: string
+                  results:
+                    description: results uploads each run's trials and summary under
+                      url/<namespace>/<run>/.
+                    properties:
+                      credentialsSecretRef:
+                        description: |-
+                          credentialsSecretRef names a Secret in this namespace with keys accessKeyId and
+                          secretAccessKey.
+                        minLength: 1
+                        type: string
+                      endpoint:
+                        description: endpoint is the S3 API's URL, for a store other
+                          than AWS S3.
+                        type: string
+                      url:
+                        description: url is s3://<bucket>/<prefix>.
+                        pattern: ^s3://[^/]+
+                        type: string
+                    required:
+                    - credentialsSecretRef
+                    - url
+                    type: object
+                  sandboxServiceRef:
+                    description: |-
+                      sandboxServiceRef names the Native SandboxService in this namespace whose sandboxes the
+                      trials run in. Its auth.serviceAccounts must list serviceAccountName.
+                    minLength: 1
+                    type: string
+                  serviceAccountName:
+                    description: serviceAccountName is the runner's ServiceAccount
+                      in this namespace.
+                    minLength: 1
+                    type: string
+                required:
+                - args
+                - sandboxServiceRef
+                - serviceAccountName
+                type: object
               events:
                 description: events is the Argo Events wiring for trigger argo-events.
                 properties:
@@ -65,13 +309,19 @@ spec:
                   target:
                     description: target names what every event runs.
                     properties:
+                      eval:
+                        description: eval starts an EvalRun of the binding's spec.eval
+                          per event.
+                        type: boolean
                       workflowRef:
                         description: workflowRef is the AgentWorkflow whose spec is
                           snapshotted into every run.
                         type: string
-                    required:
-                    - workflowRef
                     type: object
+                    x-kubernetes-validations:
+                    - message: 'exactly one of target.workflowRef or target.eval:
+                        true must be set'
+                      rule: has(self.workflowRef) != (has(self.eval) && self.eval)
                   webhook:
                     description: webhook fires on an HTTP POST to the EventSource's
                       service.
@@ -110,7 +360,9 @@ spec:
                   wires up.
                 properties:
                   eval:
-                    description: eval names an evaluation-harness WorkflowTemplate.
+                    description: |-
+                      eval names an evaluation-harness WorkflowTemplate. It is only checked to exist; the
+                      binding's own evaluation, which the platform runs, is spec.eval.
                     type: string
                   finetune:
                     description: finetune names the fine-tune/export WorkflowTemplate.
@@ -125,6 +377,9 @@ spec:
             x-kubernetes-validations:
             - message: events is required with trigger argo-events, and only then
               rule: (has(self.trigger) && self.trigger == 'argo-events') == has(self.events)
+            - message: events.target.eval needs spec.eval
+              rule: '!has(self.events) || !has(self.events.target.eval) || !self.events.target.eval
+                || has(self.eval)'
           status:
             description: status defines the observed state of PipelineBinding
             properties:
@@ -196,10 +451,19 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              evalAgentGeneration:
+                description: |-
+                  evalAgentGeneration is the evaluated agent's generation the last runOnChange EvalRun was
+                  started for.
+                format: int64
+                type: integer
               eventSource:
                 description: |-
                   eventSource and sensor name the Argo Events objects rendered in the pipelines
                   namespace for trigger argo-events.
+                type: string
+              lastEvalRun:
+                description: lastEvalRun is the EvalRun this controller started last.
                 type: string
               onboardingRun:
                 description: |-

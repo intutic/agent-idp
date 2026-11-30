@@ -922,6 +922,14 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "pipelineclass")
 		os.Exit(1)
 	}
+	if err := (&controller.EvalRunReconciler{
+		Client:      mgr.GetClient(),
+		Scheme:      mgr.GetScheme(),
+		RunnerImage: os.Getenv("HARBOR_RUNNER_IMAGE"),
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "evalrun")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

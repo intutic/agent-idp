@@ -154,23 +154,51 @@ func BuildSensor(
 		}
 		dataKey = "body." + key
 	}
+	return sensor(pb, pipelinesNamespace, serviceAccount, runObj, []any{map[string]any{
+		"src":  map[string]any{"dependencyName": dependencyName, "dataKey": dataKey},
+		"dest": "spec.steps.0.input",
+	}})
+}
+
+// BuildEvalSensor renders the Sensor for an events.target.eval binding: each event creates an
+// EvalRun of the binding's evaluation in the binding's namespace, labelled back to the binding.
+func BuildEvalSensor(pb *platformv1beta1.PipelineBinding, pipelinesNamespace, serviceAccount string) (*unstructured.Unstructured, error) {
+	if pb.Spec.Events == nil || pb.Spec.Eval == nil {
+		return nil, fmt.Errorf("PipelineBinding %s/%s: events and eval are required", pb.Namespace, pb.Name)
+	}
+	run := &platformv1beta1.EvalRun{
+		TypeMeta: metav1.TypeMeta{APIVersion: platformv1beta1.GroupVersion.String(), Kind: "EvalRun"},
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: pb.Name + "-",
+			Namespace:    pb.Namespace,
+			Labels:       map[string]string{LabelBinding: pb.Namespace + "." + pb.Name},
+		},
+		Spec: platformv1beta1.EvalRunSpec{PipelineBindingRef: pb.Name},
+	}
+	runObj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(run)
+	if err != nil {
+		return nil, fmt.Errorf("converting the run template: %w", err)
+	}
+	delete(runObj, "status")
+	return sensor(pb, pipelinesNamespace, serviceAccount, runObj, nil)
+}
+
+// sensor is the Sensor both targets share: one dependency on the binding's EventSource and a
+// Kubernetes trigger creating runObj, with parameters copied from the event.
+func sensor(
+	pb *platformv1beta1.PipelineBinding, pipelinesNamespace, serviceAccount string, runObj map[string]any, parameters []any,
+) (*unstructured.Unstructured, error) {
+	k8s := map[string]any{"operation": "create", "source": map[string]any{"resource": runObj}}
+	if parameters != nil {
+		k8s["parameters"] = parameters
+	}
 	spec := map[string]any{
 		"template": map[string]any{"serviceAccountName": serviceAccount},
 		"dependencies": []any{map[string]any{
 			"name": dependencyName, "eventSourceName": ObjectName(pb), "eventName": eventName,
 		}},
 		"triggers": []any{map[string]any{
-			"template": map[string]any{
-				"name": triggerName,
-				"k8s": map[string]any{
-					"operation": "create",
-					"source":    map[string]any{"resource": runObj},
-					"parameters": []any{map[string]any{
-						"src":  map[string]any{"dependencyName": dependencyName, "dataKey": dataKey},
-						"dest": "spec.steps.0.input",
-					}},
-				},
-			},
+			"template": map[string]any{"name": triggerName, "k8s": k8s},
 		}},
 	}
 	u := &unstructured.Unstructured{}
@@ -185,13 +213,17 @@ func BuildSensor(
 }
 
 // BuildSensorRole grants the sensor ServiceAccount (in pipelinesNamespace) the one verb its
-// trigger needs in the binding's namespace: create agentworkflows.
+// trigger needs in the binding's namespace: create agentworkflows, or evalruns for an eval target.
 func BuildSensorRole(pb *platformv1beta1.PipelineBinding, pipelinesNamespace, serviceAccount string) (*rbacv1.Role, *rbacv1.RoleBinding) {
+	resource := "agentworkflows"
+	if pb.Spec.Events != nil && pb.Spec.Events.Target.Eval {
+		resource = "evalruns"
+	}
 	role := &rbacv1.Role{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "rbac.authorization.k8s.io/v1", Kind: "Role"},
 		ObjectMeta: metav1.ObjectMeta{Name: RoleName(pb), Namespace: pb.Namespace, Labels: labels(pb)},
 		Rules: []rbacv1.PolicyRule{{
-			APIGroups: []string{platformv1beta1.GroupVersion.Group}, Resources: []string{"agentworkflows"}, Verbs: []string{"create"},
+			APIGroups: []string{platformv1beta1.GroupVersion.Group}, Resources: []string{resource}, Verbs: []string{"create"},
 		}},
 	}
 	binding := &rbacv1.RoleBinding{
