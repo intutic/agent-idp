@@ -1,11 +1,11 @@
 class: substrate-gvisor
-date: "2026-11-16"
+date: "2026-12-01"
 isolation: Sandboxed
 provider: substrate
 results:
 - id: start
   passed: true
-  seconds: 0
+  seconds: 1
   title: a sandbox is ready within the timeout
 - id: exec
   passed: true
@@ -25,7 +25,7 @@ results:
   title: a 1 MiB file goes in and comes back byte for byte
 - id: output-cap
   passed: true
-  seconds: 2
+  seconds: 3
   title: output past the cap is cut and marked truncated
 - id: kernel
   passed: true
@@ -33,9 +33,14 @@ results:
   title: a Sandboxed class's kernel release differs from its nodes'
 - id: egress
   passed: true
-  seconds: 0
+  seconds: 1
   title: with egress None nothing outside answers; with Internet a public address
     does
+- id: metadata
+  passed: true
+  seconds: 0
+  title: with egress Internet, no cloud metadata server answers, by name or by link-local
+    address
 - id: isolation
   passed: true
   seconds: 0
@@ -56,7 +61,9 @@ results:
   passed: true
   seconds: 110
   title: an idle sandbox is gone after its TTL
-- id: profile:images
-  passed: true
+- detail: no --caller-image given
+  id: profile:images
+  passed: false
   seconds: 0
+  skipped: true
   title: a sandbox from a caller's image runs (optional)

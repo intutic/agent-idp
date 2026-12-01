@@ -126,6 +126,7 @@ var checks = []check{
 	{"output-cap", "output past the cap is cut and marked truncated", checkOutputCap},
 	{"kernel", "a Sandboxed class's kernel release differs from its nodes'", checkKernel},
 	{"egress", "with egress None nothing outside answers; with Internet a public address does", checkEgress},
+	{"metadata", "with egress Internet, no cloud metadata server answers, by name or by link-local address", checkMetadata},
 	{"isolation", "two sandboxes cannot reach each other", checkIsolation},
 	{"concurrency", "five sandboxes start and run at once", checkConcurrency},
 	{"max-sandboxes", "one sandbox over maxSandboxes is refused with 429", checkMax},
@@ -432,6 +433,48 @@ func checkEgress(ctx context.Context, o Options) (string, error) {
 		return "", err
 	}
 	return "", want(res.ExitCode == 0, "with egress Internet, an HTTPS request to www.google.com was not answered: %s", lastLine(res.Stderr))
+}
+
+// metadataURLs are the cloud metadata servers' instance-ID reads: GCE by name and by address, AWS
+// (IMDSv1) and Azure. Internet egress must reach none of them: on a cloud node they hand out the
+// node's credentials. Agent Substrate's egress gateway resolved names for an actor's "*" rule
+// without filtering metadata addresses until upstream 1.0.1 (2026-11-20). A var for the tests.
+var metadataURLs = []string{
+	"http://metadata.google.internal/computeMetadata/v1/instance/id",
+	"http://169.254.169.254/computeMetadata/v1/instance/id",
+	"http://169.254.169.254/latest/meta-data/instance-id",
+	"http://169.254.169.254/metadata/instance/compute/vmId?api-version=2021-02-01&format=text",
+}
+
+// reachesMetadata is a command that prints each metadata URL that answered 200 and exits 1 if any
+// did. The headers are the ones each cloud requires; a refusal (403, 503) or no answer passes.
+func reachesMetadata(urls []string) string {
+	list, _ := json.Marshal(urls)
+	return `python3 -c "import json, sys, urllib.request
+hit = []
+for u in json.loads(sys.argv[1]):
+    r = urllib.request.Request(u, headers={'Metadata-Flavor': 'Google', 'Metadata': 'true'})
+    try:
+        if urllib.request.urlopen(r, timeout=5).status == 200: hit.append(u)
+    except Exception:
+        pass
+print(' '.join(hit)); sys.exit(1 if hit else 0)" '` + string(list) + `'`
+}
+
+func checkMetadata(ctx context.Context, o Options) (string, error) {
+	if o.Internet == nil {
+		return "no service with egress Internet: " + o.InternetSkipReason, nil
+	}
+	id, err := o.Internet.ready(ctx, o, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = o.Internet.remove(context.Background(), id) }()
+	res, err := o.Internet.exec(ctx, id, reachesMetadata(metadataURLs), map[string]any{"timeoutSeconds": 60})
+	if err != nil {
+		return "", err
+	}
+	return "", want(res.ExitCode == 0, "with egress Internet, a cloud metadata server answered: %s", strings.TrimSpace(res.Stdout))
 }
 
 // lastLine is the last non-empty line of s (a Python traceback's error).

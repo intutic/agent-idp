@@ -190,6 +190,33 @@ func TestChecksAgainstALocalService(t *testing.T) {
 	}
 }
 
+func TestMetadataCheck(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3: ", err)
+	}
+	f := &fakeService{dirs: map[string]string{}, max: 6}
+	srv := httptest.NewServer(f.handler(t))
+	defer srv.Close()
+	answers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("1234")) }))
+	defer answers.Close()
+	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "denied", http.StatusForbidden) }))
+	defer refuses.Close()
+	defer func(saved []string) { metadataURLs = saved }(metadataURLs)
+
+	o := Options{Main: &Service{Base: srv.URL}, Internet: &Service{Base: srv.URL}, StartTimeout: 10 * time.Second}
+	metadataURLs = []string{refuses.URL + "/computeMetadata/v1/instance/id", "http://127.0.0.1:1/unreachable"}
+	if r := runOnly(t, o, "metadata")["metadata"]; !r.Passed {
+		t.Errorf("a refusing gateway failed: %+v", r)
+	}
+	metadataURLs = append(metadataURLs, answers.URL+"/computeMetadata/v1/instance/id")
+	if r := runOnly(t, o, "metadata")["metadata"]; r.Passed || !strings.Contains(r.Detail, answers.URL) {
+		t.Errorf("a metadata server that answered passed: %+v", r)
+	}
+	if r := runOnly(t, Options{Main: o.Main}, "metadata")["metadata"]; !r.Skipped {
+		t.Errorf("no Internet service should skip: %+v", r)
+	}
+}
+
 func uname(t *testing.T) string {
 	out, err := exec.Command("uname", "-r").Output()
 	if err != nil {

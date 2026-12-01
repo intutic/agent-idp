@@ -119,6 +119,7 @@ It checks any class, in-tree or external:
 | output-cap | output past the cap is cut and marked truncated |
 | kernel | a `Sandboxed` class's kernel release differs from its node's |
 | egress | with egress None an HTTPS request to a public host gets no answer; with Internet it does |
+| metadata | with egress Internet, no cloud metadata server (GCE by name and address, AWS, Azure) answers its instance ID: on a cloud node it hands out the node's credentials |
 | isolation | two sandboxes cannot reach each other, at the addresses the cluster reaches them at |
 | max-sandboxes | one sandbox over `maxSandboxes` is refused with 429 |
 | ttl | an idle sandbox is gone after its TTL |
