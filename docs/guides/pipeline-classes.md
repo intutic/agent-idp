@@ -150,12 +150,14 @@ spec:
     whose Secret is only in the pipelines namespace, so without this every pod of a run fails to
     mount it.
 - **The model store** admits the DSPA's namespace and the DSP operator's, which checks the
-  DSPA's object store: `objectStore.extraClientNamespaces: [<dspa namespace>, opendatahub]`.
+  DSPA's object store: `objectStore.extraClientNamespaces: [<dspa namespace>, opendatahub]`
+  (`redhat-ods-applications` on OpenShift AI).
 - **Kueue.** The operator makes its fallback `default` LocalQueue in the DSPA's namespace, as in
   `kubeflow`. Kueue sends any pod there that names no queue through it, the DSPA's own pods
   included.
 
-`hack/lanes/okd-sno.sh dsp` sets all of this up on single-node OKD with Open Data Hub 3.6.
+`hack/lanes/okd-sno.sh dsp` sets all of this up on single-node OKD with Open Data Hub 3.6, or, with
+`OKD_SNO_DISTRO=ocp`, on single-node OpenShift with OpenShift AI. M62 passed on both (2026-11-30).
 
 ## Builds across the fleet: kueue-job and MultiKueue
 

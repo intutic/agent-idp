@@ -29,17 +29,26 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 # shellcheck source=/dev/null
 . hack/versions.env
-VM="${OKD_SNO_VM:-agentidp-okd-sno}"
+# OKD_SNO_DISTRO=ocp installs OpenShift (OCP_VERSION) in place of OKD, with the Red Hat pull secret
+# in PULL_SECRET_FILE: the installer embeds it in the ignition, so it is in the lane's boot image
+# and bucket until `down`. Its state and VM are separate from OKD's.
+DISTRO="${OKD_SNO_DISTRO:-okd}"
+case "${DISTRO}" in
+  okd) RELEASE="${OKD_VERSION}"; INSTALLER_BASE="https://github.com/okd-project/okd/releases/download/${OKD_VERSION}" ;;
+  ocp) RELEASE="${OCP_VERSION}"; INSTALLER_BASE="https://mirror.openshift.com/pub/openshift-v4/clients/ocp/${OCP_VERSION}" ;;
+  *) echo "OKD_SNO_DISTRO must be okd or ocp" >&2; exit 1 ;;
+esac
+VM="${OKD_SNO_VM:-agentidp-${DISTRO}-sno}"
 ZONE="${OKD_ZONE:-us-central1-a}"
 REGION="${ZONE%-*}"
 MACHINE="${OKD_SNO_MACHINE:-n2-custom-8-40960}"   # lane D's size: 8 vCPU, 40 GiB
-STATE="${OKD_SNO_STATE:-${HOME}/.agentidp-okd-sno}"
+STATE="${OKD_SNO_STATE:-${HOME}/.agentidp-${DISTRO}-sno}"
 ROUTER="${OKD_ROUTER:-agentidp-lane-router}"
 NAT="${OKD_NAT:-agentidp-lane-nat}"
 CLUSTER_NAME=sno
 BASE_DOMAIN=aidp.internal
 ZONE_NAME=agentidp-lane-sno
-KUBECONFIG_FILE=/tmp/agentidp-okd-sno-kubeconfig.yaml
+KUBECONFIG_FILE=/tmp/agentidp-${DISTRO}-sno-kubeconfig.yaml
 PROJECT="$(gcloud config get-value project 2>/dev/null)"
 BUCKET="gs://${PROJECT}-agentidp-lane-sno"
 IMAGE="${VM}-live"
@@ -75,15 +84,15 @@ case "${1:-}" in
 image)
   mkdir -p "${STATE}/bin"
   # 1. The installer, for this machine.
-  installer="${STATE}/bin/openshift-install-${OKD_VERSION}"
+  installer="${STATE}/bin/openshift-install-${RELEASE}"
   if [ ! -x "${installer}" ]; then
     case "$(uname -s)/$(uname -m)" in
       Darwin/arm64) asset=openshift-install-mac-arm64 ;; Darwin/x86_64) asset=openshift-install-mac ;;
       Linux/aarch64) asset=openshift-install-linux-arm64 ;; *) asset=openshift-install-linux ;;
     esac
-    base="https://github.com/okd-project/okd/releases/download/${OKD_VERSION}"
-    curl -fsSL -o "${STATE}/installer.tgz" "${base}/${asset}-${OKD_VERSION}.tar.gz"
-    want=$(curl -fsSL "${base}/sha256sum.txt" | awk -v f="${asset}-${OKD_VERSION}.tar.gz" '$2 == f {print $1}')
+    base="${INSTALLER_BASE}"
+    curl -fsSL -o "${STATE}/installer.tgz" "${base}/${asset}-${RELEASE}.tar.gz"
+    want=$(curl -fsSL "${base}/sha256sum.txt" | awk -v f="${asset}-${RELEASE}.tar.gz" '$2 == f {print $1}')
     got=$(shasum -a 256 "${STATE}/installer.tgz" | awk '{print $1}')
     [ -n "${want}" ] && [ "${got}" = "${want}" ] || { echo "${asset}: sha256 ${got}, want ${want:-none}" >&2; exit 1; }
     tar -xzf "${STATE}/installer.tgz" -C "${STATE}/bin" openshift-install && mv "${STATE}/bin/openshift-install" "${installer}"
@@ -92,7 +101,12 @@ image)
   [ -f "${STATE}/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C agentidp-okd-sno -f "${STATE}/id_ed25519"
 
   # 2. The ignition: bootstrap in place onto the VM's second disk (device name scos). OKD needs no
-  # pull secret; the installer still wants one.
+  # pull secret, though the installer wants one; OpenShift needs the user's.
+  pull_secret='{"auths":{"fake":{"auth":"aWQ6cGFzcwo="}}}'
+  if [ "${DISTRO}" = ocp ]; then
+    [ -s "${PULL_SECRET_FILE:-}" ] || { echo "OKD_SNO_DISTRO=ocp needs PULL_SECRET_FILE, a Red Hat pull secret (console.redhat.com)" >&2; exit 1; }
+    pull_secret="$(tr -d '\n' <"${PULL_SECRET_FILE}")"
+  fi
   if ! gc images describe "${IMAGE}" >/dev/null 2>&1; then
     rm -rf "${STATE}/install" && mkdir -p "${STATE}/install"
     cat >"${STATE}/install/install-config.yaml" <<EOF
@@ -108,7 +122,7 @@ networking:
   machineNetwork: [{cidr: 10.128.0.0/20}]
 platform: {none: {}}
 bootstrapInPlace: {installationDisk: /dev/disk/by-id/google-scos}
-pullSecret: '{"auths":{"fake":{"auth":"aWQ6cGFzcwo="}}}'
+pullSecret: '${pull_secret}'
 sshKey: '$(cat "${STATE}/id_ed25519.pub")'
 EOF
     "${installer}" create single-node-ignition-config --dir "${STATE}/install"
@@ -401,6 +415,8 @@ dsp)
   # over the cluster's Argo CRDs and ClusterRoles, found 2026-11-30), and a DSPA whose object store
   # is the chart's MinIO.
   DSPA_NS=dsp-lane
+  APPS_NS=opendatahub
+  [ "${DISTRO}" = ocp ] && APPS_NS=redhat-ods-applications
   log "Kueue ${KUEUE_VERSION}"
   kubectl apply --server-side -f "https://github.com/kubernetes-sigs/kueue/releases/download/${KUEUE_VERSION}/manifests.yaml" >/dev/null
   kubectl -n kueue-system wait --for=condition=Available --timeout=600s deployment --all
@@ -411,11 +427,11 @@ dsp)
     "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml" >/dev/null
   kubectl -n argo delete deployment,service minio httpbin --ignore-not-found >/dev/null
   kubectl -n argo wait --for=condition=Available --timeout=600s deployment --all
-  # MinIO admits the DSPA's namespace and the DSP operator's (opendatahub), which checks the store.
+  # MinIO admits the DSPA's namespace and the DSP operator's (APPS_NS), which checks the store.
   log "the chart, with pipelines, MinIO and Kueue"
   OKD_KUBECONFIG="${KUBECONFIG_FILE}" hack/lanes/okd-crc.sh platform \
     --set workflowTemplates.enabled=true --set minio.enabled=true --set kueue.enabled=true \
-    --set operator.env.kueueEnabled=true --set "objectStore.extraClientNamespaces={${DSPA_NS},opendatahub}"
+    --set operator.env.kueueEnabled=true --set "objectStore.extraClientNamespaces={${DSPA_NS},${APPS_NS}}"
   # The platform's Argo settings, after every apply of Argo's manifest (which resets them): the
   # artifact repository on the chart's MinIO, and one controller for every Workflow, the DSPA's too,
   # so no instance ID (an earlier run's goes).
@@ -429,8 +445,38 @@ dsp)
     kubectl -n argo rollout status deployment/workflow-controller --timeout=300s
   }
   argo_settings
-  log "Open Data Hub (${ODH_CATALOG_IMAGE})"
-  kubectl apply -f - >/dev/null <<EOF
+  if [ "${DISTRO}" = ocp ]; then
+    # OpenShift AI from Red Hat's catalog, in its own namespace, on the package's default channel.
+    # Its operator runs three 500m replicas and its gateway another 1.6 CPU, more than one 8-vCPU
+    # node has room for beside the DSPA (found 2026-11-30): the lane asks 100m for each replica.
+    log "OpenShift AI (rhods-operator, redhat-operators)"
+    OPERATOR_NS=redhat-ods-operator OPERATOR_DEPLOY=rhods-operator
+    channel=$(kubectl -n openshift-marketplace get packagemanifest rhods-operator -o jsonpath='{.status.defaultChannel}')
+    [ -n "${channel}" ] || { echo "no rhods-operator in this cluster's catalogs" >&2; exit 1; }
+    kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Namespace
+metadata: {name: ${OPERATOR_NS}}
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata: {name: rhods-operator, namespace: ${OPERATOR_NS}}
+spec: {}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata: {name: rhods-operator, namespace: ${OPERATOR_NS}}
+spec:
+  channel: "${channel}"
+  name: rhods-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  config: {resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 4Gi}}}
+EOF
+  else
+    log "Open Data Hub (${ODH_CATALOG_IMAGE})"
+    OPERATOR_NS=openshift-operators OPERATOR_DEPLOY=opendatahub-operator-controller-manager
+    kubectl apply -f - >/dev/null <<EOF
 apiVersion: operators.coreos.com/v1alpha1
 kind: CatalogSource
 metadata: {name: agentidp-lane-odh, namespace: openshift-marketplace}
@@ -441,17 +487,19 @@ kind: Subscription
 metadata: {name: opendatahub-operator, namespace: openshift-operators}
 spec: {channel: fast, name: opendatahub-operator, source: agentidp-lane-odh, sourceNamespace: openshift-marketplace}
 EOF
+  fi
   for _ in $(seq 1 60); do
     kubectl get crd datascienceclusters.datasciencecluster.opendatahub.io dscinitializations.dscinitialization.opendatahub.io >/dev/null 2>&1 && break
     sleep 10
   done
-  kubectl -n openshift-operators wait --for=condition=Available --timeout=600s deployment/opendatahub-operator-controller-manager
+  for _ in $(seq 1 60); do kubectl -n "${OPERATOR_NS}" get deployment "${OPERATOR_DEPLOY}" >/dev/null 2>&1 && break; sleep 10; done
+  kubectl -n "${OPERATOR_NS}" wait --for=condition=Available --timeout=600s "deployment/${OPERATOR_DEPLOY}"
   served() { kubectl get crd "$1" -o jsonpath='{.spec.versions[?(@.storage==true)].name}'; }
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: dscinitialization.opendatahub.io/$(served dscinitializations.dscinitialization.opendatahub.io)
 kind: DSCInitialization
 metadata: {name: default-dsci}
-spec: {applicationsNamespace: opendatahub, monitoring: {managementState: Removed}}
+spec: {applicationsNamespace: ${APPS_NS}, monitoring: {managementState: Removed}}
 ---
 apiVersion: datasciencecluster.opendatahub.io/$(served datascienceclusters.datasciencecluster.opendatahub.io)
 kind: DataScienceCluster
@@ -467,9 +515,10 @@ EOF
     "https://github.com/argoproj/argo-workflows/releases/download/${ARGO_WORKFLOWS_VERSION}/quick-start-minimal.yaml" >/dev/null
   kubectl -n argo delete deployment,service minio httpbin --ignore-not-found >/dev/null
   argo_settings
-  # Two of the DSPA's images are on registry.redhat.io, which needs a Red Hat pull secret OKD does
-  # not have: the lane takes OKD's and Software Collections' public builds of the same (a reboot).
-  kubectl apply -f - >/dev/null <<EOF
+  # Two of the DSPA's images are on registry.redhat.io, which needs a Red Hat pull secret: OpenShift
+  # has it; on OKD the lane takes OKD's and Software Collections' public builds (a reboot).
+  if [ "${DISTRO}" = okd ]; then
+    kubectl apply -f - >/dev/null <<EOF
 apiVersion: config.openshift.io/v1
 kind: ImageTagMirrorSet
 metadata: {name: agentidp-lane-dsp}
@@ -478,9 +527,10 @@ spec:
   - {source: registry.redhat.io/openshift4/ose-kube-rbac-proxy-rhel9, mirrors: [quay.io/openshift/origin-kube-rbac-proxy]}
   - {source: registry.redhat.io/rhel9/mariadb-105, mirrors: [quay.io/sclorg/mariadb-105-c9s]}
 EOF
-  sleep 60
-  for _ in $(seq 1 90); do kubectl wait mcp/master --for=condition=Updated --timeout=10s >/dev/null 2>&1 && break; sleep 30; done
-  kubectl wait mcp/master --for=condition=Updated --timeout=60s
+    sleep 60
+    for _ in $(seq 1 90); do kubectl wait mcp/master --for=condition=Updated --timeout=10s >/dev/null 2>&1 && break; sleep 30; done
+    kubectl wait mcp/master --for=condition=Updated --timeout=60s
+  fi
   log "a DataSciencePipelinesApplication in ${DSPA_NS}, its artifacts in the chart's MinIO"
   kubectl create ns "${DSPA_NS}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   # The model store's Secret, which the build's steps read (as install-kfp.sh copies it into kubeflow).

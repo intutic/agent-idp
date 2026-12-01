@@ -96,11 +96,18 @@ DataScienceCluster's `aipipelines.argoWorkflowsControllers` to `Removed` and lea
 `argo.instanceID` empty: the platform's Argo (`ARGO_WORKFLOWS_VERSION`, v4.1.6) runs the DSPA's
 Workflows, which were built for its 3.6.12.
 
-Checked on single-node OKD 4.22 with Open Data Hub 3.6 (M62, 2026-11-30). Two of the DSPA's images
-are on `registry.redhat.io`, which OKD has no pull secret for: kube-rbac-proxy and MariaDB. The lane
-mirrors them to OKD's and Software Collections' public builds with an ImageTagMirrorSet. A third,
-the metadata Envoy for the dashboard (Red Hat's service-mesh proxy), stays unpulled there: builds
-do not use it. OpenShift AI clusters have the entitlement.
+Checked on single-node OpenShift 4.22.22 with OpenShift AI 3.5.4 (`rhods-operator`, channel
+`stable-3.x`) and on single-node OKD 4.22 with Open Data Hub 3.6 (M62, 2026-11-30). On OpenShift
+AI every DSPA pod runs on Red Hat's images, the metadata Envoy included. OKD has no pull secret
+for `registry.redhat.io`: the lane mirrors kube-rbac-proxy and MariaDB to OKD's and Software
+Collections' public builds with an ImageTagMirrorSet, and the metadata Envoy (the dashboard's;
+builds do not use it) stays unpulled there.
+
+OpenShift AI 3.5 needs more CPU than Open Data Hub: its operator runs three replicas that ask
+500m each, and its data science gateway (istiod and two kube-auth-proxy replicas) asks 1.6 CPU.
+On one 8-vCPU node that left the DSPA's scheduled-workflow controller unscheduled. The lane
+lowers the operator's request with the Subscription's `config.resources`. Red Hat's documented
+minimum is larger than one such node anyway.
 
 ## Sandboxes under Kata
 

@@ -93,6 +93,20 @@ hack/lanes/okd-sno.sh dsp                # Kueue, Argo, the chart, Open Data Hub
 E2E_KFP_DSPA=dsp-lane/dspa E2E_SKIP_MANAGER_BUILD=true go test -tags=e2e ./test/e2e/ -ginkgo.focus=M62:
 ```
 
+`OKD_SNO_DISTRO=ocp` installs OpenShift (`OCP_VERSION`, from mirror.openshift.com) in place of
+OKD, with a Red Hat pull secret, and `dsp` then installs OpenShift AI (`rhods-operator` from
+`redhat-operators`, its default channel) in place of Open Data Hub, with no image mirrors. Its VM,
+state directory and kubeconfig carry `ocp` in place of `okd`; pass the variable to every step:
+
+```bash
+OKD_SNO_DISTRO=ocp PULL_SECRET_FILE=~/.redhat-pull-secret.json CONFIRM=yes hack/lanes/okd-sno.sh up
+OKD_SNO_DISTRO=ocp hack/lanes/okd-sno.sh tunnel   # and wait, prepare, images, dsp, down as above
+```
+
+The installer embeds the pull secret in the ignition, so it sits in the lane's boot image and
+bucket until `down` deletes both. A new cluster runs on a 60-day evaluation, and OpenShift AI on
+its trial. Run on 2026-11-30: OpenShift 4.22.22, OpenShift AI 3.5.4 (`stable-3.x`), M62 2/2.
+
 `prepare` reboots the node (its MachineConfig), and the cluster then keeps the `CustomNoUpgrade`
 feature set Substrate needs, which blocks its upgrades for good: the lane is for one run, torn down
 the same day. Run the tunnel in its own terminal and restart it after `prepare`, which adds the
