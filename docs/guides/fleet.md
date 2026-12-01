@@ -191,6 +191,16 @@ that `make fleet-down` stops.
 The Karmada lanes run `karmadactl` in a container on the kind network, and reach karmada-apiserver
 from the host through a port-forward that `make fleet-down` stops. `hack/fleet/karmada-register.sh
 NAME REGION` registers one member again (M23d uses it after deleting the member's Cluster); it
-leaves the FleetCluster alone, so the record freezes until its new uid is recorded. The GKE fleet lane
+leaves the FleetCluster alone, so the record freezes until its new uid is recorded.
+
+To remove a Karmada member for good, use `karmadactl unregister NAME`, not `kubectl delete
+cluster`. Deleting a Pull member's Cluster terminates its execution space
+(`karmada-es-<name>`), and with it the Role that lets the member's agent clear its Works there. A
+Work it has not finished withdrawing by then keeps its finalizer for good, and so does the Cluster
+(Karmada v1.19). The agent's log on the member then says it cannot list works. `unregister`
+deletes the Works before the Cluster. If the Cluster is stuck already, clear the finalizers on the
+Works left in `karmada-es-<name>`: once that Role is gone, nothing else can. Clear them only then,
+or the member keeps what they placed. Its FleetCluster says `KarmadaClusterNotFound` once the
+Cluster is gone, and its agents are placed elsewhere. The GKE fleet lane
 (`hack/fleet/bootstrap-fleet-gke.sh`, OCM across real regions) passed M23, M23b, M23c, M23d and
 M23f on Fleet v2: see [live-gke-lanes.md](../lanes/live-gke-lanes.md).

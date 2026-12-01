@@ -666,3 +666,23 @@ What the runs changed in the tree, all found by running them:
 
 Cost: lane A about 8.6 hours (roughly $7), lane B about 11 hours, the L4 node 2.5 of them (roughly $4). Both torn down, with the `aidp-lane`
 registry and the lane NAT.
+
+## The pin bump's gates: NIM Operator 3.1.4 on one L4, and a GCE kind lab (2026-12-01)
+
+**M67 on NIM Operator 3.1.4** (the serving profile with `WITH_NIM=1`, one Spot g2-standard-4 L4,
+LiteLLM on): 1/1 in 16 minutes. The owner created the NGC Secrets in the lane cluster, as in the
+guide. The 8B NIM onboarded with its manifest verified on nvcr.io, served on the L4, and answered
+from its Service and through the router. 3.1.4's NIMService schema matches the vendored CRD
+field for field, so nothing in the tree changed.
+
+**On a GCE kind lab** (`hack/lanes/gce-kvm.sh`):
+
+- e2e-fast passed 209 of 213. The four LangGraph failures came from a harness image rebuilt onto
+  openai 3.x, which runs on httpx2; they pass after `openai.Timeout`.
+- Fleet lanes: OCM 29/29 and mixed 33/33. Karmada passed 27 of 28; M23d passes after the Karmada
+  Pull deadlock was worked around ([fleet.md](../guides/fleet.md),
+  [the upstream draft](../ecosystem/karmada-pull-member-delete-deadlock.md)).
+- KubeVirt v1.10.0: M64 1/1.
+
+Cost: the lab about 9 hours (roughly $8). The GKE lane about 1.5 hours (roughly $1), most of it
+waiting for the Secrets. Both torn down the same day.

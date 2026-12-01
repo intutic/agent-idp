@@ -42,7 +42,17 @@ register_member() {
   # a Cluster Karmada kept under its name is a stale identity, removed first.
   if ! spokectl -n karmada-system get deployment karmada-agent >/dev/null 2>&1 && kctl get cluster "${name}" >/dev/null 2>&1; then
     log "${name}: removing the stale Karmada Cluster of a recreated spoke"
-    kctl delete cluster "${name}" --wait=true --timeout=180s >/dev/null
+    # Its Works keep the agent's finalizer, and that agent is gone: clear them, or the Cluster
+    # waits on them for good (as for a deleted member whose agent lost its Role, M23d).
+    kctl delete cluster "${name}" --wait=false >/dev/null
+    for _ in $(seq 1 36); do
+      kctl get cluster "${name}" >/dev/null 2>&1 || break
+      for w in $(kctl -n "karmada-es-${name}" get work -o name 2>/dev/null); do
+        kctl -n "karmada-es-${name}" patch "${w}" --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+      done
+      sleep 5
+    done
+    if kctl get cluster "${name}" >/dev/null 2>&1; then echo "${name}: its stale Karmada Cluster is still there after 3 minutes" >&2; return 1; fi
   fi
   if ! kctl get cluster "${name}" >/dev/null 2>&1; then
     log "${name}: karmadactl register (Pull)"
