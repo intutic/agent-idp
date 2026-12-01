@@ -23,7 +23,7 @@ Support both, behind one placement model the hub owns:
   `clusterSet` and `requiredClaims` are deprecated and mapped onto it; see
   [the migration guide](../migration/fleet-v2-placement.md).
 
-Pins: `OCM_VERSION=v1.4.0` and `KARMADA_VERSION=v1.19.0` in `hack/versions.env`.
+Pins: `OCM_VERSION=v1.4.0` and `KARMADA_VERSION=v1.19.2` in `hack/versions.env`.
 
 ## Why not one or the other
 

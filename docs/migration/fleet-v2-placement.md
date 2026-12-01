@@ -164,7 +164,7 @@ Setup:
 - The hub needs the karmada-apiserver kubeconfig in a Secret named by
   `fleet.karmada.kubeconfigSecret`; without it, Karmada records report `BackendNotConfigured`.
 - `make fleet-up-karmada` (`hack/fleet/bootstrap-fleet-karmada.sh`) builds the lane on kind, with
-  Karmada v1.19.0 on the hub cluster. It uses the OCM lane's spoke names, so the fleet specs run
+  Karmada v1.19.2 on the hub cluster. It uses the OCM lane's spoke names, so the fleet specs run
   unchanged against either lane, one lane at a time.
 - **The operator's Karmada identity.** It is not an admin. `config/karmada/operator-rbac.yaml`,
   applied to karmada-apiserver, creates the `agentidp-operator` ServiceAccount in `karmada-system`
