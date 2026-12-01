@@ -426,9 +426,20 @@ spec:
 		// Karmada finishes deleting a member only after its agent has withdrawn every Work there,
 		// and each member copy goes through its own finalizer and namespace teardown first:
 		// measured at about nine and a half minutes on kind (2026-10-23).
+		// Deleting the Cluster terminates its execution space, and with it the Role that is the Pull
+		// agent's only grant on the Works there: a Work the agent had not finished withdrawing by
+		// then keeps its finalizer for good (Karmada v1.19.0, 2026-12-01). Once that Role is gone,
+		// the spec clears what nobody else can.
 		_, err = karmada("delete", "cluster", spokeU, "--wait=false")
 		Expect(err).NotTo(HaveOccurred())
+		execSpace := "karmada-es-" + spokeU
 		Eventually(func() error {
+			if _, err := karmada("-n", execSpace, "get", "role", "system:karmada:"+spokeU+":agent-work"); err != nil && strings.Contains(err.Error(), "NotFound") {
+				out, _ := karmada("-n", execSpace, "get", "work", "-o", "name")
+				for _, w := range strings.Fields(out) {
+					_, _ = karmada("-n", execSpace, "patch", w, "--type", "merge", "-p", `{"metadata":{"finalizers":null}}`)
+				}
+			}
 			_, err := karmada("get", "cluster", spokeU)
 			return err
 		}, 15*time.Minute, 10*time.Second).Should(HaveOccurred(), "Karmada removes the Cluster")
