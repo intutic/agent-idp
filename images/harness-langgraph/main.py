@@ -9,7 +9,7 @@ LangChain StructuredTools whose call goes through the shim's clients, so a tool'
 presented the one way the contract says.
 """
 
-import httpx
+import openai  # its Timeout: openai 3.x runs on httpx2, not httpx
 
 import arc_shim
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -35,7 +35,7 @@ class LangGraphAdapter(arc_shim.Adapter):
             default_headers=self.rt.model_headers(session_id) or None,
             # Connect promptly; then wait as long as the model takes: the turn's timeout and
             # its cancel end a turn, not the client (contract 0.3, ARC-16).
-            timeout=httpx.Timeout(None, connect=10.0),
+            timeout=openai.Timeout(None, connect=10.0),
             max_retries=1,
         )
 

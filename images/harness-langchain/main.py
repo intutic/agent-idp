@@ -8,7 +8,7 @@ MCP servers and UTCP manuals, narrowed to TOOL_<NAME>_TOOLS, each call a step of
 StructuredTools whose call goes through the shim's clients.
 """
 
-import httpx
+import openai  # its Timeout: openai 3.x runs on httpx2, not httpx
 
 import arc_shim
 from langchain.agents import create_agent
@@ -31,7 +31,7 @@ class LangChainAdapter(arc_shim.Adapter):
             default_headers=self.rt.model_headers(session_id) or None,
             # Connect promptly; then wait as long as the model takes: the turn's timeout and its
             # cancel end a turn, not the client (contract 0.3, ARC-16).
-            timeout=httpx.Timeout(None, connect=10.0), max_retries=1,
+            timeout=openai.Timeout(None, connect=10.0), max_retries=1,
         )
         tools = [StructuredTool.from_function(func=lambda _t=t, **kwargs: _t.call(kwargs), name=t.name,
                                               description=t.description or t.name, args_schema=t.parameters)
