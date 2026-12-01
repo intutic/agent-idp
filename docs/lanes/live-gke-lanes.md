@@ -681,7 +681,7 @@ field for field, so nothing in the tree changed.
   openai 3.x, which runs on httpx2; they pass after `openai.Timeout`.
 - Fleet lanes: OCM 29/29 and mixed 33/33. Karmada passed 27 of 28; M23d passes after the Karmada
   Pull deadlock was worked around ([fleet.md](../guides/fleet.md),
-  [the upstream draft](../ecosystem/karmada-pull-member-delete-deadlock.md)).
+  [karmada-io/karmada#8137](../ecosystem/karmada-pull-member-delete-deadlock.md)).
 - KubeVirt v1.10.0: M64 1/1.
 
 Cost: the lab about 9 hours (roughly $8). The GKE lane about 1.5 hours (roughly $1), most of it

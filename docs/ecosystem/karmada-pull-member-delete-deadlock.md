@@ -1,8 +1,9 @@
-# Issue draft: deleting a Pull member's Cluster can leave a Work's finalizer for good
+# Issue: deleting a Pull member's Cluster can leave a Work's finalizer for good
 
-Not posted. Found on the Karmada fleet lane, 2026-12-01 (M23d,
+Posted 2026-12-01 as [karmada-io/karmada#8137](https://github.com/karmada-io/karmada/issues/8137),
+in Karmada's bug-report form and referencing #7147. Found on the Karmada fleet lane, 2026-12-01 (M23d,
 [fleet.md](../guides/fleet.md)). Reproduced twice in a row on Karmada v1.19.0; neither 1.19.1's
-nor 1.19.2's changelog mentions it. The text to post, once its owner agrees:
+nor 1.19.2's changelog mentions it. The substance of what was posted:
 
 ---
 
