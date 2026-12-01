@@ -78,7 +78,10 @@ alpha5 to alpha16 the 1.0 API changed shape again, and the adapter follows it:
   arrive as the placeholder `kagent-credential-injected`, which the egress gateway replaces.
 - **Install** is kagent's own CLI (`kagent install`), with Substrate 1.0.0 (0.6.0-alpha3 until 2026-11-11): WorkerPool
   `spec.sandboxClasses[{name, configRef}]` replaces `sandboxClass`, and the worker image is
-  `ateworker-gvisor`. See the lane doc.
+  `ateworker-gvisor`. See the lane doc. kagent 1.0.1 still installs Substrate 1.0.0, from its fork
+  `kagent-dev/substrate`, whose egress gateway is agentgateway: upstream agent-substrate 1.0.1's fix
+  (its Envoy egress resolving a `*` rule to a cloud metadata address) does not apply to it, and
+  sandbox conformance's `metadata` check holds on it (2026-12-01).
 
 ## What we built on it (item 3, 2026-09-23)
 
