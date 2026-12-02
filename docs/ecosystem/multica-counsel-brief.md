@@ -68,3 +68,10 @@ The same person did the scoping research (step 1) and wrote the implementation (
 
 Counsel's answer, and any conditions, should be recorded in [multica.md](multica.md) under "Before
 offering it to third parties", and the deferred.md row closed with it.
+
+## Answer (2026-12-02)
+
+Counsel approved offering the connector: no stricter separation and no commercial license, under
+four conditions. The answers, the similarity scan behind the first, and the conditions are in
+[multica.md](multica.md#before-offering-it-to-third-parties). The gate above is lifted; the
+observation-first rule for the protocol record stays.

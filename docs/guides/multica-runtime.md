@@ -11,9 +11,10 @@ A `RuntimeConnector` makes the platform one. Each task Multica hands it runs as 
 
 The answer, the steps and the token usage go back to the issue.
 
-> **Not offered to third parties yet.** The connector is written clean-room from our own
-> protocol record. Counsel reviews it before anyone outside the maintainers uses it. See
-> [multica.md](../ecosystem/multica.md).
+> **Licensing.** The connector is written clean-room from our own protocol record and ships no
+> Multica code. Connect your own Multica instance (self-hosted, or your Multica Cloud account);
+> the platform never hosts one for you. Counsel's review and its conditions are in
+> [multica.md](../ecosystem/multica.md#before-offering-it-to-third-parties).
 
 ## How it works
 

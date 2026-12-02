@@ -45,6 +45,35 @@ to anyone outside the maintainers**:
 - Whether operating a Multica-compatible runtime as a hosted service for Multica users needs a
   commercial license from Multica's copyright holder, even with no Multica code shipped.
 
-Until then the connector is built, tested and documented. It is not offered, advertised or
-enabled by default. The facts and the two questions are set out for counsel in
+The facts and the two questions are set out for counsel in
 [multica-counsel-brief.md](multica-counsel-brief.md).
+
+**Counsel approved offering the connector on 2026-12-02**, on these answers:
+
+- **Separation: no stricter separation is needed.** What the research took from Multica's source
+  was the protocol's endpoint and field names: functional interface facts, not protected
+  expression. A similarity scan on 2026-12-02 backs the record. It compared the connector and
+  the test double (`pkg/connector/multica`, `cmd/connector`, `images/mock-multica`) with Multica's
+  Go source at commit `461bfe7`, MOSS-style (25-token windows). No comment in our code matches
+  one of Multica's. 0.8% of our fingerprints occur in Multica's code (0.2% for unrelated platform
+  code of similar size), and every match is a generic Go idiom (reading and decoding a response
+  body, sorting map keys) or a protocol identifier (`/api/daemon/register`, `workspace_id`,
+  `daemon:task_available`). The scan reported only our side of each match, so nobody read
+  Multica's source.
+- **Hosted service: no commercial license is needed.** The license's condition 1a restricts using
+  "the Multica source code" to provide a hosted service, or embedding Multica in a product.
+  Agent-IDP does neither: it ships and runs no Multica code, and each user connects their own
+  Multica instance, which Multica's licensing FAQ treats as that user's internal use. The
+  connector runs only the tasks the user's own people assign; it creates no work on their board.
+
+These conditions hold for as long as the connector is offered:
+
+1. **The platform never hosts or operates a Multica server** for its users. Each user connects
+   their own: self-hosted, or their own Multica Cloud account, under their own Multica terms.
+2. **No Multica code, types, fixtures, binaries or images** enter this repository or any image.
+   The clean-room rules above stay in force.
+3. **"Multica" names only compatibility.** No Multica logo, and no Multica user interface.
+4. **Review again** if Multica changes condition 1 of its license, or if the platform's offering
+   changes (for example, Multica boards hosted by the platform).
+
+The connector stays opt-in: a `RuntimeConnector` exists only when a user creates one.

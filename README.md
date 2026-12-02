@@ -171,8 +171,8 @@ runs agents for its users uses the platform through that, the platform API's con
 ([docs/guides/products-on-the-platform.md](docs/guides/products-on-the-platform.md)). Two are built in:
 
 - **Multica**: a `RuntimeConnector` serves Multica's runtime protocol from a platform agent, so a Multica board's
-  tasks run on the platform ([docs/guides/multica-runtime.md](docs/guides/multica-runtime.md); internal use until
-  the licence review in [docs/ecosystem/multica.md](docs/ecosystem/multica.md)).
+  tasks run on the platform ([docs/guides/multica-runtime.md](docs/guides/multica-runtime.md); each user connects
+  their own Multica instance, under the conditions in [docs/ecosystem/multica.md](docs/ecosystem/multica.md)).
 - **TrueForge**: besides running as a harness, it can use the platform's gVisor sandboxes for its agents' code, served
   by a `SandboxService` ([docs/guides/trueforge.md](docs/guides/trueforge.md)).
 - **Architect**: a plan that Architect has locked can be run on a platform agent, with its approval requests relayed to
