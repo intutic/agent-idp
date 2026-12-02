@@ -110,6 +110,9 @@ data:
     mkdir -p /logs/verifier
     if [ "$(cat /app/greeting.txt 2>/dev/null)" = "hello from a sandbox" ]; then echo 1; else echo 0; fi > /logs/verifier/reward.txt
 `, ns, tenant))
+		// The runner calls the sandbox server at once: a server not yet serving fails the trial with ConnectError.
+		_, err = utils.Run(exec.Command("kubectl", "-n", ns, "wait", "sandboxservice/evals", "--for=condition=Ready", "--timeout=300s"))
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterAll(func() {
@@ -318,6 +321,9 @@ data:
     mkdir -p /logs/verifier
     if [ "$(cat /app/greeting.txt 2>/dev/null)" = "hello from a sandbox" ]; then echo 1; else echo 0; fi > /logs/verifier/reward.txt
 `, ns, tenant))
+		// The runner calls the sandbox server at once: a server not yet serving fails the trial with ConnectError.
+		_, err = utils.Run(exec.Command("kubectl", "-n", ns, "wait", "sandboxservice/evals", "--for=condition=Ready", "--timeout=300s"))
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	AfterAll(func() {

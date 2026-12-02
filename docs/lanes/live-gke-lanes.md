@@ -686,3 +686,23 @@ field for field, so nothing in the tree changed.
 
 Cost: the lab about 9 hours (roughly $8). The GKE lane about 1.5 hours (roughly $1), most of it
 waiting for the Secrets. Both torn down the same day.
+
+## Kueue v0.21.0, Karmada v1.19.2 and gVisor 20261123.2 on a GCE kind lab (2026-12-02)
+
+Kueue 0.21.0 ran 1/1 with no restarts at every checkpoint. No old `clusterprofiles` CRD was on the
+hub, so its Beta `MultiKueueClusterProfile` gate had nothing to trip on. The nodes ran
+`runsc release-20261123.2`.
+
+- e2e-fast passed 232 of 233. M60b's Bridge spec started Harbor before its SandboxService served,
+  and the trial failed with `ConnectError`. Both M60b specs now wait for the SandboxService to be
+  Ready, as M44 and M54 do, and pass 2/2.
+- The Karmada lane (v1.19.2) passed 26 of 27. M23 asked a Karmada-only hub for ManifestWorks; it
+  had passed before only because an OCM lane had left their CRD behind. The check now runs on the
+  OCM lane only. M23j's AfterAll no longer fails after its BeforeAll skipped. On a fresh Karmada
+  lane, M23 and M23j pass 5/5.
+- MultiKueue: 3/3 on OCM and 3/3 on Karmada. The Karmada run re-registered all three members over
+  the Clusters Karmada had kept, which ran lib-karmada's stale-Cluster removal live for the first
+  time (3 of 3, and 3 of 3 again on the rerun).
+
+Cost: the lab about 17 hours (roughly $14), 11 of them idle while gcloud waited for the owner to
+sign in again. Torn down the same day.

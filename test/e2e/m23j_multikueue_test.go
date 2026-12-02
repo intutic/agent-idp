@@ -73,6 +73,7 @@ var _ = Describe("M23j: MultiKueue builds on the fleet (a build admitted on the 
 			fmt.Sprintf(`[{"op":"replace","path":"/spec/resourceGroups/0/flavors/0/resources/0/nominalQuota","value":%q}]`, cpu))
 		Expect(err).NotTo(HaveOccurred())
 	}
+	var lanePresent bool
 	var run func(name, manifest string) string
 	// build makes a ModelBuild on the fleet class and waits for it to succeed, answering the spoke
 	// that ran it (its hub Workload's status.clusterName).
@@ -124,6 +125,7 @@ spec:
 		if err != nil || strings.TrimSpace(out) != "True" {
 			Skip("this hub is no MultiKueue manager (run hack/fleet/setup-multikueue.sh after make fleet-up)")
 		}
+		lanePresent = true
 		requireSpokesAvailable(spokeEU, spokeUS)
 		_, _ = utils.Run(exec.Command("kubectl", "wait", "--for=delete", "ns/"+ns, "--timeout=240s"))
 		_, err = utils.Run(exec.Command("kubectl", "create", "ns", ns))
@@ -226,6 +228,9 @@ spec:
 	})
 
 	AfterAll(func() {
+		if !lanePresent {
+			return // BeforeAll skipped: no spoke has the agentidp-builds ClusterQueue to restore
+		}
 		setQuota(spokeEU, "4")
 		setQuota(spokeUS, "4")
 		if CurrentSpecReport().Failed() {

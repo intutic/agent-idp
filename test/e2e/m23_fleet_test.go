@@ -206,9 +206,12 @@ spec:
 			g.Expect(spokeHasAgent(spokeUS)).To(BeFalse())
 			g.Expect(spokeHasAgent(spokeEU)).To(BeFalse())
 		}, 120*time.Second, 5*time.Second).Should(Succeed())
-		works, err := utils.Run(exec.Command("kubectl", "get", "manifestworks", "-A", "-l", "platform.agentidp.io/owner-name="+agentName, "-o", "name"))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(strings.TrimSpace(works)).To(BeEmpty())
+		// A Karmada-only hub serves no ManifestWorks (it passed before only with an OCM lane's CRDs left behind).
+		if fleetBackend() == "ocm" {
+			works, err := utils.Run(exec.Command("kubectl", "get", "manifestworks", "-A", "-l", "platform.agentidp.io/owner-name="+agentName, "-o", "name"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.TrimSpace(works)).To(BeEmpty())
+		}
 	})
 
 	// Part 1 S7: the EU spoke runs kagent 1.0 on Agent Substrate (SUBSTRATE_SPOKES in
