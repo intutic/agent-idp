@@ -113,7 +113,7 @@ standalone Kubeflow Pipelines at `KFP_VERSION` from its `cluster-scoped-resource
 - **Only what a run needs.** The UI, its visualization server, viewer controller and gRPC-web
   proxy, and the v1 metadata writer are left out: builds go through the API, and on a busy kind
   node the visualization server's Jupyter kernel and the emulated writer cost real CPU.
-- **arm64.** ML Metadata's image is amd64-only at 2.18.2 (one manifest); on arm64 nodes it runs
+- **arm64.** ML Metadata's image is amd64-only at 2.18.3 (one manifest); on arm64 nodes it runs
   under emulation.
 
 `PlatformInventory` lists `kubeflow-pipelines` (the `ml-pipeline` API server in `kubeflow`).

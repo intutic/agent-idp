@@ -93,7 +93,7 @@ Open Data Hub's own Argo and another cannot share a cluster. Open Data Hub 3.6 t
 Argo CRDs and the `argo-cluster-role` and `argo-aggregate-to-*` ClusterRoles, and its
 `aipipelines` stops at `ArgoResourcesNotOwned` when another install made them. So set the
 DataScienceCluster's `aipipelines.argoWorkflowsControllers` to `Removed` and leave the chart's
-`argo.instanceID` empty: the platform's Argo (`ARGO_WORKFLOWS_VERSION`, v4.1.6) runs the DSPA's
+`argo.instanceID` empty: the platform's Argo (`ARGO_WORKFLOWS_VERSION`, v4.1.7) runs the DSPA's
 Workflows, which were built for its 3.6.12.
 
 Checked on single-node OpenShift 4.22.22 with OpenShift AI 3.5.4 (`rhods-operator`, channel
