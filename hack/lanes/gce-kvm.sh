@@ -8,6 +8,8 @@
 # Usage:
 #   CONFIRM=yes hack/lanes/gce-kvm.sh up      # VM + kind + platform + microvm class (~1.5 h)
 #     KVM_GCE_BOOTSTRAP_ENV='WITH_PUTER=1'     # settings for hack/kind/bootstrap.sh on the VM
+#     KVM_GCE_CREATE_FLAGS='--provisioning-model=SPOT --instance-termination-action=DELETE --max-run-duration=10h'
+#                                              # extra flags for the VM's create (Spot, a self-delete backstop)
 #   hack/lanes/gce-kvm.sh e2e '<focus>'       # runs e2e specs in the VM, e.g. 'M53:|M54:'
 #   hack/lanes/gce-kvm.sh kubevirt             # KubeVirt + the KubeVirt sandbox provider, with KVM (M64)
 #   hack/lanes/gce-kvm.sh kata                 # kata-deploy with every shim, QEMU included (M58)
@@ -40,7 +42,8 @@ up)
     gcloud compute instances create "${VM}" --zone "${ZONE}" --machine-type "${MACHINE}" \
       --enable-nested-virtualization --min-cpu-platform "Intel Cascade Lake" \
       --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud \
-      --boot-disk-size "${KVM_GCE_DISK:-1000GB}" --boot-disk-type pd-standard --no-address --labels purpose=agentidp-lane
+      --boot-disk-size "${KVM_GCE_DISK:-1000GB}" --boot-disk-type pd-standard --no-address --labels purpose=agentidp-lane \
+      ${KVM_GCE_CREATE_FLAGS:-}
   fi
   for _ in $(seq 1 30); do ssh_vm true 2>/dev/null && break; sleep 10; done
   ssh_vm "set -e; test -c /dev/kvm
