@@ -80,6 +80,16 @@ Last checked 2026-11-09, against upstream:
   - vm-api has no release, and the project's GPU quota is still 1.
   The kagent fork's Substrate v1.1.0-alpha1 (2026-11-23) lets egress use other credential
   providers through its chart, which is the path the plugin row's trigger waits on.
+- Every trigger row below, checked again 2026-12-07. Only kueue-addon's trigger has fired:
+  v0.1.6 (2026-12-02) pins Kueue v0.21.0 and imports only its v1beta2 API (row below). Close:
+  kaito#2365 was closed 2026-12-02 by #2530, which passes a RAGEngine's embedder to the RAG
+  service, but v0.13.0 is still the latest release, so the KAITO row waits for the next one. The
+  rest stand as on 2026-12-01. Newer patch releases than our pins, not yet gated: gVisor
+  20261130.0, Substrate 1.0.1 (it stops egress reaching metadata and loopback addresses), KAI
+  0.19.1, KFP 2.18.3 (its manifests pin Argo v4.1.7) and agent-sandbox v1.0.13. agent-sandbox
+  v1.0.13's "Action Required" notes don't touch the platform: `pkg/sandbox` reads the `Ready` and
+  `Suspended` conditions by status, not by presence, and the platform sets no Sandbox
+  `ttlSecondsAfterFinished` and runs no `sandbox-router`.
 
 | Item | Trigger | Why wait |
 |---|---|---|
@@ -97,7 +107,7 @@ Last checked 2026-11-09, against upstream:
 | **Kubeflow Pipelines 3.0** | its release | 2.18.2's ML Metadata image (still `ml_metadata_store_server:1.14.0`) is amd64-only (on arm64 kind it runs under emulation; the amd64-only v1 metadata writer is not installed; checked 2026-11-15); 3.0 removes ML Metadata and drops Argo 3.x. Then re-pin `KFP_VERSION` and drop the arm64 caveat ([provider-hub.md](provider-hub.md), slice 18). Recorded 2026-11-14. |
 | **Drop Puter's model adapter** | a Puter release with a base-URL setting on its OpenAI and Anthropic providers | Puter 26.11 calls OpenAI and Anthropic at their own hosts; the only configurable endpoint is its Ollama provider, so the platform runs an Ollama-shaped adapter beside Puter, reachable from Puter's pods only, that forwards to the gateway with Puter's key (provider-hub part 2, slice 21; hack/puter). Then Puter's `openai-completion` provider takes the gateway's base URL and the key directly. Upstream issue: [HeyPuter/puter#4804](https://github.com/HeyPuter/puter/issues/4804), posted 2026-11-29. Recorded 2026-11-14. |
 | **MultiKueue for Argo builds** | a Kueue release whose MultiKueue dispatches Argo Workflows | MultiKueue (v0.21.0) dispatches Jobs, JobSets, Ray kinds and plain Pods, not Workflows, so only one-container builds run as Jobs across the fleet: a `kueue-job` PipelineClass with `multiKueue` (slice 23, M23j). Recorded 2026-11-14. |
-| **OCM's kueue-addon for the MultiKueue wiring** | a kueue-addon release that speaks Kueue's v1beta2 API | Its release (v0.1.4) pins Kueue v0.11 and writes v1beta1 objects, which Kueue v0.20 no longer serves; its unreleased main moved to v1beta2. Until then `hack/fleet/setup-multikueue.sh` makes the workers' ServiceAccounts, kubeconfig Secrets and MultiKueue objects itself (slice 23). Recorded 2026-11-17. |
+| **OCM's kueue-addon for the MultiKueue wiring** | a kueue-addon release that speaks Kueue's v1beta2 API | Its release (v0.1.4) pins Kueue v0.11 and writes v1beta1 objects, which Kueue v0.20 no longer serves; its unreleased main moved to v1beta2. Until then `hack/fleet/setup-multikueue.sh` makes the workers' ServiceAccounts, kubeconfig Secrets and MultiKueue objects itself (slice 23). Recorded 2026-11-17. **Fired 2026-12-07:** v0.1.6 (2026-12-02) pins Kueue v0.21.0 and imports only `kueue/apis/kueue/v1beta2`. Replacing the script with the addon needs the MultiKueue fleet lane to gate it. |
 
 ## Not building
 
