@@ -325,8 +325,8 @@ func requireSpokesAvailable(spokes ...string) {
 // (hack/fleet/bootstrap-fleet.sh) or "karmada" (hack/fleet/bootstrap-fleet-karmada.sh). Both lanes
 // use the same spoke names, so a spec reads it from the EU spoke's FleetCluster.
 func fleetBackend() string {
-	out, _ := utils.Run(exec.Command("kubectl", "get", "fleetcluster", "agentidp-spoke-eu", "-o", "jsonpath={.spec.backend.karmada.cluster}"))
-	if strings.TrimSpace(out) != "" {
+	out, err := utils.Run(exec.Command("kubectl", "get", "fleetcluster", "agentidp-spoke-eu", "-o", "jsonpath={.spec.backend.karmada.cluster}"))
+	if err == nil && strings.TrimSpace(out) != "" {
 		return "karmada"
 	}
 	return "ocm"

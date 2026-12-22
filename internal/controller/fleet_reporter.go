@@ -252,6 +252,7 @@ func hubRESTConfig(secret *corev1.Secret) (*rest.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("using %s: %w", fleet.ReporterHubKubeconfigSecret, err)
 	}
+	cfg.Timeout = 30 * time.Second // a hub that accepts and never answers holds up no cycle here
 	return cfg, nil
 }
 

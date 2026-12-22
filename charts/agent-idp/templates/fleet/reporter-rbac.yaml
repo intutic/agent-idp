@@ -13,6 +13,12 @@ rules:
 - apiGroups: [platform.agentidp.io]
   resources: [placedagentreports]
   verbs: [get, create, update, delete]
+- apiGroups: [platform.agentidp.io]
+  resources: [efficiencyreports]
+  verbs: [get, list, create, update, delete]
+- apiGroups: [platform.agentidp.io]
+  resources: [efficiencyreports/status]
+  verbs: [get, update, patch]
 ---
 # OCM's add-on manager creates the RoleBindings above. Kubernetes refuses a binding that grants
 # what its creator does not hold, so the add-on manager may bind this one ClusterRole (the bind

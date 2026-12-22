@@ -736,14 +736,16 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "fleetcluster")
 		os.Exit(1)
 	}
+	var fleetReporter *controller.FleetReporterReconciler
 	if os.Getenv("FLEET_SPOKE") == "true" {
-		if err := (&controller.FleetReporterReconciler{
+		fleetReporter = &controller.FleetReporterReconciler{
 			Client:    mgr.GetClient(),
 			Scheme:    mgr.GetScheme(),
 			Namespace: operatorNamespace,
 			Version:   operatorVersion,
 			Usage:     hourlyUsage,
-		}).SetupWithManager(mgr); err != nil {
+		}
+		if err := fleetReporter.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "fleetreporter")
 			os.Exit(1)
 		}
@@ -755,6 +757,9 @@ func main() {
 			Recorder:  mgr.GetEventRecorderFor("efficiency-evaluator"), //nolint:staticcheck // see the analytics recorder above
 			Namespace: operatorNamespace,
 			Settings:  efficiency,
+		}
+		if fleetReporter != nil {
+			evaluator.Mirror = fleetReporter.MirrorEfficiencyReports
 		}
 		// Same nil-interface care as usageStoreIface above: a source that is not configured stays nil.
 		if efficiency.PrometheusAddress != "" {
