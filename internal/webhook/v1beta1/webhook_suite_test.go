@@ -168,6 +168,8 @@ var _ = BeforeSuite(func() {
 	err = SetupFleetClusterWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
+	SetupDecodableWebhookWithManager(mgr)
+
 	// +kubebuilder:scaffold:webhook
 
 	go func() {

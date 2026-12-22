@@ -930,6 +930,7 @@ func main() {
 			setupLog.Error(err, "Failed to create webhook", "webhook", "FleetCluster")
 			os.Exit(1)
 		}
+		webhookv1beta1.SetupDecodableWebhookWithManager(mgr)
 	}
 	if err := (&controller.SandboxClassReconciler{
 		Client: mgr.GetClient(),

@@ -75,6 +75,29 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-platform-agentidp-io-v1beta1-decodable
+  failurePolicy: Fail
+  name: vdecodable-v1beta1.kb.io
+  rules:
+  - apiGroups:
+    - platform.agentidp.io
+    apiVersions:
+    - v1beta1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - sandboxservices
+    - pipelinebindings
+    - pipelineclasses
+    - servingclasses
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-platform-agentidp-io-v1beta1-fleetcluster
   failurePolicy: Fail
   name: vfleetcluster-v1beta1.kb.io

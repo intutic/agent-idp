@@ -166,6 +166,20 @@ webhooks:
     service:
       name: agentidp-webhook-service
       namespace: {{ .Release.Namespace }}
+      path: /validate-platform-agentidp-io-v1beta1-decodable
+  failurePolicy: {{ .Values.webhooks.failurePolicy }}
+  name: vdecodable-v1beta1.kb.io
+  rules:
+  - apiGroups: [platform.agentidp.io]
+    apiVersions: [v1beta1]
+    operations: [CREATE, UPDATE]
+    resources: [sandboxservices, pipelinebindings, pipelineclasses, servingclasses]
+  sideEffects: None
+- admissionReviewVersions: [v1]
+  clientConfig:
+    service:
+      name: agentidp-webhook-service
+      namespace: {{ .Release.Namespace }}
       path: /validate-platform-agentidp-io-v1beta1-fleetcluster
   failurePolicy: {{ .Values.webhooks.failurePolicy }}
   name: vfleetcluster-v1beta1.kb.io
