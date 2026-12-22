@@ -89,8 +89,12 @@ next reconcile, so the two would fight. Actions are off by default
 Requests, queues and saturation come from the engines' own metrics, and engine pods carry no scrape
 annotation. Add the job in `hack/kind/prometheus-model-pools.yaml` to your Prometheus. It finds pods by
 the label `platform.agentidp.io/model-pool` and must leave the labels `namespace` and `pod` on the series.
+On a RayService pool it must read Ray's metrics port (8080), never the Serve port (8000): there are no
+metrics on 8000, and a request there counts as traffic and can start a pool that is at zero.
 GPU figures need [dcgm-exporter](https://github.com/NVIDIA/dcgm-exporter), and requests of sandbox
-services need the kubelet's cAdvisor metrics.
+services need the kubelet's cAdvisor metrics. The exporter that GPU Operator 26.7 installs has new names
+for its series (`DCGM_FI_DEV_GPU_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED_BYTES`); the operator reads those and
+the older ones.
 
 ## Read a report
 
@@ -152,19 +156,25 @@ A pool that is idle gets `IdlePool` only; the other pool rules need traffic to j
 
 | What | Findings | Signal | Proven |
 |---|---|---|---|
-| vLLM pool, Standalone | `IdlePool` (no patch), `OverProvisionedReplicas`, `UnderProvisioned`, `OversizedAccelerator` | vLLM metrics; dcgm-exporter for GPUs | kind, vLLM on CPU (M68b); GPU signals on test data only |
-| vLLM pool, RayService | the same, and `IdlePool` with a patch | the same | test data only |
-| SGLang pool | `OverProvisionedReplicas`, `UnderProvisioned`; `IdlePool` from GPU use only | SGLang queue metrics; its request counter is not read yet | test data only |
+| vLLM pool, Standalone | `IdlePool` (no patch), `OverProvisionedReplicas`, `UnderProvisioned`, `OversizedAccelerator` | vLLM metrics; dcgm-exporter for GPUs | kind, vLLM on CPU (M68b); GPU findings on test data only |
+| vLLM pool, RayService | the same, and `IdlePool` with a patch | the same | kind, Ray with a stand-in model on a simulated GPU (M68c): `IdlePool` and its patch, `OversizedAccelerator` |
+| SGLang pool | those of a Standalone vLLM pool | SGLang metrics; dcgm-exporter for GPUs | test data only |
 | Pool on an `aibrix` class | those of a Standalone vLLM pool, which it is | the same | test data only |
 | Pool on a `nim` class | `IdlePool` (no patch) and `OversizedAccelerator`, from the GPU only | dcgm-exporter; the NIM's own metrics are not read | not verified |
 | Ollama pool | `IdlePool` and `OversizedAccelerator`, from the GPU only | dcgm-exporter; Ollama has no request metrics | test data only |
-| Sandboxed agent | `IdleSandboxTime`, `IdleWarmPool` | the platform's own metering | test data only |
+| Sandboxed agent | `IdleSandboxTime`, `IdleWarmPool` | the platform's own metering | kind (M68): `IdleSandboxTime` and its patch; `IdleWarmPool` on test data only |
 | Sandbox service | `OversizedRequests`, `UndersizedRequests` | cAdvisor | test data only |
-| Accelerators | `IdleAcceleratorCapacity` | none: nodes, pods, ResourceSlices | test data only |
+| Accelerators | `IdleAcceleratorCapacity` | none: nodes, pods, ResourceSlices | kind, a simulated GPU (M68c) |
 | Runtime classes | `MissingRuntimeOverhead` | none; cAdvisor for the measured figure | kind (by hand) |
 | Fleet clusters | `IdleCluster` | none: the hub's placements | kind, hub and one OCM member (by hand; M23k covers the copies) |
 
 External providers (a model API, a hosted sandbox) have nothing here to size.
+
+**No finding has been proven on a Kubernetes node with a real GPU.** A simulated GPU is a kind node that
+advertises one card, and a file that serves the exporter's series. The names and units of the metrics are
+real: they were read on an NVIDIA L4, outside Kubernetes, from vLLM (alone and in Ray), SGLang and
+dcgm-exporter. Not seen there are the `namespace` and `pod` labels that the exporter adds on a node. The GPU
+findings need them, so check for them on your own `DCGM_FI_DEV_GPU_UTIL_RATIO` series first.
 
 ## A fleet
 

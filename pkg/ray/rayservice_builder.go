@@ -52,6 +52,9 @@ const ServingPort int32 = 8000
 // reads its status.
 const DashboardPort int32 = 8265
 
+// MetricsPort is where each Ray pod serves Prometheus, the engine's own metrics included.
+const MetricsPort int32 = 8080
+
 // Fixed resource requests/limits for the head pod (a small, constant floor cost — see
 // headGroupSpec's doc) and the worker pod's non-accelerator resources.
 const (

@@ -56,22 +56,32 @@ func TestSignals(t *testing.T) {
 		signal signal
 		query  string
 	}{
-		"Requests": {(*Client).Requests, `sum by (namespace, pod) (increase(vllm:request_success_total[1d]))`},
+		"Requests": {(*Client).Requests, `sum by (namespace, pod) (` +
+			`(increase({__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"}[1d])` +
+			` + (min_over_time({__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"}[1d])` +
+			` unless {__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"} offset 1d))` +
+			` or increase({__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"}[1d])` +
+			` or 0 * last_over_time({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}[1d]))`},
 		"PeakConcurrent": {(*Client).PeakConcurrent,
-			`max_over_time(sum by (namespace, pod) ({__name__=~"vllm:num_requests_(waiting|running)|sglang:num_(queue|running)_reqs"})[1d:1m])`},
+			`max_over_time((sum by (namespace, pod) ({__name__=~"(ray_)?vllm[:_]num_requests_(waiting|running)|sglang:num_(queue|running)_reqs"})` +
+				` or 0 * max by (namespace, pod) ({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}))[1d:1m])`},
 		"WaitingFraction": {(*Client).WaitingFraction,
-			`avg_over_time((sum by (namespace, pod) ({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs"}) > bool 0)[1d:1m])`},
+			`avg_over_time((sum by (namespace, pod) ({__name__=~"(ray_)?vllm[:_]num_requests_waiting|sglang:num_queue_reqs"}) > bool 0` +
+				` or 0 * max by (namespace, pod) ({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}))[1d:1m])`},
 		"GPUUtil": {(*Client).GPUUtil,
-			`avg by (namespace, pod, exported_namespace, exported_pod) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[1d])) / 100`},
+			`avg by (namespace, pod, exported_namespace, exported_pod) (avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[1d])` +
+				` or avg_over_time(DCGM_FI_DEV_GPU_UTIL[1d]) / 100)`},
 		"GPUMemPeakFraction": {(*Client).GPUMemPeakFraction,
-			`max by (namespace, pod, exported_namespace, exported_pod) (max_over_time((DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE))[1d:1m]))`},
+			`max by (namespace, pod, exported_namespace, exported_pod) (` +
+				`max_over_time((DCGM_FI_DEV_FB_USED_BYTES / (DCGM_FI_DEV_FB_USED_BYTES + DCGM_FI_DEV_FB_FREE_BYTES)` +
+				` or DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE))[1d:1m]))`},
 		"CPUP95": {(*Client).CPUP95,
 			`quantile_over_time(0.95, max by (namespace, pod) (rate(container_cpu_usage_seconds_total{container="",pod!=""}[5m]))[1d:5m])`},
 		"MemPeak": {(*Client).MemPeak,
 			`max_over_time(max by (namespace, pod) (container_memory_working_set_bytes{container="",pod!=""})[1d:5m])`},
 		"Seen": {(*Client).Seen,
 			`time() - min by (namespace, pod, exported_namespace, exported_pod) (min_over_time(timestamp(` +
-				`{__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|DCGM_FI_DEV_GPU_UTIL"})[1d:1m]))`},
+				`{__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total|DCGM_FI_DEV_GPU_UTIL(_RATIO)?"})[1d:1m]))`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, asked := serve(t, vector(`{"metric":{"namespace":"a","pod":"b"},"value":[1766387700,"0"]},`+

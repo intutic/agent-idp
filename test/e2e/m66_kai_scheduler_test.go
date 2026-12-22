@@ -50,6 +50,55 @@ func kuberayBatchScheduler() string {
 	return ""
 }
 
+// simulateGPUM66 makes the first worker advertise one GPU, with labels, for the caller's specs, and
+// answers the worker's name. A worker that has GPUs of its own stays as it is.
+func simulateGPUM66(labels map[string]string) string {
+	GinkgoHelper()
+	worker, err := utils.Run(exec.Command("kubectl", "get", "nodes", "-l", "!node-role.kubernetes.io/control-plane",
+		"-o", "jsonpath={.items[0].metadata.name}"))
+	Expect(err).NotTo(HaveOccurred())
+	worker = strings.TrimSpace(worker)
+	// The node is marked when the GPU is this spec's, so one a killed run left behind is removed
+	// here, never taken for a real GPU. The mark names the labels that go with it.
+	const fakeGPU = "e2e.agentidp.io/fake-gpu"
+	removeFakeGPU := func() {
+		mark, _ := utils.Run(exec.Command("kubectl", "get", "node", worker, "-o", "jsonpath={.metadata.annotations.e2e\\.agentidp\\.io/fake-gpu}"))
+		if mark = strings.TrimSpace(mark); mark == "" {
+			return
+		}
+		for _, f := range []string{"capacity", "allocatable"} {
+			_, _ = utils.Run(exec.Command("kubectl", "patch", "node", worker, "--subresource=status", "--type=json",
+				"-p", fmt.Sprintf(`[{"op":"remove","path":"/status/%s/nvidia.com~1gpu"}]`, f)))
+		}
+		for label := range strings.FieldsFuncSeq(strings.TrimPrefix(mark, "true"), func(r rune) bool { return r == ',' }) {
+			_, _ = utils.Run(exec.Command("kubectl", "label", "node", worker, label+"-"))
+		}
+		_, _ = utils.Run(exec.Command("kubectl", "annotate", "node", worker, fakeGPU+"-"))
+	}
+	removeFakeGPU()
+	gpus, err := utils.Run(exec.Command("kubectl", "get", "node", worker, "-o", `jsonpath={.status.capacity.nvidia\.com/gpu}`))
+	Expect(err).NotTo(HaveOccurred())
+	if strings.TrimSpace(gpus) != "" {
+		return worker
+	}
+	// Marked before the GPU appears, so a run killed in between leaves nothing unmarked.
+	mark := "true"
+	for label := range labels {
+		mark += "," + label
+	}
+	_, err = utils.Run(exec.Command("kubectl", "annotate", "node", worker, fakeGPU+"="+mark, "--overwrite"))
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(removeFakeGPU)
+	for label, value := range labels {
+		_, err = utils.Run(exec.Command("kubectl", "label", "node", worker, label+"="+value, "--overwrite"))
+		Expect(err).NotTo(HaveOccurred())
+	}
+	_, err = utils.Run(exec.Command("kubectl", "patch", "node", worker, "--subresource=status", "--type=json",
+		"-p", `[{"op":"add","path":"/status/capacity/nvidia.com~1gpu","value":"1"}]`))
+	Expect(err).NotTo(HaveOccurred())
+	return worker
+}
+
 // M66: serving pods on KAI Scheduler (bootstrap WITH_KAI=1, or hack/kind/install-kai.sh and the
 // chart's kai.enabled). A tenant gets a KAI Queue with its GPUs held to maxGPUs; a Ray pool in its
 // namespace gang-schedules through KAI (KubeRay copies the queue label, KAI makes the cluster one
@@ -176,36 +225,7 @@ spec:
 		// KAI looks for a node with GPUs before it reads a queue's limit, so on a cluster without one
 		// it would answer "no node has GPU resources". A worker advertises one GPU for this spec (an
 		// extended resource, set on the node's status as Kubernetes documents), which the spec removes.
-		worker, err := utils.Run(exec.Command("kubectl", "get", "nodes", "-l", "!node-role.kubernetes.io/control-plane",
-			"-o", "jsonpath={.items[0].metadata.name}"))
-		Expect(err).NotTo(HaveOccurred())
-		worker = strings.TrimSpace(worker)
-		// The node is marked when the GPU is this spec's, so one a killed run left behind is removed
-		// here, never taken for a real GPU.
-		const fakeGPU = "e2e.agentidp.io/fake-gpu"
-		removeFakeGPU := func() {
-			mark, _ := utils.Run(exec.Command("kubectl", "get", "node", worker, "-o", "jsonpath={.metadata.annotations.e2e\\.agentidp\\.io/fake-gpu}"))
-			if strings.TrimSpace(mark) == "" {
-				return
-			}
-			for _, f := range []string{"capacity", "allocatable"} {
-				_, _ = utils.Run(exec.Command("kubectl", "patch", "node", worker, "--subresource=status", "--type=json",
-					"-p", fmt.Sprintf(`[{"op":"remove","path":"/status/%s/nvidia.com~1gpu"}]`, f)))
-			}
-			_, _ = utils.Run(exec.Command("kubectl", "annotate", "node", worker, fakeGPU+"-"))
-		}
-		removeFakeGPU()
-		gpus, err := utils.Run(exec.Command("kubectl", "get", "node", worker, "-o", `jsonpath={.status.capacity.nvidia\.com/gpu}`))
-		Expect(err).NotTo(HaveOccurred())
-		if strings.TrimSpace(gpus) == "" {
-			// Marked before the GPU appears, so a run killed in between leaves nothing unmarked.
-			_, err = utils.Run(exec.Command("kubectl", "annotate", "node", worker, fakeGPU+"=true", "--overwrite"))
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(removeFakeGPU)
-			_, err = utils.Run(exec.Command("kubectl", "patch", "node", worker, "--subresource=status", "--type=json",
-				"-p", `[{"op":"add","path":"/status/capacity/nvidia.com~1gpu","value":"1"}]`))
-			Expect(err).NotTo(HaveOccurred())
-		}
+		simulateGPUM66(nil)
 		apply(fmt.Sprintf(`
 apiVersion: platform.agentidp.io/v1beta1
 kind: ModelPool

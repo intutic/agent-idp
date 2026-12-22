@@ -40,6 +40,20 @@ const (
 // which then read zero. The pause container matches too, and is never above its pod.
 const usage = `{container="",pod!=""}`
 
+// What an engine calls its finished requests, its queue, and a series that is there for as long as it
+// runs: vLLM, the same inside Ray (where the ":" is a "_"), and SGLang. Ray publishes a gauge once for
+// each time it is set, so an engine there has a queue only while it works, and its counter only from its
+// first request: the count of its replica's starts, Ray Serve's own, says that it runs. Read from the
+// engines' own /metrics on 2026-12-22.
+const (
+	finished = `{__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"}`
+	waiting  = `{__name__=~"(ray_)?vllm[:_]num_requests_waiting|sglang:num_queue_reqs"}`
+	alive    = `vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total`
+
+	// zero is 0 for each engine that runs.
+	zero = ` or 0 * max ` + byPod + ` ({__name__=~"` + alive + `"})`
+)
+
 // Client asks one Prometheus.
 type Client struct{ api promv1.API }
 
@@ -52,33 +66,36 @@ func New(address string) (*Client, error) {
 	return &Client{api: promv1.NewAPI(c)}, nil
 }
 
-// Requests is how many requests each engine completed.
-// shortcut: vLLM only, the one engine whose counter was seen; add others when they are.
+// Requests is how many requests each engine completed. A counter can be born with the first request,
+// so what one born in the window started at counts too, and a live engine without one had none.
 func (c *Client) Requests(ctx context.Context, window time.Duration) (map[string]float64, error) {
-	return c.query(ctx, `sum `+byPod+` (increase(vllm:request_success_total[%s]))`, window)
+	return c.query(ctx, `sum `+byPod+` ((increase(`+finished+`[%[1]s]) + (min_over_time(`+finished+`[%[1]s]) unless `+
+		finished+` offset %[1]s)) or increase(`+finished+`[%[1]s]) or 0 * last_over_time({__name__=~"`+alive+`"}[%[1]s]))`, window)
 }
 
 // PeakConcurrent is the most requests each engine ran and queued at once.
 func (c *Client) PeakConcurrent(ctx context.Context, window time.Duration) (map[string]float64, error) {
-	return c.query(ctx, `max_over_time(sum `+byPod+
-		` ({__name__=~"vllm:num_requests_(waiting|running)|sglang:num_(queue|running)_reqs"})[%s:1m])`, window)
+	return c.query(ctx, `max_over_time((sum `+byPod+
+		` ({__name__=~"(ray_)?vllm[:_]num_requests_(waiting|running)|sglang:num_(queue|running)_reqs"})`+zero+`)[%s:1m])`, window)
 }
 
 // WaitingFraction is the share of the window each engine had requests queued, 0 to 1.
 func (c *Client) WaitingFraction(ctx context.Context, window time.Duration) (map[string]float64, error) {
 	return c.query(ctx, `avg_over_time((sum `+byPod+
-		` ({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs"}) > bool 0)[%s:1m])`, window)
+		` (`+waiting+`) > bool 0`+zero+`)[%s:1m])`, window)
 }
 
-// GPUUtil is how busy each pod's GPUs were on average, 0 to 1.
+// GPUUtil is how busy each pod's GPUs were on average, 0 to 1. dcgm-exporter 4.9 (GPU Operator 26.7)
+// says it as a ratio, and memory in bytes, under new names; older ones in percent and MiB.
 func (c *Client) GPUUtil(ctx context.Context, window time.Duration) (map[string]float64, error) {
-	return c.query(ctx, `avg `+byGPUPod+` (avg_over_time(DCGM_FI_DEV_GPU_UTIL[%s])) / 100`, window)
+	return c.query(ctx, `avg `+byGPUPod+` (avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[%[1]s]) or avg_over_time(DCGM_FI_DEV_GPU_UTIL[%[1]s]) / 100)`, window)
 }
 
 // GPUMemPeakFraction is the largest share of its card's memory any of a pod's GPUs used, 0 to 1.
 func (c *Client) GPUMemPeakFraction(ctx context.Context, window time.Duration) (map[string]float64, error) {
 	return c.query(ctx, `max `+byGPUPod+
-		` (max_over_time((DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE))[%s:1m]))`, window)
+		` (max_over_time((DCGM_FI_DEV_FB_USED_BYTES / (DCGM_FI_DEV_FB_USED_BYTES + DCGM_FI_DEV_FB_FREE_BYTES)`+
+		` or DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE))[%s:1m]))`, window)
 }
 
 // CPUP95 is the 95th percentile of the cores each pod used.
@@ -95,7 +112,7 @@ func (c *Client) MemPeak(ctx context.Context, window time.Duration) (map[string]
 // can have run for weeks before Prometheus was let in: nothing seen since then is not idleness.
 func (c *Client) Seen(ctx context.Context, window time.Duration) (map[string]float64, error) {
 	return c.query(ctx, `time() - min `+byGPUPod+
-		` (min_over_time(timestamp({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|DCGM_FI_DEV_GPU_UTIL"})[%s:1m]))`, window)
+		` (min_over_time(timestamp({__name__=~"`+alive+`|DCGM_FI_DEV_GPU_UTIL(_RATIO)?"})[%s:1m]))`, window)
 }
 
 // query asks expr over window, which stands at its %s.

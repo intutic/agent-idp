@@ -334,7 +334,12 @@ func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *
 	if pool.Spec.Autoscaling.ScalesOnQueueDepth() || r.EfficiencyEnabled {
 		scraper = r.prometheusNamespace()
 	}
-	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort, gatewayProxy, scraper)
+	onRay := pool.Spec.Serving.Mode != servingModeStandalone
+	engineScraper := scraper
+	if onRay {
+		engineScraper = "" // a scrape of the Serve port is a request, which wakes an idle pool
+	}
+	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort, gatewayProxy, engineScraper)
 	if aibrix {
 		// AIBrix's controllers load adapters through the runtime sidecar and read vLLM's metrics.
 		ns := r.AIBrixNamespace
@@ -343,8 +348,11 @@ func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *
 		}
 		netpolicy.AdmitNamespace(np, ns, servingPort, 8080)
 	}
-	if pool.Spec.Serving.Mode != servingModeStandalone {
+	if onRay {
 		netpolicy.AdmitNamespace(np, cmp.Or(r.KubeRayNamespace, "kuberay-system"), servingPort, ray.DashboardPort)
+		if scraper != "" {
+			netpolicy.AdmitNamespace(np, scraper, ray.MetricsPort)
+		}
 	}
 	if err := r.Applier.Apply(ctx, np, pool); err != nil {
 		return fmt.Errorf("applying ModelPool NetworkPolicy: %w", err)

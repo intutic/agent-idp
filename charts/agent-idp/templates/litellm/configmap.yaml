@@ -34,8 +34,8 @@ data:
     {{- end }}
     general_settings:
       store_model_in_db: true
-      # LiteLLM asks every model server for its token limits each five minutes. That request
-      # can bring a pool at zero replicas back, with its GPU (found live 2026-12-22, a RayService pool).
+      # LiteLLM asks every model server for its token limits each five minutes. Ray Serve starts what
+      # it had scaled to zero for any request, so an idle pool never came to rest (found live 2026-12-22).
       disable_model_info_refresh: true
     litellm_settings:
       # Agent frameworks send whatever their default provider profile carries (found live,

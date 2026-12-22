@@ -19,8 +19,9 @@ and removes the worker pods they run on.
 - **Scaling to zero.** With `scaleToZero` true (the default) and `autoscaling.minReplicas: 0`, an idle
   pool loses its last replica after Ray Serve's idle time (10 minutes) and its worker pod, with its GPU,
   about a minute later. The head pod stays. The next request waits for a worker pod and the model load.
-  The chart turns off LiteLLM's five-minute refresh of token limits, because that request can wake the
-  pool. A LiteLLM you run yourself needs `disable_model_info_refresh: true` in its `general_settings`.
+  The chart turns off LiteLLM's five-minute refresh of token limits, because Ray Serve starts replicas
+  again for any request, that one too. A LiteLLM you run yourself needs
+  `disable_model_info_refresh: true` in its `general_settings`.
 - **`scaleToZero: false`** runs the cluster without Ray's autoscaler: the worker pods stay at
   `minReplicas`.
 - **Under a default deny.** The operator lets the KubeRay operator reach the pool's dashboard (8265) and

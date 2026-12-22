@@ -12,9 +12,10 @@ extraScrapeConfigs: |
       - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
         regex: "true"
         action: drop
-      # The engine's serving port: 8000 for vLLM, 30000 for SGLang.
-      - source_labels: [__meta_kubernetes_pod_container_port_number]
-        regex: "8000|30000"
+      # The engine's serving port: 8000 for vLLM, 30000 for SGLang. A Ray pod has its metrics on 8080,
+      # as AIBrix's sidecar has, which only repeats the engine's.
+      - source_labels: [__meta_kubernetes_pod_container_name, __meta_kubernetes_pod_container_port_number]
+        regex: "ray-(head|worker);8080|.*;(8000|30000)"
         action: keep
       - source_labels: [__meta_kubernetes_namespace]
         target_label: namespace

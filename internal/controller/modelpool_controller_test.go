@@ -934,7 +934,7 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
 		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
 
-		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier, KubeRayNamespace: "ray-operators",
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier, KubeRayNamespace: "ray-operators", EfficiencyEnabled: true,
 			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
 		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
 		_, _ = r.Reconcile(ctx, req) // finalizer
@@ -943,17 +943,20 @@ var _ = Describe("ModelPoolReconciler", func() {
 
 		var np networkingv1.NetworkPolicy
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: netpolicy.ModelPoolPolicyName(name)}, &np)).To(Succeed())
-		var ports []int32
-		for _, rule := range np.Spec.Ingress {
-			for _, from := range rule.From {
-				if from.NamespaceSelector != nil && from.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "ray-operators" {
-					for _, p := range rule.Ports {
-						ports = append(ports, p.Port.IntVal)
+		openTo := func(namespace string) (ports []int32) {
+			for _, rule := range np.Spec.Ingress {
+				for _, from := range rule.From {
+					if from.NamespaceSelector != nil && from.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == namespace {
+						for _, p := range rule.Ports {
+							ports = append(ports, p.Port.IntVal)
+						}
 					}
 				}
 			}
+			return ports
 		}
-		Expect(ports).To(ConsistOf(int32(8000), int32(8265)))
+		Expect(openTo("ray-operators")).To(ConsistOf(int32(8000), int32(8265)))
+		Expect(openTo(defaultPrometheusNamespace)).To(ConsistOf(int32(8080)), "a scrape of the Serve port is a request, which wakes an idle pool")
 
 		apiServer := types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-ray-apiserver"}
 		var egress networkingv1.NetworkPolicy
