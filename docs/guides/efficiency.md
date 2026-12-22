@@ -127,7 +127,7 @@ the idle window, times 730, times the share named here.
 | `OverProvisionedReplicas` | The most requests running and waiting at once in the sizing window fit in fewer replicas than `minReplicas`, at `targetQueueDepth` each | `peakConcurrent`, `targetQueueDepth`, `minReplicas`, `recommendedMinReplicas` | the lower `minReplicas`, never under 1 | the replicas given back |
 | `UnderProvisioned` | Requests waited for more than 10% of the sizing window with the pool at `maxReplicas` | `waitingFraction`, `maxReplicas`, `costIncrease` | `maxReplicas` + 1 | none: it costs more |
 | `OversizedAccelerator` | A whole card's memory peaked at 45% or less in the sizing window | `gpuMemPeak` | half a card (`fractional`, `gpuFraction: "0.5"`) for a pool on one GPU whose class the inventory shows shared by time-slicing, MPS or, for a Standalone pool, KAI; otherwise none: pick a smaller class | half of the GPU cost, where there is a patch |
-| `IdleSandboxTime` | An agent's sandboxes ran for at least a seventh of the sizing window, sat idle for 70% or more of that, and `ttlSeconds` is over 900. Agents that suspend only: see [Limits](#limits) | `runningHours`, `activeHours`, `idleShare`, `ttlSeconds` | `ttlSeconds: 900` | not known: agents are not priced yet |
+| `IdleSandboxTime` | An agent's sandboxes ran for at least a seventh of the sizing window, and sat idle for 70% or more of that; and either `ttlSeconds` is over 900, or the agent has one sandbox that its idle timeout only replaces (`hibernation: Delete`, the default) | `runningHours`, `activeHours`, `idleShare`, `ttlSeconds` | `ttlSeconds: 900`; where the sandbox is replaced, `hibernation: Suspend` with `ttlSeconds` of at most 900. The next request then waits for the sandbox to start | the idle time it gives back |
 | `IdleWarmPool` | An agent keeps `warmReplicas` and had no session in the sizing window | `sessionsSeen`, `warmReplicas` | `warmReplicas: 0`; the first session then waits for a sandbox | not known: warm sandboxes are not priced |
 | `OversizedRequests` | A sandbox service needs over 30% less CPU or memory than it requests: 95th percentile of CPU, peak of memory, plus 20% | the request, the use and the recommendation, for each | the recommended requests | the CPU and memory given back |
 | `UndersizedRequests` | It needs over 30% more than it requests | the same, and `costIncrease` | the recommended requests; raise a lower limit too | none: it costs more |
@@ -143,7 +143,7 @@ A pool that is idle gets `IdlePool` only; the other pool rules need traffic to j
 
 | Reason | Meaning | What to do |
 |---|---|---|
-| `WindowNotElapsed` | The target has not been ready, or measured, for long enough | Wait. After the feature is turned on, sandbox services wait one sizing window from the first usage seen |
+| `WindowNotElapsed` | The target has not been ready, or measured, for long enough. An agent's own sandbox restarts do not count against it | Wait. After the feature is turned on, sandbox services wait one sizing window from the first usage seen |
 | `NoTrafficSignal` | Prometheus has neither a request count nor a GPU utilization for the pool's pods | Add the scrape job; see the coverage table for engines without a counter |
 | `NoUtilizationSource` | Nothing measures the target: no usage store for an agent, no usage series for a service, or a service run by an external provider | Turn metering on, or scrape cAdvisor |
 | `SourceUnavailable` | Prometheus, the cost source or the usage store did not answer. The findings are from the last time it did | Look at the operator's log, which names the source |
@@ -173,6 +173,7 @@ reports into its own namespace on the hub, as `<kind>-<namespace>-<name>` with `
 `kubectl get efficiencyreports -A` on the hub, the console and the API show the whole fleet. The hub
 adds `IdleCluster`.
 
+- An agent the hub placed on a member is judged there, not on the hub.
 - A member's report is what the member says. The hub shows it and decides nothing from it. Who operates
   the member comes from the hub's own FleetCluster.
 - A member writes to its own namespace only, with the identity OCM gave its reporter.
@@ -203,12 +204,11 @@ The platform runs sandboxes under gVisor (`runsc`, RuntimeClass `gvisor`). For t
 
 ## Limits
 
-- **An agent whose sandbox is deleted when idle is not judged.** That is the default
-  (`hibernation: Delete`). The agent stops being ready at each idle timeout, so it never reaches the sizing
-  window and its report stays at `WindowNotElapsed`. An agent with `hibernation: Suspend` is not affected.
-- **Agents have no price**, so their findings carry no saving. A sandbox's pod does not name its agent, and
-  OpenCost prices a gVisor pod that sets no requests at nothing.
-- The hub also judges the agents it placed on a member, which run nowhere on the hub. Read the member's report.
+- **An agent has a price only if its sandbox requests CPU or memory.** OpenCost prices a pod by its requests
+  or its containers' use, and gVisor reports no use per container. Give the namespace a `LimitRange` with a
+  `defaultRequest`, or the finding carries no saving.
+- With `warmReplicas`, each new sandbox has a new name and only the current ones are priced, so the saving
+  reads low.
 - Prices from OpenCost read low until it has recorded a whole idle window.
 - Cost is joined by pod. A target whose pods come and go within the idle window is under-priced.
 - A pool's peak is the sum of its replicas' peaks, which can be higher than the pool's own. The

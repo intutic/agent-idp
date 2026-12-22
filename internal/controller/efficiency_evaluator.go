@@ -123,7 +123,7 @@ type EfficiencyEvaluator struct {
 type evalSnapshot struct {
 	now     time.Time
 	windows efficiency.Windows
-	pods    []corev1.Pod                  // every labelled pod
+	pods    []corev1.Pod                  // every pool's pod
 	util    map[string]map[string]float64 // signal -> "namespace/pod" -> value; a nil inner map: no such source
 	costs   map[string]efficiency.Cost    // by "namespace/pod"; nil: no cost source
 	idleGPU efficiency.Sample
@@ -240,13 +240,11 @@ func (e *EfficiencyEvaluator) snapshot(ctx context.Context) (*evalSnapshot, *sou
 	if e.Now != nil {
 		s.now = e.Now()
 	}
-	for _, label := range []string{platformv1beta1.LabelModelPool, platformv1beta1.LabelAgent} {
-		var pods corev1.PodList
-		if err := e.Reader.List(ctx, &pods, client.HasLabels{label}); err != nil {
-			return nil, nil, fmt.Errorf("listing Pods with label %s: %w", label, err)
-		}
-		s.pods = append(s.pods, pods.Items...)
+	var pods corev1.PodList
+	if err := e.Reader.List(ctx, &pods, client.HasLabels{platformv1beta1.LabelModelPool}); err != nil {
+		return nil, nil, fmt.Errorf("listing the pools' Pods: %w", err)
 	}
+	s.pods = pods.Items
 	var reports platformv1beta1.EfficiencyReportList
 	if err := e.Client.List(ctx, &reports); err != nil {
 		return nil, nil, fmt.Errorf("listing EfficiencyReports: %w", err)
@@ -466,11 +464,11 @@ func savings(f platformv1beta1.EfficiencyFinding) float64 {
 	return f.MonthlySavings.AsApproximateFloat64()
 }
 
-// podsOf is the pods that carry owner's name in label and have not finished.
-func (s *evalSnapshot) podsOf(label string, owner client.Object) []corev1.Pod {
+// podsOf is pool's pods that have not finished.
+func (s *evalSnapshot) podsOf(pool client.Object) []corev1.Pod {
 	var out []corev1.Pod
 	for _, p := range s.pods {
-		if p.Namespace == owner.GetNamespace() && p.Labels[label] == owner.GetName() && p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
+		if p.Namespace == pool.GetNamespace() && p.Labels[platformv1beta1.LabelModelPool] == pool.GetName() && p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
 			out = append(out, p)
 		}
 	}

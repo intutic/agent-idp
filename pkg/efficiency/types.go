@@ -75,13 +75,16 @@ type PoolObservation struct {
 
 // AgentObservation is what was measured about an agent's sandboxes.
 type AgentObservation struct {
-	ReadyFor     time.Duration
-	TTLSeconds   int32
-	WarmReplicas int32
-	RunningHours Sample // sandbox_seconds, over Windows.Sizing
-	ActiveHours  Sample // 5-minute buckets with metered activity, over Windows.Sizing
-	SessionsSeen Sample // live sessions plus sessions with metered activity in Windows.Sizing
-	Cost         Cost
+	ReadyFor   time.Duration
+	TTLSeconds int32
+	// RestartsOnIdle is set when a new sandbox replaces the one the timeout ends, whether or not
+	// anyone calls: a shorter timeout then saves nothing.
+	RestartsOnIdle bool
+	WarmReplicas   int32
+	RunningHours   Sample // sandbox_seconds, over Windows.Sizing
+	ActiveHours    Sample // 5-minute buckets with metered activity, over Windows.Sizing
+	SessionsSeen   Sample // live sessions plus sessions with metered activity in Windows.Sizing
+	Cost           Cost
 }
 
 // ServiceObservation is what was measured about a long-running sandbox service.

@@ -75,7 +75,7 @@ func (s *evalSnapshot) observePool(pool *platformv1beta1.ModelPool) (efficiency.
 	// A Standalone pool's replicas are known by name after they are gone. Of any other pod nothing is
 	// left, so what the pool did is known only for as long as its youngest pod has run.
 	replica := regexp.MustCompile("^" + regexp.QuoteMeta(vllmstandalone.DeploymentName(pool)) + deploymentPodSuffix + "$")
-	pods := s.podsOf(platformv1beta1.LabelModelPool, pool)
+	pods := s.podsOf(pool)
 	var replicas, ready []corev1.Pod
 	live := map[string]bool{}
 	for _, p := range pods {

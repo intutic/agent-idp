@@ -21,20 +21,24 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/efficiency"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
 // efficiencyActivityWidth is how long one call counts as use. By the hour, a call an hour would look
 // like constant use.
 const efficiencyActivityWidth = 5 * time.Minute
 
-// collectAgents judges every ManagedAgent that has a sandbox.
+// collectAgents judges every ManagedAgent that has a sandbox in this cluster.
 func (e *EfficiencyEvaluator) collectAgents(ctx context.Context, s *evalSnapshot) ([]targetResult, error) {
 	var agents platformv1beta1.ManagedAgentList
 	if err := e.Client.List(ctx, &agents); err != nil {
@@ -51,6 +55,11 @@ func (e *EfficiencyEvaluator) collectAgents(ctx context.Context, s *evalSnapshot
 		}
 	}
 
+	pods, err := e.sandboxPods(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	var failed *sourceError
 	out := make([]targetResult, 0, len(agents.Items))
 	for i := range agents.Items {
@@ -58,8 +67,9 @@ func (e *EfficiencyEvaluator) collectAgents(ctx context.Context, s *evalSnapshot
 		if ma.DeletionTimestamp != nil {
 			continue
 		}
-		if !ma.Spec.Sandbox.IsEnabled() {
-			// Opted out in this copy only: that removes the report from when it had a sandbox.
+		if !ma.Spec.Sandbox.IsEnabled() || ma.Spec.Placement != nil {
+			// A placed agent's sandboxes run on the member clusters, which judge them. Opted out in this
+			// copy only: that removes the report from when it had a sandbox here.
 			metav1.SetMetaDataAnnotation(&ma.ObjectMeta, platformv1beta1.AnnotationEfficiency, "ignore")
 		}
 		if ma.Annotations[platformv1beta1.AnnotationEfficiency] == "ignore" {
@@ -67,10 +77,11 @@ func (e *EfficiencyEvaluator) collectAgents(ctx context.Context, s *evalSnapshot
 			continue
 		}
 		o := efficiency.AgentObservation{
-			ReadyFor:     s.readyFor(ma.Status.Conditions),
-			TTLSeconds:   ma.Spec.Sandbox.TTLSeconds,
-			WarmReplicas: ma.Spec.Sandbox.WarmReplicas,
-			Cost:         s.costOf(s.podsOf(platformv1beta1.LabelAgent, ma)),
+			ReadyFor:       s.workingFor(ma),
+			TTLSeconds:     ma.Spec.Sandbox.TTLSeconds,
+			RestartsOnIdle: !ma.Spec.Sandbox.SessionScoped() && !ma.Spec.Sandbox.SuspendsOnIdle(),
+			WarmReplicas:   ma.Spec.Sandbox.WarmReplicas,
+			Cost:           s.costOf(pods[client.ObjectKeyFromObject(ma)]),
 		}
 		if o.TTLSeconds == 0 {
 			o.TTLSeconds = int32(defaultSandboxTTL / time.Second)
@@ -87,6 +98,46 @@ func (e *EfficiencyEvaluator) collectAgents(ctx context.Context, s *evalSnapshot
 		return out, failed
 	}
 	return out, nil
+}
+
+// sandboxPods is the pods of every agent's sandboxes, by agent and by name only. agent-sandbox puts
+// neither the agent nor the claim on a pod, but the claim, which has the agent's label, says which
+// Sandbox it got, and a pod is named after its Sandbox. A sandbox that finished keeps no claim, so
+// its cost counts only when the next one takes over its name, as it does without a warm pool.
+func (e *EfficiencyEvaluator) sandboxPods(ctx context.Context) (map[client.ObjectKey][]corev1.Pod, error) {
+	var claims unstructured.UnstructuredList
+	claims.SetGroupVersionKind(sandbox.SandboxClaimGVK.GroupVersion().WithKind(sandbox.SandboxClaimGVK.Kind + "List"))
+	if err := e.Client.List(ctx, &claims, client.HasLabels{platformv1beta1.LabelAgent}); err != nil && !meta.IsNoMatchError(err) {
+		return nil, fmt.Errorf("listing SandboxClaims: %w", err)
+	}
+	pods := map[client.ObjectKey][]corev1.Pod{}
+	for i := range claims.Items {
+		c := &claims.Items[i]
+		if name, ok := sandbox.ClaimSandboxName(c); ok {
+			agent := client.ObjectKey{Namespace: c.GetNamespace(), Name: c.GetLabels()[platformv1beta1.LabelAgent]}
+			pods[agent] = append(pods[agent], corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: c.GetNamespace(), Name: name}})
+		}
+	}
+	return pods, nil
+}
+
+// workingFor is how long everything that ma's Ready is made of has been so, its sandbox left out:
+// Ready itself starts over whenever the idle timeout ends the sandbox, every 30 minutes by default.
+func (s *evalSnapshot) workingFor(ma *platformv1beta1.ManagedAgent) time.Duration {
+	var since time.Time
+	for _, t := range requiredConditionTypes(ma) {
+		if t == platformv1beta1.ConditionSandboxReady {
+			continue
+		}
+		c := meta.FindStatusCondition(ma.Status.Conditions, t)
+		if c == nil || c.Status != metav1.ConditionTrue {
+			return 0
+		}
+		if c.LastTransitionTime.After(since) {
+			since = c.LastTransitionTime.Time
+		}
+	}
+	return s.now.Sub(since)
 }
 
 // observeUsage fills in what the usage store recorded about ma, which has live sessions now.

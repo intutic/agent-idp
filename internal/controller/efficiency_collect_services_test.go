@@ -77,8 +77,8 @@ var _ = Describe("EfficiencyEvaluator on sandbox services", func() {
 
 	It("sizes a service on its busiest sandbox, running or finished", func(ctx SpecContext) {
 		_ = newService(ctx, "own", "", platformv1beta1.SandboxServiceFlavorTrueForge)
-		_ = t.pod(ctx, "sbx-"+one, of("own"))
-		_ = t.pod(ctx, "sbx-"+two, of("own"))
+		t.pod(ctx, "sbx-"+one, of("own"))
+		t.pod(ctx, "sbx-"+two, of("own"))
 		used("sbx-"+one, 0.5)
 		used("sbx-"+two, 1)
 		used("nsbx-"+three, 9)
@@ -103,7 +103,7 @@ var _ = Describe("EfficiencyEvaluator on sandbox services", func() {
 
 	It("waits until it has seen usage for the whole sizing window", func(ctx SpecContext) {
 		_ = newService(ctx, "fresh", "", platformv1beta1.SandboxServiceFlavorNative)
-		_ = t.pod(ctx, "nsbx-"+one, of("fresh"))
+		t.pod(ctx, "nsbx-"+one, of("fresh"))
 		Expect(t.EvaluateOnce(ctx)).To(Succeed())
 		Expect(t.reason(ctx, "sandboxservice-fresh")).To(Equal(platformv1beta1.ReasonNoUtilizationSource))
 
@@ -122,8 +122,8 @@ var _ = Describe("EfficiencyEvaluator on sandbox services", func() {
 	It("does not judge a service whose finished sandboxes may be another's", func(ctx SpecContext) {
 		_ = newService(ctx, "left", "", platformv1beta1.SandboxServiceFlavorTrueForge)
 		_ = newService(ctx, "right", "", platformv1beta1.SandboxServiceFlavorTrueForge)
-		_ = t.pod(ctx, "sbx-"+one, of("left"))
-		_ = t.pod(ctx, "sbx-"+two, of("right"))
+		t.pod(ctx, "sbx-"+one, of("left"))
+		t.pod(ctx, "sbx-"+two, of("right"))
 		used("sbx-"+one, 0.5)
 		used("sbx-"+two, 3.5)
 		Expect(judged(ctx, "left").Status.Findings).To(HaveLen(1), "every sandbox still says whose it is")
@@ -142,7 +142,7 @@ var _ = Describe("EfficiencyEvaluator on sandbox services", func() {
 		Expect(k8sClient.Create(ctx, class)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, class) })
 		_ = newService(ctx, "vm", class.Name, platformv1beta1.SandboxServiceFlavorNative)
-		_ = t.pod(ctx, "launcher-1", of("vm"))
+		t.pod(ctx, "launcher-1", of("vm"))
 		used("launcher-1", 0.5)
 		used("nsbx-"+one, 0.5)
 		Expect(judged(ctx, "vm").Status.Findings).To(BeEmpty())

@@ -35,6 +35,7 @@ func TestAgentFindings(t *testing.T) {
 		return o
 	}
 	const ttl = `{"spec":{"sandbox":{"ttlSeconds":900}}}`
+	const suspend = `{"spec":{"sandbox":{"hibernation":"Suspend","ttlSeconds":900}}}`
 	warm := want{v1beta1.FindingIdleWarmPool, v1beta1.ConfidenceMedium, "", `{"spec":{"sandbox":{"warmReplicas":0}}}`}
 
 	for _, tc := range []struct {
@@ -61,6 +62,16 @@ func TestAgentFindings(t *testing.T) {
 		{"running time unknown", func(o *AgentObservation) { o.RunningHours = Sample{} }, nil, v1beta1.ReasonNoUtilizationSource},
 		{"activity unknown", func(o *AgentObservation) { o.ActiveHours = Sample{} }, nil, v1beta1.ReasonNoUtilizationSource},
 		{"ready for less than the sizing window", func(o *AgentObservation) { o.ActiveHours, o.ReadyFor = Known(0), 6*day }, nil, v1beta1.ReasonWindowNotElapsed},
+
+		// Delete mode: the operator replaces the sandbox at the timeout, so only suspending it saves. 5%
+		// active, and each active five minutes keeps it up for at most 15 more: 1 − 4 × 0.05 of $730.
+		{"idle, and restarted by the timeout", func(o *AgentObservation) { o.ActiveHours, o.RestartsOnIdle = Known(5), true },
+			[]want{{v1beta1.FindingIdleSandboxTime, v1beta1.ConfidenceHigh, "580", suspend}}, ""},
+		{"idle, restarted by a timeout of ten minutes", func(o *AgentObservation) { o.ActiveHours, o.RestartsOnIdle, o.TTLSeconds = Known(5), true, 600 },
+			[]want{{v1beta1.FindingIdleSandboxTime, v1beta1.ConfidenceHigh, "620", `{"spec":{"sandbox":{"hibernation":"Suspend","ttlSeconds":600}}}`}}, ""},
+		{"restarted, with too much activity to promise a saving", func(o *AgentObservation) { o.ActiveHours, o.RestartsOnIdle = Known(30), true },
+			[]want{{v1beta1.FindingIdleSandboxTime, v1beta1.ConfidenceHigh, "", suspend}}, ""},
+		{"restarted, but busy", func(o *AgentObservation) { o.RestartsOnIdle = true }, nil, ""},
 
 		{"warm pool nobody used", func(o *AgentObservation) { o.WarmReplicas, o.SessionsSeen = 2, Known(0) }, []want{warm}, ""},
 		{"warm pool used", func(o *AgentObservation) { o.WarmReplicas = 2 }, nil, ""},

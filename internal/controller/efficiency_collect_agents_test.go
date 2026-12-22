@@ -28,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
@@ -37,6 +38,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/efficiency"
 	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
+	"github.com/intutic/agent-idp/pkg/sandbox"
 )
 
 // fakeEfficiencyUsage records the same usage for every agent.
@@ -118,27 +120,35 @@ func (t *collectorSpec) ready() []metav1.Condition {
 		LastTransitionTime: metav1.NewTime(t.now.Add(-30 * testDay))}}
 }
 
-func (t *collectorSpec) pod(ctx context.Context, name string, labels map[string]string) *corev1.Pod {
+func (t *collectorSpec) pod(ctx context.Context, name string, labels map[string]string) {
 	GinkgoHelper()
 	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: t.ns, Labels: labels},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "i"}}}}
 	Expect(k8sClient.Create(ctx, p)).To(Succeed())
 	DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, p, client.GracePeriodSeconds(0)) })
-	return p
 }
 
 var _ = Describe("EfficiencyEvaluator on sandboxed agents", func() {
 	var t *collectorSpec
 	BeforeEach(func(ctx SpecContext) { t = newCollectorSpec(ctx) })
 
-	newAgent := func(ctx context.Context, name string, sb platformv1beta1.SandboxSpec) *platformv1beta1.ManagedAgent {
+	newAgent := func(ctx context.Context, name string, sb platformv1beta1.SandboxSpec, change ...func(*platformv1beta1.ManagedAgent)) *platformv1beta1.ManagedAgent {
 		GinkgoHelper()
 		ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: t.ns},
 			Spec: platformv1beta1.ManagedAgentSpec{TenantRef: "globex", Sandbox: sb, Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
 				Model: platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "m"}}}
+		for _, f := range change {
+			f(ma)
+		}
 		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
 		DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, ma) })
-		ma.Status.Conditions = t.ready()
+		// The sandbox was replaced a minute ago, at its idle timeout, and the agent's Ready with it.
+		for _, c := range requiredConditionTypes(ma) {
+			apimeta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionTrue, Reason: "Reconciled", LastTransitionTime: metav1.NewTime(t.now.Add(-30 * testDay))})
+		}
+		for _, c := range []string{platformv1beta1.ConditionSandboxReady, platformv1beta1.ConditionReady} {
+			apimeta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionFalse, Reason: "SandboxClaimNotReady", LastTransitionTime: metav1.NewTime(t.now.Add(-time.Minute))})
+		}
 		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
 		return ma
 	}
@@ -151,9 +161,28 @@ var _ = Describe("EfficiencyEvaluator on sandboxed agents", func() {
 		// Written out, a zero is stored; left out, the API server fills in the default.
 		Expect(k8sClient.Patch(ctx, idler, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"sandbox":{"ttlSeconds":0}}}`)))).To(Succeed())
 		Expect(idler.Spec.Sandbox.TTLSeconds).To(BeZero())
-		_ = newAgent(ctx, "prompt", platformv1beta1.SandboxSpec{Enabled: ptr.To(true), TTLSeconds: 600})
+		_ = newAgent(ctx, "prompt", platformv1beta1.SandboxSpec{Enabled: ptr.To(true), TTLSeconds: 600, Hibernation: platformv1beta1.SandboxHibernationSuspend})
+		_ = newAgent(ctx, "suspends", platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Hibernation: platformv1beta1.SandboxHibernationSuspend})
+		_ = newAgent(ctx, "sessions", platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession})
 		_ = newAgent(ctx, "plain", platformv1beta1.SandboxSpec{})
-		t.sources.costs[client.ObjectKeyFromObject(t.pod(ctx, "idler-0", map[string]string{platformv1beta1.LabelAgent: "idler"})).String()] = totalCost(1)
+		// A sandbox's pod is found through the agent's claims: only those carry the agent's name.
+		claim := func(name, agent, sandboxName string, cost efficiency.Cost) {
+			GinkgoHelper()
+			c, err := sandbox.BuildNamedClaim(t.ns, name, "pool", map[string]string{platformv1beta1.LabelAgent: agent})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Create(ctx, c)).To(Succeed())
+			DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, c) })
+			if sandboxName == "" {
+				return // not bound yet
+			}
+			Expect(unstructured.SetNestedField(c.Object, sandboxName, "status", "sandbox", "name")).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, c)).To(Succeed())
+			t.sources.costs[t.ns+"/"+sandboxName] = cost
+		}
+		claim("idler-sandbox", "idler", "pool-x7k2p", totalCost(1))
+		claim("idler-next", "idler", "", efficiency.Cost{})
+		claim("s1-sandbox", "sessions", "pool-aaaaa", totalCost(1))
+		claim("s2-sandbox", "sessions", "pool-bbbbb", totalCost(2))
 		Expect(t.EvaluateOnce(ctx)).To(Succeed())
 
 		r := t.report(ctx, "managedagent-idler")
@@ -168,9 +197,41 @@ var _ = Describe("EfficiencyEvaluator on sandboxed agents", func() {
 		Expect(store.asked).NotTo(ContainElement(ContainSubstring(litellm.KeyAlias(t.ns, "plain"))))
 		Expect(store.deadline).To(And(BeNumerically(">", 0), BeNumerically("<=", 10*time.Second)))
 
+		Expect(r.Status.Findings[0].Patch).To(MatchJSON(`{"spec":{"sandbox":{"hibernation":"Suspend","ttlSeconds":900}}}`), "a timeout only replaces its sandbox")
+
 		Expect(t.reason(ctx, "managedagent-prompt")).To(Equal("Evaluated"))
 		Expect(t.report(ctx, "managedagent-prompt").Status.Findings).To(BeEmpty())
 		Expect(t.report(ctx, "managedagent-plain")).To(BeNil(), "it has no sandbox")
+		for _, name := range []string{"managedagent-suspends", "managedagent-sessions"} {
+			Expect(t.report(ctx, name).Status.Findings).To(ConsistOf(HaveField("Patch", MatchJSON(`{"spec":{"sandbox":{"ttlSeconds":900}}}`))), "its sandboxes stop at the timeout")
+		}
+		Expect(t.report(ctx, "managedagent-sessions").Status.MonthlyCost.String()).To(Equal("2200"), "both of its sessions' sandboxes, $2,190")
+		Expect(t.report(ctx, "managedagent-suspends").Status.MonthlyCost).To(BeNil(), "no sandbox to price")
+	})
+
+	It("leaves a placed agent to the member cluster it runs on", func(ctx SpecContext) {
+		_ = newAgent(ctx, "placed", platformv1beta1.SandboxSpec{Enabled: ptr.To(true)}, func(ma *platformv1beta1.ManagedAgent) {
+			ma.Spec.Placement = &platformv1beta1.PlacementSpec{}
+		})
+		Expect(t.EvaluateOnce(ctx)).To(Succeed())
+		Expect(t.report(ctx, "managedagent-placed")).To(BeNil())
+	})
+
+	It("counts from when the rest of the agent has worked, not from its sandbox's last start", func(ctx SpecContext) {
+		t.Usage = &fakeEfficiencyUsage{seconds: 30 * 3600, active: 12}
+		ma := newAgent(ctx, "mended", platformv1beta1.SandboxSpec{Enabled: ptr.To(true)})
+		model := func(status metav1.ConditionStatus, ago time.Duration) string {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), ma)).To(Succeed())
+			apimeta.RemoveStatusCondition(&ma.Status.Conditions, platformv1beta1.ConditionModelReady)
+			apimeta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: platformv1beta1.ConditionModelReady, Status: status, Reason: "Reconciled", LastTransitionTime: metav1.NewTime(t.now.Add(-ago))})
+			Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
+			Expect(t.EvaluateOnce(ctx)).To(Succeed())
+			return t.reason(ctx, "managedagent-mended")
+		}
+		Expect(model(metav1.ConditionFalse, 30*testDay)).To(Equal(platformv1beta1.ReasonWindowNotElapsed))
+		Expect(model(metav1.ConditionTrue, 6*testDay)).To(Equal(platformv1beta1.ReasonWindowNotElapsed))
+		Expect(model(metav1.ConditionTrue, 7*testDay)).To(Equal("Evaluated"))
 	})
 
 	It("keeps the findings of every agent when the usage store does not answer", func(ctx SpecContext) {

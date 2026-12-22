@@ -53,7 +53,9 @@ func New(provider, address string) (*Client, error) {
 	return &Client{provider: provider, endpoint: strings.TrimSuffix(address, "/") + prefix + "/allocation"}, nil
 }
 
-// PodCosts is what each pod cost over window, in USD per hour of the window, by "namespace/pod".
+// PodCosts is what each pod cost over window, in USD per hour of the window, by "namespace/pod". A
+// pod priced at nothing is left out: it requests nothing and the source saw no usage of it (one
+// under gVisor, say), which does not make it free.
 func (c *Client) PodCosts(ctx context.Context, window time.Duration) (map[string]efficiency.Cost, error) {
 	rows, hours, err := c.allocations(ctx, window, url.Values{"aggregate": {"namespace,pod"}})
 	if err != nil {
@@ -61,6 +63,9 @@ func (c *Client) PodCosts(ctx context.Context, window time.Duration) (map[string
 	}
 	costs := make(map[string]efficiency.Cost, len(rows))
 	for pod, r := range rows {
+		if r.CPU == 0 && r.RAM == 0 && r.GPU == 0 && r.Total == 0 {
+			continue
+		}
 		costs[pod] = efficiency.Cost{
 			CPU: efficiency.Known(r.CPU / hours), RAM: efficiency.Known(r.RAM / hours),
 			GPU: efficiency.Known(r.GPU / hours), Total: efficiency.Known(r.Total / hours),

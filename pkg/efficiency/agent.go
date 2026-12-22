@@ -56,7 +56,7 @@ func AgentFindings(o AgentObservation, w Windows) ([]v1beta1.EfficiencyFinding, 
 
 func idleSandboxTime(o AgentObservation, w Windows) *v1beta1.EfficiencyFinding {
 	running := o.RunningHours.Value
-	if running <= 0 || running < w.Sizing.Hours()/7 || o.TTLSeconds <= idleTTLSeconds {
+	if running <= 0 || running < w.Sizing.Hours()/7 || (o.TTLSeconds <= idleTTLSeconds && !o.RestartsOnIdle) {
 		return nil
 	}
 	idle := 1 - o.ActiveHours.Value/running
@@ -64,10 +64,22 @@ func idleSandboxTime(o AgentObservation, w Windows) *v1beta1.EfficiencyFinding {
 		return nil
 	}
 	f := finding(v1beta1.FindingIdleSandboxTime, v1beta1.ConfidenceHigh, w.Sizing)
-	f.Summary = fmt.Sprintf("Sandboxes were idle for %s of the %sh they ran in %s. Lower ttlSeconds from %d to %d so that they stop sooner.",
-		Pct(idle), hours(running), Hours(w.Sizing), o.TTLSeconds, idleTTLSeconds)
 	f.Evidence = evidence("runningHours", hours(running), "activeHours", hours(o.ActiveHours.Value),
 		"idleShare", Pct(idle), "ttlSeconds", number(o.TTLSeconds))
+	if o.RestartsOnIdle {
+		ttl := min(o.TTLSeconds, idleTTLSeconds)
+		f.Summary = fmt.Sprintf("The sandbox was idle for %s of the %sh it ran in %s, and its idle timeout only restarts it. "+
+			"Set hibernation to Suspend: it then stops until the next request, which waits for it to start.",
+			Pct(idle), hours(running), Hours(w.Sizing))
+		f.Patch = fmt.Sprintf(`{"spec":{"sandbox":{"hibernation":"Suspend","ttlSeconds":%d}}}`, ttl)
+		// Each active stretch of five minutes keeps it up for at most one timeout more.
+		if share := 1 - (1-idle)*(1+float64(ttl)/300); share > 0 {
+			f.MonthlySavings = saving(o.Cost.Total, share)
+		}
+		return f
+	}
+	f.Summary = fmt.Sprintf("Sandboxes were idle for %s of the %sh they ran in %s. Lower ttlSeconds from %d to %d so that they stop sooner.",
+		Pct(idle), hours(running), Hours(w.Sizing), o.TTLSeconds, idleTTLSeconds)
 	f.Patch = fmt.Sprintf(`{"spec":{"sandbox":{"ttlSeconds":%d}}}`, idleTTLSeconds)
 	f.MonthlySavings = saving(o.Cost.Total, idle*(1-float64(idleTTLSeconds)/float64(o.TTLSeconds)))
 	return f

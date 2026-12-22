@@ -121,6 +121,16 @@ func TestKubecostRecorded(t *testing.T) {
 	}
 }
 
+// OpenCost prices a pod that requests nothing, and reports no usage of its own, at 0: under gVisor
+// that is not known to be free.
+func TestPodCostsLeavesOutTheUnpriced(t *testing.T) {
+	c, _ := serve(t, "opencost", http.StatusOK, `{"code":200,"data":[{"a/none":{"cpuCost":0,"totalCost":0},"a/some":{"cpuCost":1,"totalCost":1}}]}`)
+	got, err := c.PodCosts(context.Background(), time.Hour)
+	if _, ok := got["a/none"]; err != nil || ok || !near(got["a/some"].Total, 1) {
+		t.Errorf("got %+v, %v, want a/some alone", got, err)
+	}
+}
+
 // A pod's cost is spread over the time all the rows cover, not over its own life.
 func TestKubecostCover(t *testing.T) {
 	const long = `"a/long":{"start":"2026-12-22T09:00:00Z","end":"2026-12-22T11:00:00Z","gpuCost":4}`
