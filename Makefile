@@ -437,6 +437,13 @@ kind-up: kustomize ## Stand up the M0-M3 sanity-check kind cluster + cert-manage
 kind-down: ## Tear down the dev kind cluster.
 	$(KIND) delete cluster --name $(DEV_KIND_CLUSTER)
 
+.PHONY: kind-clean
+kind-clean: kind-down ## Run when a lane is done: kind-down, plus its registry, our :dev images, Docker's unused build cache and loose Go binaries.
+	docker rm -fv kind-registry 2>/dev/null || true
+	docker images --format '{{.Repository}}:{{.Tag}}' | awk '/^(ghcr\.io\/intutic|localhost:5001)\/.*:dev$$/ || $$0 == "$(IMG)"' | xargs -r docker rmi
+	docker builder prune -af
+	git clean -fX -- bin/manager cover.out $(notdir $(wildcard cmd/*)) images/harness-echo/harness-echo images/mock-mcp/mock-mcp sdk/go/arc/cmd/arc-kagent-bridge/arc-kagent-bridge
+
 .PHONY: kind-load
 kind-load: docker-build ## Build the operator image and load it into the dev kind cluster.
 	$(KIND) load docker-image $(IMG) --name $(DEV_KIND_CLUSTER)
