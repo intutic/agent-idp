@@ -208,7 +208,7 @@ func TestMetadataCheck(t *testing.T) {
 	if r := runOnly(t, o, "metadata")["metadata"]; !r.Passed {
 		t.Errorf("a refusing gateway failed: %+v", r)
 	}
-	metadataURLs = append(metadataURLs, answers.URL+"/computeMetadata/v1/instance/id")
+	metadataURLs = []string{refuses.URL + "/computeMetadata/v1/instance/id", answers.URL + "/computeMetadata/v1/instance/id"}
 	if r := runOnly(t, o, "metadata")["metadata"]; r.Passed || !strings.Contains(r.Detail, answers.URL) {
 		t.Errorf("a metadata server that answered passed: %+v", r)
 	}
