@@ -128,6 +128,8 @@ type evalSnapshot struct {
 	costs   map[string]efficiency.Cost    // by "namespace/pod"; nil: no cost source
 	idleGPU efficiency.Sample
 
+	accelerators []platformv1beta1.InventoryAccelerator // what the cluster has, and how it shares them
+
 	reports    map[client.ObjectKey]*platformv1beta1.EfficiencyReport // as the last cycle left them
 	reportKey  func(owner client.Object) (client.ObjectKey, error)
 	candidates map[client.ObjectKey][]platformv1beta1.EfficiencyCandidate // held this cycle

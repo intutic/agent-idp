@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
+	"github.com/intutic/agent-idp/pkg/backends/hardware"
 	"github.com/intutic/agent-idp/pkg/backends/vllmstandalone"
 	"github.com/intutic/agent-idp/pkg/efficiency"
 )
@@ -40,6 +41,11 @@ func (e *EfficiencyEvaluator) collectPools(ctx context.Context, s *evalSnapshot)
 	if err := e.Client.List(ctx, &pools); err != nil {
 		return nil, fmt.Errorf("listing ModelPools: %w", err)
 	}
+	inv := &platformv1beta1.PlatformInventory{}
+	if err := e.Client.Get(ctx, client.ObjectKey{Name: "cluster"}, inv); client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("reading the PlatformInventory: %w", err)
+	}
+	s.accelerators = inv.Status.Accelerators
 	out := make([]targetResult, 0, len(pools.Items))
 	for i := range pools.Items {
 		pool := &pools.Items[i]
@@ -116,8 +122,31 @@ func (s *evalSnapshot) observePool(pool *platformv1beta1.ModelPool) (efficiency.
 	if hw := pool.Spec.Hardware; hw != nil && hw.Accelerator != "" && hw.Accelerator != "none" {
 		o.GPUs = max(hw.Count, 1) * o.Replicas
 		o.GPUShared = hw.Fractional != "" && hw.Fractional != "none"
+		o.Sharing = s.sharingFor(pool)
 	}
 	return o, s.costOf(pods)
+}
+
+// sharingFor is how pool could run on a share of its GPU here, or empty: a share is of one GPU, a MIG
+// slice's size is not the pool's to choose, and KAI shares GPUs between Standalone pools only.
+func (s *evalSnapshot) sharingFor(pool *platformv1beta1.ModelPool) string {
+	if pool.Spec.Hardware.Count > 1 {
+		return ""
+	}
+	for _, a := range s.accelerators {
+		if a.Class != pool.Spec.Hardware.Accelerator {
+			continue
+		}
+		switch a.Sharing {
+		case "timeslice", "mps":
+			return a.Sharing
+		case hardware.FractionalKAI:
+			if pool.Spec.Serving.Mode == servingModeStandalone {
+				return a.Sharing
+			}
+		}
+	}
+	return ""
 }
 
 func sum(values []float64) float64 {

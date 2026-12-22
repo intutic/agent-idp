@@ -32,6 +32,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -195,6 +196,29 @@ var _ = Describe("EfficiencyEvaluator", func() {
 	evaluated := func(r *platformv1beta1.EfficiencyReport) *metav1.Condition {
 		return apimeta.FindStatusCondition(r.Status.Conditions, platformv1beta1.ConditionEvaluated)
 	}
+
+	It("offers a barely used GPU's pool the sharing the cluster has, as a patch the API takes", func(ctx SpecContext) {
+		inv := &platformv1beta1.PlatformInventory{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
+		Expect(k8sClient.Create(ctx, inv)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, inv) })
+		inv.Status.Accelerators = []platformv1beta1.InventoryAccelerator{
+			{Class: "gpu-l4", Mechanism: platformv1beta1.AcceleratorDevicePlugin, Sharing: "timeslice", Nodes: 1, Allocatable: 4}}
+		Expect(k8sClient.Status().Update(ctx, inv)).To(Succeed())
+
+		pool, pod := newPool(ctx, "roomy", 30*testDay)
+		pool.Spec.Hardware = &platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		sources.set(signalRequests, pod, 9)
+		sources.set(signalGPUMemPeak, pod, 0.3)
+		Expect(e.EvaluateOnce(ctx)).To(Succeed())
+
+		r := get(ctx, "modelpool-roomy")
+		Expect(r.Status.Findings).To(HaveLen(1))
+		Expect(r.Status.Findings[0].Type).To(Equal(platformv1beta1.FindingOversizedAccelerator))
+		Expect(k8sClient.Patch(ctx, pool, client.RawPatch(types.MergePatchType, []byte(r.Status.Findings[0].Patch)))).To(Succeed())
+		Expect(pool.Spec.Hardware.Fractional).To(Equal("timeslice"))
+		Expect(pool.Spec.Hardware.GPUFraction).To(Equal("0.5"))
+	})
 
 	It("reports an idle pool once, and writes nothing while nothing changes", func(ctx SpecContext) {
 		pool, pod := newPool(ctx, "idle", 30*testDay)
@@ -501,6 +525,13 @@ func TestObservePool(t *testing.T) {
 		p.Spec.Hardware = &hw
 		return p
 	}
+	// offers is an inventory of classes, each with how it is shared.
+	offers := func(classAndSharing ...string) (out []platformv1beta1.InventoryAccelerator) {
+		for i := 0; i < len(classAndSharing); i += 2 {
+			out = append(out, platformv1beta1.InventoryAccelerator{Class: classAndSharing[i], Sharing: classAndSharing[i+1]})
+		}
+		return out
+	}
 	base := efficiency.PoolObservation{ReadyFor: 20 * testDay, Replicas: 1, MinReplicas: 2, MaxReplicas: 3, TargetQueueDepth: 4}
 	with := func(change func(*efficiency.PoolObservation)) efficiency.PoolObservation {
 		o := base
@@ -514,6 +545,8 @@ func TestObservePool(t *testing.T) {
 		costs map[string]efficiency.Cost
 		want  efficiency.PoolObservation
 		cost  efficiency.Cost
+
+		accelerators []platformv1beta1.InventoryAccelerator
 	}{
 		"no pods": {pool: standalone(), want: with(func(o *efficiency.PoolObservation) { o.Replicas = 0 })},
 		"not serving": {pool: func() *platformv1beta1.ModelPool {
@@ -577,10 +610,32 @@ func TestObservePool(t *testing.T) {
 		"a shared GPU, count unset": {pool: gpu(standalone(), platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Fractional: "mps"}),
 			pods: []corev1.Pod{pod(replica, testDay, true, nil)},
 			want: with(func(o *efficiency.PoolObservation) { o.GPUs, o.GPUShared = 1, true })},
+		"a whole GPU of a class the cluster also shares": {pool: gpu(standalone(), platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}),
+			accelerators: offers("gpu-a100", "timeslice", "gpu-l4", "mig", "gpu-l4", "mps", "gpu-l4", "none"),
+			pods:         []corev1.Pod{pod(replica, testDay, true, nil)},
+			want:         with(func(o *efficiency.PoolObservation) { o.GPUs, o.Sharing = 1, "mps" })},
+		"a class the cluster shares by MIG only, or not at all": {pool: gpu(standalone(), platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 1}),
+			accelerators: offers("gpu-a100", "timeslice", "gpu-l4", "mig", "gpu-l4", "none"),
+			pods:         []corev1.Pod{pod(replica, testDay, true, nil)},
+			want:         with(func(o *efficiency.PoolObservation) { o.GPUs = 1 })},
+		"two GPUs, of which there is no share": {pool: gpu(standalone(), platformv1beta1.HardwareSpec{Accelerator: "gpu-l4", Count: 2}),
+			accelerators: offers("gpu-l4", "timeslice"),
+			pods:         []corev1.Pod{pod(replica, testDay, true, nil)},
+			want:         with(func(o *efficiency.PoolObservation) { o.GPUs = 2 })},
+		"KAI's shares, for a Standalone pool": {pool: gpu(standalone(), platformv1beta1.HardwareSpec{Accelerator: "gpu-l4"}),
+			accelerators: offers("gpu-l4", "kai"),
+			pods:         []corev1.Pod{pod(replica, testDay, true, nil)},
+			want:         with(func(o *efficiency.PoolObservation) { o.GPUs, o.Sharing = 1, "kai" })},
+		"KAI's shares, which a RayService cannot use": {pool: gpu(rayService(), platformv1beta1.HardwareSpec{Accelerator: "gpu-l4"}),
+			accelerators: offers("gpu-l4", "kai", "gpu-l4", "timeslice"),
+			pods:         []corev1.Pod{pod("p-raycluster-worker-1", 20*testDay, true, nil)},
+			want: with(func(o *efficiency.PoolObservation) {
+				o.CanScaleToZero, o.GPUs, o.Sharing = true, 1, "timeslice"
+			})},
 		"hardware with no accelerator": {pool: gpu(standalone(), platformv1beta1.HardwareSpec{Accelerator: "none", Count: 1}),
 			pods: []corev1.Pod{pod(replica, testDay, true, nil)}, want: base},
 	} {
-		s := &evalSnapshot{now: now, pods: tc.pods, util: tc.util, costs: tc.costs}
+		s := &evalSnapshot{now: now, pods: tc.pods, util: tc.util, costs: tc.costs, accelerators: tc.accelerators}
 		got, cost := s.observePool(tc.pool)
 		// The API keeps whole seconds; so do the ages here.
 		got.ReadyFor = got.ReadyFor.Round(time.Second)
