@@ -883,6 +883,50 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(cond.Reason).To(Equal("RayServiceStatusUnknown"))
 	})
 
+	It("lets KubeRay reach a RayService pool, and its autoscaler the API server", func() {
+		artifact := newVerifiedArtifact("raynet-artifact-" + randSuffix())
+		name := "raynet-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "RayService")
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier, KubeRayNamespace: "ray-operators",
+			APIServerEgress: netpolicy.APIServerEgress{Mode: "cidr", CIDRs: []string{"172.18.0.2/32"}, Port: 6443}}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		_, err := r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+
+		var np networkingv1.NetworkPolicy
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: netpolicy.ModelPoolPolicyName(name)}, &np)).To(Succeed())
+		var ports []int32
+		for _, rule := range np.Spec.Ingress {
+			for _, from := range rule.From {
+				if from.NamespaceSelector != nil && from.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "ray-operators" {
+					for _, p := range rule.Ports {
+						ports = append(ports, p.Port.IntVal)
+					}
+				}
+			}
+		}
+		Expect(ports).To(ConsistOf(int32(8000), int32(8265)))
+
+		apiServer := types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-ray-apiserver"}
+		var egress networkingv1.NetworkPolicy
+		Expect(k8sClient.Get(ctx, apiServer, &egress)).To(Succeed())
+		Expect(egress.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{
+			platformv1beta1.LabelModelPool: name, "ray.io/node-type": "head"}), "only the head runs the autoscaler")
+		Expect(egress.Spec.Egress[0].To[0].IPBlock.CIDR).To(Equal("172.18.0.2/32"))
+
+		By("closing it again when the pool runs without Ray's autoscaler")
+		Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+		pool.Spec.ScaleToZero = ptr.To(false)
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		_, err = r.Reconcile(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, apiServer, &egress))).To(BeTrue())
+	})
+
 	It("blocks deletion while a ManagedAgent still references the pool (PoolInUse), then allows it once dereferenced", func() {
 		artifact := newVerifiedArtifact("inuse-artifact-" + randSuffix())
 		name := "inuse-pool-" + randSuffix()

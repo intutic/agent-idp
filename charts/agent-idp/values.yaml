@@ -99,6 +99,9 @@ operator:
     # admits them to its runtime sidecar and metrics.
     aibrixRuntimeImage: ""
     aibrixNamespace: ""
+    # kuberayNamespace: where the KubeRay operator runs (empty = kuberay-system); a RayService pool
+    # admits it to its dashboard and its Serve port.
+    kuberayNamespace: ""
     # pdSidecarImage: llm-d's routing sidecar a ModelPool with serving.disaggregation runs on its
     # decode replicas (empty = the pinned llm-d-router release's, PD_SIDECAR_IMAGE).
     pdSidecarImage: ""

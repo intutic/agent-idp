@@ -11,6 +11,23 @@ depends on its `serving.mode`:
 
 To find pools whose floor or ceiling does not fit their traffic, see [efficiency.md](efficiency.md).
 
+## RayService
+
+Ray Serve adds and removes the model's replicas, and Ray's autoscaler, in the cluster's head pod, adds
+and removes the worker pods they run on.
+
+- **Scaling to zero.** With `scaleToZero` true (the default) and `autoscaling.minReplicas: 0`, an idle
+  pool loses its last replica after Ray Serve's idle time (10 minutes) and its worker pod, with its GPU,
+  about a minute later. The head pod stays. The next request waits for a worker pod and the model load.
+- **`scaleToZero: false`** runs the cluster without Ray's autoscaler: the worker pods stay at
+  `minReplicas`.
+- **Under a default deny.** The operator lets the KubeRay operator reach the pool's dashboard (8265) and
+  Serve port (8000), and the head reach the API server, by the chart's `networkPolicy.apiServerEgress`.
+  If KubeRay does not run in `kuberay-system`, set `operator.env.kuberayNamespace`.
+- **Clusters made before 2026-12-22** keep the old floor for their worker pods, because KubeRay reads
+  it only when it makes a cluster. They scale to zero once the pool's Ray cluster is replaced, for
+  example after a change of its image or hardware.
+
 ## Standalone
 
 ```yaml

@@ -48,6 +48,10 @@ const (
 // <pool>-serve-svc Service KubeRay creates), the one a pool's NetworkPolicy admits the router on.
 const ServingPort int32 = 8000
 
+// DashboardPort is the head's dashboard, through which KubeRay submits the Serve application and
+// reads its status.
+const DashboardPort int32 = 8265
+
 // Fixed resource requests/limits for the head pod (a small, constant floor cost — see
 // headGroupSpec's doc) and the worker pod's non-accelerator resources.
 const (
@@ -97,6 +101,12 @@ type Options struct {
 // gang-schedules against.
 const volcanoQueueLabel = "volcano.sh/queue-name"
 
+// Autoscales reports whether pool's Ray cluster runs Ray's autoscaler, which adds and removes
+// worker pods, in its head pod.
+func Autoscales(pool *platformv1beta1.ModelPool) bool {
+	return ptr.Deref(pool.Spec.ScaleToZero, true) // nil means true
+}
+
 // BuildRayService renders a RayService (ray.io/v1) for pool, as a minimal unstructured
 // object — only the fields this adapter manages (see the package doc's SSA-discipline
 // note). modelSource is the resolved ModelArtifact URI to serve; loraPrefix is the shared
@@ -139,7 +149,7 @@ func BuildRayService(
 		"serveConfigV2": serveConfigV2,
 		"rayClusterConfig": map[string]any{
 			"rayVersion":              opts.RayVersion,
-			"enableInTreeAutoscaling": ptr.Deref(pool.Spec.ScaleToZero, true), // nil means true
+			"enableInTreeAutoscaling": Autoscales(pool),
 			"headGroupSpec":           head,
 			"workerGroupSpecs":        []any{worker},
 		},
@@ -236,7 +246,10 @@ func s3Env(endpoint, region string) []any {
 // requests one, its accelerator profile. replicas starts at minReplicas — KubeRay only
 // reads this field at RayCluster creation (see the package doc's GOTCHA); the live
 // replica count afterward is Ray Serve's own autoscaler acting through
-// enableInTreeAutoscaling, not this operator rewriting the field.
+// enableInTreeAutoscaling, not this operator rewriting the field. With that autoscaler the group's
+// own floor is therefore 0 and Serve's min_replicas holds the pool's: a floor copied from the pool
+// stayed on the running cluster after the pool was allowed to scale to zero, and kept its GPU worker
+// (seen live 2026-12-22).
 func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any) map[string]any {
 	resources := map[string]any{"cpu": workerCPU, "memory": workerMemory}
 	if hw := pool.Spec.Hardware; hw != nil && hw.Accelerator != "" && hw.Accelerator != "none" {
@@ -269,13 +282,17 @@ func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []an
 		}
 	}
 
+	floor := int64(pool.Spec.Autoscaling.MinReplicas)
+	if Autoscales(pool) {
+		floor = 0
+	}
 	return map[string]any{
 		"groupName": workerGroupName,
 		// unstructured.SetNestedMap panics on int32 ("cannot deep copy int32" — verified
 		// live; it only accepts int64 among integer kinds), so ModelPoolAutoscaling's
 		// int32 fields must be widened explicitly rather than passed through as-is.
 		"replicas":       int64(pool.Spec.Autoscaling.MinReplicas),
-		"minReplicas":    int64(pool.Spec.Autoscaling.MinReplicas),
+		"minReplicas":    floor,
 		"maxReplicas":    int64(pool.Spec.Autoscaling.MaxReplicas),
 		"rayStartParams": map[string]any{},
 		"template": map[string]any{

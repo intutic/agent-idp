@@ -261,6 +261,9 @@ spec:
         {{- if .Values.operator.env.aibrixNamespace }}
         - {name: AIBRIX_NAMESPACE, value: {{ .Values.operator.env.aibrixNamespace | quote }}}
         {{- end }}
+        {{- if .Values.operator.env.kuberayNamespace }}
+        - {name: KUBERAY_NAMESPACE, value: {{ .Values.operator.env.kuberayNamespace | quote }}}
+        {{- end }}
         # A ModelPool's endpoint picker reads the API server through its namespace's default-deny,
         # by the same rule the chart's own API-reading pods get (networkPolicy.apiServerEgress).
         {{- with .Values.networkPolicy.apiServerEgress }}

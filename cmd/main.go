@@ -571,6 +571,7 @@ func main() {
 		EndpointPickerImage:   os.Getenv("ENDPOINT_PICKER_IMAGE"),
 		AIBrixRuntimeImage:    os.Getenv("AIBRIX_RUNTIME_IMAGE"),
 		AIBrixNamespace:       os.Getenv("AIBRIX_NAMESPACE"),
+		KubeRayNamespace:      os.Getenv("KUBERAY_NAMESPACE"),
 		PDSidecarImage:        os.Getenv("PD_SIDECAR_IMAGE"),
 		PrometheusAddress:     os.Getenv("PROMETHEUS_ADDRESS"),
 		PrometheusNamespace:   os.Getenv("PROMETHEUS_NAMESPACE"),

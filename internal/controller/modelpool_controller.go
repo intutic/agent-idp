@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/backends/hardware"
@@ -195,6 +196,9 @@ type ModelPoolReconciler struct {
 	// adapters; empty is defaultAIBrixRuntimeImage. AIBrixNamespace is where AIBrix's controllers
 	// run (they call a pool's runtime sidecar and scrape its metrics); empty is aibrix-system.
 	AIBrixRuntimeImage, AIBrixNamespace string
+	// KubeRayNamespace is where the KubeRay operator runs (it configures a RayService pool through
+	// the head's dashboard and checks its Serve proxy); empty is kuberay-system.
+	KubeRayNamespace string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools,verbs=get;list;watch;create;update;patch;delete
@@ -337,8 +341,37 @@ func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *
 		}
 		netpolicy.AdmitNamespace(np, ns, servingPort, 8080)
 	}
+	if pool.Spec.Serving.Mode != servingModeStandalone {
+		netpolicy.AdmitNamespace(np, cmp.Or(r.KubeRayNamespace, "kuberay-system"), servingPort, ray.DashboardPort)
+	}
 	if err := r.Applier.Apply(ctx, np, pool); err != nil {
 		return fmt.Errorf("applying ModelPool NetworkPolicy: %w", err)
+	}
+	return nil
+}
+
+// applyRayAutoscalerEgress lets the autoscaler in a RayService pool's head pod reach the API server,
+// where it adds and removes the pool's workers.
+func (r *ModelPoolReconciler) applyRayAutoscalerEgress(ctx context.Context, pool *platformv1beta1.ModelPool) error {
+	head := netpolicy.ModelPoolPodLabels(pool.Name)
+	head["ray.io/node-type"] = "head"
+	egress, err := r.APIServerEgress.Build(pool.Namespace, pool.Name+"-ray-apiserver", head)
+	if err != nil {
+		return err
+	}
+	if ray.Autoscales(pool) {
+		err = r.Applier.Apply(ctx, egress, pool)
+	} else {
+		err = client.IgnoreNotFound(r.Delete(ctx, egress))
+	}
+	// The default mode renders a CiliumNetworkPolicy, also where the cluster serves none: such a pool
+	// worked without the policy unless a default deny applies, so it is not failed for it.
+	if apimeta.IsNoMatchError(err) {
+		logf.FromContext(ctx).V(1).Info("Skipped the API server policy of a Ray pool, no CiliumNetworkPolicy is served", "pool", pool.Name)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("applying the Ray autoscaler's API server policy: %w", err)
 	}
 	return nil
 }
@@ -744,6 +777,9 @@ func (r *ModelPoolReconciler) reconcileRayService(
 		return ctrl.Result{}, fmt.Errorf("getting RayService: %w", err)
 	}
 	if err := r.applyPoolNetworkPolicy(ctx, pool, ray.ServingPort, false); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.applyRayAutoscalerEgress(ctx, pool); err != nil {
 		return ctrl.Result{}, err
 	}
 
