@@ -193,7 +193,9 @@ for node in $(kind get nodes --name "${CLUSTER_NAME}"); do
     docker exec "${node}" systemctl restart containerd
   fi
 done
-kubectl wait --for=condition=Ready nodes --all --timeout="${READY_TIMEOUT}" 2>/dev/null || true
+# For a second run, whose nodes come back from the restart above. A new cluster's nodes are not Ready
+# before Cilium is installed below, so this only costs it the timeout.
+kubectl wait --for=condition=Ready nodes --all --timeout=30s 2>/dev/null || true
 
 log "2/15: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
