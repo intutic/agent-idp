@@ -935,8 +935,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.PlatformInventoryReconciler{
-		Client: mgr.GetClient(),
-		Mapper: mgr.GetRESTMapper(),
+		Client:               mgr.GetClient(),
+		Mapper:               mgr.GetRESTMapper(),
+		Reader:               mgr.GetAPIReader(),
+		AcceleratorInventory: efficiency.Enabled,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "platforminventory")
 		os.Exit(1)

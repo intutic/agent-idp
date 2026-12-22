@@ -52,6 +52,65 @@ spec:
           status:
             description: PlatformInventoryStatus is what the cluster runs.
             properties:
+              accelerators:
+                description: accelerators are the cluster's GPUs, listed while efficiency
+                  reports are on.
+                items:
+                  description: InventoryAccelerator is one class of accelerator, as
+                    one mechanism hands it out.
+                  properties:
+                    allocatable:
+                      format: int64
+                      type: integer
+                    class:
+                      description: |-
+                        class is the platform's name for it (such as gpu-l4), or its node's label for one the platform
+                        has no name for.
+                      maxLength: 253
+                      type: string
+                    mechanism:
+                      description: AcceleratorMechanism is what hands an accelerator
+                        to a pod.
+                      enum:
+                      - DevicePlugin
+                      - DRA
+                      - KAI
+                      type: string
+                    nodes:
+                      description: |-
+                        nodes is how many nodes have it, allocatable how many of it they offer, and requested how many
+                        of those pods have asked for.
+                      format: int32
+                      type: integer
+                    requested:
+                      format: int64
+                      type: integer
+                    sharing:
+                      description: |-
+                        sharing is how several pods share one accelerator. allocatable and requested then count shares,
+                        except for kai, which counts the GPUs it shares.
+                      enum:
+                      - none
+                      - timeslice
+                      - mps
+                      - mig
+                      - kai
+                      type: string
+                  required:
+                  - allocatable
+                  - class
+                  - mechanism
+                  - nodes
+                  - requested
+                  - sharing
+                  type: object
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - class
+                - mechanism
+                - sharing
+                x-kubernetes-list-type: map
               components:
                 description: components are the upstreams, by name.
                 items:

@@ -46,6 +46,7 @@ import (
 type fakeEfficiencySources struct {
 	util     map[string]map[string]float64 // signal -> "namespace/pod" -> value
 	costs    map[string]efficiency.Cost
+	idleGPU  efficiency.Sample
 	utilErr  error
 	costErr  error
 	asked    map[string]time.Duration // signal -> window
@@ -104,7 +105,7 @@ func (f *fakeEfficiencySources) PodCosts(ctx context.Context, w time.Duration) (
 }
 func (f *fakeEfficiencySources) IdleGPUCost(ctx context.Context, w time.Duration) (efficiency.Sample, error) {
 	f.note(ctx, "IdleGPUCost", w)
-	return efficiency.Sample{}, f.costErr
+	return f.idleGPU, f.costErr
 }
 
 const (

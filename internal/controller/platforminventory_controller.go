@@ -104,11 +104,15 @@ var inventoryElsewhere = map[string]client.ObjectKey{
 }
 
 // PlatformInventoryReconciler keeps the inventory ("cluster") of the upstreams this platform
-// integrates with: whether each one's API is served, and whether its controller is Available.
+// integrates with: whether each one's API is served, and whether its controller is Available. With
+// AcceleratorInventory it lists the cluster's GPUs too.
 type PlatformInventoryReconciler struct {
 	Client client.Client
 	// Mapper answers which APIs the cluster serves (it rediscovers on a miss).
 	Mapper meta.RESTMapper
+	// Reader reads past the cache, for AcceleratorInventory.
+	Reader               client.Reader
+	AcceleratorInventory bool
 }
 
 func (r *PlatformInventoryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -128,8 +132,15 @@ func (r *PlatformInventoryReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if !equality.Semantic.DeepEqual(inv.Status.Components, components) || !equality.Semantic.DeepEqual(inv.Status.Providers, providers) {
-		inv.Status.Components, inv.Status.Providers = components, providers
+	var accelerators []platformv1beta1.InventoryAccelerator
+	if r.AcceleratorInventory {
+		if accelerators, err = r.accelerators(ctx); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	if !equality.Semantic.DeepEqual(inv.Status.Components, components) || !equality.Semantic.DeepEqual(inv.Status.Providers, providers) ||
+		!equality.Semantic.DeepEqual(inv.Status.Accelerators, accelerators) {
+		inv.Status.Components, inv.Status.Providers, inv.Status.Accelerators = components, providers, accelerators
 		inv.Status.ObservedTime = &metav1.Time{Time: time.Now()}
 		if err := r.Client.Status().Update(ctx, inv); err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)

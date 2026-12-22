@@ -24,6 +24,7 @@ package hardware
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -95,6 +96,43 @@ var gpuModels = map[string]gpuModel{
 var sharing = map[string]struct{ gke, gfd string }{
 	"timeslice": {gke: "time-sharing", gfd: "time-slicing"},
 	"mps":       {gke: "mps", gfd: "mps"},
+}
+
+// Class is the platform's name for a GPU called product by a node's label or by the DRA driver, and
+// product itself when the platform has no name for it.
+func Class(product string) string {
+	for class, m := range gpuModels {
+		if slices.Contains(m.gke, product) || slices.Contains(m.gfd, product) || slices.Contains(m.dra, product) {
+			return class
+		}
+	}
+	return product
+}
+
+// OfNode is the class of the GPUs on a node with these labels, and how the node shares them:
+// timeslice, mps, mig or none.
+func OfNode(labels map[string]string) (class, sharedBy string) {
+	product, partition := labels[gkeAcceleratorLabel], labels[gkePartitionLabel] != ""
+	if product == "" {
+		product = labels[gfdProductLabel]
+	}
+	// GPU Feature Discovery adds how a GPU is shared to its product.
+	model, _, slice := strings.Cut(strings.TrimSuffix(product, "-SHARED"), "-MIG-")
+	switch class = Class(model); {
+	case product == "":
+		class = string(GPUResourceName)
+	case class == model:
+		class = product
+	}
+	if partition || slice {
+		return class, "mig"
+	}
+	for name, by := range sharing {
+		if labels[gkeSharingLabel] == by.gke || labels[gfdSharingLabel] == by.gfd {
+			return class, name
+		}
+	}
+	return class, "none"
 }
 
 // fractional answers h's GPU-sharing strategy, "" when it asks for whole GPUs.

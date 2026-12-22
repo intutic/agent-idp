@@ -169,3 +169,26 @@ func TestDRA(t *testing.T) {
 		t.Error("a pod without a GPU gets no claim")
 	}
 }
+
+func TestOfNode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		labels         map[string]string
+		class, sharing string
+	}{
+		"GKE":                       {map[string]string{gkeAcceleratorLabel: "nvidia-l4"}, "gpu-l4", "none"},
+		"GKE, time-shared":          {map[string]string{gkeAcceleratorLabel: "nvidia-l4", gkeSharingLabel: "time-sharing"}, "gpu-l4", "timeslice"},
+		"GKE, partitioned":          {map[string]string{gkeAcceleratorLabel: "nvidia-tesla-a100", gkePartitionLabel: "1g.5gb"}, "gpu-a100", "mig"},
+		"GPU Feature Discovery":     {map[string]string{gfdProductLabel: "NVIDIA-H100-PCIe", gfdSharingLabel: "none"}, "gpu-h100", "none"},
+		"shared under MPS":          {map[string]string{gfdProductLabel: "NVIDIA-L4-SHARED", gfdSharingLabel: "mps"}, "gpu-l4", "mps"},
+		"a MIG slice":               {map[string]string{gfdProductLabel: "NVIDIA-A100-SXM4-40GB-MIG-1g.5gb"}, "gpu-a100", "mig"},
+		"MIG allowed, but not used": {map[string]string{gfdProductLabel: "NVIDIA-A100-SXM4-40GB", gfdMIGStrategyLabel: "single"}, "gpu-a100", "none"},
+		"one without a name":        {map[string]string{gkeAcceleratorLabel: "nvidia-tesla-t4"}, "nvidia-tesla-t4", "none"},
+		"its slice without a name":  {map[string]string{gfdProductLabel: "NVIDIA-H200-MIG-1g.18gb"}, "NVIDIA-H200-MIG-1g.18gb", "mig"},
+		"its share without a name":  {map[string]string{gfdProductLabel: "Tesla-T4-SHARED", gfdSharingLabel: "time-slicing"}, "Tesla-T4-SHARED", "timeslice"},
+		"no label":                  {nil, "nvidia.com/gpu", "none"},
+	} {
+		if class, sharing := OfNode(tc.labels); class != tc.class || sharing != tc.sharing {
+			t.Errorf("%s: got %s, %s; want %s, %s", name, class, sharing, tc.class, tc.sharing)
+		}
+	}
+}

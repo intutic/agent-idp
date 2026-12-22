@@ -47,6 +47,44 @@ type InventoryComponent struct {
 	Version string `json:"version,omitempty"`
 }
 
+// AcceleratorMechanism is what hands an accelerator to a pod.
+// +kubebuilder:validation:Enum=DevicePlugin;DRA;KAI
+type AcceleratorMechanism string
+
+const (
+	AcceleratorDevicePlugin AcceleratorMechanism = "DevicePlugin"
+	AcceleratorDRA          AcceleratorMechanism = "DRA"
+	// AcceleratorKAI is KAI Scheduler sharing a GPU, which it holds for as long as a share of it is used.
+	AcceleratorKAI AcceleratorMechanism = "KAI"
+)
+
+// InventoryAccelerator is one class of accelerator, as one mechanism hands it out.
+type InventoryAccelerator struct {
+	// class is the platform's name for it (such as gpu-l4), or its node's label for one the platform
+	// has no name for.
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Class string `json:"class"`
+
+	// +required
+	Mechanism AcceleratorMechanism `json:"mechanism"`
+
+	// sharing is how several pods share one accelerator. allocatable and requested then count shares,
+	// except for kai, which counts the GPUs it shares.
+	// +kubebuilder:validation:Enum=none;timeslice;mps;mig;kai
+	// +required
+	Sharing string `json:"sharing"`
+
+	// nodes is how many nodes have it, allocatable how many of it they offer, and requested how many
+	// of those pods have asked for.
+	// +required
+	Nodes int32 `json:"nodes"`
+	// +required
+	Allocatable int64 `json:"allocatable"`
+	// +required
+	Requested int64 `json:"requested"`
+}
+
 // PlatformInventoryStatus is what the cluster runs.
 type PlatformInventoryStatus struct {
 	// components are the upstreams, by name.
@@ -61,6 +99,15 @@ type PlatformInventoryStatus struct {
 	// +listMapKey=name
 	// +optional
 	Providers []InventoryComponent `json:"providers,omitempty"`
+
+	// accelerators are the cluster's GPUs, listed while efficiency reports are on.
+	// +listType=map
+	// +listMapKey=class
+	// +listMapKey=mechanism
+	// +listMapKey=sharing
+	// +kubebuilder:validation:MaxItems=32
+	// +optional
+	Accelerators []InventoryAccelerator `json:"accelerators,omitempty"`
 
 	// observedTime is when the inventory last changed.
 	// +optional
