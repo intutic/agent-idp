@@ -1217,6 +1217,9 @@ spec:
                         UTC.
                       format: date-time
                       type: string
+                      x-kubernetes-validations:
+                      - message: must be an RFC 3339 time
+                        rule: self > timestamp(0)
                     meter:
                       description: meter is the metered quantity.
                       enum:
@@ -1229,18 +1232,18 @@ spec:
                       - vendor_bytes
                       type: string
                     value:
-                      anyOf:
-                      - type: integer
-                      - type: string
                       description: value is the hour's total.
-                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                      x-kubernetes-int-or-string: true
+                      maxLength: 64
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be a quantity
+                        rule: isQuantity(self)
                   required:
                   - bucketStart
                   - meter
                   - value
                   type: object
-                maxItems: 128
+                maxItems: 176
                 type: array
                 x-kubernetes-list-type: atomic
               sandboxTTLDeadline:

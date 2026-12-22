@@ -766,7 +766,7 @@ type ManagedAgentStatus struct {
 	// reportedUsage is this cluster's metered usage of an agent the hub placed here, by hour and
 	// meter, over the last 25 hours, for a hub that reads member status (Karmada) to account it.
 	// Set only on placed agents, and only where this cluster meters.
-	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:MaxItems=176
 	// +listType=atomic
 	// +optional
 	ReportedUsage []ReportedUsage `json:"reportedUsage,omitempty"`

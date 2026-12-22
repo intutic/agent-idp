@@ -34,6 +34,7 @@ const MaxReportedUsage = 176
 // agent's copy there. A member reports the current hour too, which grows until it closes.
 type ReportedUsage struct {
 	// bucketStart is the hour's start, on the hour, in UTC.
+	// +kubebuilder:validation:XValidation:rule="self > timestamp(0)",message="must be an RFC 3339 time"
 	// +required
 	BucketStart metav1.Time `json:"bucketStart"`
 	// meter is the metered quantity.
@@ -41,6 +42,10 @@ type ReportedUsage struct {
 	// +required
 	Meter string `json:"meter"`
 	// value is the hour's total.
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:XValidation:rule="isQuantity(self)",message="must be a quantity"
 	// +required
 	Value resource.Quantity `json:"value"`
 }
@@ -70,6 +75,7 @@ type PlacedAgentReportSpec struct {
 	// +kubebuilder:validation:MaxItems=32
 	// +listType=map
 	// +listMapKey=type
+	// +kubebuilder:validation:XValidation:rule="self.all(c, c.lastTransitionTime > timestamp(0))",message="lastTransitionTime must be an RFC 3339 time"
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
@@ -78,6 +84,7 @@ type PlacedAgentReportSpec struct {
 	// +optional
 	OperatorVersion string `json:"operatorVersion,omitempty"`
 	// reportTime is when the spoke wrote this report.
+	// +kubebuilder:validation:XValidation:rule="self > timestamp(0)",message="must be an RFC 3339 time"
 	// +required
 	ReportTime metav1.Time `json:"reportTime"`
 
