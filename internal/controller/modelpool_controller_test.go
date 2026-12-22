@@ -346,6 +346,36 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(dep.Spec.Template.Annotations).NotTo(HaveKey("prometheus.io/scrape"))
 	})
 
+	It("admits Prometheus to every pool while efficiency reports are on, without touching the pods", func() {
+		artifact := newVerifiedArtifact("efficiency-artifact-" + randSuffix())
+		name := "efficiency-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "Standalone")
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+		reconciled := func(enabled bool) ([]networkingv1.NetworkPolicyPeer, corev1.PodTemplateSpec) {
+			r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier, EfficiencyEnabled: enabled}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+			_, _ = r.Reconcile(ctx, req) // finalizer
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			np := &networkingv1.NetworkPolicy{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: netpolicy.ModelPoolPolicyName(name)}, np)).To(Succeed())
+			dep := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testDefaultNamespace, Name: name + "-standalone"}, dep)).To(Succeed())
+			return np.Spec.Ingress[0].From, dep.Spec.Template
+		}
+		prometheus := HaveField("NamespaceSelector.MatchLabels", HaveKeyWithValue("kubernetes.io/metadata.name", defaultPrometheusNamespace))
+
+		callers, template := reconciled(false)
+		Expect(callers).NotTo(ContainElement(And(HaveField("NamespaceSelector", Not(BeNil())), prometheus)))
+		withReports, sameTemplate := reconciled(true)
+		Expect(withReports).To(HaveLen(len(callers) + 1))
+		Expect(withReports).To(ContainElement(And(HaveField("NamespaceSelector", Not(BeNil())), prometheus)))
+		Expect(sameTemplate).To(Equal(template), "a changed template would restart every pool")
+		callers, _ = reconciled(false)
+		Expect(callers).To(HaveLen(len(withReports) - 1))
+	})
+
 	It("refuses QueueDepth for an engine that exports no queue metric", func() {
 		pool := newPool("queue-ollama-"+randSuffix(), "any-artifact", "Standalone")
 		pool.Spec.Serving.Engine = platformv1beta1.ServingEngineOllama

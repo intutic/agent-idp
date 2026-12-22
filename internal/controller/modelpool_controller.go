@@ -139,6 +139,8 @@ type ModelPoolReconciler struct {
 	// PrometheusNamespace where it runs, which the pool's NetworkPolicy lets scrape the engine.
 	PrometheusAddress   string
 	PrometheusNamespace string
+	// EfficiencyEnabled lets that Prometheus scrape every pool, for the efficiency reports.
+	EfficiencyEnabled bool
 
 	// SystemNamespace is where the model router (LiteLLM) and, in development, the model store
 	// (MinIO) run —
@@ -323,7 +325,7 @@ func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *
 		gatewayProxy = r.gatewayPodLabels()
 	}
 	scraper := ""
-	if pool.Spec.Autoscaling.ScalesOnQueueDepth() {
+	if pool.Spec.Autoscaling.ScalesOnQueueDepth() || r.EfficiencyEnabled {
 		scraper = r.prometheusNamespace()
 	}
 	np := netpolicy.BuildModelPoolNetworkPolicy(pool.Namespace, pool.Name, r.systemNamespace(), servingPort, gatewayProxy, scraper)

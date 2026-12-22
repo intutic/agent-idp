@@ -1,0 +1,115 @@
+/*
+Copyright 2026 Agent-IDP Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package promq asks Prometheus how busy pods are. Each signal is one instant query for the whole
+// cluster, answered by "namespace/pod". A pod nothing was measured for is absent, never zero.
+package promq
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/prometheus/client_golang/api"
+	promv1 "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/prometheus/common/model"
+)
+
+// The labels a series names its pod with. dcgm-exporter names the pod that holds the GPU, and a
+// ServiceMonitor renames those labels to exported_* to keep them apart from the exporter's own.
+const (
+	byPod    = "by (namespace, pod)"
+	byGPUPod = "by (namespace, pod, exported_namespace, exported_pod)"
+)
+
+// usage selects the pod's own cgroup, not its containers': gVisor runs containers outside theirs,
+// which then read zero. The pause container matches too, and is never above its pod.
+const usage = `{container="",pod!=""}`
+
+// Client asks one Prometheus.
+type Client struct{ api promv1.API }
+
+// New is a client of the Prometheus at address.
+func New(address string) (*Client, error) {
+	c, err := api.NewClient(api.Config{Address: address})
+	if err != nil {
+		return nil, fmt.Errorf("prometheus address %q: %w", address, err)
+	}
+	return &Client{api: promv1.NewAPI(c)}, nil
+}
+
+// Requests is how many requests each engine completed.
+// shortcut: vLLM only, the one engine whose counter was seen; add others when they are.
+func (c *Client) Requests(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `sum `+byPod+` (increase(vllm:request_success_total[%s]))`, window)
+}
+
+// PeakConcurrent is the most requests each engine ran and queued at once.
+func (c *Client) PeakConcurrent(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `max_over_time(sum `+byPod+
+		` ({__name__=~"vllm:num_requests_(waiting|running)|sglang:num_(queue|running)_reqs"})[%s:1m])`, window)
+}
+
+// WaitingFraction is the share of the window each engine had requests queued, 0 to 1.
+func (c *Client) WaitingFraction(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `avg_over_time((sum `+byPod+
+		` ({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs"}) > bool 0)[%s:1m])`, window)
+}
+
+// GPUUtil is how busy each pod's GPUs were on average, 0 to 1.
+func (c *Client) GPUUtil(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `avg `+byGPUPod+` (avg_over_time(DCGM_FI_DEV_GPU_UTIL[%s])) / 100`, window)
+}
+
+// GPUMemPeakFraction is the largest share of its card's memory any of a pod's GPUs used, 0 to 1.
+func (c *Client) GPUMemPeakFraction(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `max `+byGPUPod+
+		` (max_over_time((DCGM_FI_DEV_FB_USED / (DCGM_FI_DEV_FB_USED + DCGM_FI_DEV_FB_FREE))[%s:1m]))`, window)
+}
+
+// CPUP95 is the 95th percentile of the cores each pod used.
+func (c *Client) CPUP95(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `quantile_over_time(0.95, max `+byPod+` (rate(container_cpu_usage_seconds_total`+usage+`[5m]))[%s:5m])`, window)
+}
+
+// MemPeak is the most memory each pod used, in bytes.
+func (c *Client) MemPeak(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `max_over_time(max `+byPod+` (container_memory_working_set_bytes`+usage+`)[%s:5m])`, window)
+}
+
+// query asks expr over window, which stands at its %s.
+func (c *Client) query(ctx context.Context, expr string, window time.Duration) (map[string]float64, error) {
+	value, _, err := c.api.Query(ctx, fmt.Sprintf(expr, model.Duration(window)), time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("asking Prometheus: %w", err)
+	}
+	samples, ok := value.(model.Vector)
+	if !ok {
+		return nil, fmt.Errorf("asking Prometheus: got a %s, want a vector", value.Type())
+	}
+	out := make(map[string]float64, len(samples))
+	for _, s := range samples {
+		namespace, pod := s.Metric["exported_namespace"], s.Metric["exported_pod"]
+		if pod == "" {
+			namespace, pod = s.Metric["namespace"], s.Metric["pod"]
+		}
+		if v := float64(s.Value); pod != "" && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			out[string(namespace)+"/"+string(pod)] = v
+		}
+	}
+	return out, nil
+}

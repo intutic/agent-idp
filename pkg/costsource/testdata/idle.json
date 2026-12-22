@@ -1,0 +1,27 @@
+{
+  "code": 200,
+  "data": [
+    {
+      "__idle__": {
+        "name": "__idle__",
+        "start": "2026-12-22T07:03:00Z",
+        "end": "2026-12-22T07:12:38Z",
+        "minutes": 9.64513,
+        "cpuCost": 0.18058,
+        "ramCost": 0.0968,
+        "gpuCost": 0,
+        "totalCost": 0.27738
+      },
+      "default-cluster": {
+        "name": "default-cluster",
+        "start": "2026-12-22T07:03:00Z",
+        "end": "2026-12-22T07:12:38Z",
+        "minutes": 9.64475,
+        "cpuCost": 0.01232,
+        "ramCost": 0.0038,
+        "gpuCost": 0,
+        "totalCost": 0.01612
+      }
+    }
+  ]
+}

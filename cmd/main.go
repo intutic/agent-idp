@@ -537,6 +537,11 @@ func main() {
 			"sandbox servers, endpoint pickers and runtime connectors fail to reconcile until "+
 			"networkPolicy.apiServerEgress is mode cidr with the API server's endpoints")
 	}
+	efficiency, err := controller.EfficiencySettingsFromEnv(os.Getenv)
+	if err != nil {
+		setupLog.Error(err, "Invalid efficiency report configuration")
+		os.Exit(1)
+	}
 	if err := (&controller.ModelPoolReconciler{
 		Client:                mgr.GetClient(),
 		Scheme:                mgr.GetScheme(),
@@ -567,6 +572,7 @@ func main() {
 		PDSidecarImage:        os.Getenv("PD_SIDECAR_IMAGE"),
 		PrometheusAddress:     os.Getenv("PROMETHEUS_ADDRESS"),
 		PrometheusNamespace:   os.Getenv("PROMETHEUS_NAMESPACE"),
+		EfficiencyEnabled:     efficiency.Enabled,
 		APIServerEgress:       apiServerEgress,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "modelpool")

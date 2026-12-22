@@ -108,6 +108,21 @@ operator:
     # http://prometheus-server.monitoring.svc.cluster.local, namespace monitoring.
     prometheusAddress: ""
     prometheusNamespace: ""
+    # efficiency: judge every pool, sandboxed agent, sandbox service, fleet cluster and the cluster
+    # itself for idle and mis-sized capacity, and write an EfficiencyReport for each. It recommends
+    # and changes nothing. Usage comes from the Prometheus above, which every pool's NetworkPolicy
+    # then admits. Durations are Go's (168h, not 7d); empty = every 15m (at least 10s), idle for
+    # 24h, sized on 168h (each at least 1m).
+    efficiency:
+      enabled: false
+      interval: ""
+      idleWindow: ""
+      sizingWindow: ""
+    # costProvider/costAddress: where the reports get prices, "opencost" or "kubecost" and the URL
+    # of its API, e.g. http://opencost.opencost.svc:9003 or
+    # http://kubecost-frontend.kubecost.svc:9090. Empty = reports without money.
+    costProvider: ""
+    costAddress: ""
     pipelinesNamespace: ""
     volcanoQueue: ""
     kueueEnabled: false

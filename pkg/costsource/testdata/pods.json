@@ -1,0 +1,27 @@
+{
+  "code": 200,
+  "data": [
+    {
+      "effr-lab/pool-a": {
+        "name": "effr-lab/pool-a",
+        "start": "2026-12-22T07:03:00Z",
+        "end": "2026-12-22T07:12:38Z",
+        "minutes": 9.64345,
+        "cpuCost": 0.0008,
+        "ramCost": 0.0002,
+        "gpuCost": 0,
+        "totalCost": 0.001
+      },
+      "effr-lab/agent-a": {
+        "name": "effr-lab/agent-a",
+        "start": "2026-12-22T07:03:00Z",
+        "end": "2026-12-22T07:12:38Z",
+        "minutes": 9.64345,
+        "cpuCost": 0.0008,
+        "ramCost": 0.0001,
+        "gpuCost": 0,
+        "totalCost": 0.0009
+      }
+    }
+  ]
+}

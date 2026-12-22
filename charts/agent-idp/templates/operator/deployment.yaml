@@ -222,6 +222,27 @@ spec:
         {{- if .Values.operator.env.prometheusNamespace }}
         - {name: PROMETHEUS_NAMESPACE, value: {{ .Values.operator.env.prometheusNamespace | quote }}}
         {{- end }}
+        {{- /* An upgrade with --reuse-values has no efficiency block. */}}
+        {{- with .Values.operator.env.efficiency | default dict }}
+        {{- if .enabled }}
+        - {name: EFFICIENCY_ENABLED, value: "true"}
+        {{- end }}
+        {{- if .interval }}
+        - {name: EFFICIENCY_INTERVAL, value: {{ .interval | quote }}}
+        {{- end }}
+        {{- if .idleWindow }}
+        - {name: EFFICIENCY_IDLE_WINDOW, value: {{ .idleWindow | quote }}}
+        {{- end }}
+        {{- if .sizingWindow }}
+        - {name: EFFICIENCY_SIZING_WINDOW, value: {{ .sizingWindow | quote }}}
+        {{- end }}
+        {{- end }}
+        {{- if .Values.operator.env.costProvider }}
+        - {name: COST_PROVIDER, value: {{ .Values.operator.env.costProvider | quote }}}
+        {{- end }}
+        {{- if .Values.operator.env.costAddress }}
+        - {name: COST_ADDRESS, value: {{ .Values.operator.env.costAddress | quote }}}
+        {{- end }}
         {{- if .Values.operator.env.pdSidecarImage }}
         - {name: PD_SIDECAR_IMAGE, value: {{ .Values.operator.env.pdSidecarImage | quote }}}
         {{- end }}
