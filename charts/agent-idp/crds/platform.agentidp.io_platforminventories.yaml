@@ -61,7 +61,7 @@ spec:
                     api:
                       description: |-
                         api is the API the platform uses from it (group/version, Kind), and apiServed whether this
-                        cluster serves it.
+                        cluster serves it. Empty for an upstream that serves no Kubernetes API.
                       type: string
                     apiServed:
                       type: boolean
@@ -103,7 +103,7 @@ spec:
                     api:
                       description: |-
                         api is the API the platform uses from it (group/version, Kind), and apiServed whether this
-                        cluster serves it.
+                        cluster serves it. Empty for an upstream that serves no Kubernetes API.
                       type: string
                     apiServed:
                       type: boolean

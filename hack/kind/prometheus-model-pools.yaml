@@ -1,0 +1,22 @@
+# Values for the lane's Prometheus release with WITH_OPENCOST=1: scrapes every model pool's engine.
+# A pool's pods carry the prometheus.io/scrape annotation only when the pool scales on queue depth;
+# those are left to the chart's own kubernetes-pods job, so that no series is stored twice.
+extraScrapeConfigs: |
+  - job_name: agentidp-model-pools
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_labelpresent_platform_agentidp_io_model_pool]
+        regex: "true"
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        regex: "true"
+        action: drop
+      # The engine's serving port: 8000 for vLLM, 30000 for SGLang.
+      - source_labels: [__meta_kubernetes_pod_container_port_number]
+        regex: "8000|30000"
+        action: keep
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod

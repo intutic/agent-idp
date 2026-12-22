@@ -45,7 +45,8 @@ import (
 // inventoryEvery is how often the inventory is retaken: upstreams change outside this operator.
 const inventoryEvery = 5 * time.Minute
 
-// inventoryComponent is an upstream: the API the platform uses from it, and where bootstrap
+// inventoryComponent is an upstream: the API the platform uses from it (none for one that serves
+// no Kubernetes API), and where bootstrap
 // (hack/kind/bootstrap.sh) installs its controller.
 type inventoryComponent struct {
 	name                string
@@ -88,6 +89,11 @@ var inventoryComponents = []inventoryComponent{
 	// (its operator as OLM installs it, in openshift-operators).
 	{"open-data-hub", schema.GroupVersionKind{Group: "datasciencecluster.opendatahub.io", Version: "v3", Kind: "DataScienceCluster"},
 		"openshift-operators", "opendatahub-operator-controller-manager"},
+	// The efficiency reports' cost sources, which serve no Kubernetes API. OpenCost is installed by
+	// bootstrap only with WITH_OPENCOST=1 (hack/kind/install-opencost.sh); Kubecost never is: its
+	// frontend, which its API is reached through, as its 3.x Helm chart names it for release kubecost.
+	{"opencost", schema.GroupVersionKind{}, "opencost", "opencost"},
+	{"kubecost", schema.GroupVersionKind{}, "kubecost", "kubecost-frontend"},
 }
 
 // inventoryElsewhere is where an upstream's controller runs when an operator other than bootstrap
@@ -165,18 +171,19 @@ func (r *PlatformInventoryReconciler) providers(ctx context.Context) ([]platform
 }
 
 func (r *PlatformInventoryReconciler) observe(ctx context.Context, c inventoryComponent) (platformv1beta1.InventoryComponent, error) {
-	got := platformv1beta1.InventoryComponent{
-		Name: c.name, API: c.gvk.GroupVersion().String() + ", " + c.gvk.Kind, Controller: c.namespace + "/" + c.workload,
-	}
-	_, err := r.Mapper.RESTMapping(c.gvk.GroupKind(), c.gvk.Version)
-	switch {
-	case err == nil:
-		got.APIServed = true
-	case !meta.IsNoMatchError(err):
-		return got, err
+	got := platformv1beta1.InventoryComponent{Name: c.name, Controller: c.namespace + "/" + c.workload}
+	if !c.gvk.Empty() {
+		got.API = c.gvk.GroupVersion().String() + ", " + c.gvk.Kind
+		_, err := r.Mapper.RESTMapping(c.gvk.GroupKind(), c.gvk.Version)
+		switch {
+		case err == nil:
+			got.APIServed = true
+		case !meta.IsNoMatchError(err):
+			return got, err
+		}
 	}
 	dep := &appsv1.Deployment{}
-	err = r.Client.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: c.workload}, dep)
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.namespace, Name: c.workload}, dep)
 	if alt, ok := inventoryElsewhere[c.name]; ok && apierrors.IsNotFound(err) {
 		if err = r.Client.Get(ctx, alt, dep); err == nil {
 			got.Controller = alt.String()

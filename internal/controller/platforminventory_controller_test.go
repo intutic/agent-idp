@@ -70,6 +70,9 @@ var _ = Describe("PlatformInventoryReconciler", func() {
 		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, rh))).To(Succeed())
 		available("openshift-kueue-operator", "kueue-controller-manager", "registry.redhat.io/kueue/kueue-rhel9@sha256:574c")
 
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "opencost"}}))).To(Succeed())
+		available("opencost", "opencost", "ghcr.io/opencost/opencost:1.122.0@sha256:8e8f")
+
 		r := &PlatformInventoryReconciler{Client: k8sClient, Mapper: k8sClient.RESTMapper()}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(inv)})
 		Expect(err).NotTo(HaveOccurred())
@@ -83,6 +86,9 @@ var _ = Describe("PlatformInventoryReconciler", func() {
 			Controller: "kuberay-system/kuberay-operator", Ready: true, Version: "v1.7.2"}))
 		Expect(byName["kueue"].Controller).To(Equal("openshift-kueue-operator/kueue-controller-manager"))
 		Expect(byName["kueue"].Ready).To(BeTrue())
+		// The cost sources serve no Kubernetes API; one not installed is listed all the same.
+		Expect(byName["opencost"]).To(Equal(platformv1beta1.InventoryComponent{Name: "opencost", Controller: "opencost/opencost", Ready: true, Version: "1.122.0"}))
+		Expect(byName["kubecost"]).To(Equal(platformv1beta1.InventoryComponent{Name: "kubecost", Controller: "kubecost/kubecost-frontend"}))
 		// envtest serves no Volcano CRDs and runs no Volcano.
 		Expect(byName["volcano"].APIServed).To(BeFalse())
 		Expect(byName["volcano"].Ready).To(BeFalse())

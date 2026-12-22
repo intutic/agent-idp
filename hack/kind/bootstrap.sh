@@ -330,12 +330,19 @@ log "7c/15: Prometheus (chart ${PROMETHEUS_CHART_VERSION}, server only) + KEDA $
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true
 helm repo add kedacore https://kedacore.github.io/charts >/dev/null 2>&1 || true
 helm repo update prometheus-community kedacore >/dev/null
+prometheus_extra=()
+[[ "${WITH_OPENCOST:-0}" == "1" ]] && prometheus_extra=(-f "${ROOT_DIR}/hack/kind/prometheus-model-pools.yaml")
 helm upgrade --install prometheus prometheus-community/prometheus --version "${PROMETHEUS_CHART_VERSION}" \
   -n monitoring --create-namespace \
   --set alertmanager.enabled=false --set prometheus-pushgateway.enabled=false \
   --set prometheus-node-exporter.enabled=false --set kube-state-metrics.enabled=false \
   --set server.persistentVolume.enabled=false --set server.global.scrape_interval=15s \
-  --wait --timeout 5m
+  ${prometheus_extra[@]+"${prometheus_extra[@]}"} --wait --timeout 5m
+if [[ "${WITH_OPENCOST:-0}" == "1" ]]; then
+  # What each pod costs, for the efficiency reports; it reads and is scraped by this Prometheus.
+  log "7d/15: OpenCost (chart ${OPENCOST_CHART_VERSION}, hack/kind/install-opencost.sh)"
+  "${ROOT_DIR}/hack/kind/install-opencost.sh"
+fi
 helm upgrade --install keda kedacore/keda --version "${KEDA_VERSION}" -n keda --create-namespace --wait --timeout 5m
 
 log "8/15: Volcano ${VOLCANO_VERSION} (gang scheduler for RayService worker groups, M12e — installed BEFORE KubeRay so its CRDs/webhook exist before KubeRay's volcano batch-scheduler plugin starts)"

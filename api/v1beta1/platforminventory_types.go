@@ -35,7 +35,7 @@ type InventoryComponent struct {
 	Name string `json:"name"`
 
 	// api is the API the platform uses from it (group/version, Kind), and apiServed whether this
-	// cluster serves it.
+	// cluster serves it. Empty for an upstream that serves no Kubernetes API.
 	API       string `json:"api"`
 	APIServed bool   `json:"apiServed"`
 
