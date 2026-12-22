@@ -38,7 +38,7 @@ const maxBody = 16 << 20
 var prefixes = map[string]string{"opencost": "", "kubecost": "/model"}
 
 // Client asks one cost source.
-type Client struct{ endpoint string }
+type Client struct{ provider, endpoint string }
 
 // New is a client of provider (opencost or kubecost) at address, an http or https URL.
 func New(provider, address string) (*Client, error) {
@@ -50,7 +50,7 @@ func New(provider, address string) (*Client, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("cost address %q is not an http or https URL", address)
 	}
-	return &Client{endpoint: strings.TrimSuffix(address, "/") + prefix + "/allocation"}, nil
+	return &Client{provider: provider, endpoint: strings.TrimSuffix(address, "/") + prefix + "/allocation"}, nil
 }
 
 // PodCosts is what each pod cost over window, in USD per hour of the window, by "namespace/pod".
@@ -84,10 +84,12 @@ func (c *Client) IdleGPUCost(ctx context.Context, window time.Duration) (efficie
 }
 
 type allocation struct {
-	CPU   float64 `json:"cpuCost"`
-	RAM   float64 `json:"ramCost"`
-	GPU   float64 `json:"gpuCost"`
-	Total float64 `json:"totalCost"`
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	CPU   float64   `json:"cpuCost"`
+	RAM   float64   `json:"ramCost"`
+	GPU   float64   `json:"gpuCost"`
+	Total float64   `json:"totalCost"`
 }
 
 // allocations are the rows q asks for over window, and the hours they cover.
@@ -128,5 +130,30 @@ func (c *Client) allocations(ctx context.Context, window time.Duration, q url.Va
 	if len(answer.Data) == 0 {
 		return nil, 1, nil
 	}
-	return answer.Data[0], float64(minutes) / 60, nil
+	rows, hours := answer.Data[0], float64(minutes)/60
+	// Kubecost gives every whole hour (or day) the window touches, less the last hour or two it has
+	// not read yet, so its rows say what they cover.
+	if c.provider == "kubecost" {
+		if covered := cover(rows).Hours(); covered > 0 {
+			hours = covered
+		}
+	}
+	return rows, hours, nil
+}
+
+// cover is the time from the first row's start to the last row's end, 0 when no row says.
+func cover(rows map[string]allocation) time.Duration {
+	var start, end time.Time
+	for _, r := range rows {
+		if !r.Start.IsZero() && (start.IsZero() || r.Start.Before(start)) {
+			start = r.Start
+		}
+		if r.End.After(end) {
+			end = r.End
+		}
+	}
+	if start.IsZero() {
+		return 0
+	}
+	return end.Sub(start)
 }
