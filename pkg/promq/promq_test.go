@@ -69,6 +69,9 @@ func TestSignals(t *testing.T) {
 			`quantile_over_time(0.95, max by (namespace, pod) (rate(container_cpu_usage_seconds_total{container="",pod!=""}[5m]))[1d:5m])`},
 		"MemPeak": {(*Client).MemPeak,
 			`max_over_time(max by (namespace, pod) (container_memory_working_set_bytes{container="",pod!=""})[1d:5m])`},
+		"Seen": {(*Client).Seen,
+			`time() - min by (namespace, pod, exported_namespace, exported_pod) (min_over_time(timestamp(` +
+				`{__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|DCGM_FI_DEV_GPU_UTIL"})[1d:1m]))`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, asked := serve(t, vector(`{"metric":{"namespace":"a","pod":"b"},"value":[1766387700,"0"]},`+
@@ -90,6 +93,11 @@ func TestAnswers(t *testing.T) {
 		want         map[string]float64
 		ok           bool
 	}{
+		{"an engine and its GPU, the shorter history", vector(`{"metric":{"namespace":"a","pod":"b"},"value":[1766387700,"9000"]},` +
+			`{"metric":{"namespace":"gpu","pod":"dcgm","exported_namespace":"a","exported_pod":"b"},"value":[1766387700,"60"]},` +
+			`{"metric":{"namespace":"a","pod":"c"},"value":[1766387700,"60"]},` +
+			`{"metric":{"namespace":"gpu","pod":"dcgm","exported_namespace":"a","exported_pod":"c"},"value":[1766387700,"9000"]}`),
+			map[string]float64{"a/b": 60, "a/c": 60}, true},
 		{"nothing measured", vector(``), map[string]float64{}, true},
 		// dcgm-exporter behind a ServiceMonitor: namespace and pod are the exporter's own.
 		{"a GPU's pod behind the exporter's",

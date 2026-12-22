@@ -56,6 +56,7 @@ import (
 	"github.com/intutic/agent-idp/internal/apiserver/console"
 	"github.com/intutic/agent-idp/internal/controller"
 	webhookv1beta1 "github.com/intutic/agent-idp/internal/webhook/v1beta1"
+	"github.com/intutic/agent-idp/pkg/costsource"
 	"github.com/intutic/agent-idp/pkg/guardrails"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
 	"github.com/intutic/agent-idp/pkg/guardrails/nemoshim"
@@ -71,6 +72,7 @@ import (
 	"github.com/intutic/agent-idp/pkg/metering"
 	"github.com/intutic/agent-idp/pkg/netpolicy"
 	argopipeline "github.com/intutic/agent-idp/pkg/pipelinerunner/argo"
+	"github.com/intutic/agent-idp/pkg/promq"
 	"github.com/intutic/agent-idp/pkg/substrate"
 	"github.com/intutic/agent-idp/pkg/substrate/ateapipb"
 	// +kubebuilder:scaffold:imports
@@ -743,6 +745,35 @@ func main() {
 			Usage:     hourlyUsage,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "fleetreporter")
+			os.Exit(1)
+		}
+	}
+	if efficiency.Enabled {
+		evaluator := &controller.EfficiencyEvaluator{
+			Client:    mgr.GetClient(),
+			Reader:    mgr.GetAPIReader(),
+			Recorder:  mgr.GetEventRecorderFor("efficiency-evaluator"), //nolint:staticcheck // see the analytics recorder above
+			Namespace: operatorNamespace,
+			Settings:  efficiency,
+		}
+		// Same nil-interface care as usageStoreIface above: a source that is not configured stays nil.
+		if efficiency.PrometheusAddress != "" {
+			if evaluator.Utilization, err = promq.New(efficiency.PrometheusAddress); err != nil {
+				setupLog.Error(err, "Invalid efficiency report configuration")
+				os.Exit(1)
+			}
+		}
+		if efficiency.CostProvider != "" {
+			if evaluator.Costs, err = costsource.New(efficiency.CostProvider, efficiency.CostAddress); err != nil {
+				setupLog.Error(err, "Invalid efficiency report configuration")
+				os.Exit(1)
+			}
+		}
+		if usageStore != nil {
+			evaluator.Usage = usageStore
+		}
+		if err := mgr.Add(evaluator); err != nil {
+			setupLog.Error(err, "Failed to add the efficiency evaluator")
 			os.Exit(1)
 		}
 	}

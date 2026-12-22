@@ -53,7 +53,9 @@ rules:
   resources:
   - nodes
   verbs:
+  - get
   - list
+  - watch
 - apiGroups:
   - ""
   resources:
@@ -466,6 +468,7 @@ rules:
   - agentcards
   - agentsessions
   - agentworkflows
+  - efficiencyreports
   - evalruns
   - managedagents
   - memorybindings
@@ -491,6 +494,7 @@ rules:
   - agentsessions/status
   - agentworkflows/status
   - approvalrequests/status
+  - efficiencyreports/status
   - evalruns/status
   - fleetclusters/status
   - managedagents/status
@@ -637,6 +641,15 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - resource.k8s.io
+  resources:
+  - resourceclaims
+  - resourceslices
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - resource.k8s.io

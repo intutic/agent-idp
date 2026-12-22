@@ -172,6 +172,8 @@ const (
 	// never rolls a claimed Sandbox onto a changed template, so the sandbox facet recreates
 	// the claim when the hash moves (a new image, a newly bound tool, a model change).
 	AnnotationSandboxTemplateHash = "platform.agentidp.io/sandbox-template-hash"
+	// AnnotationEfficiency set to "ignore" keeps an object out of the efficiency reports.
+	AnnotationEfficiency = "platform.agentidp.io/efficiency"
 )
 
 // FieldManager is the server-side-apply field manager identity used for every apply the

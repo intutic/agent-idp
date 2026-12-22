@@ -50,6 +50,16 @@ var (
 		Name: "agentidp_telemetry_renders_total",
 		Help: "Full renders of the telemetry-policies ConfigMap and the collector configuration.",
 	})
+	// metricEfficiencyFindings is the open findings of this cluster's EfficiencyReports, by type.
+	metricEfficiencyFindings = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "agentidp_efficiency_findings",
+		Help: "Open findings in this cluster's own EfficiencyReports, by finding type.",
+	}, []string{"type"})
+	metricEfficiencyCycle = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "agentidp_efficiency_cycle_seconds",
+		Help:    "How long one evaluation of every EfficiencyReport target took.",
+		Buckets: prometheus.ExponentialBuckets(0.1, 2, 11), // to 102 s: ten sources that each time out take 100 s
+	})
 )
 
 // Session end reasons (metricSessionsEnded label values).
@@ -60,5 +70,6 @@ const (
 )
 
 func init() {
-	metrics.Registry.MustRegister(metricStalePoolsSwept, metricWedgedClaims, metricSessionsEnded, metricTelemetryRenders)
+	metrics.Registry.MustRegister(metricStalePoolsSwept, metricWedgedClaims, metricSessionsEnded, metricTelemetryRenders,
+		metricEfficiencyFindings, metricEfficiencyCycle)
 }

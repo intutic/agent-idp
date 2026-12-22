@@ -30,12 +30,14 @@ type EfficiencySettings struct {
 	// Interval is how often every target is judged; IdleWindow how long something must be idle, and
 	// SizingWindow how long its use must be seen, before there is a finding.
 	Interval, IdleWindow, SizingWindow time.Duration
+	// PrometheusAddress is empty when there is no Prometheus: what needs its measurements is not judged.
+	PrometheusAddress string
 	// CostProvider is opencost, kubecost or empty: no money in the reports.
 	CostProvider, CostAddress string
 }
 
-// EfficiencySettingsFromEnv reads the chart's EFFICIENCY_* and COST_* variables. While the feature
-// is off, nothing but the switch is read.
+// EfficiencySettingsFromEnv reads the chart's EFFICIENCY_*, COST_* and PROMETHEUS_ADDRESS variables.
+// While the feature is off, nothing but the switch is read.
 func EfficiencySettingsFromEnv(getenv func(string) string) (EfficiencySettings, error) {
 	switch v := getenv("EFFICIENCY_ENABLED"); v {
 	case "", "false":
@@ -45,6 +47,9 @@ func EfficiencySettingsFromEnv(getenv func(string) string) (EfficiencySettings, 
 		return EfficiencySettings{}, fmt.Errorf("EFFICIENCY_ENABLED %q is neither true nor false", v)
 	}
 	s := EfficiencySettings{Enabled: true, CostProvider: getenv("COST_PROVIDER"), CostAddress: getenv("COST_ADDRESS")}
+	if a := cmp.Or(getenv("PROMETHEUS_ADDRESS"), defaultPrometheusAddress); a != "none" {
+		s.PrometheusAddress = a
+	}
 	for _, d := range []struct {
 		name, fallback string
 		least          time.Duration

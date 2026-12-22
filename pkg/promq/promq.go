@@ -91,6 +91,13 @@ func (c *Client) MemPeak(ctx context.Context, window time.Duration) (map[string]
 	return c.query(ctx, `max_over_time(max `+byPod+` (container_memory_working_set_bytes`+usage+`)[%s:5m])`, window)
 }
 
+// Seen is how many seconds back each pod's engine and GPU series reach, at most the window. A pool
+// can have run for weeks before Prometheus was let in: nothing seen since then is not idleness.
+func (c *Client) Seen(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `time() - min `+byGPUPod+
+		` (min_over_time(timestamp({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|DCGM_FI_DEV_GPU_UTIL"})[%s:1m]))`, window)
+}
+
 // query asks expr over window, which stands at its %s.
 func (c *Client) query(ctx context.Context, expr string, window time.Duration) (map[string]float64, error) {
 	value, _, err := c.api.Query(ctx, fmt.Sprintf(expr, model.Duration(window)), time.Now())
@@ -107,8 +114,13 @@ func (c *Client) query(ctx context.Context, expr string, window time.Duration) (
 		if pod == "" {
 			namespace, pod = s.Metric["namespace"], s.Metric["pod"]
 		}
-		if v := float64(s.Value); pod != "" && !math.IsNaN(v) && !math.IsInf(v, 0) {
-			out[string(namespace)+"/"+string(pod)] = v
+		v, key := float64(s.Value), string(namespace)+"/"+string(pod)
+		if pod == "" || math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		// Only Seen has two rows for a pod, its engine's and its GPU's: the shorter counts.
+		if other, ok := out[key]; !ok || v < other {
+			out[key] = v
 		}
 	}
 	return out, nil

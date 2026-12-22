@@ -85,6 +85,9 @@ func buildPoolHPA(pool *platformv1beta1.ModelPool, deployment string) *autoscali
 	}
 }
 
+// deploymentPodSuffix matches what a Deployment adds to its name to name its pods.
+const deploymentPodSuffix = "-[a-z0-9]+-[a-z0-9]+"
+
 // queueQuery is the PromQL a QueueDepth pool scales on: the requests waiting and running across
 // deployment's pods, which KEDA divides by the replica count and holds at targetQueueDepth.
 func queueQuery(pool *platformv1beta1.ModelPool, deployment string) string {
@@ -92,7 +95,7 @@ func queueQuery(pool *platformv1beta1.ModelPool, deployment string) string {
 	if pool.Spec.Serving.Engine == platformv1beta1.ServingEngineSGLang {
 		metrics = `sglang:num_(queue|running)_reqs`
 	}
-	return fmt.Sprintf(`sum({__name__=~%q, namespace=%q, pod=~%q})`, metrics, pool.Namespace, deployment+"-[a-z0-9]+-[a-z0-9]+")
+	return fmt.Sprintf(`sum({__name__=~%q, namespace=%q, pod=~%q})`, metrics, pool.Namespace, deployment+deploymentPodSuffix)
 }
 
 // buildPoolScaledObject renders the KEDA ScaledObject of a Standalone pool that scales on its

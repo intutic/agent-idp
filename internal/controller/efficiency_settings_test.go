@@ -23,7 +23,10 @@ import (
 )
 
 func TestEfficiencySettingsFromEnv(t *testing.T) {
-	defaults := EfficiencySettings{Enabled: true, Interval: 15 * time.Minute, IdleWindow: 24 * time.Hour, SizingWindow: 168 * time.Hour}
+	defaults := EfficiencySettings{Enabled: true, Interval: 15 * time.Minute, IdleWindow: 24 * time.Hour, SizingWindow: 168 * time.Hour,
+		PrometheusAddress: "http://prometheus-server.monitoring.svc.cluster.local"}
+	noPrometheus := defaults
+	noPrometheus.PrometheusAddress = ""
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -33,10 +36,12 @@ func TestEfficiencySettingsFromEnv(t *testing.T) {
 		{"unset", nil, EfficiencySettings{}, ""},
 		{"off, and nothing else is read", map[string]string{"EFFICIENCY_ENABLED": "false", "EFFICIENCY_INTERVAL": "soon", "COST_PROVIDER": "x"}, EfficiencySettings{}, ""},
 		{"on", map[string]string{"EFFICIENCY_ENABLED": "true"}, defaults, ""},
+		{"no Prometheus", map[string]string{"EFFICIENCY_ENABLED": "true", "PROMETHEUS_ADDRESS": "none"}, noPrometheus, ""},
 		{"all set", map[string]string{"EFFICIENCY_ENABLED": "true", "EFFICIENCY_INTERVAL": "10s", "EFFICIENCY_IDLE_WINDOW": "1m", "EFFICIENCY_SIZING_WINDOW": "7m",
-			"COST_PROVIDER": "opencost", "COST_ADDRESS": "http://opencost.opencost.svc:9003"},
+			"COST_PROVIDER": "opencost", "COST_ADDRESS": "http://opencost.opencost.svc:9003", "PROMETHEUS_ADDRESS": "http://prom.example"},
 			EfficiencySettings{Enabled: true, Interval: 10 * time.Second, IdleWindow: time.Minute, SizingWindow: 7 * time.Minute,
-				CostProvider: "opencost", CostAddress: "http://opencost.opencost.svc:9003"}, ""},
+				PrometheusAddress: "http://prom.example",
+				CostProvider:      "opencost", CostAddress: "http://opencost.opencost.svc:9003"}, ""},
 		{"neither true nor false", map[string]string{"EFFICIENCY_ENABLED": "yes"}, EfficiencySettings{}, "EFFICIENCY_ENABLED"},
 		{"not a duration", map[string]string{"EFFICIENCY_ENABLED": "true", "EFFICIENCY_IDLE_WINDOW": "7d"}, EfficiencySettings{}, "EFFICIENCY_IDLE_WINDOW"},
 		{"interval too short", map[string]string{"EFFICIENCY_ENABLED": "true", "EFFICIENCY_INTERVAL": "9s"}, EfficiencySettings{}, "EFFICIENCY_INTERVAL"},

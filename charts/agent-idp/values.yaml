@@ -111,8 +111,9 @@ operator:
     # efficiency: judge every pool, sandboxed agent, sandbox service, fleet cluster and the cluster
     # itself for idle and mis-sized capacity, and write an EfficiencyReport for each. It recommends
     # and changes nothing. Usage comes from the Prometheus above, which every pool's NetworkPolicy
-    # then admits. Durations are Go's (168h, not 7d); empty = every 15m (at least 10s), idle for
-    # 24h, sized on 168h (each at least 1m).
+    # then admits; prometheusAddress "none" judges without it, so not the pools and services.
+    # Durations are Go's (168h, not 7d); empty = every 15m (at least 10s), idle for 24h, sized on
+    # 168h (each at least 1m).
     efficiency:
       enabled: false
       interval: ""
