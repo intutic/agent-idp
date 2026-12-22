@@ -97,6 +97,11 @@ def main():
     if old.returncode == 0 or "no longer supported" not in old.stderr:
         problems.append("kagent.apiVersion=v1alpha2 must fail the render, naming its removal")
 
+    # LiteLLM's own refresh asks every model server for its token limits each five minutes, and that
+    # request can bring a pool at zero replicas back, with its GPU (found live 2026-12-22).
+    if "disable_model_info_refresh: true" not in rendered:
+        problems.append("litellm's general_settings must set disable_model_info_refresh: true, or it can wake idle pools")
+
     if problems:
         print("DRIFT: charts/agent-idp's gates are not behaving as documented")
         print()
