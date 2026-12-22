@@ -49,6 +49,7 @@ type ApprovalSubject struct {
 	Tool string `json:"tool,omitempty"`
 
 	// estimatedUSD is this request's estimated cost, when known.
+	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional
 	EstimatedUSD *resource.Quantity `json:"estimatedUSD,omitempty"`
 
@@ -99,6 +100,7 @@ type ApprovalRequestSpec struct {
 	// expiresAt is when this request fails closed to Expired if it's still Pending — the
 	// controller schedules a RequeueAfter exactly at this time (see
 	// ApprovalRequestReconciler's doc) rather than polling.
+	// +kubebuilder:validation:XValidation:rule="self > timestamp(0)",message="must be an RFC 3339 time"
 	// +required
 	ExpiresAt metav1.Time `json:"expiresAt"`
 }
@@ -122,6 +124,7 @@ type ApprovalDecision struct {
 	Verdict string `json:"verdict"`
 
 	// decidedAt is when this decision was recorded.
+	// +kubebuilder:validation:XValidation:rule="self > timestamp(0)",message="must be an RFC 3339 time"
 	// +required
 	DecidedAt metav1.Time `json:"decidedAt"`
 
@@ -151,6 +154,7 @@ type ApprovalRequestStatus struct {
 	// conditions represent the current state of the ApprovalRequest resource.
 	// +listType=map
 	// +listMapKey=type
+	// +kubebuilder:validation:XValidation:rule="self.all(c, c.lastTransitionTime > timestamp(0))",message="lastTransitionTime must be an RFC 3339 time"
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }

@@ -90,6 +90,7 @@ type GuardrailLoopBurnSpec struct {
 
 	// maxUSDPerRun bounds estimated spend for a single session before the circuit
 	// breaker acts.
+	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional
 	MaxUSDPerRun *resource.Quantity `json:"maxUSDPerRun,omitempty"`
 

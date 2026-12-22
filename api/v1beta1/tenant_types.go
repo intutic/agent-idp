@@ -36,6 +36,7 @@ type TenantQuotas struct {
 	MaxGPUs int32 `json:"maxGPUs,omitempty"`
 
 	// maxUSDPerDay bounds aggregate daily spend across this tenant's agents.
+	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional
 	MaxUSDPerDay *resource.Quantity `json:"maxUSDPerDay,omitempty"`
 }

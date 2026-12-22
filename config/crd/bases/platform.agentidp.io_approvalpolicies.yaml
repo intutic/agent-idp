@@ -121,6 +121,9 @@ spec:
                       equal to this value. A request with no estimatedUSD never matches this criterion.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: must be a quantity
+                      rule: isQuantity(string(self))
                 type: object
                 x-kubernetes-validations:
                 - message: match requires at least one of toolPatterns, usdThreshold,

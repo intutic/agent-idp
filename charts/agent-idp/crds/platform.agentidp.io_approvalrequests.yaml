@@ -63,6 +63,9 @@ spec:
                   ApprovalRequestReconciler's doc) rather than polling.
                 format: date-time
                 type: string
+                x-kubernetes-validations:
+                - message: must be an RFC 3339 time
+                  rule: self > timestamp(0)
               policyRef:
                 description: |-
                   policyRef names the ApprovalPolicy (in this same namespace) that matched and created
@@ -79,6 +82,9 @@ spec:
                       known.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: must be a quantity
+                      rule: isQuantity(string(self))
                   kind:
                     description: |-
                       kind classifies the thing being approved. workflowRef/step apply only to
@@ -193,6 +199,9 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: lastTransitionTime must be an RFC 3339 time
+                  rule: self.all(c, c.lastTransitionTime > timestamp(0))
               decisions:
                 description: decisions records every approve/deny vote cast so far,
                   append-only.
@@ -219,6 +228,9 @@ spec:
                       description: decidedAt is when this decision was recorded.
                       format: date-time
                       type: string
+                      x-kubernetes-validations:
+                      - message: must be an RFC 3339 time
+                        rule: self > timestamp(0)
                     verdict:
                       description: verdict is this decision's outcome.
                       enum:

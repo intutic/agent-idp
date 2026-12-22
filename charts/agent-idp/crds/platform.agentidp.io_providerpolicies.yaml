@@ -122,6 +122,9 @@ spec:
                   tenants under this policy.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: must be a quantity
+                  rule: isQuantity(string(self))
             required:
             - allowedProviders
             type: object

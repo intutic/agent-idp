@@ -57,6 +57,7 @@ type ProviderPolicySpec struct {
 	DataResidency string `json:"dataResidency,omitempty"`
 
 	// maxUSDPerDay caps aggregate provider spend per day for tenants under this policy.
+	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional
 	MaxUSDPerDay *resource.Quantity `json:"maxUSDPerDay,omitempty"`
 

@@ -38,6 +38,7 @@ type ApprovalMatch struct {
 
 	// usdThreshold matches a held request whose subject.estimatedUSD is greater than or
 	// equal to this value. A request with no estimatedUSD never matches this criterion.
+	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional
 	USDThreshold *resource.Quantity `json:"usdThreshold,omitempty"`
 
