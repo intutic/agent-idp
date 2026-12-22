@@ -24,6 +24,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -208,6 +209,7 @@ type ModelPoolReconciler struct {
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelartifacts,verbs=get;list;watch
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=managedagents,verbs=list
 // +kubebuilder:rbac:groups=ray.io,resources=rayservices,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=ray.io,resources=rayclusters,verbs=list;patch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
@@ -372,6 +374,52 @@ func (r *ModelPoolReconciler) applyRayAutoscalerEgress(ctx context.Context, pool
 	}
 	if err != nil {
 		return fmt.Errorf("applying the Ray autoscaler's API server policy: %w", err)
+	}
+	return nil
+}
+
+// applyRayWorkerLimits sets a RayService pool's limits on the Ray clusters it has. KubeRay reads a
+// worker group's counts only when it makes a cluster, and nothing else would bring a later change to
+// it: Ray's autoscaler would keep a worker, and its GPU, for a pool allowed to scale to zero, or add none
+// for one whose ceiling was raised. KubeRay does not count these fields as a change of the cluster.
+func (r *ModelPoolReconciler) applyRayWorkerLimits(ctx context.Context, pool *platformv1beta1.ModelPool) error {
+	clusters := &unstructured.UnstructuredList{}
+	clusters.SetGroupVersionKind(ray.RayClusterGVK)
+	if err := r.List(ctx, clusters, client.InNamespace(pool.Namespace), client.MatchingLabels{
+		"ray.io/originated-from-crd": ray.RayServiceGVK.Kind, "ray.io/originated-from-cr-name": pool.Name,
+	}); err != nil {
+		return fmt.Errorf("listing the pool's RayClusters: %w", err)
+	}
+	floor, ceiling := int64(pool.Spec.Autoscaling.MinReplicas), int64(pool.Spec.Autoscaling.MaxReplicas)
+	for i := range clusters.Items {
+		cluster := &clusters.Items[i]
+		before := cluster.DeepCopy()
+		groups, _, err := unstructured.NestedSlice(cluster.Object, "spec", "workerGroupSpecs")
+		if err != nil {
+			return fmt.Errorf("reading RayCluster %s: %w", cluster.GetName(), err)
+		}
+		for _, g := range groups {
+			group, ok := g.(map[string]any)
+			if !ok {
+				continue
+			}
+			group["minReplicas"], group["maxReplicas"] = floor, ceiling
+			// The count is the autoscaler's, where there is one. KAI refuses one below the floor.
+			if n, _ := group["replicas"].(int64); n < floor || !ray.Autoscales(pool) {
+				group["replicas"] = floor
+			}
+		}
+		if err := unstructured.SetNestedSlice(cluster.Object, groups, "spec", "workerGroupSpecs"); err != nil {
+			return fmt.Errorf("setting RayCluster %s: %w", cluster.GetName(), err)
+		}
+		if equality.Semantic.DeepEqual(before.Object, cluster.Object) {
+			continue
+		}
+		// The patch holds the whole list, so it must not undo what the autoscaler wrote since.
+		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+		if err := r.Patch(ctx, cluster, patch); err != nil {
+			return fmt.Errorf("patching RayCluster %s: %w", cluster.GetName(), err)
+		}
 	}
 	return nil
 }
@@ -780,6 +828,9 @@ func (r *ModelPoolReconciler) reconcileRayService(
 		return ctrl.Result{}, err
 	}
 	if err := r.applyRayAutoscalerEgress(ctx, pool); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.applyRayWorkerLimits(ctx, pool); err != nil {
 		return ctrl.Result{}, err
 	}
 

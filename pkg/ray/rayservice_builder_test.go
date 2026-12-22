@@ -139,23 +139,9 @@ func TestBuildRayService_RayClusterConfigShape(t *testing.T) {
 		t.Fatalf("workerGroupSpecs has %d entries, want 1", len(workerGroups))
 	}
 	wg, _ := workerGroups[0].(map[string]any)
-	if wg["replicas"] != int64(1) || wg["minReplicas"] != int64(0) || wg["maxReplicas"] != int64(3) {
-		t.Fatalf("worker group replica bounds = %v, want {replicas:1 minReplicas:0 maxReplicas:3}", wg)
-	}
-}
-
-// Without Ray's autoscaler nothing adds a worker for a waiting replica, so the group keeps the
-// pool's floor.
-func TestBuildRayService_WorkerFloorWithoutAutoscaler(t *testing.T) {
-	pool := testPool("fixed-pool")
-	pool.Spec.ScaleToZero = ptr.To(false)
-	rs, err := BuildRayService(pool, testModelSource, "", testOptions)
-	if err != nil {
-		t.Fatalf("BuildRayService: %v", err)
-	}
-	workerGroups, _, _ := unstructured.NestedSlice(rs.Object, "spec", "rayClusterConfig", "workerGroupSpecs")
-	if wg, _ := workerGroups[0].(map[string]any); wg["minReplicas"] != int64(1) {
-		t.Fatalf("minReplicas = %v, want the pool's floor of 1", wg["minReplicas"])
+	// Volcano and KAI size the cluster's gang from minReplicas: at 0 it would be the head alone.
+	if wg["replicas"] != int64(1) || wg["minReplicas"] != int64(1) || wg["maxReplicas"] != int64(3) {
+		t.Fatalf("worker group replica bounds = %v, want {replicas:1 minReplicas:1 maxReplicas:3}", wg)
 	}
 }
 

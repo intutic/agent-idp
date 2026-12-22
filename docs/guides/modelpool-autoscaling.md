@@ -26,9 +26,9 @@ and removes the worker pods they run on.
 - **Under a default deny.** The operator lets the KubeRay operator reach the pool's dashboard (8265) and
   Serve port (8000), and the head reach the API server, by the chart's `networkPolicy.apiServerEgress`.
   If KubeRay does not run in `kuberay-system`, set `operator.env.kuberayNamespace`.
-- **Clusters made before 2026-12-22** keep the old floor for their worker pods, because KubeRay reads
-  it only when it makes a cluster. They scale to zero once the pool's Ray cluster is replaced, for
-  example after a change of its image or hardware.
+- **New limits reach a running cluster.** KubeRay reads `minReplicas` and `maxReplicas` only when it
+  makes a Ray cluster, so the operator sets a later change on the cluster itself. Volcano and KAI size
+  the pool's gang from the same `minReplicas` ([serving-schedulers.md](serving-schedulers.md)).
 
 ## Standalone
 

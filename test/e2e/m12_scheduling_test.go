@@ -243,9 +243,9 @@ spec:
 		By("confirming KubeRay's volcano batch-scheduler integration created a real PodGroup for the RayCluster")
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "-n", testNamespace, "get",
-				"podgroups.scheduling.volcano.sh", "--ignore-not-found"))
+				"podgroups.scheduling.volcano.sh", "-o", "jsonpath={.items[*].spec.minMember}"))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(strings.TrimSpace(out)).NotTo(BeEmpty(), "expected a real Volcano PodGroup for the RayCluster")
+			g.Expect(strings.TrimSpace(out)).To(Equal("2"), "one PodGroup, the head and minReplicas (1) workers")
 		}, 60*time.Second, 2*time.Second).Should(Succeed())
 	})
 })

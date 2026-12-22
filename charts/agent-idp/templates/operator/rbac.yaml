@@ -625,6 +625,13 @@ rules:
 - apiGroups:
   - ray.io
   resources:
+  - rayclusters
+  verbs:
+  - list
+  - patch
+- apiGroups:
+  - ray.io
+  resources:
   - rayservices
   verbs:
   - create

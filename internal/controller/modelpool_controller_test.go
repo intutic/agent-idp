@@ -883,6 +883,50 @@ var _ = Describe("ModelPoolReconciler", func() {
 		Expect(cond.Reason).To(Equal("RayServiceStatusUnknown"))
 	})
 
+	It("gives a Ray cluster that runs already the pool's present limits", func() {
+		artifact := newVerifiedArtifact("raylimits-artifact-" + randSuffix())
+		name := "raylimits-pool-" + randSuffix()
+		pool := newPool(name, artifact.Name, "RayService")
+		pool.Spec.Autoscaling.MinReplicas, pool.Spec.Autoscaling.MaxReplicas = 1, 3
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, pool) })
+
+		// As KubeRay makes it, here from a pool of other limits, with a worker Ray's autoscaler added.
+		cluster := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+			"headGroupSpec": map[string]any{"rayStartParams": map[string]any{}, "template": map[string]any{
+				"spec": map[string]any{"containers": []any{map[string]any{"name": "ray-head", "image": "ray"}}}}},
+			"workerGroupSpecs": []any{map[string]any{
+				"groupName": "worker", "replicas": int64(2), "minReplicas": int64(0), "maxReplicas": int64(2), "rayStartParams": map[string]any{},
+				"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "ray-worker", "image": "ray"}}}}}},
+		}}}
+		cluster.SetGroupVersionKind(ray.RayClusterGVK)
+		cluster.SetNamespace(testDefaultNamespace)
+		cluster.SetName(name + "-abcde")
+		cluster.SetLabels(map[string]string{"ray.io/originated-from-crd": "RayService", "ray.io/originated-from-cr-name": name})
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cluster) })
+
+		r := &ModelPoolReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Applier: applier}
+		req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: testDefaultNamespace, Name: name}}
+		_, _ = r.Reconcile(ctx, req) // finalizer
+		limits := func(minReplicas, maxReplicas int32, scaleToZero bool) []int64 {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, req.NamespacedName, pool)).To(Succeed())
+			pool.Spec.Autoscaling.MinReplicas, pool.Spec.Autoscaling.MaxReplicas, pool.Spec.ScaleToZero = minReplicas, maxReplicas, &scaleToZero
+			Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+			_, err := r.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			groups, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "workerGroupSpecs")
+			g := groups[0].(map[string]any)
+			return []int64{g["minReplicas"].(int64), g["replicas"].(int64), g["maxReplicas"].(int64)}
+		}
+		Expect(limits(1, 3, true)).To(Equal([]int64{1, 2, 3}), "the autoscaler's worker stays")
+		Expect(limits(0, 3, true)).To(Equal([]int64{0, 2, 3}), "the autoscaler may now take every worker away")
+		Expect(limits(3, 4, true)).To(Equal([]int64{3, 3, 4}), "never fewer workers than the floor")
+		Expect(limits(1, 4, false)).To(Equal([]int64{1, 1, 4}), "without the autoscaler, the floor is the count")
+	})
+
 	It("lets KubeRay reach a RayService pool, and its autoscaler the API server", func() {
 		artifact := newVerifiedArtifact("raynet-artifact-" + randSuffix())
 		name := "raynet-pool-" + randSuffix()

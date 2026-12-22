@@ -13,7 +13,7 @@ with no adapter code exercising it can't be verified as complete or correct.
 | Milestone | Upstream | Pin |
 |---|---|---|
 | M5 | agent-sandbox (`agents.x-k8s.io/v1beta1`: Sandbox; `extensions.agents.x-k8s.io/v1beta1`: SandboxTemplate, SandboxWarmPool, SandboxClaim) | v1.0.13 (`hack/vendor-agent-sandbox-crds.sh`) |
-| M8 | KubeRay (`ray.io/v1`: RayService) — vendored as `kuberay-rayservices.yaml` | v1.7.2 |
+| M8 | KubeRay (`ray.io/v1`: RayService, RayCluster) — vendored as `kuberay-rayservices.yaml` and `kuberay-rayclusters.yaml` | v1.7.2 |
 | Request objectives | llm-d-router (`llm-d.ai/v1`: InferenceObjective) — vendored as `llmd-inferenceobjectives.yaml` | v1.0.0 (`LLM_D_ROUTER_VERSION`) |
 | Queue-depth autoscaling | KEDA (`keda.sh/v1alpha1`: ScaledObject) — vendored as `keda-scaledobjects.yaml` from the release's CRD bundle | v2.21.0 (`KEDA_VERSION`) |
 | M10a | Argo Workflows (`argoproj.io/v1alpha1`: Workflow, WorkflowTemplate, ClusterWorkflowTemplate), its "full" CRDs. Generated, never hand-edited: `hack/vendor-argo-crds.sh` | v4.1.7 (ARGO_WORKFLOWS_VERSION) |

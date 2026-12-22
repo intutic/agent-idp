@@ -32,8 +32,8 @@ limitations under the License.
 // underlying RayCluster. spec.rayClusterConfig's worker group replica-count fields do
 // NOT: KubeRay reads them once when the RayCluster is first created and never propagates
 // a later change back onto an existing cluster. This is why ModelPoolAutoscaling's bounds
-// are rendered into serveConfigV2 (deployment_config.autoscaling_config), not into
-// rayClusterConfig — see BuildRayService's doc for exactly what each half owns.
+// are rendered into serveConfigV2 (deployment_config.autoscaling_config) too, and why the
+// ModelPool reconciler sets them on the RayCluster itself.
 package ray
 
 import "k8s.io/apimachinery/pkg/runtime/schema"
@@ -46,3 +46,6 @@ const Version = "v1"
 
 // RayServiceGVK is the GVK for the one kind this adapter builds.
 var RayServiceGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "RayService"}
+
+// RayClusterGVK is what KubeRay makes of a RayService.
+var RayClusterGVK = schema.GroupVersionKind{Group: Group, Version: Version, Kind: "RayCluster"}

@@ -246,10 +246,8 @@ func s3Env(endpoint, region string) []any {
 // requests one, its accelerator profile. replicas starts at minReplicas — KubeRay only
 // reads this field at RayCluster creation (see the package doc's GOTCHA); the live
 // replica count afterward is Ray Serve's own autoscaler acting through
-// enableInTreeAutoscaling, not this operator rewriting the field. With that autoscaler the group's
-// own floor is therefore 0 and Serve's min_replicas holds the pool's: a floor copied from the pool
-// stayed on the running cluster after the pool was allowed to scale to zero, and kept its GPU worker
-// (seen live 2026-12-22).
+// enableInTreeAutoscaling, not this operator rewriting the field. minReplicas is the pool's floor for
+// that autoscaler too: Volcano and KAI size the cluster's gang from it.
 func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []any) map[string]any {
 	resources := map[string]any{"cpu": workerCPU, "memory": workerMemory}
 	if hw := pool.Spec.Hardware; hw != nil && hw.Accelerator != "" && hw.Accelerator != "none" {
@@ -282,17 +280,13 @@ func workerGroupSpec(pool *platformv1beta1.ModelPool, image string, loraEnv []an
 		}
 	}
 
-	floor := int64(pool.Spec.Autoscaling.MinReplicas)
-	if Autoscales(pool) {
-		floor = 0
-	}
 	return map[string]any{
 		"groupName": workerGroupName,
 		// unstructured.SetNestedMap panics on int32 ("cannot deep copy int32" — verified
 		// live; it only accepts int64 among integer kinds), so ModelPoolAutoscaling's
 		// int32 fields must be widened explicitly rather than passed through as-is.
 		"replicas":       int64(pool.Spec.Autoscaling.MinReplicas),
-		"minReplicas":    floor,
+		"minReplicas":    int64(pool.Spec.Autoscaling.MinReplicas),
 		"maxReplicas":    int64(pool.Spec.Autoscaling.MaxReplicas),
 		"rayStartParams": map[string]any{},
 		"template": map[string]any{
