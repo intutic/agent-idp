@@ -9,6 +9,8 @@ depends on its `serving.mode`:
 | `Standalone`, `autoscaling.metric: CPU` (the default) | a HorizontalPodAutoscaler the operator renders on the serving Deployment | average CPU utilization (`targetCPUUtilizationPercentage`, default 80) |
 | `Standalone`, `autoscaling.metric: QueueDepth` | a KEDA ScaledObject the operator renders on the serving Deployment | the engine's waiting and running requests per replica (`targetQueueDepth`) |
 
+To find pools whose floor or ceiling does not fit their traffic, see [efficiency.md](efficiency.md).
+
 ## Standalone
 
 ```yaml

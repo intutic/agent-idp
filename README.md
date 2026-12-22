@@ -187,6 +187,10 @@ and prefix-cache hits, and a second pool can take a weighted share as a canary. 
 picks the GPU model, a share of a GPU (time-slicing, MPS or MIG), or GPUs claimed through DRA
 ([docs/guides/gpu-hardware.md](docs/guides/gpu-hardware.md)).
 
+Off by default, the platform can also judge what is idle or the wrong size (pools, sandboxes,
+accelerators, fleet clusters), with the cost and a patch to review; it changes nothing itself
+([docs/guides/efficiency.md](docs/guides/efficiency.md)).
+
 A harness whose model only its vendor hosts (`model.backend: Vendor`) reaches the vendor through
 its egress gateway. The gateway terminates the vendor's TLS with a CA of the agent's own, holds the
 vendor's key in place of the sandbox, inspects JSON calls the way the model proxy does, and meters

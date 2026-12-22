@@ -11,6 +11,8 @@ hardware:
   gpuFraction: "0.5"    # the share of one GPU: kai (required), timeslice or mps (optional)
 ```
 
+To find pools whose GPUs are idle or larger than they need, see [efficiency.md](efficiency.md).
+
 ## The GPU model
 
 A `gpu-*` value requests `count` of `nvidia.com/gpu` and a node affinity with two terms, either
