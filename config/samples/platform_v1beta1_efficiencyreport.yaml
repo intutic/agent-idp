@@ -1,0 +1,14 @@
+# The operator writes these; you read them (kubectl get effr -A). This one is only an example of the
+# shape: the operator fills in status with the findings, their evidence and a patch to review.
+apiVersion: platform.agentidp.io/v1beta1
+kind: EfficiencyReport
+metadata:
+  labels:
+    app.kubernetes.io/name: agent-idp
+    app.kubernetes.io/managed-by: kustomize
+  name: efficiencyreport-sample
+spec:
+  targetRef:
+    kind: ModelPool
+    namespace: default
+    name: modelpool-sample

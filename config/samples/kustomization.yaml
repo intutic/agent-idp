@@ -18,4 +18,5 @@ resources:
 - platform_v1beta1_servingclass.yaml
 - platform_v1beta1_pipelineclass.yaml
 - platform_v1beta1_evalrun.yaml
+- platform_v1beta1_efficiencyreport.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

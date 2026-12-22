@@ -1,0 +1,343 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: efficiencyreports.platform.agentidp.io
+spec:
+  group: platform.agentidp.io
+  names:
+    kind: EfficiencyReport
+    listKind: EfficiencyReportList
+    plural: efficiencyreports
+    shortNames:
+    - effr
+    singular: efficiencyreport
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetRef.kind
+      name: Target Kind
+      type: string
+    - jsonPath: .spec.targetRef.name
+      name: Target Name
+      type: string
+    - jsonPath: .status.findings[0].type
+      name: Top Finding
+      type: string
+    - jsonPath: .status.monthlySavings
+      name: Savings
+      type: string
+    - jsonPath: .status.conditions[?(@.type=='Evaluated')].status
+      name: Evaluated
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          EfficiencyReport says how one object could be sized or run better, with the evidence, the
+          estimated saving and a patch to review. The operator writes it; a member cluster writes copies of
+          its own into its namespace on the hub. Nothing in the platform acts on one.
+
+          The rules on durations, times and quantities admit only what Go can decode: one value it could not
+          would fail the hub's typed list of every member's reports.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec says what the report is about.
+            properties:
+              cluster:
+                description: cluster is set by a member cluster on a report it writes
+                  on the hub, and absent on a local one.
+                maxLength: 253
+                type: string
+              targetRef:
+                description: targetRef is the object the report judges.
+                properties:
+                  kind:
+                    description: kind is the object's kind.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                  name:
+                    description: name is the object's name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: namespace is the object's namespace, absent for a
+                      cluster-scoped object.
+                    maxLength: 63
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+                x-kubernetes-validations:
+                - message: targetRef is immutable
+                  rule: self == oldSelf
+            required:
+            - targetRef
+            type: object
+          status:
+            description: status is the latest judgement.
+            properties:
+              candidates:
+                description: candidates are states that have not lasted long enough
+                  to be findings.
+                items:
+                  description: |-
+                    EfficiencyCandidate is a state that becomes a finding if it lasts, for the sources that keep no
+                    history.
+                  properties:
+                    key:
+                      description: key tells apart several candidates of one type,
+                        such as accelerator classes.
+                      maxLength: 253
+                      type: string
+                    since:
+                      description: since is when the state was first seen.
+                      format: date-time
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be an RFC 3339 time
+                        rule: self > timestamp(0)
+                    type:
+                      description: type is the finding it would become.
+                      enum:
+                      - IdlePool
+                      - OverProvisionedReplicas
+                      - UnderProvisioned
+                      - IdleSandboxTime
+                      - IdleWarmPool
+                      - OversizedRequests
+                      - UndersizedRequests
+                      - OversizedAccelerator
+                      - IdleAcceleratorCapacity
+                      - MissingRuntimeOverhead
+                      - IdleCluster
+                      type: string
+                  required:
+                  - since
+                  - type
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
+              conditions:
+                description: 'conditions holds Evaluated: whether the target could
+                  be judged, and if not, why.'
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: lastTransitionTime must be an RFC 3339 time
+                  rule: self.all(c, c.lastTransitionTime > timestamp(0))
+              costSource:
+                description: costSource is where the money figures come from.
+                enum:
+                - None
+                - OpenCost
+                - Kubecost
+                type: string
+              findings:
+                description: findings are the open findings, the most valuable first.
+                items:
+                  description: EfficiencyFinding is one way the target could be sized
+                    or run better.
+                  properties:
+                    confidence:
+                      description: confidence is how sure the finding is.
+                      enum:
+                      - High
+                      - Medium
+                      - Low
+                      type: string
+                    evidence:
+                      description: evidence is what was measured.
+                      items:
+                        description: EfficiencyEvidence is one measured value behind
+                          a finding, already formatted with its unit.
+                        properties:
+                          name:
+                            description: name is the value's name, in lowerCamelCase.
+                            maxLength: 63
+                            minLength: 1
+                            type: string
+                          value:
+                            description: value is the measured value.
+                            maxLength: 128
+                            type: string
+                        required:
+                        - name
+                        - value
+                        type: object
+                      maxItems: 12
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    firstObserved:
+                      description: firstObserved is when the finding first appeared.
+                      format: date-time
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be an RFC 3339 time
+                        rule: self > timestamp(0)
+                    monthlySavings:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: monthlySavings is the estimated saving in USD per
+                        730-hour month, absent when it is not known.
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: must be a quantity
+                        rule: isQuantity(string(self))
+                    patch:
+                      description: |-
+                        patch is a JSON merge patch for the target, for a person to review and apply. Nothing in the
+                        platform applies it.
+                      maxLength: 1024
+                      type: string
+                    summary:
+                      description: summary is the finding in one sentence.
+                      maxLength: 300
+                      type: string
+                    type:
+                      description: type is what the finding is about.
+                      enum:
+                      - IdlePool
+                      - OverProvisionedReplicas
+                      - UnderProvisioned
+                      - IdleSandboxTime
+                      - IdleWarmPool
+                      - OversizedRequests
+                      - UndersizedRequests
+                      - OversizedAccelerator
+                      - IdleAcceleratorCapacity
+                      - MissingRuntimeOverhead
+                      - IdleCluster
+                      type: string
+                    window:
+                      description: window is how much history the finding was judged
+                        on.
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be a positive duration
+                        rule: duration(self) > duration('0s')
+                  required:
+                  - confidence
+                  - firstObserved
+                  - summary
+                  - type
+                  - window
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
+              monthlyCost:
+                anyOf:
+                - type: integer
+                - type: string
+                description: monthlyCost is the target's cost in USD per 730-hour
+                  month, absent when it is not known.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: must be a quantity
+                  rule: isQuantity(string(self))
+              monthlySavings:
+                anyOf:
+                - type: integer
+                - type: string
+                description: monthlySavings is the sum of the findings' savings, absent
+                  when none is known.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: must be a quantity
+                  rule: isQuantity(string(self))
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

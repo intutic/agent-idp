@@ -6,15 +6,17 @@
 # carrying its rbac.agentidp.io/aggregate-to-<tier> label, so a kind added later joins
 # automatically. None of these is used by the operator itself.
 #
-# Two kinds aggregate their write tiers elsewhere (writers below): FleetCluster into
-# agentidp-fleet-admin, since placement trusts what a FleetCluster asserts; PlacedAgentReport into
-# nothing, since only each member's reporter add-on writes one.
+# Four kinds aggregate their write tiers elsewhere (writers below): FleetCluster into
+# agentidp-fleet-admin, since placement trusts what a FleetCluster asserts; PlacedAgentReport,
+# EfficiencyReport and PlatformInventory into nothing, since only the operator and each member's
+# reporter add-on write them.
 {{- $kinds := list
   (dict "singular" "agentcard" "plural" "agentcards" "status" true)
   (dict "singular" "agentsession" "plural" "agentsessions" "status" true)
   (dict "singular" "agentworkflow" "plural" "agentworkflows" "status" true)
   (dict "singular" "approvalpolicy" "plural" "approvalpolicies" "status" true)
   (dict "singular" "approvalrequest" "plural" "approvalrequests" "status" true)
+  (dict "singular" "efficiencyreport" "plural" "efficiencyreports" "status" true "writers" "")
   (dict "singular" "evalrun" "plural" "evalruns" "status" true)
   (dict "singular" "fleetcluster" "plural" "fleetclusters" "status" true "writers" "fleet-admin")
   (dict "singular" "guardrailpolicy" "plural" "guardrailpolicies" "status" true)

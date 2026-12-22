@@ -6,7 +6,8 @@
 # Writing FleetClusters is not part of agentidp-editor or agentidp-admin: a FleetCluster asserts
 # a member cluster's jurisdiction, tenant reservation and operator, which placement trusts, so its
 # write roles aggregate into agentidp-fleet-admin alone. PlacedAgentReports are written only by
-# each member's reporter add-on; their write roles aggregate into nothing.
+# each member's reporter add-on, and EfficiencyReports only by it and the operator; their write
+# roles aggregate into nothing.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

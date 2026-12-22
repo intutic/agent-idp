@@ -274,4 +274,12 @@ resources:
   kind: EvalRun
   path: github.com/intutic/agent-idp/api/v1beta1
   version: v1beta1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: agentidp.io
+  group: platform
+  kind: EfficiencyReport
+  path: github.com/intutic/agent-idp/api/v1beta1
+  version: v1beta1
 version: "3"
