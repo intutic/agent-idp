@@ -1,14 +1,15 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, ApiError, getToken, setToken, type Agent, type AgentDetail, type Approval, type Me, type Tenant, type Counts } from "./api";
+import { api, ApiError, dollars, getToken, setToken, type Agent, type AgentDetail, type Approval, type EfficiencyReport, type Finding, type Me, type Tenant, type Counts } from "./api";
 import { authConfig, completeSignIn, signIn, type AuthConfig } from "./auth";
 
-type Route = { page: "agents" } | { page: "agent"; namespace: string; name: string } | { page: "approvals" } | { page: "tenants" };
+type Route = { page: "agents" } | { page: "agent"; namespace: string; name: string } | { page: "approvals" } | { page: "tenants" } | { page: "efficiency" };
 
 function parseRoute(hash: string): Route {
   const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   if (parts[0] === "agents" && parts.length === 3) return { page: "agent", namespace: parts[1], name: parts[2] };
   if (parts[0] === "approvals") return { page: "approvals" };
   if (parts[0] === "tenants") return { page: "tenants" };
+  if (parts[0] === "efficiency") return { page: "efficiency" };
   return { page: "agents" };
 }
 
@@ -60,6 +61,7 @@ export function App() {
           <a href="#/agents" class={route.page === "agents" || route.page === "agent" ? "on" : ""}>Agents</a>
           <a href="#/approvals" class={route.page === "approvals" ? "on" : ""}>Approvals</a>
           <a href="#/tenants" class={route.page === "tenants" ? "on" : ""}>Tenants</a>
+          <a href="#/efficiency" class={route.page === "efficiency" ? "on" : ""}>Efficiency</a>
         </nav>
         <span class="who" title={(me.groups ?? []).join(", ")}>{me.username}</span>
         <button class="ghost" onClick={() => { setToken(""); setTokenState(""); }}>Sign out</button>
@@ -67,6 +69,7 @@ export function App() {
       <main>
         {route.page === "agents" && <Agents />}
         {route.page === "agent" && <AgentPage namespace={route.namespace} name={route.name} />}
+        {route.page === "efficiency" && <Efficiency />}
         {route.page === "approvals" && <Approvals me={me} />}
         {route.page === "tenants" && <Tenants />}
       </main>
@@ -282,5 +285,87 @@ function Tenants() {
         })}</tbody>
       </table>
     </section>
+  );
+}
+
+// notEvaluated is why a report was not evaluated, in plain words.
+const notEvaluated: Record<string, string> = {
+  NoTrafficSignal: "No request metrics for this pool",
+  NoUtilizationSource: "No usage data yet",
+  WindowNotElapsed: "Not observed for long enough yet",
+  SourceUnavailable: "A data source was unreachable; showing the last findings",
+};
+
+function Efficiency() {
+  const { data, error, reload } = useLoad(() => api.efficiency(), []);
+  if (error) return <><p class="error" role="alert">Could not load the efficiency reports: {error}</p><button class="ghost" onClick={reload}>Try again</button></>;
+  if (!data) return <p class="muted">Loading…</p>;
+  const clusters = data.reports.some((r) => r.cluster);
+  return (
+    <section>
+      <h2>Efficiency <span class="count">{data.reports.length}</span></h2>
+      {data.reports.length === 0 ? (
+        <p class="muted">No efficiency reports are visible to this token. The platform writes them only when the chart value <code>operator.env.efficiency.enabled</code> is <code>true</code>.</p>
+      ) : (
+        <table class="efficiency">
+          <thead><tr><th>Target</th><th class="wide">Namespace</th>{clusters && <th class="wide">Cluster</th>}<th>Finding</th><th class="wide">Confidence</th><th class="num">Saves per month</th></tr></thead>
+          <tbody>{data.reports.map((r) => <ReportRows key={`${r.namespace}/${r.name}`} report={r} clusters={clusters} />)}</tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+function ReportRows({ report: r, clusters }: { report: EfficiencyReport; clusters: boolean }) {
+  const [open, setOpen] = useState(false);
+  const id = `report-${r.namespace}-${r.name}`;
+  const findings = r.findings ?? [];
+  const why = r.evaluated ? "" : notEvaluated[r.reason ?? ""] ?? r.reason ?? "Not evaluated yet";
+  return (
+    <>
+      <tr>
+        <td>
+          <button class="disclose" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
+            <span>{r.target.name}<br /><span class="muted">{r.target.kind}<span class="narrow">{r.target.namespace && ` in ${r.target.namespace}`}{r.cluster && ` on ${r.cluster} (${r.operator || "operator not known"})`}</span></span></span>
+          </button>
+        </td>
+        <td class="wide">{r.target.namespace ?? "–"}</td>
+        {clusters && <td class="wide">{r.cluster ?? "–"}{r.operator && <><br /><span class="muted">{r.operator}</span></>}</td>}
+        <td class="wrap">{findings[0]?.summary} {(why || !findings.length) && <span class="muted">{why || "Nothing to change"}</span>}</td>
+        <td class="wide">{findings[0]?.confidence ?? "–"}</td>
+        <td class="num">{dollars(r.monthlySavings)}</td>
+      </tr>
+      <tr id={id} hidden={!open}>
+        <td colSpan={clusters ? 6 : 5} class="detail">
+          {why && <p>{why}.</p>}
+          <p class="muted">{r.monthlyCost ? `Costs ${dollars(r.monthlyCost)} per month, from ${r.costSource}.` : "What it costs is not known."}</p>
+          {findings.map((f, i) => <FindingDetail key={i} finding={f} />)}
+        </td>
+      </tr>
+    </>
+  );
+}
+
+function FindingDetail({ finding: f }: { finding: Finding }) {
+  const [copied, setCopied] = useState("");
+  const copy = async (patch: string) => {
+    try { await navigator.clipboard.writeText(patch); setCopied("Copied"); }
+    catch { setCopied("The browser refused to copy. Select the text instead."); }
+  };
+  const { evidence = [], patch } = f;
+  return (
+    <div class="finding">
+      <h3>{f.summary}</h3>
+      <p class="muted">{f.confidence} confidence · {f.monthlySavings ? `saves ${dollars(f.monthlySavings)} per month` : "saving not known"} · first seen {when(f.firstObserved)}</p>
+      {evidence.length > 0 && <dl class="facts">{evidence.map((e) => <><dt>{e.name}</dt><dd>{e.value}</dd></>)}</dl>}
+      {patch && (
+        <>
+          <p>Merge patch, for you to review and apply:</p>
+          <pre>{patch}</pre>
+          <p class="bar"><button class="ghost" onClick={() => copy(patch)}>Copy patch</button><span role="status" class="muted">{copied}</span></p>
+        </>
+      )}
+    </div>
   );
 }

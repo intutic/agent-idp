@@ -55,4 +55,22 @@ button:disabled { opacity: 0.5; cursor: default; }
 .signin form { display: flex; gap: 8px; margin-top: 12px; }
 .signin input { flex: 1; font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 .signin pre { background: var(--bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; }
-@media (max-width: 720px) { main { padding: 12px; } th, td { padding: 7px 8px; } .who { display: none; } }
+.efficiency td { overflow-wrap: anywhere; }
+.efficiency th.num { text-align: right; }
+.efficiency td:first-child { min-width: 14ch; }
+.efficiency td.wrap { min-width: 24ch; }
+.narrow { display: none; }
+.disclose { display: flex; gap: 8px; align-items: baseline; padding: 0; border: 0; background: none; color: var(--accent); text-align: left; }
+.disclose svg { flex: none; }
+.disclose[aria-expanded="true"] svg { transform: rotate(90deg); }
+.detail { background: var(--bg); }
+.detail > p { margin: 0 0 6px; }
+.finding { padding: 14px 0 4px; }
+.finding + .finding { border-top: 1px solid var(--line); }
+.finding h3 { margin: 0 0 4px; max-width: 75ch; }
+.finding p { margin: 0 0 8px; }
+.finding pre { margin: 0 0 8px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; }
+.finding .facts { grid-template-columns: fit-content(50%) 1fr; margin-bottom: 12px; }
+.finding .bar { align-items: center; }
+@media (max-width: 720px) { main { padding: 12px; } th, td { padding: 7px 8px; } .who { display: none; } .shell header { flex-wrap: wrap; }
+  .wide { display: none; } .narrow { display: inline; } .efficiency td.wrap { min-width: 0; } }

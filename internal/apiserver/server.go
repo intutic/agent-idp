@@ -181,6 +181,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/namespaces", s.authed(s.handleNamespaces))
 	mux.HandleFunc("GET /api/v1/agents", s.authed(s.handleAgents))
 	mux.HandleFunc("GET /api/v1/agents/{namespace}/{name}", s.authed(s.handleAgent))
+	mux.HandleFunc("GET /api/v1/efficiency", s.authed(s.handleEfficiency))
 	mux.HandleFunc("GET /api/v1/sessions", s.authed(s.handleSessions))
 	mux.HandleFunc("GET /api/v1/tenants", s.authed(s.handleTenants))
 	mux.HandleFunc("GET /api/v1/approvals", s.authed(s.handleApprovals))

@@ -231,16 +231,24 @@ func namespaceNames(list corev1.NamespaceList) []string {
 
 // listAgents lists ManagedAgents as the caller: in one namespace, or across every permitted one.
 func (s *Server) listAgents(ctx context.Context, c *caller, namespace string) ([]platformv1beta1.ManagedAgent, error) {
+	return listAs(ctx, s, c, namespace, func(l *platformv1beta1.ManagedAgentList) []platformv1beta1.ManagedAgent { return l.Items })
+}
+
+// listAs lists one kind as the caller: in one namespace, or across every permitted one.
+func listAs[T, L any, P interface {
+	*L
+	client.ObjectList
+}](ctx context.Context, s *Server, c *caller, namespace string, items func(P) []T) ([]T, error) {
 	if namespace != "" {
-		var list platformv1beta1.ManagedAgentList
-		if err := c.client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		list := P(new(L))
+		if err := c.client.List(ctx, list, client.InNamespace(namespace)); err != nil {
 			return nil, err
 		}
-		return list.Items, nil
+		return items(list), nil
 	}
-	var all platformv1beta1.ManagedAgentList
-	if err := c.client.List(ctx, &all); err == nil {
-		return all.Items, nil
+	all := P(new(L))
+	if err := c.client.List(ctx, all); err == nil {
+		return items(all), nil
 	} else if !apierrors.IsForbidden(err) {
 		return nil, err
 	}
@@ -248,13 +256,13 @@ func (s *Server) listAgents(ctx context.Context, c *caller, namespace string) ([
 	if err != nil {
 		return nil, err
 	}
-	var out []platformv1beta1.ManagedAgent
+	var out []T
 	for _, ns := range namespaces {
-		var list platformv1beta1.ManagedAgentList
-		if err := c.client.List(ctx, &list, client.InNamespace(ns)); err != nil {
+		list := P(new(L))
+		if err := c.client.List(ctx, list, client.InNamespace(ns)); err != nil {
 			return nil, err
 		}
-		out = append(out, list.Items...)
+		out = append(out, items(list)...)
 	}
 	return out, nil
 }

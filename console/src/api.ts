@@ -31,7 +31,27 @@ export type Approval = {
   subject: { kind: string; tool?: string; estimatedUSD?: string; workflowRef?: string; step?: string; riskClasses?: string[]; summary?: string };
   expiresAt: string; decisions?: Decision[]; created: string;
 };
+// monthlyCost and monthlySavings are Kubernetes quantities in USD per 730-hour month; dollars() formats them.
+export type Finding = {
+  type: string; summary: string; confidence: string; evidence?: { name: string; value: string }[];
+  monthlySavings?: string; patch?: string; firstObserved: string;
+};
+export type EfficiencyReport = {
+  namespace: string; name: string; target: { kind: string; namespace?: string; name: string }; cluster?: string; operator?: string;
+  evaluated: boolean; reason?: string; costSource?: string; monthlyCost?: string; monthlySavings?: string; findings?: Finding[];
+};
 export type Me = { username: string; groups?: string[] };
+
+const SUFFIX: Record<string, number> = { n: 1e-9, u: 1e-6, m: 1e-3, "": 1, k: 1e3, M: 1e6, G: 1e9 };
+// dollars formats a quantity, in whole dollars from $10 up. One it does not understand is shown as it came.
+export function dollars(quantity: string | undefined): string {
+  if (quantity === undefined) return "–";
+  const parts = /^(\d+(?:\.\d+)?)([numkMG]?)$/.exec(quantity);
+  if (!parts) return quantity;
+  const value = Number(parts[1]) * SUFFIX[parts[2]];
+  const digits = value >= 10 ? 0 : 2;
+  return `$${value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+}
 
 const TOKEN_KEY = "agentidp.token";
 
@@ -65,6 +85,7 @@ export const api = {
   agents: (namespace?: string) => call<{ agents: Agent[] }>(`/api/v1/agents${namespace ? `?namespace=${encodeURIComponent(namespace)}` : ""}`),
   agent: (namespace: string, name: string) => call<AgentDetail>(`/api/v1/agents/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`),
   tenants: () => call<{ tenants: Tenant[] }>("/api/v1/tenants"),
+  efficiency: () => call<{ reports: EfficiencyReport[] }>("/api/v1/efficiency"),
   approvals: (phase: string) => call<{ approvals: Approval[] }>(`/api/v1/approvals?phase=${encodeURIComponent(phase)}`),
   decide: (namespace: string, name: string, verdict: "Approve" | "Deny", comment: string) =>
     call<Approval>(`/api/v1/approvals/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/decision`, {
