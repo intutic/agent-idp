@@ -36,6 +36,13 @@ if [[ "${BUILD_BRIDGE:-1}" == "1" ]]; then
   docker build --provenance=false -t "${BRIDGE_IMAGE}" -f "${ROOT_DIR}/sdk/go/arc/cmd/arc-kagent-bridge/Dockerfile" "${ROOT_DIR}"
 fi
 
+# Agents run on workers only (a control plane that has any is tainted), so only workers get the
+# images: the nightly ones are tens of gigabytes a node. A single-node cluster has just the one.
+workers=""
+if [[ $LOAD -eq 1 ]]; then
+  workers="$(kind get nodes --name "${KIND_CLUSTER:-agentidp}" | { grep -v 'control-plane' || true; } | paste -sd, -)"
+fi
+
 port="${HARNESS_PORT_BASE:-18100}"  # HARNESS_PORT_BASE lets parallel invocations keep distinct checker ports
 for t in "${TYPES[@]}"; do
   dir="${ROOT_DIR}/images/harness-${t}"
@@ -55,6 +62,6 @@ for t in "${TYPES[@]}"; do
     port=$((port + 1))
   fi
   if [[ $LOAD -eq 1 ]]; then
-    kind load docker-image "${image}" --name "${KIND_CLUSTER:-agentidp}"
+    kind load docker-image "${image}" --name "${KIND_CLUSTER:-agentidp}" ${workers:+--nodes "${workers}"}
   fi
 done

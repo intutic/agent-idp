@@ -34,9 +34,8 @@ This runbook stays, because one move may not be the last: a donation to a vendor
 3. **Rebuild from a clean checkout** in a fresh clone, to catch anything that relies on the old path outside the repository:
 
    ```sh
-   # builds and loads every image under the new prefix, the nightly harness images included
-   HARNESS_IMAGES="$(hack/gen-harness-catalog.py images)" hack/kind/bootstrap.sh
-   make e2e-full             # about 8h40
+   hack/kind/bootstrap.sh    # builds and loads every image under the new prefix
+   make e2e-full             # about 8h40, after building the nightly harness images
    ```
 
    The plan's exit criterion for M25 is this run staying green.
