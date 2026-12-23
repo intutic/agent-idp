@@ -488,19 +488,16 @@ e2e-fast: ## Budget 170m (165m for ginkgo): M62's Kubeflow builds add about 2m w
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
 		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]|$(E2E_FLEET_SPECS)' -ginkgo.timeout=165m -timeout 170m
 
-.PHONY: e2e-full
-e2e-full: ## Full nightly/local kind e2e lane: e2e-fast's scenarios plus the "[nightly]"-tagged
-e2e-full: ## ones e2e-fast skips (M8's real StandaloneVLLM token round-trip: a ~1GiB Hugging
-e2e-full: ## Face download + CPU JIT compile, several minutes). Run hack/kind/bootstrap.sh first.
-e2e-full: ## Budget ~2h: the suite has outgrown both of its old limits (see below).
-	# Two independent timeouts, both of which this lane had outgrown without anyone noticing,
-	# because nobody had run the whole suite in one go since M24 landed (found 2026-09-20,
-	# verifying the module rename): `go test -timeout` was 30m, and ginkgo enforces its OWN
-	# suite timeout, defaulting to 1h — so the run died at 60m mid-M24 reporting
-	# "Suite Timeout Elapsed", not a test failure. Measured serially on kind: M8's nightly
-	# vLLM spec ~16m and M24's soak ~13m, with everything else roughly 35m on top.
+.PHONY: e2e-nightly
+e2e-nightly: ## The "[nightly]" specs e2e-fast skips: real vLLM on CPU, every catalog harness, a twenty-minute turn.
+e2e-nightly: ## Bootstrap with every harness image first, or M25b, M31b and M45b fail: HARNESS_IMAGES="$(hack/gen-harness-catalog.py images)" hack/kind/bootstrap.sh. M61, M65, M68b and M68c skip without WITH_AIBRIX=1, WITH_PUTER=1 and WITH_OPENCOST=1.
+e2e-nightly: ## Budget 485m (480m for ginkgo): past runs of its groups add up to about 6h15 (M31b 49m, M25b 48m, M68c 33m, M38b 21m, M8 21m, M37 19m); not yet timed in one go (2026-12-23).
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
-		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=110m -timeout 120m
+		-ginkgo.focus='\[nightly\]' -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=480m -timeout 485m
+
+.PHONY: e2e-full
+e2e-full: ## e2e-fast, then e2e-nightly even if a fast spec failed: about 8h40, each half on its own budget. One shared limit was outgrown three times, the last at 110m when e2e-fast alone took 143m (2026-12-22).
+	rc=0; $(MAKE) e2e-fast || rc=1; $(MAKE) e2e-nightly || rc=1; exit $$rc
 
 # The fleet specs: M23 and M23b-M23f (M23a is single-cluster residency, not a fleet spec).
 E2E_FLEET_SPECS := M23[b-k]?:

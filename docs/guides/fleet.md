@@ -178,8 +178,8 @@ namespaces; the next bring-up joins and accepts them afresh. Then run the specs:
 make e2e-fleet
 ```
 
-`make e2e-fast` and `make e2e-full` leave the fleet specs out, so a fleet lane left up does not
-stretch them past their time budgets.
+`make e2e-fast`, `make e2e-nightly` and `make e2e-full` leave the fleet specs out, so a fleet lane
+left up does not stretch them past their time budgets.
 
 A vCluster spoke (`hack/fleet/bootstrap-fleet-vcluster.sh`) is a tier below a dedicated cluster:
 an OSS vCluster joins over OCM like any member and runs the operator in its spoke profile, but its

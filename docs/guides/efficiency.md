@@ -234,4 +234,4 @@ The platform runs sandboxes under gVisor (`runsc`, RuntimeClass `gvisor`). For t
   say `SourceUnavailable`.
 - Evidence such as `idleFor` changes every hour until it caps, and each change is a write.
 
-Gates: M68 (`make e2e-fast`), M68b and M68c (`make e2e-full`, need `WITH_OPENCOST=1`) and M23k (`make e2e-fleet`).
+Gates: M68 (`make e2e-fast`), M68b and M68c (`make e2e-nightly`, need `WITH_OPENCOST=1`) and M23k (`make e2e-fleet`).
