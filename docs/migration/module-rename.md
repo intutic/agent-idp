@@ -35,7 +35,7 @@ This runbook stays, because one move may not be the last: a donation to a vendor
 
    ```sh
    hack/kind/bootstrap.sh    # builds and loads every image under the new prefix
-   make e2e-full             # about 8h40, after building the nightly harness images
+   make e2e-full             # about 6h10, after building the nightly harness images
    ```
 
    The plan's exit criterion for M25 is this run staying green.

@@ -491,13 +491,13 @@ e2e-fast: ## Budget 170m (165m for ginkgo): M62's Kubeflow builds add about 2m w
 .PHONY: e2e-nightly
 e2e-nightly: ## The "[nightly]" specs e2e-fast skips: real vLLM on CPU, every catalog harness, a twenty-minute turn.
 e2e-nightly: ## Run hack/kind/bootstrap.sh first, with WITH_AIBRIX=1, WITH_PUTER=1 and WITH_OPENCOST=1 or M61, M65, M68b and M68c skip. The 25 harness images it leaves out are built and loaded here.
-e2e-nightly: ## Budget 485m (480m for ginkgo): past runs of its groups add up to about 6h15 (M31b 49m, M25b 48m, M68c 33m, M38b 21m, M8 21m, M37 19m); not yet timed in one go (2026-12-23).
+e2e-nightly: ## Budget 305m (300m for ginkgo): the whole set took 225m on 2026-12-23 (M31b 47m, M25b 36m, M68c 33m), 157 specs run and 9 skipped for want of a GPU or GKE. The images take about 25 minutes more the first time, and bootstrap, images and run together up to 110 GB of disk.
 	KIND_CLUSTER=agentidp hack/build-harness-images.sh --load $$(hack/gen-harness-catalog.py images --tier nightly)
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
-		-ginkgo.focus='\[nightly\]' -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=480m -timeout 485m
+		-ginkgo.focus='\[nightly\]' -ginkgo.skip='$(E2E_FLEET_SPECS)' -ginkgo.timeout=300m -timeout 305m
 
 .PHONY: e2e-full
-e2e-full: ## e2e-fast, then e2e-nightly even if a fast spec failed: about 8h40, each half on its own budget. One shared limit was outgrown three times, the last at 110m when e2e-fast alone took 143m (2026-12-22).
+e2e-full: ## e2e-fast, then e2e-nightly even if a fast spec failed: about 6h10, each half on its own budget. One shared limit was outgrown three times, the last at 110m when e2e-fast alone took 143m (2026-12-22).
 	rc=0; $(MAKE) e2e-fast || rc=1; $(MAKE) e2e-nightly || rc=1; exit $$rc
 
 # The fleet specs: M23 and M23b-M23f (M23a is single-cluster residency, not a fleet spec).
