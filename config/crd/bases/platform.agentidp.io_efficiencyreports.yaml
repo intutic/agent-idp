@@ -41,7 +41,8 @@ spec:
         description: |-
           EfficiencyReport says how one object could be sized or run better, with the evidence, the
           estimated saving and a patch to review. The operator writes it; a member cluster writes copies of
-          its own into its namespace on the hub. Nothing in the platform acts on one.
+          its own into its namespace on the hub. The platform applies a finding only where both the
+          operator's efficiency.apply setting and the target's own annotation ask for it.
 
           The rules on durations, times and quantities admit only what Go can decode: one value it could not
           would fail the hub's typed list of every member's reports.

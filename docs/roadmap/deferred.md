@@ -130,7 +130,7 @@ Last checked 2026-11-09, against upstream:
 | **Sizing pipeline steps and tenant quotas** | a tenant that mostly runs pipelines, or a Kubecost quota endpoint good enough to pass on | Steps need samples per run, which the platform does not keep. A quota that is not used costs nothing by itself, so there is no saving to report. Looked at again 2026-12-24. |
 | **Sizing Substrate worker pools** | Substrate exports how often its workers are claimed | agent-sandbox's warm pools are sized since 2026-12-24, from its claim counter. Substrate has no such counter. Recorded 2026-12-22. |
 | **Spot nodes for workloads that hibernate** | the accelerator inventory has run on a real fleet | It needs each node's pricing class, and a model of what an agent tolerates. Recorded 2026-12-22. |
-| **Efficiency reports from Karmada members** | Karmada's status aggregation is set up for one of the platform's kinds for another reason | Karmada gives its members no way to write to the hub. OCM members copy their reports there. Recorded 2026-12-22. |
+| **Efficiency reports from Karmada members, beyond placed agents** | Karmada carries another of the platform's kinds back to the hub (a ModelPool placed by the hub, for one) | **Placed agents done 2026-12-24**: the trigger had fired with M23g, whose usage already travels in a placed agent's status; the member's findings about it now travel the same way. Karmada gives a member no other way to write to the hub, so its reports about its own pools, nodes and itself stay there. Recorded 2026-12-22. |
 
 ## Not building
 

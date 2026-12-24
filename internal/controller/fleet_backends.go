@@ -51,11 +51,12 @@ type fleetBackend interface {
 	teardown(ctx context.Context, ma *platformv1beta1.ManagedAgent) (bool, error)
 }
 
-// placedCopy is what one cluster reports of its copy of an agent: its status, and the usage it
-// metered there.
+// placedCopy is what one cluster reports of its copy of an agent: its status, the usage it metered
+// there and, from Karmada, how it judged the agent's size (OCM members write that to the hub).
 type placedCopy struct {
-	status platformv1beta1.ClusterPlacementStatus
-	usage  []platformv1beta1.ReportedUsage
+	status     platformv1beta1.ClusterPlacementStatus
+	usage      []platformv1beta1.ReportedUsage
+	efficiency *platformv1beta1.EfficiencyReportStatus
 }
 
 // backendCluster is a cluster as its backend names it.
@@ -247,7 +248,7 @@ func memberPlacedCopy(member fleet.KarmadaMemberStatus) placedCopy {
 	if ready := meta.FindStatusCondition(spoke.Conditions, platformv1beta1.ConditionReady); ready != nil {
 		status.Ready = string(ready.Status)
 	}
-	return placedCopy{status: status, usage: boundUsage(spoke.ReportedUsage)}
+	return placedCopy{status: status, usage: boundUsage(spoke.ReportedUsage), efficiency: spoke.ReportedEfficiency}
 }
 
 // setTenantShare records this agent's clusters on its tenant's ClusterPropagationPolicy, so the

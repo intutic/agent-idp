@@ -779,6 +779,12 @@ type ManagedAgentStatus struct {
 	// +optional
 	ReportedUsage []ReportedUsage `json:"reportedUsage,omitempty"`
 
+	// reportedEfficiency is what this cluster's EfficiencyReport says of the agent, without its
+	// candidates: a Karmada hub reads it, as Karmada carries nothing else back. Set only on placed
+	// agents, and only where this cluster writes the reports.
+	// +optional
+	ReportedEfficiency *EfficiencyReportStatus `json:"reportedEfficiency,omitempty"`
+
 	// replicas mirrors the harness's current ready replica count (scale subresource): 0 on every
 	// runtime, since none scales on spec.replicas.
 	// +optional

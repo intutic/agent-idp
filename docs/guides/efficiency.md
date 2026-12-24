@@ -238,7 +238,10 @@ adds `IdleCluster`.
   the member comes from the hub's own FleetCluster.
 - A member writes to its own namespace only, with the identity OCM gave its reporter.
 - A member that is switched off, or cannot reach the hub, leaves its last copies there.
-- Karmada members do not report: Karmada gives them no way to write to the hub.
+- A Karmada member cannot write to the hub, so only its reports about agents the hub placed there
+  arrive. They travel in the agent's status (`status.reportedEfficiency`), and the hub keeps each as
+  `managedagent-<name>.<cluster>` beside the agent. Its reports about pools, nodes and itself stay on
+  the member. A report goes when the agent leaves that cluster or is deleted.
 
 ## gVisor
 

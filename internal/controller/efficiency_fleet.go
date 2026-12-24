@@ -28,6 +28,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 )
@@ -65,7 +66,12 @@ func (r *FleetReporterReconciler) MirrorEfficiencyReports(ctx context.Context, r
 
 	var refused []error
 	for i, name := range names {
-		if err := copyReport(ctx, hub, stored[name], client.ObjectKey{Namespace: cluster, Name: name}, &reports[i]); err != nil {
+		blank := &platformv1beta1.EfficiencyReport{
+			ObjectMeta: metav1.ObjectMeta{Namespace: cluster, Name: name, Labels: map[string]string{
+				platformv1beta1.LabelOwnerKind: reports[i].Labels[platformv1beta1.LabelOwnerKind],
+				platformv1beta1.LabelOwnerName: reports[i].Labels[platformv1beta1.LabelOwnerName]}},
+			Spec: platformv1beta1.EfficiencyReportSpec{TargetRef: reports[i].Spec.TargetRef, Cluster: cluster}}
+		if err := copyReport(ctx, hub, stored[name], blank, &reports[i].Status); err != nil {
 			err = fmt.Errorf("copying EfficiencyReport %s to the hub: %w", name, err)
 			if status := apierrors.APIStatus(nil); !errors.As(err, &status) {
 				return errors.Join(append(refused, err)...) // the hub is away: the rest would fail as well
@@ -76,21 +82,56 @@ func (r *FleetReporterReconciler) MirrorEfficiencyReports(ctx context.Context, r
 	return errors.Join(refused...)
 }
 
-// copyReport brings stored, the hub's copy at key, to what report says; nil when there is none yet.
-func copyReport(ctx context.Context, hub client.Client, stored *platformv1beta1.EfficiencyReport, key client.ObjectKey,
-	report *platformv1beta1.EfficiencyReport) error {
-	if stored == nil {
-		stored = &platformv1beta1.EfficiencyReport{
-			ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, Labels: map[string]string{
-				platformv1beta1.LabelOwnerKind: report.Labels[platformv1beta1.LabelOwnerKind],
-				platformv1beta1.LabelOwnerName: report.Labels[platformv1beta1.LabelOwnerName]}},
-			Spec: platformv1beta1.EfficiencyReportSpec{TargetRef: report.Spec.TargetRef, Cluster: key.Namespace},
+// storeMemberEfficiency keeps, beside ma, a report for each cluster whose copy of it says how that
+// cluster judged it, and no other of ma's own.
+func (r *ManagedAgentReconciler) storeMemberEfficiency(ctx context.Context, ma *platformv1beta1.ManagedAgent,
+	judged map[string]*platformv1beta1.EfficiencyReportStatus) error {
+	var list platformv1beta1.EfficiencyReportList
+	if err := r.List(ctx, &list, client.InNamespace(ma.Namespace)); err != nil {
+		return fmt.Errorf("listing the agent's EfficiencyReports: %w", err)
+	}
+	var errs []error
+	stored := map[string]*platformv1beta1.EfficiencyReport{}
+	for i := range list.Items {
+		old := &list.Items[i]
+		switch {
+		case old.Spec.Cluster == "" || !metav1.IsControlledBy(old, ma):
+			// this cluster's own, or one an OCM member wrote into a namespace of the same name
+		case judged[old.Spec.Cluster] != nil:
+			stored[old.Spec.Cluster] = old
+		default:
+			errs = append(errs, client.IgnoreNotFound(r.Delete(ctx, old)))
 		}
+	}
+	for cluster, status := range judged {
+		if status == nil || cluster == "" { // without a cluster it would pass for this one's own
+			continue
+		}
+		blank := &platformv1beta1.EfficiencyReport{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ma.Namespace, Name: "managedagent-" + ma.Name + "." + cluster, Labels: map[string]string{
+				platformv1beta1.LabelOwnerKind: "ManagedAgent", platformv1beta1.LabelOwnerName: ma.Name}},
+			Spec: platformv1beta1.EfficiencyReportSpec{Cluster: cluster,
+				TargetRef: platformv1beta1.EfficiencyTargetRef{Kind: "ManagedAgent", Namespace: ma.Namespace, Name: ma.Name}}}
+		if err := controllerutil.SetControllerReference(ma, blank, r.Scheme); err != nil {
+			return err
+		}
+		if err := copyReport(ctx, r.Client, stored[cluster], blank, status); err != nil {
+			errs = append(errs, fmt.Errorf("copying what cluster %s says: %w", cluster, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// copyReport brings stored, the hub's copy of a member's report, to what said is; nil when there is
+// none yet, and blank is then created.
+func copyReport(ctx context.Context, hub client.Client, stored, blank *platformv1beta1.EfficiencyReport, said *platformv1beta1.EfficiencyReportStatus) error {
+	if stored == nil {
+		stored = blank
 		if err := hub.Create(ctx, stored); err != nil {
 			return err
 		}
 	}
-	status := report.Status.DeepCopy()
+	status := said.DeepCopy()
 	status.Candidates = nil
 	if equality.Semantic.DeepEqual(&stored.Status, status) {
 		return nil

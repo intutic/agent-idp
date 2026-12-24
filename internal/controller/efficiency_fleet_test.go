@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -180,5 +181,92 @@ var _ = Describe("FleetReporter efficiency reports", func() {
 			}
 			Expect(targets).To(HaveLen(len(reports)))
 		}
+	})
+})
+
+var _ = Describe("Efficiency reports of agents on Karmada members", func() {
+	// said is what a member's status says of its report about the agent.
+	said := func(findings ...platformv1beta1.EfficiencyFindingType) *platformv1beta1.EfficiencyReportStatus {
+		at := metav1.NewTime(time.Now().Add(-time.Hour)).Rfc3339Copy()
+		st := &platformv1beta1.EfficiencyReportStatus{CostSource: platformv1beta1.CostSourceNone,
+			Conditions: []metav1.Condition{{Type: platformv1beta1.ConditionEvaluated, Status: metav1.ConditionTrue, Reason: "Evaluated", LastTransitionTime: at}}}
+		for _, f := range findings {
+			st.Findings = append(st.Findings, platformv1beta1.EfficiencyFinding{Type: f, Summary: "idle", Confidence: platformv1beta1.ConfidenceHigh,
+				Window: metav1.Duration{Duration: time.Hour}, FirstObserved: at})
+		}
+		return st
+	}
+	newAgent := func(ctx context.Context, labels map[string]string) *platformv1beta1.ManagedAgent {
+		GinkgoHelper()
+		ns := "effr-karmada-" + randSuffix()
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "planner", Labels: labels},
+			Spec: platformv1beta1.ManagedAgentSpec{Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+				Model: platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "mistral", Model: "m"}}}
+		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+		return ma
+	}
+
+	It("puts a member's report about a placed agent in that agent's status, where Karmada carries it from", func(ctx SpecContext) {
+		ma := newAgent(ctx, map[string]string{platformv1beta1.LabelPlacedByHub: "true"})
+		r := &FleetReporterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Namespace: "effr-no-hub"}
+		reconciled := func() *platformv1beta1.EfficiencyReportStatus {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ma)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ma), ma)).To(Succeed())
+			return ma.Status.ReportedEfficiency
+		}
+		Expect(reconciled()).To(BeNil(), "the member does not judge")
+
+		report := &platformv1beta1.EfficiencyReport{ObjectMeta: metav1.ObjectMeta{Namespace: ma.Namespace, Name: "managedagent-planner"},
+			Spec: platformv1beta1.EfficiencyReportSpec{TargetRef: platformv1beta1.EfficiencyTargetRef{Kind: "ManagedAgent", Namespace: ma.Namespace, Name: ma.Name}}}
+		Expect(k8sClient.Create(ctx, report)).To(Succeed())
+		report.Status = *said(platformv1beta1.FindingIdleSandboxTime)
+		report.Status.Candidates = []platformv1beta1.EfficiencyCandidate{{Type: platformv1beta1.FindingIdleWarmPool, Key: "k", Since: metav1.Now()}}
+		Expect(k8sClient.Status().Update(ctx, report)).To(Succeed())
+		got := reconciled()
+		Expect(got.Findings).To(ConsistOf(HaveField("Type", platformv1beta1.FindingIdleSandboxTime)))
+		Expect(got.Candidates).To(BeEmpty(), "they are the member's own clocks")
+
+		Expect(k8sClient.Delete(ctx, report)).To(Succeed())
+		Expect(reconciled()).To(BeNil())
+	})
+
+	It("keeps a report on the hub for each cluster that has one, beside the agent, and removes the others", func(ctx SpecContext) {
+		ma := newAgent(ctx, nil)
+		r := &ManagedAgentReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		onHub := func() map[string]platformv1beta1.EfficiencyReport {
+			GinkgoHelper()
+			var list platformv1beta1.EfficiencyReportList
+			Expect(k8sClient.List(ctx, &list, client.InNamespace(ma.Namespace))).To(Succeed())
+			out := map[string]platformv1beta1.EfficiencyReport{}
+			for _, item := range list.Items {
+				out[item.Name] = item
+			}
+			return out
+		}
+		other := &platformv1beta1.EfficiencyReport{ObjectMeta: metav1.ObjectMeta{Namespace: ma.Namespace, Name: "mirrored",
+			Labels: map[string]string{platformv1beta1.LabelOwnerKind: "ManagedAgent", platformv1beta1.LabelOwnerName: ma.Name}},
+			Spec: platformv1beta1.EfficiencyReportSpec{Cluster: "ocm", TargetRef: platformv1beta1.EfficiencyTargetRef{Kind: "ManagedAgent", Namespace: ma.Namespace, Name: ma.Name}}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+
+		Expect(r.storeMemberEfficiency(ctx, ma, map[string]*platformv1beta1.EfficiencyReportStatus{
+			"ch": said(platformv1beta1.FindingIdleSandboxTime), "us": said(), "eu": nil})).To(Succeed())
+		got := onHub()
+		Expect(got).To(And(HaveLen(3), HaveKey("mirrored"), HaveKey("managedagent-planner.us")))
+		ch := got["managedagent-planner.ch"]
+		Expect(ch.Spec).To(Equal(platformv1beta1.EfficiencyReportSpec{Cluster: "ch",
+			TargetRef: platformv1beta1.EfficiencyTargetRef{Kind: "ManagedAgent", Namespace: ma.Namespace, Name: ma.Name}}))
+		Expect(ch.Status.Findings).To(HaveLen(1))
+		Expect(ch.OwnerReferences).To(ConsistOf(HaveField("UID", ma.UID)), "it goes with the agent")
+
+		Expect(r.storeMemberEfficiency(ctx, ma, map[string]*platformv1beta1.EfficiencyReportStatus{"us": said()})).To(Succeed())
+		Expect(onHub()).To(And(HaveLen(2), HaveKey("mirrored"), HaveKey("managedagent-planner.us")), "the agent left ch")
+		Expect(onHub()["managedagent-planner.us"].ResourceVersion).To(Equal(got["managedagent-planner.us"].ResourceVersion), "nothing changed")
+
+		bad := said(platformv1beta1.FindingIdleSandboxTime)
+		bad.Findings[0].Summary = strings.Repeat("x", 301)
+		Expect(r.storeMemberEfficiency(ctx, ma, map[string]*platformv1beta1.EfficiencyReportStatus{"us": bad})).NotTo(Succeed(), "the hub's own schema bounds a member's word")
 	})
 })

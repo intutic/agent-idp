@@ -96,7 +96,11 @@ func (r *FleetReporterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		if usage, err = r.reportedUsage(ctx, ma, time.Now()); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.recordUsage(ctx, ma, usage); err != nil {
+		judged, err := r.reportedEfficiency(ctx, ma)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.record(ctx, ma, usage, judged); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -169,15 +173,29 @@ func reportedUsageOf(hours []metering.HourlyTotal) []platformv1beta1.ReportedUsa
 	return out
 }
 
-// recordUsage keeps ma's status.reportedUsage at usage.
-func (r *FleetReporterReconciler) recordUsage(ctx context.Context, ma *platformv1beta1.ManagedAgent, usage []platformv1beta1.ReportedUsage) error {
-	if equality.Semantic.DeepEqual(ma.Status.ReportedUsage, usage) {
+// reportedEfficiency is what this cluster's own report says of ma, nil where there is none.
+func (r *FleetReporterReconciler) reportedEfficiency(ctx context.Context, ma *platformv1beta1.ManagedAgent) (*platformv1beta1.EfficiencyReportStatus, error) {
+	report := &platformv1beta1.EfficiencyReport{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ma.Namespace, Name: "managedagent-" + ma.Name}, report); err != nil {
+		if err = client.IgnoreNotFound(err); err != nil {
+			return nil, fmt.Errorf("reading the agent's EfficiencyReport: %w", err)
+		}
+		return nil, nil
+	}
+	report.Status.Candidates = nil
+	return &report.Status, nil
+}
+
+// record keeps what ma's status reports to a hub at usage and judged.
+func (r *FleetReporterReconciler) record(ctx context.Context, ma *platformv1beta1.ManagedAgent, usage []platformv1beta1.ReportedUsage,
+	judged *platformv1beta1.EfficiencyReportStatus) error {
+	if equality.Semantic.DeepEqual(ma.Status.ReportedUsage, usage) && equality.Semantic.DeepEqual(ma.Status.ReportedEfficiency, judged) {
 		return nil
 	}
 	patch := client.MergeFrom(ma.DeepCopy())
-	ma.Status.ReportedUsage = usage
+	ma.Status.ReportedUsage, ma.Status.ReportedEfficiency = usage, judged
 	if err := r.Status().Patch(ctx, ma, patch); err != nil {
-		return fmt.Errorf("recording the agent's reported usage: %w", err)
+		return fmt.Errorf("recording what the agent reports to its hub: %w", err)
 	}
 	return nil
 }

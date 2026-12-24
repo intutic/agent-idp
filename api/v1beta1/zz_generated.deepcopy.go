@@ -2454,6 +2454,11 @@ func (in *ManagedAgentStatus) DeepCopyInto(out *ManagedAgentStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.ReportedEfficiency != nil {
+		in, out := &in.ReportedEfficiency, &out.ReportedEfficiency
+		*out = new(EfficiencyReportStatus)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.ChildResources != nil {
 		in, out := &in.ChildResources, &out.ChildResources
 		*out = make([]ChildResourceStatus, len(*in))

@@ -32,6 +32,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/fleet"
@@ -182,6 +183,7 @@ func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platform
 		}
 	}
 	var statuses []platformv1beta1.ClusterPlacementStatus
+	judged := map[string]*platformv1beta1.EfficiencyReportStatus{}
 	for _, backend := range backends {
 		got, err := backend.deliver(ctx, ma, manifests, byBackend[backend.name()])
 		if err != nil {
@@ -193,7 +195,12 @@ func (r *ManagedAgentReconciler) deliverPlaced(ctx context.Context, ma *platform
 			status.Operator = operatorOf[status.Cluster]
 			statuses = append(statuses, status)
 			r.storeMemberUsage(ctx, ma, status.Cluster, status.Operator, copy.usage)
+			judged[status.Cluster] = copy.efficiency
 		}
+	}
+	if err := r.storeMemberEfficiency(ctx, ma, judged); err != nil {
+		// Placement does not wait on a report.
+		logf.FromContext(ctx).Error(err, "Could not store the members' EfficiencyReports")
 	}
 	slices.SortFunc(statuses, func(a, b platformv1beta1.ClusterPlacementStatus) int { return strings.Compare(a.Cluster, b.Cluster) })
 	markUnheard(statuses, members, time.Now())

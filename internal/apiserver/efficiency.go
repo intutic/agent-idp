@@ -58,7 +58,7 @@ func (s *Server) handleEfficiency(w http.ResponseWriter, r *http.Request, c *cal
 		writeFailure(w, err)
 		return
 	}
-	members, err := s.memberNamespaces(r.Context())
+	members, err := s.members(r.Context())
 	if err != nil {
 		writeFailure(w, err)
 		return
@@ -71,7 +71,7 @@ func (s *Server) handleEfficiency(w http.ResponseWriter, r *http.Request, c *cal
 			CostSource: report.Status.CostSource, MonthlyCost: report.Status.MonthlyCost, CostPerMillionTokens: report.Status.CostPerMillionTokens,
 			MonthlySavings: report.Status.MonthlySavings, Findings: report.Status.Findings,
 		}
-		if member, ok := members[report.Namespace]; ok {
+		if member := memberOf(members, report); member != nil {
 			sum.Cluster, sum.Operator = member.Name, member.Spec.Operator
 		}
 		if cond := meta.FindStatusCondition(report.Status.Conditions, platformv1beta1.ConditionEvaluated); cond != nil {
@@ -100,9 +100,8 @@ func compareSavings(a, b *resource.Quantity) int {
 	return a.Cmp(*b)
 }
 
-// memberNamespaces is this cluster's record of its members by the namespace each may write in. A
-// member chooses everything about its report except that.
-func (s *Server) memberNamespaces(ctx context.Context) (map[string]*platformv1beta1.FleetCluster, error) {
+// members lists the fleet's clusters, whatever the caller may read: their names are the hub's to give.
+func (s *Server) members(ctx context.Context) ([]platformv1beta1.FleetCluster, error) {
 	operator, err := client.New(s.Config, client.Options{Scheme: s.Scheme, Mapper: s.Mapper})
 	if err != nil {
 		return nil, err
@@ -111,11 +110,20 @@ func (s *Server) memberNamespaces(ctx context.Context) (map[string]*platformv1be
 	if err := operator.List(ctx, &clusters); err != nil {
 		return nil, err
 	}
-	out := map[string]*platformv1beta1.FleetCluster{}
-	for i := range clusters.Items {
-		if backend, name := clusters.Items[i].Spec.Backend.Name(); backend == "ocm" {
-			out[name] = &clusters.Items[i]
+	return clusters.Items, nil
+}
+
+// memberOf is the cluster report comes from, nil for the hub's own. An OCM member writes into its own
+// namespace, whatever else it says; the hub itself writes a Karmada member's, beside the agent.
+func memberOf(members []platformv1beta1.FleetCluster, report *platformv1beta1.EfficiencyReport) *platformv1beta1.FleetCluster {
+	var named *platformv1beta1.FleetCluster
+	for i := range members {
+		switch backend, name := members[i].Spec.Backend.Name(); {
+		case backend == "ocm" && name == report.Namespace:
+			return &members[i]
+		case backend == "karmada" && members[i].Name == report.Spec.Cluster:
+			named = &members[i]
 		}
 	}
-	return out, nil
+	return named
 }

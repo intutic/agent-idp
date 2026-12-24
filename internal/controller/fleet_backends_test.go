@@ -215,6 +215,10 @@ func (b recordingBackend) deliver(_ context.Context, _ *platformv1beta1.ManagedA
 	out := map[string]placedCopy{}
 	for _, c := range clusters {
 		out[c] = placedCopy{status: platformv1beta1.ClusterPlacementStatus{Applied: true}}
+		if b.backend == "karmada" {
+			member := fleet.KarmadaMemberStatus{Applied: true, Status: map[string]any{"reportedEfficiency": map[string]any{"costSource": "None"}}}
+			out[c] = memberPlacedCopy(member)
+		}
 	}
 	return out, nil
 }
@@ -229,7 +233,18 @@ func TestDeliverPlacedSplitsAcrossBackends(t *testing.T) {
 	ctx := context.Background()
 	hub := fakeKarmada(t) // any client serving our kinds will do for the manifests
 	r := &ManagedAgentReconciler{Client: hub, Scheme: hub.Scheme()}
-	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "planner"}}
+	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "planner", UID: "uid-planner"}}
+	judgedBy := func() []string {
+		var list platformv1beta1.EfficiencyReportList
+		if err := hub.List(ctx, &list); err != nil {
+			t.Fatal(err)
+		}
+		out := make([]string, 0, len(list.Items))
+		for _, item := range list.Items {
+			out = append(out, item.Name+"@"+item.Spec.Cluster)
+		}
+		return out
+	}
 	record := func(name string, backend platformv1beta1.FleetClusterBackend, operator string) platformv1beta1.FleetCluster {
 		return platformv1beta1.FleetCluster{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: platformv1beta1.FleetClusterSpec{Backend: backend, Operator: operator}}
@@ -258,11 +273,17 @@ func TestDeliverPlacedSplitsAcrossBackends(t *testing.T) {
 	if want := []string{"ch=karmada/ThirdParty", "eu=ocm/Platform"}; !slices.Equal(got, want) {
 		t.Errorf("statuses %v; want %v", got, want)
 	}
+	if reports := judgedBy(); !slices.Equal(reports, []string{"managedagent-planner.ch@ch"}) {
+		t.Errorf("reports %v; want the Karmada member's, under its FleetCluster", reports)
+	}
 
 	if _, err := r.deliverPlaced(ctx, ma, backends, members, []string{"eu"}); err != nil {
 		t.Fatal(err)
 	}
 	if toKarmada != nil {
 		t.Errorf("leaving its only Karmada cluster, the agent is withdrawn there: %v", toKarmada)
+	}
+	if reports := judgedBy(); len(reports) != 0 {
+		t.Errorf("the report of a cluster the agent left stays: %v", reports)
 	}
 }

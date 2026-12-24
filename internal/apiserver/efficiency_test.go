@@ -211,6 +211,20 @@ var _ = Describe("The efficiency route", func() {
 		for _, r := range reports {
 			Expect([]string{r.Cluster, r.Operator}).To(Equal([]string{"effr-east", "ThirdParty"}), r.Name)
 		}
+		By("a Karmada member's report lies beside the agent it is about: its cluster names the record")
+		kc := &platformv1beta1.FleetCluster{ObjectMeta: metav1.ObjectMeta{Name: "effr-ch"},
+			Spec: platformv1beta1.FleetClusterSpec{Operator: platformv1beta1.FleetClusterOperatorThirdParty,
+				Backend: platformv1beta1.FleetClusterBackend{Karmada: &platformv1beta1.FleetClusterKarmada{Cluster: "k-ch", UID: "u"}}}}
+		Expect(k8sClient.Create(ctx, kc)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, kc)).To(Succeed()) })
+		agents := newNamespace()
+		newReport(agents, "planner", "1", claims("effr-ch"))
+		newReport("east", "as-karmada", "0", claims("effr-ch"))
+		_, reports = list("admin", "?namespace=east")
+		Expect(reports).To(HaveEach(HaveField("Cluster", "effr-east")))
+		_, reports = list("admin", "?namespace="+agents)
+		Expect([]string{reports[0].Cluster, reports[0].Operator}).To(Equal([]string{"effr-ch", "ThirdParty"}))
+
 		_, reports = list("admin", "?namespace="+unknown)
 		Expect([]string{reports[0].Cluster, reports[0].Operator}).To(Equal([]string{"effr-west", ""}), "no record: the member's word, and no operator")
 	})
