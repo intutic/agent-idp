@@ -37,6 +37,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/efficiency"
+	"github.com/intutic/agent-idp/pkg/litellm"
 	"github.com/intutic/agent-idp/pkg/metering"
 )
 
@@ -61,6 +62,10 @@ const (
 	signalCPUP95          = "CPUP95"
 	signalMemPeak         = "MemPeak"
 	signalSeen            = "Seen"
+	signalPromptTokens    = "PromptTokens"
+	signalOutputTokens    = "OutputTokens"
+	signalClaimPeak       = "ClaimPeak" // this and the next by "namespace/warm pool"
+	signalColdShare       = "ColdShare"
 )
 
 // efficiencyMessages says what the reason on a report's Evaluated condition means.
@@ -80,12 +85,21 @@ type EfficiencyUtilization interface {
 	CPUP95(ctx context.Context, window time.Duration) (map[string]float64, error)
 	MemPeak(ctx context.Context, window time.Duration) (map[string]float64, error)
 	Seen(ctx context.Context, window time.Duration) (map[string]float64, error)
+	PromptTokens(ctx context.Context, window time.Duration) (map[string]float64, error)
+	OutputTokens(ctx context.Context, window time.Duration) (map[string]float64, error)
+	ClaimPeak(ctx context.Context, window time.Duration) (map[string]float64, error)
+	ColdShare(ctx context.Context, window time.Duration) (map[string]float64, error)
 }
 
 // EfficiencyCosts answers what pods cost. costsource.Client satisfies it.
 type EfficiencyCosts interface {
 	PodCosts(ctx context.Context, window time.Duration) (map[string]efficiency.Cost, error)
 	IdleGPUCost(ctx context.Context, window time.Duration) (efficiency.Sample, error)
+}
+
+// EfficiencyPrices answers what the model router's models cost. litellm.Client satisfies it.
+type EfficiencyPrices interface {
+	ModelPrices(ctx context.Context) (map[string]litellm.ModelPrice, error)
 }
 
 // EfficiencyUsage answers what agents ran and called. metering.Store satisfies it.
@@ -104,10 +118,13 @@ type EfficiencyEvaluator struct {
 	// Namespace holds the reports about cluster-scoped targets.
 	Namespace string
 	Settings  EfficiencySettings
-	// Utilization, Costs and Usage are nil when the source is not configured.
+	// Utilization, Costs, Usage and Prices are nil when the source is not configured.
 	Utilization EfficiencyUtilization
 	Costs       EfficiencyCosts
 	Usage       EfficiencyUsage
+	Prices      EfficiencyPrices
+	// StandaloneToZero is whether this operator's Standalone pools can scale to zero.
+	StandaloneToZero bool
 	// Mirror, when set, gets this cluster's reports after each cycle.
 	Mirror func(ctx context.Context, reports []platformv1beta1.EfficiencyReport) error
 	// Now is the clock; nil is time.Now.
@@ -123,6 +140,9 @@ type EfficiencyEvaluator struct {
 type evalSnapshot struct {
 	now     time.Time
 	windows efficiency.Windows
+	// standaloneToZero is the evaluator's.
+	standaloneToZero bool
+
 	pods    []corev1.Pod                  // every pool's pod
 	util    map[string]map[string]float64 // signal -> "namespace/pod" -> value; a nil inner map: no such source
 	costs   map[string]efficiency.Cost    // by "namespace/pod"; nil: no cost source
@@ -141,6 +161,7 @@ type targetResult struct {
 	findings []platformv1beta1.EfficiencyFinding
 	reason   string // why it could not be judged, empty when it could
 	cost     efficiency.Cost
+	perToken *resource.Quantity // USD per million tokens, of a pool
 }
 
 // sourceError is a configured source that did not answer. A collector that asks one itself returns
@@ -203,6 +224,9 @@ func (e *EfficiencyEvaluator) EvaluateOnce(ctx context.Context) error {
 	open := map[platformv1beta1.EfficiencyFindingType]int{}
 	for i := range results {
 		report, err := e.write(ctx, s, &results[i], failed)
+		if err == nil && failed == nil {
+			err = e.apply(ctx, s, &results[i])
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("reporting on %s/%s: %w", results[i].owner.GetNamespace(), results[i].owner.GetName(), err))
 		}
@@ -230,12 +254,13 @@ func (e *EfficiencyEvaluator) EvaluateOnce(ctx context.Context) error {
 // source that did not answer; the rest are then not asked, as nothing will be judged.
 func (e *EfficiencyEvaluator) snapshot(ctx context.Context) (*evalSnapshot, *sourceError, error) {
 	s := &evalSnapshot{
-		now:        time.Now(),
-		windows:    efficiency.Windows{Idle: e.Settings.IdleWindow, Sizing: e.Settings.SizingWindow, Headroom: efficiencyHeadroom},
-		util:       map[string]map[string]float64{},
-		reports:    map[client.ObjectKey]*platformv1beta1.EfficiencyReport{},
-		reportKey:  e.reportKey,
-		candidates: map[client.ObjectKey][]platformv1beta1.EfficiencyCandidate{},
+		now:              time.Now(),
+		standaloneToZero: e.StandaloneToZero,
+		windows:          efficiency.Windows{Idle: e.Settings.IdleWindow, Sizing: e.Settings.SizingWindow, Headroom: efficiencyHeadroom},
+		util:             map[string]map[string]float64{},
+		reports:          map[client.ObjectKey]*platformv1beta1.EfficiencyReport{},
+		reportKey:        e.reportKey,
+		candidates:       map[client.ObjectKey][]platformv1beta1.EfficiencyCandidate{},
 	}
 	if e.Now != nil {
 		s.now = e.Now()
@@ -261,6 +286,10 @@ func (e *EfficiencyEvaluator) snapshot(ctx context.Context) (*evalSnapshot, *sou
 		}{
 			{signalRequests, u.Requests, s.windows.Idle},
 			{signalGPUUtil, u.GPUUtil, s.windows.Idle},
+			{signalPromptTokens, u.PromptTokens, s.windows.Idle},
+			{signalOutputTokens, u.OutputTokens, s.windows.Idle},
+			{signalClaimPeak, u.ClaimPeak, s.windows.Sizing},
+			{signalColdShare, u.ColdShare, s.windows.Sizing},
 			{signalPeakConcurrent, u.PeakConcurrent, s.windows.Sizing},
 			{signalWaitingFraction, u.WaitingFraction, s.windows.Sizing},
 			{signalGPUMemPeak, u.GPUMemPeakFraction, s.windows.Sizing},
@@ -428,7 +457,7 @@ func (e *EfficiencyEvaluator) judge(s *evalSnapshot, key client.ObjectKey, r *ta
 	findings = findings[:min(len(findings), maxEfficiencyFindings)]
 
 	st := platformv1beta1.EfficiencyReportStatus{CostSource: e.costSource(), Findings: findings, Candidates: s.candidates[key],
-		Conditions: report.Status.Conditions}
+		CostPerMillionTokens: r.perToken, Conditions: report.Status.Conditions}
 	if r.cost.Total.Known {
 		cost := efficiency.Monthly(r.cost.Total.Value)
 		st.MonthlyCost = &cost

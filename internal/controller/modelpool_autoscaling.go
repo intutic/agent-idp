@@ -61,14 +61,14 @@ const replicasHandoffFieldManager = "agentidp-replicas-handoff"
 // defaultTargetCPUUtilization is a Standalone pool's HPA target when the pool sets none.
 const defaultTargetCPUUtilization int32 = 80
 
+func targetCPU(pool *platformv1beta1.ModelPool) int32 {
+	return ptr.Deref(pool.Spec.Autoscaling.TargetCPUUtilizationPercentage, defaultTargetCPUUtilization)
+}
+
 // buildPoolHPA renders the HorizontalPodAutoscaler of a Standalone pool whose maxReplicas lies above
 // its floor: deployment's replicas between the floor and maxReplicas, toward the target average CPU
 // utilization of each replica's CPU request.
 func buildPoolHPA(pool *platformv1beta1.ModelPool, deployment string) *autoscalingv2.HorizontalPodAutoscaler {
-	target := defaultTargetCPUUtilization
-	if t := pool.Spec.Autoscaling.TargetCPUUtilizationPercentage; t != nil {
-		target = *t
-	}
 	return &autoscalingv2.HorizontalPodAutoscaler{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler"},
 		ObjectMeta: metav1.ObjectMeta{Name: deployment, Namespace: pool.Namespace, Labels: map[string]string{platformv1beta1.LabelModelPool: pool.Name}},
@@ -79,7 +79,7 @@ func buildPoolHPA(pool *platformv1beta1.ModelPool, deployment string) *autoscali
 			Metrics: []autoscalingv2.MetricSpec{{
 				Type: autoscalingv2.ResourceMetricSourceType,
 				Resource: &autoscalingv2.ResourceMetricSource{Name: corev1.ResourceCPU, Target: autoscalingv2.MetricTarget{
-					Type: autoscalingv2.UtilizationMetricType, AverageUtilization: ptr.To(target)}},
+					Type: autoscalingv2.UtilizationMetricType, AverageUtilization: ptr.To(targetCPU(pool))}},
 			}},
 		},
 	}
@@ -100,25 +100,40 @@ func queueQuery(pool *platformv1beta1.ModelPool, deployment string) string {
 
 // buildPoolScaledObject renders the KEDA ScaledObject of a Standalone pool that scales on its
 // engine's queue: deployment's replicas between the floor and maxReplicas, toward targetQueueDepth
-// requests per replica, as prometheus reports them. KEDA runs an HPA of its own for it.
-func buildPoolScaledObject(pool *platformv1beta1.ModelPool, deployment, prometheus string) *unstructured.Unstructured {
-	target := max(pool.Spec.Autoscaling.TargetQueueDepth, 1)
+// requests per replica, as prometheus reports them. KEDA runs an HPA of its own for it. With an
+// interceptorScaler the floor is zero, and the requests at the interceptor count beside the pool's
+// own metric (its CPU utilization, unless it scales on the queue).
+func buildPoolScaledObject(pool *platformv1beta1.ModelPool, deployment, prometheus, interceptorScaler string) *unstructured.Unstructured {
+	floor := pool.Spec.Autoscaling.StandaloneReplicas()
+	var triggers []any
+	if pool.Spec.Autoscaling.ScalesOnQueueDepth() {
+		triggers = append(triggers, map[string]any{
+			"type": "prometheus",
+			"metadata": map[string]any{
+				"serverAddress": cmp.Or(prometheus, defaultPrometheusAddress),
+				"query":         queueQuery(pool, deployment),
+				"threshold":     strconv.Itoa(int(max(pool.Spec.Autoscaling.TargetQueueDepth, 1))),
+			},
+		})
+	}
+	if interceptorScaler != "" {
+		floor = 0
+		if pool.Spec.Autoscaling.StandaloneHPA() && !pool.Spec.Autoscaling.ScalesOnQueueDepth() {
+			triggers = append(triggers, map[string]any{"type": "cpu", "metricType": "Utilization",
+				"metadata": map[string]any{"value": strconv.Itoa(int(targetCPU(pool)))}})
+		}
+		triggers = append(triggers, map[string]any{"type": "external-push",
+			"metadata": map[string]any{"scalerAddress": interceptorScaler, "interceptorRoute": deployment}})
+	}
 	so := &unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": deployment, "namespace": pool.Namespace,
 			"labels": map[string]any{platformv1beta1.LabelModelPool: pool.Name}},
 		"spec": map[string]any{
 			"scaleTargetRef":  map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": deployment},
-			"minReplicaCount": int64(pool.Spec.Autoscaling.StandaloneReplicas()),
+			"minReplicaCount": int64(floor),
 			"maxReplicaCount": int64(pool.Spec.Autoscaling.MaxReplicas),
 			"pollingInterval": int64(15),
-			"triggers": []any{map[string]any{
-				"type": "prometheus",
-				"metadata": map[string]any{
-					"serverAddress": cmp.Or(prometheus, defaultPrometheusAddress),
-					"query":         queueQuery(pool, deployment),
-					"threshold":     strconv.Itoa(int(target)),
-				},
-			}},
+			"triggers":        triggers,
 		},
 	}}
 	so.SetGroupVersionKind(scaledObjectGVK)
@@ -126,13 +141,14 @@ func buildPoolScaledObject(pool *platformv1beta1.ModelPool, deployment, promethe
 }
 
 // reconcilePoolHPA applies a Standalone pool's autoscaler when it scales (an HPA on CPU, or a KEDA
-// ScaledObject on the engine's queue) and removes whichever is left from before.
-func (r *ModelPoolReconciler) reconcilePoolHPA(ctx context.Context, pool *platformv1beta1.ModelPool, deployment string, external bool) error {
+// ScaledObject on the engine's queue, or one that also scales to zero) and removes whichever is left
+// from before.
+func (r *ModelPoolReconciler) reconcilePoolHPA(ctx context.Context, pool *platformv1beta1.ModelPool, deployment string, external, zero bool) error {
 	// external: the pool's ServingClass scales it with its own autoscaler, so the pool's HPA and
 	// ScaledObject go (two autoscalers on one Deployment fight).
 	scales := pool.Spec.Autoscaling.StandaloneHPA() && !external
-	queue := scales && pool.Spec.Autoscaling.ScalesOnQueueDepth()
-	if scales && !queue {
+	keda := zero || (scales && pool.Spec.Autoscaling.ScalesOnQueueDepth())
+	if scales && !keda {
 		if err := r.Applier.Apply(ctx, buildPoolHPA(pool, deployment), pool); err != nil {
 			return fmt.Errorf("applying the pool's HorizontalPodAutoscaler: %w", err)
 		}
@@ -142,10 +158,14 @@ func (r *ModelPoolReconciler) reconcilePoolHPA(ctx context.Context, pool *platfo
 			return fmt.Errorf("removing the pool's HorizontalPodAutoscaler: %w", err)
 		}
 	}
-	if queue {
-		if err := r.Applier.Apply(ctx, buildPoolScaledObject(pool, deployment, r.PrometheusAddress), pool); err != nil {
+	if keda {
+		scaler := ""
+		if zero {
+			scaler = r.interceptorScaler()
+		}
+		if err := r.Applier.Apply(ctx, buildPoolScaledObject(pool, deployment, r.PrometheusAddress, scaler), pool); err != nil {
 			if meta.IsNoMatchError(err) {
-				return fmt.Errorf("autoscaling.metric QueueDepth needs KEDA, which this cluster does not serve (no ScaledObject kind): %w", err)
+				return fmt.Errorf("autoscaling.metric QueueDepth and scaling to zero need KEDA, which this cluster does not serve (no ScaledObject kind): %w", err)
 			}
 			return fmt.Errorf("applying the pool's ScaledObject: %w", err)
 		}

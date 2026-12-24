@@ -45,7 +45,9 @@ type EfficiencySummary struct {
 	CostSource     platformv1beta1.EfficiencyCostSource `json:"costSource,omitempty"`
 	MonthlyCost    *resource.Quantity                   `json:"monthlyCost,omitempty"`
 	MonthlySavings *resource.Quantity                   `json:"monthlySavings,omitempty"`
-	Findings       []platformv1beta1.EfficiencyFinding  `json:"findings,omitempty"`
+	// CostPerMillionTokens is set on a model pool's report.
+	CostPerMillionTokens *resource.Quantity                  `json:"costPerMillionTokens,omitempty"`
+	Findings             []platformv1beta1.EfficiencyFinding `json:"findings,omitempty"`
 }
 
 // handleEfficiency lists the EfficiencyReports the caller may read, the largest savings first.
@@ -66,7 +68,7 @@ func (s *Server) handleEfficiency(w http.ResponseWriter, r *http.Request, c *cal
 		report := &reports[i]
 		sum := EfficiencySummary{
 			Namespace: report.Namespace, Name: report.Name, Target: report.Spec.TargetRef, Cluster: report.Spec.Cluster,
-			CostSource: report.Status.CostSource, MonthlyCost: report.Status.MonthlyCost,
+			CostSource: report.Status.CostSource, MonthlyCost: report.Status.MonthlyCost, CostPerMillionTokens: report.Status.CostPerMillionTokens,
 			MonthlySavings: report.Status.MonthlySavings, Findings: report.Status.Findings,
 		}
 		if member, ok := members[report.Namespace]; ok {

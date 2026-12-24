@@ -225,10 +225,16 @@ spec:
         {{- if .Values.operator.env.prometheusNamespace }}
         - {name: PROMETHEUS_NAMESPACE, value: {{ .Values.operator.env.prometheusNamespace | quote }}}
         {{- end }}
+        {{- if .Values.operator.env.kedaHTTPNamespace }}
+        - {name: KEDA_HTTP_NAMESPACE, value: {{ .Values.operator.env.kedaHTTPNamespace | quote }}}
+        {{- end }}
         {{- /* An upgrade with --reuse-values has no efficiency block. */}}
         {{- with .Values.operator.env.efficiency | default dict }}
         {{- if .enabled }}
         - {name: EFFICIENCY_ENABLED, value: "true"}
+        {{- end }}
+        {{- if .apply }}
+        - {name: EFFICIENCY_APPLY, value: "true"}
         {{- end }}
         {{- if .interval }}
         - {name: EFFICIENCY_INTERVAL, value: {{ .interval | quote }}}

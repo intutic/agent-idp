@@ -1154,6 +1154,11 @@ func (in *EfficiencyReportStatus) DeepCopyInto(out *EfficiencyReportStatus) {
 		x := (*in).DeepCopy()
 		*out = &x
 	}
+	if in.CostPerMillionTokens != nil {
+		in, out := &in.CostPerMillionTokens, &out.CostPerMillionTokens
+		x := (*in).DeepCopy()
+		*out = &x
+	}
 	if in.MonthlySavings != nil {
 		in, out := &in.MonthlySavings, &out.MonthlySavings
 		x := (*in).DeepCopy()
@@ -4859,6 +4864,7 @@ func (in *SandboxSpec) DeepCopyInto(out *SandboxSpec) {
 		*out = new(bool)
 		**out = **in
 	}
+	in.Resources.DeepCopyInto(&out.Resources)
 	if in.Workspace != nil {
 		in, out := &in.Workspace, &out.Workspace
 		*out = new(SandboxWorkspace)

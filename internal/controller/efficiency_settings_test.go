@@ -25,6 +25,8 @@ import (
 func TestEfficiencySettingsFromEnv(t *testing.T) {
 	defaults := EfficiencySettings{Enabled: true, Interval: 15 * time.Minute, IdleWindow: 24 * time.Hour, SizingWindow: 168 * time.Hour,
 		PrometheusAddress: "http://prometheus-server.monitoring.svc.cluster.local"}
+	applying := defaults
+	applying.Apply = true
 	noPrometheus := defaults
 	noPrometheus.PrometheusAddress = ""
 	for _, tc := range []struct {
@@ -42,6 +44,8 @@ func TestEfficiencySettingsFromEnv(t *testing.T) {
 			EfficiencySettings{Enabled: true, Interval: 10 * time.Second, IdleWindow: time.Minute, SizingWindow: 7 * time.Minute,
 				PrometheusAddress: "http://prom.example",
 				CostProvider:      "opencost", CostAddress: "http://opencost.opencost.svc:9003"}, ""},
+		{"applying", map[string]string{"EFFICIENCY_ENABLED": "true", "EFFICIENCY_APPLY": "true"}, applying, ""},
+		{"applying, neither true nor false", map[string]string{"EFFICIENCY_ENABLED": "true", "EFFICIENCY_APPLY": "1"}, EfficiencySettings{}, "EFFICIENCY_APPLY"},
 		{"neither true nor false", map[string]string{"EFFICIENCY_ENABLED": "yes"}, EfficiencySettings{}, "EFFICIENCY_ENABLED"},
 		{"not a duration", map[string]string{"EFFICIENCY_ENABLED": "true", "EFFICIENCY_IDLE_WINDOW": "7d"}, EfficiencySettings{}, "EFFICIENCY_IDLE_WINDOW"},
 		{"interval too short", map[string]string{"EFFICIENCY_ENABLED": "true", "EFFICIENCY_INTERVAL": "9s"}, EfficiencySettings{}, "EFFICIENCY_INTERVAL"},

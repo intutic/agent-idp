@@ -85,6 +85,7 @@ var _ = Describe("The efficiency route", func() {
 		if savings != "" {
 			r.Status.CostSource = platformv1beta1.CostSourceOpenCost
 			r.Status.MonthlyCost = ptr.To(resource.MustParse("730"))
+			r.Status.CostPerMillionTokens = ptr.To(resource.MustParse("500m"))
 			r.Status.MonthlySavings = ptr.To(resource.MustParse(savings))
 			r.Status.Findings = []platformv1beta1.EfficiencyFinding{{Type: platformv1beta1.FindingIdlePool, Summary: "Idle", Confidence: platformv1beta1.ConfidenceHigh,
 				Window: metav1.Duration{Duration: 24 * time.Hour}, FirstObserved: metav1.Now(), Patch: `{"spec":{}}`,
@@ -144,7 +145,7 @@ var _ = Describe("The efficiency route", func() {
 		Expect([]string{a.Cluster, a.Operator, a.Reason}).To(Equal([]string{"", "", ""}))
 		Expect(a.Evaluated).To(BeTrue())
 		Expect(a.CostSource).To(Equal(platformv1beta1.CostSourceOpenCost))
-		Expect([]string{a.MonthlyCost.String(), a.MonthlySavings.String()}).To(Equal([]string{"730", "1k"}))
+		Expect([]string{a.MonthlyCost.String(), a.MonthlySavings.String(), a.CostPerMillionTokens.String()}).To(Equal([]string{"730", "1k", "500m"}))
 		Expect(a.Findings).To(HaveLen(1))
 		Expect(a.Findings[0].Patch).To(Equal(`{"spec":{}}`))
 		Expect(a.Findings[0].Evidence).To(HaveLen(1))

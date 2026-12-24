@@ -174,6 +174,15 @@ const (
 	AnnotationSandboxTemplateHash = "platform.agentidp.io/sandbox-template-hash"
 	// AnnotationEfficiency set to "ignore" keeps an object out of the efficiency reports.
 	AnnotationEfficiency = "platform.agentidp.io/efficiency"
+	// EfficiencyApply is AnnotationEfficiency's value that lets the operator, where it runs with
+	// EFFICIENCY_APPLY, apply the findings that only stop what is idle.
+	EfficiencyApply = "apply"
+	// AnnotationEfficiencyApplied records what was applied, by finding type: when, and the merge patch
+	// that undoes it. A finding on record is not applied again; delete its record to allow that.
+	AnnotationEfficiencyApplied = "platform.agentidp.io/efficiency-applied"
+	// AnnotationCompareModel on a ModelPool names a model of the model router whose price for the
+	// pool's own tokens the efficiency report compares the pool with. Name one that answers as well.
+	AnnotationCompareModel = "platform.agentidp.io/compare-model"
 )
 
 // FieldManager is the server-side-apply field manager identity used for every apply the

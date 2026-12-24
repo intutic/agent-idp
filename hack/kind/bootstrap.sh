@@ -252,6 +252,8 @@ kubectl apply -f "$(manifest "https://github.com/kubernetes-sigs/agent-sandbox/r
 # notes); nothing on a fresh cluster.
 kubectl -n agent-sandbox-system delete svc/agent-sandbox-webhook-service secret/agent-sandbox-webhook-certs \
   role/agent-sandbox-controller rolebinding/agent-sandbox-controller --ignore-not-found
+# Claims per warm pool, for the efficiency reports; its Service does not ask to be scraped.
+kubectl -n agent-sandbox-system annotate service agent-sandbox-controller --overwrite prometheus.io/scrape=true prometheus.io/port=8080
 kubectl -n agent-sandbox-system wait --for=condition=Available --timeout="${READY_TIMEOUT}" deployment --all
 
 log "6/15: SPIRE ${SPIRE_CHART_VERSION} (M21 — server+agent DaemonSet+CSI driver+controller-manager, via spiffe/helm-charts-hardened's own spire-crds+spire chart pair; installed BEFORE agentgateway so agentgateway's own SPIFFE identity source (step 7) has a real csi.spiffe.io driver + Workload API socket to mount)"
@@ -346,6 +348,9 @@ if [[ "${WITH_OPENCOST:-0}" == "1" ]]; then
   "${ROOT_DIR}/hack/kind/install-opencost.sh"
 fi
 helm upgrade --install keda kedacore/keda --version "${KEDA_VERSION}" -n keda --create-namespace --wait --timeout 5m
+# One replica of each part. The operator uses it only with KEDA_HTTP_NAMESPACE, which M70 sets.
+helm upgrade --install http-add-on kedacore/keda-add-ons-http --version "${KEDA_HTTP_ADDON_VERSION}" -n keda \
+  --set interceptor.replicas.min=1 --set interceptor.replicas.max=1 --set scaler.replicas=1 --wait --timeout 5m
 
 log "8/15: Volcano ${VOLCANO_VERSION} (gang scheduler for RayService worker groups, M12e — installed BEFORE KubeRay so its CRDs/webhook exist before KubeRay's volcano batch-scheduler plugin starts)"
 helm repo add volcano-sh https://volcano-sh.github.io/helm-charts >/dev/null 2>&1 || true

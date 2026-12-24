@@ -17,7 +17,9 @@ limitations under the License.
 package efficiency
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/intutic/agent-idp/api/v1beta1"
@@ -28,6 +30,8 @@ const (
 	idleShare = 0.70
 	// idleTTLSeconds is the idle timeout recommended to an agent whose sandboxes mostly idle.
 	idleTTLSeconds = 900
+	// coldShare is the share of claims that must miss the warm pool for it to count as too small.
+	coldShare = 0.10
 )
 
 // AgentFindings judges one agent's sandboxes. The second result is why they could not be judged,
@@ -43,6 +47,13 @@ func AgentFindings(o AgentObservation, w Windows) ([]v1beta1.EfficiencyFinding, 
 	} else if f := idleSandboxTime(o, w); f != nil {
 		found = append(found, *f)
 	}
+	if !o.Size.CPURequest.IsZero() || !o.Size.MemRequest.IsZero() {
+		sizes, unmeasured := sizeFindings(o.Size, w, `{"spec":{"sandbox":{"resources":%s}}}`)
+		found, reason = append(found, sizes...), cmp.Or(reason, unmeasured)
+	}
+	if f := warmPoolSize(o, w); f != nil {
+		found = append(found, *f)
+	}
 	if o.WarmReplicas > 0 && o.SessionsSeen.Known && o.SessionsSeen.Value == 0 {
 		f := finding(v1beta1.FindingIdleWarmPool, v1beta1.ConfidenceMedium, w.Sizing)
 		f.Summary = fmt.Sprintf("No session in %s with warmReplicas at %d. Set it to 0; the first session then waits for a sandbox to start.",
@@ -52,6 +63,35 @@ func AgentFindings(o AgentObservation, w Windows) ([]v1beta1.EfficiencyFinding, 
 		found = append(found, *f)
 	}
 	return found, reason
+}
+
+// warmPoolSize compares the pool with the most sandboxes claimed in any five minutes, in which a
+// replacement has long started.
+func warmPoolSize(o AgentObservation, w Windows) *v1beta1.EfficiencyFinding {
+	if o.WarmReplicas < 1 || !o.ClaimPeak.Known || o.ClaimPeak.Value <= 0 {
+		return nil
+	}
+	peak := int32(math.Ceil(o.ClaimPeak.Value - 1e-6))
+	kind, n := v1beta1.FindingOversizedWarmPool, peak
+	short := o.ColdShare.Known && o.ColdShare.Value > coldShare
+	if short {
+		// At most doubled: a gap in the metrics makes a burst look larger than it was.
+		kind, n = v1beta1.FindingUndersizedWarmPool, min(max(peak, o.WarmReplicas+1), 2*o.WarmReplicas)
+	} else if peak >= o.WarmReplicas {
+		return nil
+	}
+	f := finding(kind, v1beta1.ConfidenceMedium, w.Sizing)
+	f.Evidence = evidence("claimsInFiveMinutes", number(peak), "warmReplicas", number(o.WarmReplicas), "recommendedWarmReplicas", number(n))
+	f.Patch = fmt.Sprintf(`{"spec":{"sandbox":{"warmReplicas":%d}}}`, n)
+	if short {
+		f.Evidence = append(f.Evidence, evidence("coldShare", Pct(o.ColdShare.Value), "costIncrease", "true")...)
+		f.Summary = fmt.Sprintf("%s of the sandboxes claimed in %s found the warm pool empty and had to start. Raise warmReplicas from %d to %d; this costs more.",
+			Pct(o.ColdShare.Value), Hours(w.Sizing), o.WarmReplicas, n)
+		return f
+	}
+	f.Summary = fmt.Sprintf("At most %d sandboxes were claimed in any five minutes of %s. Lower warmReplicas from %d to %d.",
+		peak, Hours(w.Sizing), o.WarmReplicas, n)
+	return f
 }
 
 func idleSandboxTime(o AgentObservation, w Windows) *v1beta1.EfficiencyFinding {

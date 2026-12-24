@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -128,29 +129,35 @@ func (t *collectorSpec) pod(ctx context.Context, name string, labels map[string]
 	DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, p, client.GracePeriodSeconds(0)) })
 }
 
+// readyAgent is an agent with a sandbox that has worked for 30 days.
+func (t *collectorSpec) readyAgent(ctx context.Context, name string, sb platformv1beta1.SandboxSpec, change ...func(*platformv1beta1.ManagedAgent)) *platformv1beta1.ManagedAgent {
+	GinkgoHelper()
+	ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: t.ns},
+		Spec: platformv1beta1.ManagedAgentSpec{TenantRef: "globex", Sandbox: sb, Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
+			Model: platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "m"}}}
+	for _, f := range change {
+		f(ma)
+	}
+	Expect(k8sClient.Create(ctx, ma)).To(Succeed())
+	DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, ma) })
+	// The sandbox was replaced a minute ago, at its idle timeout, and the agent's Ready with it.
+	for _, c := range requiredConditionTypes(ma) {
+		apimeta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionTrue, Reason: "Reconciled", LastTransitionTime: metav1.NewTime(t.now.Add(-30 * testDay))})
+	}
+	for _, c := range []string{platformv1beta1.ConditionSandboxReady, platformv1beta1.ConditionReady} {
+		apimeta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionFalse, Reason: "SandboxClaimNotReady", LastTransitionTime: metav1.NewTime(t.now.Add(-time.Minute))})
+	}
+	Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
+	return ma
+}
+
 var _ = Describe("EfficiencyEvaluator on sandboxed agents", func() {
 	var t *collectorSpec
 	BeforeEach(func(ctx SpecContext) { t = newCollectorSpec(ctx) })
 
 	newAgent := func(ctx context.Context, name string, sb platformv1beta1.SandboxSpec, change ...func(*platformv1beta1.ManagedAgent)) *platformv1beta1.ManagedAgent {
 		GinkgoHelper()
-		ma := &platformv1beta1.ManagedAgent{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: t.ns},
-			Spec: platformv1beta1.ManagedAgentSpec{TenantRef: "globex", Sandbox: sb, Harness: platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeDeclarative},
-				Model: platformv1beta1.ModelSpec{Backend: platformv1beta1.ModelBackendExternalAPI, Provider: "openai", Model: "m"}}}
-		for _, f := range change {
-			f(ma)
-		}
-		Expect(k8sClient.Create(ctx, ma)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) { _ = k8sClient.Delete(ctx, ma) })
-		// The sandbox was replaced a minute ago, at its idle timeout, and the agent's Ready with it.
-		for _, c := range requiredConditionTypes(ma) {
-			apimeta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionTrue, Reason: "Reconciled", LastTransitionTime: metav1.NewTime(t.now.Add(-30 * testDay))})
-		}
-		for _, c := range []string{platformv1beta1.ConditionSandboxReady, platformv1beta1.ConditionReady} {
-			apimeta.SetStatusCondition(&ma.Status.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionFalse, Reason: "SandboxClaimNotReady", LastTransitionTime: metav1.NewTime(t.now.Add(-time.Minute))})
-		}
-		Expect(k8sClient.Status().Update(ctx, ma)).To(Succeed())
-		return ma
+		return t.readyAgent(ctx, name, sb, change...)
 	}
 
 	It("judges a sandbox by the hours it ran and the hours it was used", func(ctx SpecContext) {
@@ -288,6 +295,46 @@ var _ = Describe("EfficiencyEvaluator on sandboxed agents", func() {
 		Expect(t.report(ctx, "managedagent-going")).To(BeNil())
 		Expect(t.report(ctx, "managedagent-out")).To(BeNil())
 		Expect(store.asked).NotTo(ContainElement(ContainSubstring(t.ns)))
+	})
+
+	It("sizes an agent's sandboxes by the most any of them used, gone or not", func(ctx SpecContext) {
+		t.Usage = &fakeEfficiencyUsage{active: 1}
+		sb := platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession, WarmReplicas: 1,
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}}
+		_ = newAgent(ctx, "sized", sb)
+		_ = newAgent(ctx, "sized-too", sb)
+		_ = newAgent(ctx, "unseen", sb)
+		// One sandbox of its own that ended, one adopted from its warm pool, and others' that used more.
+		for name, cores := range map[string]float64{
+			platformv1beta1.AgentSessionName("sized", "c1") + "-sandbox": 0.1, "sized-sandbox-pool-x7k2p": 0.25, "sized-sandbox-pool-x7k2p-more": 8,
+			platformv1beta1.AgentSessionName("sized-too", "c1") + "-sandbox": 0.8, "sized-other": 8, "xsized-sandbox": 8,
+		} {
+			t.sources.set(signalCPUP95, t.ns+"/"+name, cores)
+		}
+		t.sources.set(signalCPUP95, "elsewhere/sized-sandbox", 8)
+		Expect(t.EvaluateOnce(ctx)).To(Succeed())
+		Expect(t.report(ctx, "managedagent-sized").Status.Findings).To(BeEmpty())
+		Expect(t.reason(ctx, "managedagent-sized")).To(Equal(platformv1beta1.ReasonWindowNotElapsed), "its use was first seen just now")
+
+		t.now = t.now.Add(7 * testDay)
+		Expect(t.EvaluateOnce(ctx)).To(Succeed())
+		Expect(t.report(ctx, "managedagent-sized").Status.Findings).To(ConsistOf(And(HaveField("Type", platformv1beta1.FindingOversizedRequests),
+			HaveField("Patch", MatchJSON(`{"spec":{"sandbox":{"resources":{"requests":{"cpu":"300m"}}}}}`)))))
+		Expect(t.report(ctx, "managedagent-sized-too").Status.Findings).To(BeEmpty())
+		Expect(t.reason(ctx, "managedagent-unseen")).To(Equal(platformv1beta1.ReasonNoUtilizationSource))
+	})
+
+	It("sizes a warm pool by the claims on it", func(ctx SpecContext) {
+		t.Usage = &fakeEfficiencyUsage{active: 1}
+		sb := platformv1beta1.SandboxSpec{Enabled: ptr.To(true), Scope: platformv1beta1.SandboxScopeSession, WarmReplicas: 4}
+		_ = newAgent(ctx, "large", sb)
+		_ = newAgent(ctx, "short", sb)
+		t.sources.set(signalClaimPeak, t.ns+"/large-sandbox-pool", 1)
+		t.sources.set(signalClaimPeak, t.ns+"/short-sandbox-pool", 6)
+		t.sources.set(signalColdShare, t.ns+"/short-sandbox-pool", 0.5)
+		Expect(t.EvaluateOnce(ctx)).To(Succeed())
+		Expect(t.report(ctx, "managedagent-large").Status.Findings).To(ConsistOf(HaveField("Type", platformv1beta1.FindingOversizedWarmPool)))
+		Expect(t.report(ctx, "managedagent-short").Status.Findings).To(ConsistOf(HaveField("Type", platformv1beta1.FindingUndersizedWarmPool)))
 	})
 
 	It("calls a warm pool idle only without a session, live or metered", func(ctx SpecContext) {

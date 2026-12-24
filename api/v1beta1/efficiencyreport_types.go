@@ -34,7 +34,7 @@ const (
 )
 
 // EfficiencyFindingType names what a finding is about.
-// +kubebuilder:validation:Enum=IdlePool;OverProvisionedReplicas;UnderProvisioned;IdleSandboxTime;IdleWarmPool;OversizedRequests;UndersizedRequests;OversizedAccelerator;IdleAcceleratorCapacity;MissingRuntimeOverhead;IdleCluster
+// +kubebuilder:validation:Enum=IdlePool;OverProvisionedReplicas;UnderProvisioned;IdleSandboxTime;IdleWarmPool;OversizedRequests;UndersizedRequests;OversizedAccelerator;IdleAcceleratorCapacity;MissingRuntimeOverhead;IdleCluster;OversizedWarmPool;UndersizedWarmPool;CostlierThanExternal
 type EfficiencyFindingType string
 
 const (
@@ -49,6 +49,9 @@ const (
 	FindingIdleAcceleratorCapacity EfficiencyFindingType = "IdleAcceleratorCapacity"
 	FindingMissingRuntimeOverhead  EfficiencyFindingType = "MissingRuntimeOverhead"
 	FindingIdleCluster             EfficiencyFindingType = "IdleCluster"
+	FindingOversizedWarmPool       EfficiencyFindingType = "OversizedWarmPool"
+	FindingUndersizedWarmPool      EfficiencyFindingType = "UndersizedWarmPool"
+	FindingCostlierThanExternal    EfficiencyFindingType = "CostlierThanExternal"
 )
 
 // EfficiencyConfidence is how sure a finding is.
@@ -139,8 +142,9 @@ type EfficiencyFinding struct {
 	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional
 	MonthlySavings *resource.Quantity `json:"monthlySavings,omitempty"`
-	// patch is a JSON merge patch for the target, for a person to review and apply. Nothing in the
-	// platform applies it.
+	// patch is a JSON merge patch for the target, for a person to review and apply. The operator
+	// applies one itself only where it was told to (efficiency.apply), on an object whose owner
+	// asked for it, and never one from a report it reads.
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	Patch string `json:"patch,omitempty"`
@@ -176,6 +180,11 @@ type EfficiencyReportStatus struct {
 	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional
 	MonthlyCost *resource.Quantity `json:"monthlyCost,omitempty"`
+	// costPerMillionTokens is what a model pool cost in USD for each million tokens it read or wrote,
+	// over the idle window; absent when the cost or the tokens are not known.
+	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
+	// +optional
+	CostPerMillionTokens *resource.Quantity `json:"costPerMillionTokens,omitempty"`
 	// monthlySavings is the sum of the findings' savings, absent when none is known.
 	// +kubebuilder:validation:XValidation:rule="isQuantity(string(self))",message="must be a quantity"
 	// +optional

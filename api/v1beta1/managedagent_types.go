@@ -416,6 +416,7 @@ type SandboxWorkspace struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.hibernation) || self.hibernation == 'Delete' || !has(self.scope) || self.scope == 'agent'",message="sandbox.hibernation=Suspend or Snapshot applies to scope=agent; a session sandbox ends with its session"
 // +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.runtime) || self.runtime == 'gvisor'",message="sandbox.className picks the runtime: leave sandbox.runtime at its default (gvisor)"
 // +kubebuilder:validation:XValidation:rule="!has(self.className) || !has(self.warmPool) || size(self.warmPool) == 0",message="sandbox.className applies to the agent's own pool; a shared warmPool runs its owner's runtime"
+// +kubebuilder:validation:XValidation:rule="!has(self.resources) || (has(self.enabled) && self.enabled)",message="sandbox.resources sizes the agent's own sandbox: it needs sandbox.enabled=true"
 type SandboxSpec struct {
 	// className names the SandboxClass the harness runs in: its provider (agent-sandbox or
 	// Agent Substrate) and that provider's runtime. Unset keeps sandbox.enabled and
@@ -495,6 +496,13 @@ type SandboxSpec struct {
 	// +kubebuilder:default=Delete
 	// +optional
 	Hibernation SandboxHibernation `json:"hibernation,omitempty"`
+
+	// resources are the harness container's requests and limits; its sidecars have their own. Unset
+	// requests nothing, so the scheduler does not count the sandbox and no efficiency report can
+	// size it. Needs sandbox.enabled and the per-agent pool (empty warmPool). A change replaces the
+	// agent's sandboxes.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitzero"`
 
 	// workspace mounts a persistent volume into the harness container, created with the
 	// sandbox and deleted with the agent. With hibernation=Suspend it is what survives a

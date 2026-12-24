@@ -339,7 +339,7 @@ function ReportRows({ report: r, clusters }: { report: EfficiencyReport; cluster
       <tr id={id} hidden={!open}>
         <td colSpan={clusters ? 6 : 5} class="detail">
           {why && <p>{why}.</p>}
-          <p class="muted">{r.monthlyCost ? `Costs ${dollars(r.monthlyCost)} per month, from ${r.costSource}.` : "What it costs is not known."}</p>
+          <p class="muted">{r.monthlyCost ? `Costs ${dollars(r.monthlyCost)} per month, from ${r.costSource}.` : "What it costs is not known."}{r.costPerMillionTokens && ` A million tokens cost ${dollars(r.costPerMillionTokens)}.`}</p>
           {findings.map((f, i) => <FindingDetail key={i} finding={f} />)}
         </td>
       </tr>

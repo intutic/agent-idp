@@ -9,6 +9,8 @@ depends on its `serving.mode`:
 | `Standalone`, `autoscaling.metric: CPU` (the default) | a HorizontalPodAutoscaler the operator renders on the serving Deployment | average CPU utilization (`targetCPUUtilizationPercentage`, default 80) |
 | `Standalone`, `autoscaling.metric: QueueDepth` | a KEDA ScaledObject the operator renders on the serving Deployment | the engine's waiting and running requests per replica (`targetQueueDepth`) |
 
+Either kind can scale to zero: a Standalone pool needs [the KEDA HTTP add-on](#standalone-scaling-to-zero).
+
 To find pools whose floor or ceiling does not fit their traffic, see [efficiency.md](efficiency.md).
 
 ## RayService
@@ -46,7 +48,7 @@ spec:
 
 - **When there is an HPA.** The pool gets one, named after its Deployment (`<pool>-standalone`),
   only when `maxReplicas` is above `max(minReplicas, 1)`. Otherwise the Deployment runs that many
-  replicas and there is no HPA. A Standalone pool never scales to zero.
+  replicas and there is no HPA.
 - **Who sets replicas.** With an HPA, the operator stops applying `spec.replicas` and the HPA owns
   it. On the switch, the operator first hands the current count to a separate field manager
   (`agentidp-replicas-handoff`), so the Deployment doesn't drop to one replica before the HPA's
@@ -61,6 +63,48 @@ spec:
   `minReplicas`.
 - **Routing.** Scaling works with `routing.mode: InferencePool` too. The endpoint picker sees new
   replicas through the InferencePool's selector as soon as they are ready.
+
+## Standalone, scaling to zero
+
+A Standalone pool has nothing of its own to wake it, so by default it keeps one replica. With
+[KEDA](https://keda.sh) and its [HTTP add-on](https://github.com/kedacore/http-add-on) in the cluster it
+can stop when idle, GPU included:
+
+```bash
+helm upgrade --install http-add-on kedacore/keda-add-ons-http --version 0.16.0 -n keda
+helm upgrade agentidp charts/agent-idp -n agentidp-system --reset-then-reuse-values \
+  --set operator.env.kedaHTTPNamespace=keda
+```
+
+**This applies to every Standalone pool with `minReplicas: 0` and `scaleToZero: true`, and both are the
+defaults.** Before you turn it on, set `minReplicas: 1` on the pools that must answer at once.
+
+- **How it works.** LiteLLM calls the pool through the add-on's interceptor, which names the pool in the
+  header `X-Agentidp-Pool`. While the pool is at zero the interceptor holds the request, KEDA starts a
+  replica, and the request goes on once the replica is ready. Five minutes after the last request the
+  pool stops again.
+- **What the operator renders.** An `InterceptorRoute` and a `ScaledObject`, both named after the
+  Deployment. Requests at the interceptor scale the pool toward `targetQueueDepth` each, beside its own
+  `metric`. The pool is allowed to stop only after it has served once and LiteLLM calls it through the
+  interceptor (condition `ScaleToZeroRouted`).
+- **Its agents stay Ready.** `Serving` stays `True` with the reason `ScaledToZero`, then `Waking`. A pool
+  that has not come up after ten minutes is no longer `Serving`.
+- **The first request waits for the model to load**, which can take minutes. Give the pool a
+  `storage.cache`, or it downloads the model each time. LiteLLM's and the agent's own timeouts still apply.
+- **Only the router's calls count.** `status.servingEndpoint` is the pool's own Service: a pod that calls
+  it directly finds nobody while the pool sleeps, and does not keep it awake (except on `QueueDepth`,
+  which sees the engine's queue).
+- **Who may call the interceptor.** It can reach every tenant's pool and trusts the header, so the chart
+  adds a NetworkPolicy that admits its own LiteLLM only, whatever `networkPolicy.enabled` says. Your CNI
+  must enforce it. If the interceptor has other callers, or you run LiteLLM elsewhere, add a policy that
+  admits them.
+- **At most 100 requests are held** for a pool by one interceptor; more get `503`.
+- **Not for** pools on a `ServingClass`, disaggregated pools, and `routing.mode: InferencePool`: they keep
+  their replicas.
+
+To go back, set `scaleToZero: false` on the pool, or empty `kedaHTTPNamespace`. The pool starts a replica,
+and LiteLLM calls it directly once it serves. Until then requests still pass the interceptor, so leave the
+add-on installed until every pool serves.
 
 ## Queue depth
 

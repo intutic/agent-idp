@@ -37,6 +37,9 @@ func TestAgentFindings(t *testing.T) {
 	const ttl = `{"spec":{"sandbox":{"ttlSeconds":900}}}`
 	const suspend = `{"spec":{"sandbox":{"hibernation":"Suspend","ttlSeconds":900}}}`
 	warm := want{v1beta1.FindingIdleWarmPool, v1beta1.ConfidenceMedium, "", `{"spec":{"sandbox":{"warmReplicas":0}}}`}
+	size := func(request string, used float64) ServiceObservation {
+		return ServiceObservation{ReadyFor: 8 * day, CPURequest: resource.MustParse(request), CPUP95: Known(used)}
+	}
 
 	for _, tc := range []struct {
 		name   string
@@ -77,6 +80,33 @@ func TestAgentFindings(t *testing.T) {
 		{"warm pool used", func(o *AgentObservation) { o.WarmReplicas = 2 }, nil, ""},
 		{"no warm pool", func(o *AgentObservation) { o.SessionsSeen = Known(0) }, nil, ""},
 		{"warm pool, sessions unknown", func(o *AgentObservation) { o.WarmReplicas, o.SessionsSeen = 2, Sample{} }, nil, ""},
+
+		// The most sandboxes claimed in any five minutes is what a warm pool has to hold.
+		{"warm pool larger than any burst", func(o *AgentObservation) { o.WarmReplicas, o.ClaimPeak = 5, Known(1.25) },
+			[]want{{v1beta1.FindingOversizedWarmPool, v1beta1.ConfidenceMedium, "", `{"spec":{"sandbox":{"warmReplicas":2}}}`}}, ""},
+		{"warm pool the size of a burst", func(o *AgentObservation) { o.WarmReplicas, o.ClaimPeak, o.ColdShare = 5, Known(5), Known(0.1) }, nil, ""},
+		{"warm pool that runs out", func(o *AgentObservation) { o.WarmReplicas, o.ClaimPeak, o.ColdShare = 4, Known(6), Known(0.3) },
+			[]want{{v1beta1.FindingUndersizedWarmPool, v1beta1.ConfidenceMedium, "", `{"spec":{"sandbox":{"warmReplicas":6}}}`}}, ""},
+		{"warm pool that runs out far below the burst is at most doubled",
+			func(o *AgentObservation) { o.WarmReplicas, o.ClaimPeak, o.ColdShare = 4, Known(60), Known(0.9) },
+			[]want{{v1beta1.FindingUndersizedWarmPool, v1beta1.ConfidenceMedium, "", `{"spec":{"sandbox":{"warmReplicas":8}}}`}}, ""},
+		{"warm pool that runs out though no burst is larger", func(o *AgentObservation) { o.WarmReplicas, o.ClaimPeak, o.ColdShare = 4, Known(2), Known(0.3) },
+			[]want{{v1beta1.FindingUndersizedWarmPool, v1beta1.ConfidenceMedium, "", `{"spec":{"sandbox":{"warmReplicas":5}}}`}}, ""},
+		{"cold starts without a warm pool", func(o *AgentObservation) { o.ClaimPeak, o.ColdShare = Known(6), Known(1) }, nil, ""},
+		{"warm pool, claims unknown", func(o *AgentObservation) { o.WarmReplicas, o.ColdShare = 5, Known(0.3) }, nil, ""},
+		{"warm pool, cold starts unknown", func(o *AgentObservation) { o.WarmReplicas, o.ClaimPeak = 5, Known(9) }, nil, ""},
+		{"warm pool nobody used is idle, not large",
+			func(o *AgentObservation) { o.WarmReplicas, o.SessionsSeen, o.ClaimPeak = 2, Known(0), Known(0) }, []want{warm}, ""},
+
+		{"requests larger than the need", func(o *AgentObservation) { o.Size = size("1", 0.25) },
+			[]want{{v1beta1.FindingOversizedRequests, v1beta1.ConfidenceHigh, "", `{"spec":{"sandbox":{"resources":{"requests":{"cpu":"300m"}}}}}`}}, ""},
+		{"requests smaller than the need", func(o *AgentObservation) { o.Size = size("100m", 0.25) },
+			[]want{{v1beta1.FindingUndersizedRequests, v1beta1.ConfidenceHigh, "", `{"spec":{"sandbox":{"resources":{"requests":{"cpu":"300m"}}}}}`}}, ""},
+		{"requests that fit", func(o *AgentObservation) { o.Size = size("300m", 0.25) }, nil, ""},
+		{"requests nothing was measured for", func(o *AgentObservation) { o.Size = size("1", 0); o.Size.CPUP95 = Sample{} }, nil, v1beta1.ReasonNoUtilizationSource},
+		{"requests whose use was not seen for long enough",
+			func(o *AgentObservation) { o.Size = size("1", 0.25); o.Size.ReadyFor = 6 * day }, nil, v1beta1.ReasonWindowNotElapsed},
+		{"no requests to judge", func(o *AgentObservation) { o.Size.CPUP95 = Known(0.25) }, nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, reason := AgentFindings(busy(tc.change), windows)

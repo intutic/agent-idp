@@ -575,6 +575,7 @@ func main() {
 		PDSidecarImage:        os.Getenv("PD_SIDECAR_IMAGE"),
 		PrometheusAddress:     os.Getenv("PROMETHEUS_ADDRESS"),
 		PrometheusNamespace:   os.Getenv("PROMETHEUS_NAMESPACE"),
+		KEDAHTTPNamespace:     os.Getenv("KEDA_HTTP_NAMESPACE"),
 		EfficiencyEnabled:     efficiency.Enabled,
 		APIServerEgress:       apiServerEgress,
 	}).SetupWithManager(mgr); err != nil {
@@ -777,6 +778,10 @@ func main() {
 		}
 		if usageStore != nil {
 			evaluator.Usage = usageStore
+		}
+		if liteLLMClient != nil {
+			evaluator.Prices = liteLLMClient
+			evaluator.StandaloneToZero = os.Getenv("KEDA_HTTP_NAMESPACE") != ""
 		}
 		if err := mgr.Add(evaluator); err != nil {
 			setupLog.Error(err, "Failed to add the efficiency evaluator")

@@ -486,6 +486,15 @@ var _ = Describe("ManagedAgent Webhook", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("sandbox.workspace"), "a shared template mounts no volume")
 
+			ma = minimalAgent(uniqueName("sharedpool-resources"), testNamespace)
+			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}
+			ma.Spec.Guardrails = platformv1beta1.GuardrailSpec{DLP: "none", PromptInjection: "none"}
+			ma.Spec.Sandbox = platformv1beta1.SandboxSpec{Enabled: ptr.To(true), WarmPool: defaultWarmPoolName,
+				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}
+			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("sandbox.resources")), "a shared template's size is fixed")
+			ma.Spec.Sandbox.WarmPool, ma.Spec.Sandbox.Enabled = "", ptr.To(false)
+			Expect(k8sClient.Create(ctx, ma)).To(MatchError(ContainSubstring("sandbox.resources sizes the agent's own sandbox")))
+
 			// Suspend keeps an agent-scoped sandbox; a session sandbox ends with its session (CRD rule).
 			ma = minimalAgent(uniqueName("suspend-session"), testNamespace)
 			ma.Spec.Harness = platformv1beta1.HarnessSpec{Type: platformv1beta1.HarnessTypeCustom, Image: testHarnessImage}

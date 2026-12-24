@@ -166,6 +166,30 @@ spec:
 		monthly := cost / idleWindow.Hours() * 730
 		Expect(r.Status.MonthlyCost.AsApproximateFloat64()).To(BeNumerically("~", monthly, monthly/4))
 
+		By("its tokens cost what the pool does, far more than the same ones from a model at a dollar per billion")
+		// LiteLLM's own pod has the key.
+		litellm := func(path, body string) {
+			GinkgoHelper()
+			_, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "exec", "deploy/litellm", "-c", "litellm", "--", "python3", "-c", `
+import os, sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:4000" + sys.argv[1], sys.argv[2].encode(),
+    {"Content-Type": "application/json", "Authorization": "Bearer " + os.environ["LITELLM_MASTER_KEY"]}), timeout=30).read()`, path, body))
+			Expect(err).NotTo(HaveOccurred())
+		}
+		litellm("/model/new", `{"model_name":"m68b-cheap","litellm_params":{"model":"openai/m68b-cheap","api_base":"http://127.0.0.1:1/v1","api_key":"none",
+"input_cost_per_token":1e-9,"output_cost_per_token":1e-9},"model_info":{"id":"m68b-cheap"}}`)
+		DeferCleanup(func() { litellm("/model/delete", `{"id":"m68b-cheap"}`) })
+		_, err = utils.Run(exec.Command("kubectl", "-n", ns, "annotate", "modelpool", pool, platformv1beta1.AnnotationCompareModel+"=m68b-cheap"))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			r := efficiencyReportM68(g, ns, report)
+			g.Expect(r.Status.CostPerMillionTokens).NotTo(BeNil())
+			costlier := findingM68(r, platformv1beta1.FindingCostlierThanExternal)
+			g.Expect(costlier).NotTo(BeNil(), "%+v", r.Status.Findings)
+			g.Expect(costlier.Patch).To(BeEmpty())
+			g.Expect(costlier.Evidence).To(ContainElement(platformv1beta1.EfficiencyEvidence{Name: "externalModel", Value: "m68b-cheap"}))
+		}, 3*time.Minute, 5*time.Second).Should(Succeed())
+
 		By("the finding goes when its patch is applied")
 		_, err = utils.Run(exec.Command("kubectl", "-n", ns, "patch", "modelpool", pool, "--type", "merge", "-p", found.Patch))
 		Expect(err).NotTo(HaveOccurred())

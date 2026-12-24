@@ -123,6 +123,33 @@ func (c *Client) GetModel(ctx context.Context, id string) (Model, error) {
 	return Model{Name: d.ModelName, ID: d.Info.ID, UpstreamModel: d.Params.Model, APIBase: d.Params.APIBase}, nil
 }
 
+// ModelPrice is what a model costs, in USD per token.
+type ModelPrice struct{ InputPerToken, OutputPerToken float64 }
+
+// ModelPrices is the price of every registered model LiteLLM knows one for, by model_name: from its
+// own price list, or the deployment's settings. Of several deployments the first priced one counts.
+func (c *Client) ModelPrices(ctx context.Context) (map[string]ModelPrice, error) {
+	var resp struct {
+		Data []struct {
+			ModelName string `json:"model_name"`
+			Info      struct {
+				Input  float64 `json:"input_cost_per_token"`
+				Output float64 `json:"output_cost_per_token"`
+			} `json:"model_info"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, "GET", "/model/info", nil, &resp); err != nil {
+		return nil, fmt.Errorf("listing model prices: %w", err)
+	}
+	prices := map[string]ModelPrice{}
+	for _, d := range resp.Data {
+		if _, ok := prices[d.ModelName]; !ok && d.Info.Input > 0 && d.Info.Output > 0 {
+			prices[d.ModelName] = ModelPrice{InputPerToken: d.Info.Input, OutputPerToken: d.Info.Output}
+		}
+	}
+	return prices, nil
+}
+
 // EnsureModel converges the router's deployment for spec.ID: creates it when absent, updates
 // its upstream in place when the model or base URL moved, and leaves it alone otherwise.
 // Idempotent and safe on every reconcile.

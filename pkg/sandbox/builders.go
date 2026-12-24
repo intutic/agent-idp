@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"strconv"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/guardrails/intuticshim"
@@ -118,6 +120,31 @@ func BuildNamedClaim(namespace, name, warmPoolName string, labels map[string]str
 	return u, nil
 }
 
+// setResources puts sandbox.resources on the harness container, when it has any.
+func setResources(container map[string]any, r corev1.ResourceRequirements) error {
+	if len(r.Requests)+len(r.Limits) == 0 {
+		return nil
+	}
+	resources, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&r)
+	if err != nil {
+		return fmt.Errorf("converting sandbox.resources: %w", err)
+	}
+	container["resources"] = resources
+	return nil
+}
+
+// workspaceClaim is the claim template of the agent's workspace.
+func workspaceClaim(workspace *platformv1beta1.SandboxWorkspace) map[string]any {
+	claim := map[string]any{
+		"accessModes": []any{"ReadWriteOnce"},
+		"resources":   map[string]any{"requests": map[string]any{"storage": workspace.Size.String()}},
+	}
+	if workspace.StorageClassName != nil {
+		claim["storageClassName"] = *workspace.StorageClassName
+	}
+	return map[string]any{"metadata": map[string]any{jsonKeyName: WorkspaceVolumeName}, "spec": claim}
+}
+
 // BuildSandboxTemplate renders the per-agent SandboxTemplate backing the cold-start
 // fallback path: a dedicated, zero-replica pool built around image and this agent's own
 // harness env, RuntimeClass, and NetworkPolicy shape. Only used when the caller has no
@@ -143,6 +170,9 @@ func BuildSandboxTemplate(
 			"allowPrivilegeEscalation": false,
 			"capabilities":             map[string]any{"drop": []any{"ALL"}},
 		},
+	}
+	if err := setResources(container, ma.Spec.Sandbox.Resources); err != nil {
+		return nil, err
 	}
 	if len(hc.Command) > 0 {
 		container["command"] = stringsToAny(hc.Command)
@@ -202,8 +232,8 @@ func BuildSandboxTemplate(
 			"seccompProfile": map[string]any{jsonKeyType: "RuntimeDefault"},
 		},
 	}
-	if runtime := ma.Spec.Sandbox.Runtime; runtime != "" && runtime != sandboxRuntimeRunc {
-		podSpec["runtimeClassName"] = runtime
+	if class := ma.Spec.Sandbox.Runtime; class != "" && class != sandboxRuntimeRunc {
+		podSpec["runtimeClassName"] = class
 	}
 	if vendor {
 		// No sidecar: the egress gateway is the guardian, in its own pod. The sandbox gets the
@@ -253,17 +283,7 @@ func BuildSandboxTemplate(
 		"networkPolicy": BuildNetworkPolicy(agentNamespace, kagentNamespace, systemNamespace, systemIngress, tools),
 	}
 	if workspace != nil {
-		claim := map[string]any{
-			"accessModes": []any{"ReadWriteOnce"},
-			"resources":   map[string]any{"requests": map[string]any{"storage": workspace.Size.String()}},
-		}
-		if workspace.StorageClassName != nil {
-			claim["storageClassName"] = *workspace.StorageClassName
-		}
-		spec["volumeClaimTemplates"] = []any{map[string]any{
-			"metadata": map[string]any{jsonKeyName: WorkspaceVolumeName},
-			"spec":     claim,
-		}}
+		spec["volumeClaimTemplates"] = []any{workspaceClaim(workspace)}
 	}
 
 	u := &unstructured.Unstructured{}

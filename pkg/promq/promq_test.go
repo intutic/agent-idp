@@ -62,6 +62,26 @@ func TestSignals(t *testing.T) {
 			` unless {__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"} offset 1d))` +
 			` or increase({__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"}[1d])` +
 			` or 0 * last_over_time({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}[1d]))`},
+		"PromptTokens": {(*Client).PromptTokens, `sum by (namespace, pod) (` +
+			`(increase({__name__=~"((ray_)?vllm[:_]|sglang:)prompt_tokens_total"}[1d])` +
+			` + (min_over_time({__name__=~"((ray_)?vllm[:_]|sglang:)prompt_tokens_total"}[1d])` +
+			` unless {__name__=~"((ray_)?vllm[:_]|sglang:)prompt_tokens_total"} offset 1d))` +
+			` or increase({__name__=~"((ray_)?vllm[:_]|sglang:)prompt_tokens_total"}[1d])` +
+			` or 0 * last_over_time({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}[1d]))`},
+		"OutputTokens": {(*Client).OutputTokens, `sum by (namespace, pod) (` +
+			`(increase({__name__=~"((ray_)?vllm[:_]|sglang:)generation_tokens_total"}[1d])` +
+			` + (min_over_time({__name__=~"((ray_)?vllm[:_]|sglang:)generation_tokens_total"}[1d])` +
+			` unless {__name__=~"((ray_)?vllm[:_]|sglang:)generation_tokens_total"} offset 1d))` +
+			` or increase({__name__=~"((ray_)?vllm[:_]|sglang:)generation_tokens_total"}[1d])` +
+			` or 0 * last_over_time({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}[1d]))`},
+		"ClaimPeak": {(*Client).ClaimPeak,
+			`max_over_time((sum by (namespace, exported_namespace, warmpool_name) (` +
+				`(increase(agent_sandbox_claim_creation_total[5m])` +
+				` + (min_over_time(agent_sandbox_claim_creation_total[5m]) unless agent_sandbox_claim_creation_total offset 5m))` +
+				` or increase(agent_sandbox_claim_creation_total[5m])))[1d:5m])`},
+		"ColdShare": {(*Client).ColdShare,
+			`sum by (namespace, exported_namespace, warmpool_name) (increase(agent_sandbox_claim_creation_total{launch_type="cold"}[1d]))` +
+				` / sum by (namespace, exported_namespace, warmpool_name) (increase(agent_sandbox_claim_creation_total[1d]))`},
 		"PeakConcurrent": {(*Client).PeakConcurrent,
 			`max_over_time((sum by (namespace, pod) ({__name__=~"(ray_)?vllm[:_]num_requests_(waiting|running)|sglang:num_(queue|running)_reqs"})` +
 				` or 0 * max by (namespace, pod) ({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}))[1d:1m])`},
@@ -113,6 +133,11 @@ func TestAnswers(t *testing.T) {
 		{"a GPU's pod behind the exporter's",
 			vector(`{"metric":{"namespace":"gpu-operator","pod":"dcgm-x","exported_namespace":"a","exported_pod":"b"},"value":[1766387700,"0.5"]}`),
 			map[string]float64{"a/b": 0.5}, true},
+		{"a warm pool behind the controller's namespace",
+			vector(`{"metric":{"namespace":"agent-sandbox-system","exported_namespace":"a","warmpool_name":"b"},"value":[1766387700,"3"]}`),
+			map[string]float64{"a/b": 3}, true},
+		{"a warm pool scraped with honored labels",
+			vector(`{"metric":{"namespace":"a","warmpool_name":"b"},"value":[1766387700,"3"]}`), map[string]float64{"a/b": 3}, true},
 		{"a GPU no pod holds", vector(`{"metric":{},"value":[1766387700,"0"]}`), map[string]float64{}, true},
 		{"a division by zero", vector(`{"metric":{"namespace":"a","pod":"b"},"value":[1766387700,"NaN"]}`), map[string]float64{}, true},
 		{"not a vector", `{"status":"success","data":{"resultType":"scalar","result":[1766387700,"1"]}}`, nil, false},

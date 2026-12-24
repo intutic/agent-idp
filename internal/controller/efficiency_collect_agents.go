@@ -19,6 +19,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -83,6 +86,7 @@ func (e *EfficiencyEvaluator) collectAgents(ctx context.Context, s *evalSnapshot
 			WarmReplicas:   ma.Spec.Sandbox.WarmReplicas,
 			Cost:           s.costOf(pods[client.ObjectKeyFromObject(ma)]),
 		}
+		s.observeSize(ma, &o)
 		if o.TTLSeconds == 0 {
 			o.TTLSeconds = int32(defaultSandboxTTL / time.Second)
 		}
@@ -98,6 +102,47 @@ func (e *EfficiencyEvaluator) collectAgents(ctx context.Context, s *evalSnapshot
 		return out, failed
 	}
 	return out, nil
+}
+
+// observeSize fills in what ma's sandboxes request and used, and the claims on its warm pool.
+// shortcut: a sidecar's use counts as the harness's, tens of MiB too much: read the template's other
+// requests once sandboxes under 256Mi are worth sizing.
+func (s *evalSnapshot) observeSize(ma *platformv1beta1.ManagedAgent, o *efficiency.AgentObservation) {
+	if ma.Spec.Sandbox.WarmPool != "" {
+		return // another owner's pool and template
+	}
+	pool := ma.Namespace + "/" + sandbox.WarmPoolName(ma)
+	if v, ok := s.util[signalClaimPeak][pool]; ok {
+		o.ClaimPeak = efficiency.Known(v)
+	}
+	if v, ok := s.util[signalColdShare][pool]; ok {
+		o.ColdShare = efficiency.Known(v)
+	}
+	requests := ma.Spec.Sandbox.Resources.Requests
+	o.Size.CPURequest, o.Size.MemRequest = *requests.Cpu(), *requests.Memory()
+	if o.Size.CPURequest.IsZero() && o.Size.MemRequest.IsZero() {
+		return
+	}
+	// A sandbox started for a claim has its name, one adopted from the warm pool the pool's and five
+	// characters more; both are known after the pod is gone.
+	own := regexp.MustCompile("^" + regexp.QuoteMeta(ma.Name) + `(-session-[0-9a-f]{12})?-sandbox(-pool-[a-z0-9]{5})?$`)
+	var pods []corev1.Pod
+	for _, signal := range []string{signalCPUP95, signalMemPeak} {
+		for key := range s.util[signal] {
+			if namespace, name, _ := strings.Cut(key, "/"); namespace == ma.Namespace && own.MatchString(name) {
+				pods = append(pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}})
+			}
+		}
+	}
+	o.Size.ReadyFor = o.ReadyFor
+	if len(pods) == 0 {
+		return
+	}
+	// Prometheus may have started long after the agent did: count from the first usage seen.
+	o.Size.ReadyFor = min(o.ReadyFor, s.now.Sub(s.heldSince(ma, string(platformv1beta1.FindingOversizedRequests), "usage")))
+	o.Size.CPUP95 = s.sample(signalCPUP95, pods, slices.Max[[]float64])
+	o.Size.MemPeak = s.sample(signalMemPeak, pods, slices.Max[[]float64])
+	o.Size.Cost = o.Cost
 }
 
 // sandboxPods is the pods of every agent's sandboxes, by agent and by name only. agent-sandbox puts

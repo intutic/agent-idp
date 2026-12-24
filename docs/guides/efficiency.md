@@ -4,8 +4,8 @@ The platform can judge what runs on it and say what is idle or the wrong size: m
 agents, sandbox services, accelerators and the clusters of a fleet. It writes one `EfficiencyReport`
 for each, with the finding, the numbers behind it, what it costs, and a patch where one field fixes it.
 
-It recommends and changes nothing. No patch is applied for you, no pod is restarted, and nothing in
-the platform reads a report to decide anything. It is off by default.
+It recommends and changes nothing unless you ask twice: see [Let it apply](#let-it-apply). It is off by
+default.
 
 ## Turn it on
 
@@ -25,6 +25,7 @@ restart of the pool. Leave out the two cost values for reports without money.
 | `efficiency.interval` | `15m` | How often everything is judged; at least `10s` |
 | `efficiency.idleWindow` | `24h` | How long something must do nothing to be idle; also the window prices are averaged over |
 | `efficiency.sizingWindow` | `168h` | How much history a size is judged on |
+| `efficiency.apply` | `false` | Lets owners have idle findings applied; see [Let it apply](#let-it-apply) |
 | `costProvider`, `costAddress` | empty | `opencost` or `kubecost`, and the URL of its API |
 | `prometheusAddress`, `prometheusNamespace` | the chart's `monitoring` Prometheus | Where usage comes from; the address `none` judges without it |
 
@@ -92,7 +93,9 @@ the label `platform.agentidp.io/model-pool` and must leave the labels `namespace
 On a RayService pool it must read Ray's metrics port (8080), never the Serve port (8000): there are no
 metrics on 8000, and a request there counts as traffic and can start a pool that is at zero.
 GPU figures need [dcgm-exporter](https://github.com/NVIDIA/dcgm-exporter), and requests of sandbox
-services need the kubelet's cAdvisor metrics. The exporter that GPU Operator 26.7 installs has new names
+services and agents need the kubelet's cAdvisor metrics. The size of a warm pool needs agent-sandbox's
+controller scraped, whose Service does not ask for it:
+`kubectl -n agent-sandbox-system annotate service agent-sandbox-controller prometheus.io/scrape=true prometheus.io/port=8080`. The exporter that GPU Operator 26.7 installs has new names
 for its series (`DCGM_FI_DEV_GPU_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED_BYTES`); the operator reads those and
 the older ones.
 
@@ -120,6 +123,47 @@ kubectl -n team-a patch modelpool qwen --type merge -p \
 
 The finding goes at the next cycle if it no longer holds.
 
+`status.costPerMillionTokens`, on a model pool, is what a million tokens read or written cost over the idle
+window. Ollama and NIM pools have none: their tokens are not counted here.
+
+## Compare a pool with an external price
+
+Name a model that LiteLLM knows a price for on the pool, one that would do the same job:
+
+```bash
+kubectl -n team-a annotate modelpool qwen platform.agentidp.io/compare-model=gpt-small
+```
+
+The report then has `CostlierThanExternal` when the pool costs over 1.3 times what that model would have
+charged for the same input and output tokens. The price is the one in LiteLLM's own list, or the
+`input_cost_per_token` and `output_cost_per_token` you set on the model there. Whether the other model
+answers as well, and may see the data, is for you to judge.
+
+## Let it apply
+
+Three findings only stop what nobody uses, and the next request starts it again: `IdlePool` where it has a
+patch, `IdleWarmPool` and `IdleSandboxTime`. The operator applies them itself when both of these are set:
+
+1. `operator.env.efficiency.apply=true`, by whoever runs the platform.
+2. The annotation `platform.agentidp.io/efficiency: apply` on the ModelPool or ManagedAgent, by its owner.
+
+- **Once each.** What was applied is recorded on the object, in the annotation
+  `platform.agentidp.io/efficiency-applied`: when, and the patch that undoes it. A finding on record is not
+  applied again, so the operator does not fight you or a Git repository that puts the old value back.
+  Delete the record to allow it again.
+- **You are told.** An `EfficiencyApplied` Event has the patch. `EfficiencyNotApplied` says why the API
+  refused it.
+- **Never** a `Low` confidence finding, a finding from a cycle in which a source did not answer, an object a
+  hub placed here, or anything read from a report.
+- **`IdleSandboxTime` shortens how long an idle sandbox lives.** Files outside its workspace go with it.
+
+To undo one:
+
+```bash
+kubectl -n team-a patch modelpool qwen --type merge -p "$(kubectl -n team-a get modelpool qwen \
+  -o jsonpath='{.metadata.annotations.platform\.agentidp\.io/efficiency-applied}' | jq -c .IdlePool.undo)"
+```
+
 ## The findings
 
 "Idle window" and "sizing window" are the two settings above. Savings are the target's hourly cost over
@@ -127,13 +171,16 @@ the idle window, times 730, times the share named here.
 
 | Finding | Fires when | Evidence | Patch | Saving |
 |---|---|---|---|---|
-| `IdlePool` | A pool that has served for the idle window completed no request in it. Without a request counter: its GPUs were under 5% busy (confidence `Medium`, `Low` on a shared card) | `requests` or `gpuUtil`, `readyFor`, `replicas` | RayService: `scaleToZero: true`, `minReplicas: 0`. Standalone: none, it cannot scale to zero; delete the pool if it is not needed | RayService: all of its replicas' cost |
+| `IdlePool` | A pool that has served for the idle window completed no request in it. Without a request counter: its GPUs were under 5% busy (confidence `Medium`, `Low` on a shared card) | `requests` or `gpuUtil`, `readyFor`, `replicas` | `scaleToZero: true`, `minReplicas: 0`. None for a pool that cannot scale to zero ([which can](modelpool-autoscaling.md)): delete it if it is not needed | with a patch, all of its replicas' cost |
+| `CostlierThanExternal` | The pool names a model to compare with, and cost over 1.3 times what that model charges for the same tokens in the idle window | `costPerMillionTokens`, `externalCostPerMillionTokens`, `externalModel` | none: move the traffic, or give the pool more of it | the difference |
 | `OverProvisionedReplicas` | The most requests running and waiting at once in the sizing window fit in fewer replicas than `minReplicas`, at `targetQueueDepth` each | `peakConcurrent`, `targetQueueDepth`, `minReplicas`, `recommendedMinReplicas` | the lower `minReplicas`, never under 1 | the replicas given back |
 | `UnderProvisioned` | Requests waited for more than 10% of the sizing window with the pool at `maxReplicas` | `waitingFraction`, `maxReplicas`, `costIncrease` | `maxReplicas` + 1 | none: it costs more |
 | `OversizedAccelerator` | A whole card's memory peaked at 45% or less in the sizing window | `gpuMemPeak` | half a card (`fractional`, `gpuFraction: "0.5"`) for a pool on one GPU whose class the inventory shows shared by time-slicing, MPS or, for a Standalone pool, KAI; otherwise none: pick a smaller class | half of the GPU cost, where there is a patch |
 | `IdleSandboxTime` | An agent's sandboxes ran for at least a seventh of the sizing window, and sat idle for 70% or more of that; and either `ttlSeconds` is over 900, or the agent has one sandbox that its idle timeout only replaces (`hibernation: Delete`, the default) | `runningHours`, `activeHours`, `idleShare`, `ttlSeconds` | `ttlSeconds: 900`; where the sandbox is replaced, `hibernation: Suspend` with `ttlSeconds` of at most 900. The next request then waits for the sandbox to start | the idle time it gives back |
 | `IdleWarmPool` | An agent keeps `warmReplicas` and had no session in the sizing window | `sessionsSeen`, `warmReplicas` | `warmReplicas: 0`; the first session then waits for a sandbox | not known: warm sandboxes are not priced |
-| `OversizedRequests` | A sandbox service needs over 30% less CPU or memory than it requests: 95th percentile of CPU, peak of memory, plus 20% | the request, the use and the recommendation, for each | the recommended requests | the CPU and memory given back |
+| `OversizedWarmPool` | Fewer sandboxes were claimed in the busiest five minutes of the sizing window than `warmReplicas` keeps | `claimsInFiveMinutes`, `warmReplicas`, `recommendedWarmReplicas` | the lower `warmReplicas` | not known: warm sandboxes are not priced |
+| `UndersizedWarmPool` | Over 10% of the sandboxes claimed found the warm pool empty and had to start | the same, `coldShare` and `costIncrease` | the higher `warmReplicas`, at most doubled | none: it costs more |
+| `OversizedRequests` | A sandbox service, or an agent that sets `sandbox.resources`, needs over 30% less CPU or memory than it requests: 95th percentile of CPU, peak of memory, plus 20% | the request, the use and the recommendation, for each | the recommended requests | the CPU and memory given back |
 | `UndersizedRequests` | It needs over 30% more than it requests | the same, and `costIncrease` | the recommended requests; raise a lower limit too | none: it costs more |
 | `IdleAcceleratorCapacity` | Accelerators of a class have been requested by nothing for the idle window | `class`, `allocatable`, `requested`, `idleFor` | none: remove a node, or let the node pool scale down | their share of the cluster's idle GPU cost |
 | `MissingRuntimeOverhead` | Sandboxes have run for the idle window under a RuntimeClass that declares no overhead | `runtimeClass`, `measuredPerPod` where measured | none: set `overhead.podFixed` on the RuntimeClass | none |
@@ -163,6 +210,9 @@ A pool that is idle gets `IdlePool` only; the other pool rules need traffic to j
 | Pool on a `nim` class | `IdlePool` (no patch) and `OversizedAccelerator`, from the GPU only | dcgm-exporter; the NIM's own metrics are not read | not verified |
 | Ollama pool | `IdlePool` and `OversizedAccelerator`, from the GPU only | dcgm-exporter; Ollama has no request metrics | test data only |
 | Sandboxed agent | `IdleSandboxTime`, `IdleWarmPool` | the platform's own metering | kind (M68): `IdleSandboxTime` and its patch; `IdleWarmPool` on test data only |
+| Warm pool of an agent | `OversizedWarmPool`, `UndersizedWarmPool` | agent-sandbox's own metrics | test data only |
+| Agent that sets `sandbox.resources` | `OversizedRequests`, `UndersizedRequests` | cAdvisor | test data only |
+| Pool that names a model to compare with | `CostlierThanExternal` | vLLM or SGLang metrics, the cost source, LiteLLM's prices | test data only |
 | Sandbox service | `OversizedRequests`, `UndersizedRequests` | cAdvisor | test data only |
 | Accelerators | `IdleAcceleratorCapacity` | none: nodes, pods, ResourceSlices | kind, a simulated GPU (M68c) |
 | Runtime classes | `MissingRuntimeOverhead` | none; cAdvisor for the measured figure | kind (by hand) |

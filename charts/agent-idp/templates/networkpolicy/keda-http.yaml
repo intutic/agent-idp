@@ -1,0 +1,51 @@
+{{- if .Values.operator.env.kedaHTTPNamespace }}
+{{- if and .Values.networkPolicy.enabled .Values.litellm.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-allow-litellm-to-interceptor
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app: litellm}
+  policyTypes: [Egress]
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: {{ .Values.operator.env.kedaHTTPNamespace }}}
+      podSelector:
+        matchLabels: {app.kubernetes.io/name: http-add-on, app.kubernetes.io/component: interceptor}
+    ports:
+    - {protocol: TCP, port: 8080}
+{{- end }}
+---
+# The KEDA HTTP add-on's interceptor holds the router's requests for a Standalone pool at zero. It can
+# reach every pool, whichever tenant's, and routes on a header anyone can write: so only the router may
+# call it, with or without networkPolicy.enabled. The scaler, beside it, reads its counts.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentidp-keda-interceptor
+  namespace: {{ .Values.operator.env.kedaHTTPNamespace }}
+  labels:
+    {{- include "agent-idp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: http-add-on, app.kubernetes.io/component: interceptor}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels: {kubernetes.io/metadata.name: {{ .Release.Namespace }}}
+      podSelector:
+        matchLabels: {app: litellm}
+    ports:
+    - {protocol: TCP, port: 8080}
+  - from:
+    - podSelector:
+        matchLabels: {app.kubernetes.io/name: http-add-on, app.kubernetes.io/component: scaler}
+    ports:
+    - {protocol: TCP, port: 9090}
+{{- end }}

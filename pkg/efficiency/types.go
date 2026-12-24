@@ -56,7 +56,7 @@ type Cost struct {
 // PoolObservation is what was measured about a model pool.
 type PoolObservation struct {
 	Backend          string // RayService, Standalone, AIBrix or NIM
-	CanScaleToZero   bool   // true only for RayService in this release
+	CanScaleToZero   bool   // a RayService, or a Standalone pool behind the KEDA HTTP add-on
 	ReadyFor         time.Duration
 	Replicas         int32
 	MinReplicas      int32
@@ -69,8 +69,18 @@ type PoolObservation struct {
 	GPUShared        bool   // spec.hardware.fractional is not none
 	GPUUtil          Sample // 0..1, average over Windows.Idle
 	GPUMemPeak       Sample // peak used / card memory, over Windows.Sizing
+	PromptTokens     Sample // read over Windows.Idle
+	OutputTokens     Sample // written over Windows.Idle
+	PoolCost         Sample // USD per hour of all its pods; Cost leaves out what stays when it scales to zero
+	External         ExternalPrice
 	Sharing          string // the hardware.fractional value this cluster can serve for the pool's class (timeslice, mps, kai, mig), or empty
 	Cost             Cost
+}
+
+// ExternalPrice is what the model that a pool's owner compares it with costs, in USD per token.
+type ExternalPrice struct {
+	Model         string
+	Input, Output Sample
 }
 
 // AgentObservation is what was measured about an agent's sandboxes.
@@ -81,9 +91,12 @@ type AgentObservation struct {
 	// anyone calls: a shorter timeout then saves nothing.
 	RestartsOnIdle bool
 	WarmReplicas   int32
-	RunningHours   Sample // sandbox_seconds, over Windows.Sizing
-	ActiveHours    Sample // 5-minute buckets with metered activity, over Windows.Sizing
-	SessionsSeen   Sample // live sessions plus sessions with metered activity in Windows.Sizing
+	RunningHours   Sample             // sandbox_seconds, over Windows.Sizing
+	ActiveHours    Sample             // 5-minute buckets with metered activity, over Windows.Sizing
+	SessionsSeen   Sample             // live sessions plus sessions with metered activity in Windows.Sizing
+	ClaimPeak      Sample             // most sandboxes claimed in any five minutes, over Windows.Sizing
+	ColdShare      Sample             // share of the claims that found no warm sandbox, over Windows.Sizing
+	Size           ServiceObservation // sized as a service's sandboxes are; no requests: not judged
 	Cost           Cost
 }
 

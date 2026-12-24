@@ -17,6 +17,7 @@ limitations under the License.
 package sandbox
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -146,6 +147,33 @@ func TestBuildSandboxTemplate(t *testing.T) {
 	np, found, _ := unstructured.NestedMap(u.Object, "spec", "networkPolicy")
 	if !found || len(np) == 0 {
 		t.Error("expected a non-empty networkPolicy")
+	}
+}
+
+// The requests are the harness container's: a sidecar has its own.
+func TestBuildSandboxTemplateResources(t *testing.T) {
+	ma := testAgent()
+	resources := func() map[string]any {
+		t.Helper()
+		u, err := BuildSandboxTemplate(ma, harness.Resolve(ma.Spec.Harness, nil), "http://mockllm:8000/v1", ma.Spec.Model.Model,
+			"default", "kagent", "agentidp-system", nil, nil, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "podTemplate", "spec", "containers")
+		got, _ := containers[0].(map[string]any)["resources"].(map[string]any)
+		return got
+	}
+	if got := resources(); got != nil {
+		t.Errorf("resources = %v, want none", got)
+	}
+	ma.Spec.Sandbox.Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+	}
+	want := map[string]any{"requests": map[string]any{"cpu": "250m"}, "limits": map[string]any{"memory": "1Gi"}}
+	if got := resources(); !reflect.DeepEqual(got, want) {
+		t.Errorf("resources = %v, want %v", got, want)
 	}
 }
 

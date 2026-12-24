@@ -34,7 +34,7 @@ const (
 	memStep = 64 << 20 // bytes
 )
 
-// sized is one resource of a service whose need is far from its request.
+// sized is one resource of a sandbox whose need is far from its request.
 type sized struct {
 	name, label               string
 	request, used, recommends string
@@ -46,6 +46,11 @@ type sized struct {
 // ServiceFindings judges one sandbox service's requests. The second result is why they could not
 // be judged, empty when they could.
 func ServiceFindings(o ServiceObservation, w Windows) ([]v1beta1.EfficiencyFinding, string) {
+	return sizeFindings(o, w, `{"spec":{"resources":%s}}`)
+}
+
+// sizeFindings judges requests, which stand at patch's %s in the target.
+func sizeFindings(o ServiceObservation, w Windows, patch string) ([]v1beta1.EfficiencyFinding, string) {
 	if o.ReadyFor < w.Sizing {
 		return nil, v1beta1.ReasonWindowNotElapsed
 	}
@@ -80,7 +85,7 @@ func ServiceFindings(o ServiceObservation, w Windows) ([]v1beta1.EfficiencyFindi
 
 	var found []v1beta1.EfficiencyFinding
 	if len(over) > 0 {
-		f := resize(v1beta1.FindingOversizedRequests, over, w, "Far less is used than requested", "Lower the requests to the recommended sizes.")
+		f := resize(v1beta1.FindingOversizedRequests, over, w, "Far less is used than requested", "Lower the requests to the recommended sizes.", patch)
 		hourly := Sample{}
 		for _, s := range over {
 			if s.hourly.Known {
@@ -91,23 +96,23 @@ func ServiceFindings(o ServiceObservation, w Windows) ([]v1beta1.EfficiencyFindi
 		found = append(found, *f)
 	}
 	if len(under) > 0 {
-		f := resize(v1beta1.FindingUndersizedRequests, under, w, "More is used than requested", "Raise the requests, and any lower limit; this costs more.")
+		f := resize(v1beta1.FindingUndersizedRequests, under, w, "More is used than requested", "Raise the requests, and any lower limit; this costs more.", patch)
 		f.Evidence = append(f.Evidence, evidence("costIncrease", "true")...)
 		found = append(found, *f)
 	}
 	return found, ""
 }
 
-func resize(kind v1beta1.EfficiencyFindingType, all []sized, w Windows, seen, do string) *v1beta1.EfficiencyFinding {
+func resize(kind v1beta1.EfficiencyFindingType, all []sized, w Windows, seen, do, patch string) *v1beta1.EfficiencyFinding {
 	f := finding(kind, v1beta1.ConfidenceHigh, w.Sizing)
-	said, patch := make([]string, 0, len(all)), make([]string, 0, len(all))
+	said, requests := make([]string, 0, len(all)), make([]string, 0, len(all))
 	for _, s := range all {
 		said = append(said, fmt.Sprintf("%s %s of %s", s.label, s.used, s.request))
-		patch = append(patch, fmt.Sprintf("%q:%q", s.name, s.recommends))
+		requests = append(requests, fmt.Sprintf("%q:%q", s.name, s.recommends))
 		f.Evidence = append(f.Evidence, evidence(s.name+"Request", s.request, s.usedName, s.used, s.name+"Recommended", s.recommends)...)
 	}
 	f.Summary = fmt.Sprintf("%s in %s: %s. %s", seen, Hours(w.Sizing), strings.Join(said, ", "), do)
-	f.Patch = `{"spec":{"resources":{"requests":{` + strings.Join(patch, ",") + `}}}}`
+	f.Patch = fmt.Sprintf(patch, `{"requests":{`+strings.Join(requests, ",")+`}}`)
 	return f
 }
 

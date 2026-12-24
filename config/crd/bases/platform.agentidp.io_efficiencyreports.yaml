@@ -136,6 +136,9 @@ spec:
                       - IdleAcceleratorCapacity
                       - MissingRuntimeOverhead
                       - IdleCluster
+                      - OversizedWarmPool
+                      - UndersizedWarmPool
+                      - CostlierThanExternal
                       type: string
                   required:
                   - since
@@ -209,6 +212,18 @@ spec:
                 x-kubernetes-validations:
                 - message: lastTransitionTime must be an RFC 3339 time
                   rule: self.all(c, c.lastTransitionTime > timestamp(0))
+              costPerMillionTokens:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  costPerMillionTokens is what a model pool cost in USD for each million tokens it read or wrote,
+                  over the idle window; absent when the cost or the tokens are not known.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: must be a quantity
+                  rule: isQuantity(string(self))
               costSource:
                 description: costSource is where the money figures come from.
                 enum:
@@ -271,8 +286,9 @@ spec:
                         rule: isQuantity(string(self))
                     patch:
                       description: |-
-                        patch is a JSON merge patch for the target, for a person to review and apply. Nothing in the
-                        platform applies it.
+                        patch is a JSON merge patch for the target, for a person to review and apply. The operator
+                        applies one itself only where it was told to (efficiency.apply), on an object whose owner
+                        asked for it, and never one from a report it reads.
                       maxLength: 1024
                       type: string
                     summary:
@@ -293,6 +309,9 @@ spec:
                       - IdleAcceleratorCapacity
                       - MissingRuntimeOverhead
                       - IdleCluster
+                      - OversizedWarmPool
+                      - UndersizedWarmPool
+                      - CostlierThanExternal
                       type: string
                     window:
                       description: window is how much history the finding was judged

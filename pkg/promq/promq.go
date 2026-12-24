@@ -19,6 +19,7 @@ limitations under the License.
 package promq
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -34,6 +35,7 @@ import (
 const (
 	byPod    = "by (namespace, pod)"
 	byGPUPod = "by (namespace, pod, exported_namespace, exported_pod)"
+	byPool   = "by (namespace, exported_namespace, warmpool_name)"
 )
 
 // usage selects the pod's own cgroup, not its containers': gVisor runs containers outside theirs,
@@ -49,6 +51,12 @@ const (
 	finished = `{__name__=~"(ray_)?vllm[:_]request_success_total|sglang:num_requests_total"}`
 	waiting  = `{__name__=~"(ray_)?vllm[:_]num_requests_waiting|sglang:num_queue_reqs"}`
 	alive    = `vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total`
+
+	promptTokens = `{__name__=~"((ray_)?vllm[:_]|sglang:)prompt_tokens_total"}`
+	outputTokens = `{__name__=~"((ray_)?vllm[:_]|sglang:)generation_tokens_total"}`
+
+	// claims is agent-sandbox's own count of the sandboxes claimed from each warm pool, cold or warm.
+	claims = `agent_sandbox_claim_creation_total`
 
 	// zero is 0 for each engine that runs.
 	zero = ` or 0 * max ` + byPod + ` ({__name__=~"` + alive + `"})`
@@ -66,11 +74,42 @@ func New(address string) (*Client, error) {
 	return &Client{api: promv1.NewAPI(c)}, nil
 }
 
-// Requests is how many requests each engine completed. A counter can be born with the first request,
-// so what one born in the window started at counts too, and a live engine without one had none.
+// grown is how much counter grew over window. A counter can be born with the first thing it counts, so
+// what one born in the window started at counts too.
+func grown(counter, window string) string {
+	return `(increase(` + counter + `[` + window + `]) + (min_over_time(` + counter + `[` + window + `]) unless ` +
+		counter + ` offset ` + window + `)) or increase(` + counter + `[` + window + `])`
+}
+
+// engineCount is grown for each engine; a live engine without the counter had none.
+func (c *Client) engineCount(ctx context.Context, counter string, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `sum `+byPod+` (`+grown(counter, "%[1]s")+` or 0 * last_over_time({__name__=~"`+alive+`"}[%[1]s]))`, window)
+}
+
+// Requests is how many requests each engine completed.
 func (c *Client) Requests(ctx context.Context, window time.Duration) (map[string]float64, error) {
-	return c.query(ctx, `sum `+byPod+` ((increase(`+finished+`[%[1]s]) + (min_over_time(`+finished+`[%[1]s]) unless `+
-		finished+` offset %[1]s)) or increase(`+finished+`[%[1]s]) or 0 * last_over_time({__name__=~"`+alive+`"}[%[1]s]))`, window)
+	return c.engineCount(ctx, finished, window)
+}
+
+// PromptTokens is how many tokens each engine read.
+func (c *Client) PromptTokens(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.engineCount(ctx, promptTokens, window)
+}
+
+// OutputTokens is how many tokens each engine wrote.
+func (c *Client) OutputTokens(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.engineCount(ctx, outputTokens, window)
+}
+
+// ClaimPeak is the most sandboxes claimed from each warm pool in any five minutes, by "namespace/pool".
+func (c *Client) ClaimPeak(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `max_over_time((sum `+byPool+` (`+grown(claims, "5m")+`))[%s:5m])`, window)
+}
+
+// ColdShare is the share of the claims on each warm pool that found it empty, 0 to 1, by
+// "namespace/pool".
+func (c *Client) ColdShare(ctx context.Context, window time.Duration) (map[string]float64, error) {
+	return c.query(ctx, `sum `+byPool+` (increase(`+claims+`{launch_type="cold"}[%[1]s])) / sum `+byPool+` (increase(`+claims+`[%[1]s]))`, window)
 }
 
 // PeakConcurrent is the most requests each engine ran and queued at once.
@@ -130,6 +169,9 @@ func (c *Client) query(ctx context.Context, expr string, window time.Duration) (
 		namespace, pod := s.Metric["exported_namespace"], s.Metric["exported_pod"]
 		if pod == "" {
 			namespace, pod = s.Metric["namespace"], s.Metric["pod"]
+		}
+		if pool := s.Metric["warmpool_name"]; pool != "" {
+			namespace, pod = cmp.Or(s.Metric["exported_namespace"], s.Metric["namespace"]), pool
 		}
 		v, key := float64(s.Value), string(namespace)+"/"+string(pod)
 		if pod == "" || math.IsNaN(v) || math.IsInf(v, 0) {

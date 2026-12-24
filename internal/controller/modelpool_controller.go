@@ -200,6 +200,9 @@ type ModelPoolReconciler struct {
 	// KubeRayNamespace is where the KubeRay operator runs (it configures a RayService pool through
 	// the head's dashboard and checks its Serve proxy); empty is kuberay-system.
 	KubeRayNamespace string
+	// KEDAHTTPNamespace is where the KEDA HTTP add-on runs. Standalone pools without a floor then
+	// scale to zero; empty keeps a replica of each.
+	KEDAHTTPNamespace string
 }
 
 // +kubebuilder:rbac:groups=platform.agentidp.io,resources=modelpools,verbs=get;list;watch;create;update;patch;delete
@@ -348,6 +351,9 @@ func (r *ModelPoolReconciler) applyPoolNetworkPolicy(ctx context.Context, pool *
 		}
 		netpolicy.AdmitNamespace(np, ns, servingPort, 8080)
 	}
+	if r.scalesToZero(pool) {
+		netpolicy.AdmitNamespace(np, r.KEDAHTTPNamespace, servingPort)
+	}
 	if onRay {
 		netpolicy.AdmitNamespace(np, cmp.Or(r.KubeRayNamespace, "kuberay-system"), servingPort, ray.DashboardPort)
 		if scraper != "" {
@@ -443,7 +449,7 @@ func (r *ModelPoolReconciler) ollamaStandaloneImage() string {
 // routed to endpoint as an OpenAI-compatible upstream serving spec.baseModel, and records the
 // outcome in status (liteLLMModelName + RouterRegistered). Idempotent; a moved endpoint is
 // updated in place. The caller writes status.
-func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platformv1beta1.ModelPool, endpoint, apiKey string) error {
+func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platformv1beta1.ModelPool, endpoint, apiKey string, headers map[string]string) error {
 	if r.LiteLLM == nil {
 		pool.Status.LiteLLMModelName = ""
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionRouterRegistered,
@@ -456,6 +462,7 @@ func (r *ModelPoolReconciler) registerRouter(ctx context.Context, pool *platform
 		UpstreamModel: "openai/" + pool.Spec.BaseModel,
 		APIBase:       endpoint,
 		APIKey:        apiKey,
+		ExtraHeaders:  headers,
 		Info:          map[string]string{"agentidp_pool": pool.Namespace + "/" + pool.Name, "agentidp_engine": poolEngine(pool)},
 	}
 	err := r.LiteLLM.EnsureModel(ctx, spec)
@@ -614,7 +621,7 @@ func (r *ModelPoolReconciler) checkArtifact(
 // A disaggregated pool's prefill step replaces *dep with the decode Deployment, which the caller
 // then reads.
 func (r *ModelPoolReconciler) applyEngine(ctx context.Context, pool *platformv1beta1.ModelPool, load modelsync.Load, pc poolClass,
-	depp **appsv1.Deployment, svc *corev1.Service, port int32, queue string) ([]string, error) {
+	depp **appsv1.Deployment, svc *corev1.Service, port int32, queue string, zero bool) ([]string, error) {
 	claim, err := r.gpuClaim(ctx, pool)
 	if err != nil {
 		return nil, err
@@ -629,7 +636,10 @@ func (r *ModelPoolReconciler) applyEngine(ctx context.Context, pool *platformv1b
 	if queue != "" {
 		kai.Schedule(&dep.Spec.Template, queue)
 	}
-	if pool.Spec.Autoscaling.StandaloneHPA() || pc.autoscaler != "" {
+	if zero {
+		dep.Spec.Replicas = nil // KEDA's
+	}
+	if pool.Spec.Autoscaling.StandaloneHPA() || pc.autoscaler != "" || zero {
 		if err := r.handOffReplicas(ctx, dep.Namespace, dep.Name); err != nil {
 			return nil, err
 		}
@@ -640,7 +650,7 @@ func (r *ModelPoolReconciler) applyEngine(ctx context.Context, pool *platformv1b
 	if err := r.Applier.Apply(ctx, svc, pool); err != nil {
 		return nil, fmt.Errorf("applying Standalone Service: %w", err)
 	}
-	if err := r.reconcilePoolHPA(ctx, pool, dep.Name, pc.autoscaler != ""); err != nil {
+	if err := r.reconcilePoolHPA(ctx, pool, dep.Name, pc.autoscaler != "", zero); err != nil {
 		return nil, err
 	}
 	if err := r.applyPoolNetworkPolicy(ctx, pool, port, pc.class != nil); err != nil {
@@ -682,6 +692,38 @@ func (r *ModelPoolReconciler) buildEngine(ctx context.Context, pool *platformv1b
 	return dep, vllmstandalone.BuildService(pool), vllmstandalone.Endpoint(pool), vllmstandalone.ServingPort, nil
 }
 
+// routeInferencePool is where the router calls the pool, and with which key. In InferencePool mode,
+// once the Gateway path is whole (picker Ready, pool, route and key policy accepted), that is the
+// Gateway, with the pool's route key. Until then it stays the pool's own Service (endpoint), so
+// switching a live pool's routing never interrupts its agents; InferencePoolRouted says what the
+// Gateway path still waits for.
+func (r *ModelPoolReconciler) routeInferencePool(ctx context.Context, pool *platformv1beta1.ModelPool, endpoint string, port int32,
+) (string, string, time.Duration, error) {
+	if !usesInferencePool(pool) {
+		if err := r.cleanupInferencePool(ctx, pool); err != nil {
+			return "", "", 0, err
+		}
+		apimeta.RemoveStatusCondition(&pool.Status.Conditions, conditionInferencePoolRouted)
+		return endpoint, poolUpstreamAPIKey, 0, nil
+	}
+	gwEndpoint, key, routed, msg, err := r.reconcileInferencePool(ctx, pool, port)
+	if err == nil {
+		err = r.reconcileObjectives(ctx, pool)
+	}
+	switch {
+	case err != nil:
+		return "", "", 0, err
+	case routed:
+		setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionTrue, "Routed", "")
+		return gwEndpoint, key, 0, nil
+	case r.GatewayName == "":
+		setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionFalse, reasonGatewayNotConfigured, msg)
+		return endpoint, poolUpstreamAPIKey, 0, nil
+	}
+	setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionFalse, "Waiting", msg)
+	return endpoint, poolUpstreamAPIKey, inferencePoolRequeue, nil
+}
+
 // polls the Deployment for readiness.
 func (r *ModelPoolReconciler) reconcileStandalone(
 	ctx context.Context, pool *platformv1beta1.ModelPool, artifact *platformv1beta1.ModelArtifact,
@@ -719,42 +761,32 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	loaded, err := r.applyEngine(ctx, pool, load, pc, &dep, svc, port, queue)
+	// zero: the pool may stop, because the router's calls to it go through the interceptor.
+	zero, routed := r.scalesToZero(pool), false
+	if zero {
+		if routed, err = r.applyInterceptorRoute(ctx, pool, svc.Name, port); err != nil {
+			return ctrl.Result{}, err
+		}
+		zero = conditionTrue(pool.Status.Conditions, conditionScaleToZeroRouted)
+		routed = routed || zero
+	}
+	loaded, err := r.applyEngine(ctx, pool, load, pc, &dep, svc, port, queue, zero)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	// InferencePool mode: once the Gateway path is whole (picker Ready, pool, route and key
-	// policy accepted) the router calls the pool there, with the pool's route key. Until then it
-	// keeps calling the pool's Service, so switching a live pool's routing never interrupts its
-	// agents; InferencePoolRouted says what the Gateway path still waits for.
-	routeKey, requeue := poolUpstreamAPIKey, time.Duration(0)
-	if usesInferencePool(pool) {
-		gwEndpoint, key, routed, msg, err := r.reconcileInferencePool(ctx, pool, port)
-		if err == nil {
-			err = r.reconcileObjectives(ctx, pool)
-		}
-		switch {
-		case err != nil:
-			return ctrl.Result{}, err
-		case routed:
-			endpoint, routeKey = gwEndpoint, key
-			setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionTrue, "Routed", "")
-		case r.GatewayName == "":
-			setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionFalse, reasonGatewayNotConfigured, msg)
-		default:
-			setCondition(&pool.Status.Conditions, pool.Generation, conditionInferencePoolRouted, metav1.ConditionFalse, "Waiting", msg)
-			requeue = inferencePoolRequeue
-		}
-	} else if err := r.cleanupInferencePool(ctx, pool); err != nil {
+	endpoint, routeKey, requeue, err := r.routeInferencePool(ctx, pool, endpoint, port)
+	if err != nil {
 		return ctrl.Result{}, err
-	} else {
-		apimeta.RemoveStatusCondition(&pool.Status.Conditions, conditionInferencePoolRouted)
 	}
 
 	pool.Status.ServingEndpoint = endpoint
 	live, reason, msg, err := r.servingDeployments(ctx, pool, dep.Name)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	serving := "DeploymentReady"
+	if why := asleep(live, time.Now()); zero && reason != "" && why != "" {
+		reason, serving = "", why
 	}
 	if reason != "" {
 		pool.Status.Replicas = 0
@@ -775,11 +807,20 @@ func (r *ModelPoolReconciler) reconcileStandalone(
 	pool.Status.Replicas = live.Status.ReadyReplicas
 	pool.Status.HeadReady = true // Standalone has no separate head; the single Deployment IS the pool.
 	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
-		metav1.ConditionTrue, "DeploymentReady", "")
-	pool.Status.ServingEndpoint = endpoint
-	registerErr := r.registerRouter(ctx, pool, endpoint, routeKey)
+		metav1.ConditionTrue, serving, msg)
+	var headers map[string]string
+	if routed {
+		endpoint, headers = r.interceptorEndpoint(), poolHeaders(pool)
+	}
+	registerErr := r.registerRouter(ctx, pool, endpoint, routeKey, headers)
 	if registerErr == nil {
 		registerErr = r.registerAdapters(ctx, pool, loaded)
+	}
+	if r.scalesToZero(pool) {
+		requeue = modelPoolRequeueInterval // nothing watches the route or the Deployment
+	}
+	if err := r.settleInterceptorRoute(ctx, pool, svc.Name, routed, zero, registerErr == nil); err != nil {
+		return ctrl.Result{}, err
 	}
 	if err := r.Status().Update(ctx, pool); err != nil {
 		return ctrl.Result{}, err
@@ -854,7 +895,7 @@ func (r *ModelPoolReconciler) reconcileRayService(
 		pool.Status.HeadReady = true
 		setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing,
 			metav1.ConditionTrue, "RayServiceRunning", "")
-		registerErr := r.registerRouter(ctx, pool, pool.Status.ServingEndpoint, poolUpstreamAPIKey)
+		registerErr := r.registerRouter(ctx, pool, pool.Status.ServingEndpoint, poolUpstreamAPIKey, nil)
 		if err := r.Status().Update(ctx, pool); err != nil {
 			return ctrl.Result{}, err
 		}

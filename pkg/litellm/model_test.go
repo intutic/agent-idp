@@ -19,6 +19,7 @@ package litellm
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -138,5 +139,26 @@ func TestDeleteModelIsIdempotent(t *testing.T) {
 	_, err := c.GetModel(ctx, "pool-ns-pool")
 	if !IsModelNotFound(err) {
 		t.Fatalf("GetModel after delete = %v, want not-found", err)
+	}
+}
+
+func TestModelPrices(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/model/info" || r.URL.RawQuery != "" {
+			t.Errorf("asked %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"data":[
+			{"model_name":"gpt-small","model_info":{"id":"1"}},
+			{"model_name":"gpt-small","model_info":{"id":"2","input_cost_per_token":1.5e-07,"output_cost_per_token":6e-07}},
+			{"model_name":"gpt-small","model_info":{"id":"3","input_cost_per_token":9,"output_cost_per_token":9}},
+			{"model_name":"half","model_info":{"id":"4","input_cost_per_token":1e-07,"output_cost_per_token":null}},
+			{"model_name":"pool-a-b","model_info":{"id":"pool-a-b","input_cost_per_token":0,"output_cost_per_token":0}}]}`))
+	}))
+	defer srv.Close()
+	got, err := NewClient(srv.URL, "sk-master", nil).ModelPrices(context.Background())
+	// A model priced at nothing is one LiteLLM knows no price for.
+	want := map[string]ModelPrice{"gpt-small": {InputPerToken: 1.5e-07, OutputPerToken: 6e-07}}
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("got %v, %v, want %v", got, err, want)
 	}
 }

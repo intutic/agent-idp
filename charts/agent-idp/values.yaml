@@ -111,14 +111,23 @@ operator:
     # http://prometheus-server.monitoring.svc.cluster.local, namespace monitoring.
     prometheusAddress: ""
     prometheusNamespace: ""
+    # kedaHTTPNamespace: where the KEDA HTTP add-on runs. Empty = a Standalone ModelPool always keeps a
+    # replica. Set, every Standalone pool with minReplicas 0 and scaleToZero true, which are the
+    # defaults, stops when idle and starts on the next request; the router's calls to it then pass the
+    # add-on's interceptor. The chart restricts the interceptor to its own LiteLLM pods, always: it
+    # can reach every pool. An interceptor that has other callers, such as a LiteLLM you run
+    # elsewhere, needs a NetworkPolicy of its own for them.
+    kedaHTTPNamespace: ""
     # efficiency: judge every pool, sandboxed agent, sandbox service, fleet cluster and the cluster
-    # itself for idle and mis-sized capacity, and write an EfficiencyReport for each. It recommends
-    # and changes nothing. Usage comes from the Prometheus above, which every pool's NetworkPolicy
+    # itself for idle and mis-sized capacity, and write an EfficiencyReport for each. It changes
+    # nothing, unless apply is true: then a finding that only stops what is idle is applied, once, to
+    # an object annotated platform.agentidp.io/efficiency: apply. Usage comes from the Prometheus above, which every pool's NetworkPolicy
     # then admits; prometheusAddress "none" judges without it, so not the pools and services.
     # Durations are Go's (168h, not 7d); empty = every 15m (at least 10s), idle for 24h, sized on
     # 168h (each at least 1m).
     efficiency:
       enabled: false
+      apply: false
       interval: ""
       idleWindow: ""
       sizingWindow: ""

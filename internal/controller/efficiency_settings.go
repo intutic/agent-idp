@@ -30,6 +30,8 @@ type EfficiencySettings struct {
 	// Interval is how often every target is judged; IdleWindow how long something must be idle, and
 	// SizingWindow how long its use must be seen, before there is a finding.
 	Interval, IdleWindow, SizingWindow time.Duration
+	// Apply lets owners have the findings that stop idle capacity applied (AnnotationEfficiency).
+	Apply bool
 	// PrometheusAddress is empty when there is no Prometheus: what needs its measurements is not judged.
 	PrometheusAddress string
 	// CostProvider is opencost, kubecost or empty: no money in the reports.
@@ -47,6 +49,13 @@ func EfficiencySettingsFromEnv(getenv func(string) string) (EfficiencySettings, 
 		return EfficiencySettings{}, fmt.Errorf("EFFICIENCY_ENABLED %q is neither true nor false", v)
 	}
 	s := EfficiencySettings{Enabled: true, CostProvider: getenv("COST_PROVIDER"), CostAddress: getenv("COST_ADDRESS")}
+	switch v := getenv("EFFICIENCY_APPLY"); v {
+	case "", "false":
+	case "true":
+		s.Apply = true
+	default:
+		return EfficiencySettings{}, fmt.Errorf("EFFICIENCY_APPLY %q is neither true nor false", v)
+	}
 	if a := cmp.Or(getenv("PROMETHEUS_ADDRESS"), defaultPrometheusAddress); a != "none" {
 		s.PrometheusAddress = a
 	}

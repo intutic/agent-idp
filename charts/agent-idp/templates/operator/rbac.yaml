@@ -390,6 +390,18 @@ rules:
   - update
   - watch
 - apiGroups:
+  - http.keda.sh
+  resources:
+  - interceptorroutes
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - keda.sh
   resources:
   - scaledobjects

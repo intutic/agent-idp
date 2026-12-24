@@ -38,7 +38,7 @@ export type Finding = {
 };
 export type EfficiencyReport = {
   namespace: string; name: string; target: { kind: string; namespace?: string; name: string }; cluster?: string; operator?: string;
-  evaluated: boolean; reason?: string; costSource?: string; monthlyCost?: string; monthlySavings?: string; findings?: Finding[];
+  evaluated: boolean; reason?: string; costSource?: string; monthlyCost?: string; monthlySavings?: string; costPerMillionTokens?: string; findings?: Finding[];
 };
 export type Me = { username: string; groups?: string[] };
 

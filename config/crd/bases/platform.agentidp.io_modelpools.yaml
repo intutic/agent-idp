@@ -97,7 +97,9 @@ spec:
                     default: 0
                     description: |-
                       minReplicas is the minimum Ray Serve replica count. 0 enables scale-to-zero for
-                      worker pods; the RayService head pod never scales to zero regardless of this value.
+                      worker pods; the RayService head pod never scales to zero regardless of this value. A
+                      Standalone pool keeps one replica at 0, unless the operator runs with the KEDA HTTP add-on
+                      (docs/guides/modelpool-autoscaling.md).
                     format: int32
                     minimum: 0
                     type: integer

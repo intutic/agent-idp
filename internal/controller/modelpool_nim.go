@@ -143,7 +143,7 @@ func (r *ModelPoolReconciler) reconcileNIM(ctx context.Context, pool *platformv1
 	pool.Status.Replicas = int32(available)
 	pool.Status.HeadReady = true
 	setCondition(&pool.Status.Conditions, pool.Generation, platformv1beta1.ConditionServing, metav1.ConditionTrue, "NIMServiceReady", "")
-	registerErr := r.registerRouter(ctx, pool, pool.Status.ServingEndpoint, poolUpstreamAPIKey)
+	registerErr := r.registerRouter(ctx, pool, pool.Status.ServingEndpoint, poolUpstreamAPIKey, nil)
 	if err := r.Status().Update(ctx, pool); err != nil {
 		return ctrl.Result{}, err
 	}

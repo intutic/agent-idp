@@ -41,6 +41,7 @@ import (
 
 	platformv1beta1 "github.com/intutic/agent-idp/api/v1beta1"
 	"github.com/intutic/agent-idp/pkg/efficiency"
+	"github.com/intutic/agent-idp/pkg/litellm"
 )
 
 // fakeEfficiencySources is a Prometheus and a cost source that answer from memory.
@@ -50,6 +51,8 @@ type fakeEfficiencySources struct {
 	idleGPU  efficiency.Sample
 	utilErr  error
 	costErr  error
+	prices   map[string]litellm.ModelPrice
+	priceErr error
 	asked    map[string]time.Duration // signal -> window
 	calls    int
 	deadline time.Duration // the longest any call was given
@@ -99,6 +102,22 @@ func (f *fakeEfficiencySources) MemPeak(ctx context.Context, w time.Duration) (m
 }
 func (f *fakeEfficiencySources) Seen(ctx context.Context, w time.Duration) (map[string]float64, error) {
 	return f.answer(ctx, signalSeen, w)
+}
+func (f *fakeEfficiencySources) PromptTokens(ctx context.Context, w time.Duration) (map[string]float64, error) {
+	return f.answer(ctx, signalPromptTokens, w)
+}
+func (f *fakeEfficiencySources) OutputTokens(ctx context.Context, w time.Duration) (map[string]float64, error) {
+	return f.answer(ctx, signalOutputTokens, w)
+}
+func (f *fakeEfficiencySources) ClaimPeak(ctx context.Context, w time.Duration) (map[string]float64, error) {
+	return f.answer(ctx, signalClaimPeak, w)
+}
+func (f *fakeEfficiencySources) ColdShare(ctx context.Context, w time.Duration) (map[string]float64, error) {
+	return f.answer(ctx, signalColdShare, w)
+}
+func (f *fakeEfficiencySources) ModelPrices(ctx context.Context) (map[string]litellm.ModelPrice, error) {
+	f.note(ctx, "ModelPrices", 0)
+	return maps.Clone(f.prices), f.priceErr
 }
 func (f *fakeEfficiencySources) PodCosts(ctx context.Context, w time.Duration) (map[string]efficiency.Cost, error) {
 	f.note(ctx, "PodCosts", w)
@@ -197,6 +216,52 @@ var _ = Describe("EfficiencyEvaluator", func() {
 		return apimeta.FindStatusCondition(r.Status.Conditions, platformv1beta1.ConditionEvaluated)
 	}
 
+	It("lets an idle Standalone pool scale to zero where the cluster can wake it, by itself when asked", func(ctx SpecContext) {
+		pool, pod := newPool(ctx, "sleepy", 8*testDay)
+		sources.set(signalRequests, pod, 0)
+		Expect(e.EvaluateOnce(ctx)).To(Succeed())
+		Expect(get(ctx, "modelpool-sleepy").Status.Findings).To(ConsistOf(HaveField("Patch", "")))
+
+		pool.Annotations = map[string]string{platformv1beta1.AnnotationEfficiency: platformv1beta1.EfficiencyApply}
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		e.StandaloneToZero, e.Settings.Apply = true, true
+		Expect(e.EvaluateOnce(ctx)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), pool)).To(Succeed())
+		Expect(pool.Spec.Autoscaling.MinReplicas).To(BeZero())
+		Expect(pool.Annotations[platformv1beta1.AnnotationEfficiencyApplied]).To(ContainSubstring(`"undo":{"spec":{"autoscaling":{"minReplicas":1}`))
+	})
+
+	It("prices a pool's tokens, and compares them with the model its owner names", func(ctx SpecContext) {
+		e.Prices = sources
+		pool, pod := newPool(ctx, "priced", 8*testDay)
+		plain, plainPod := newPool(ctx, "unnamed", 8*testDay)
+		_ = plain
+		for _, key := range []string{pod, plainPod} {
+			sources.set(signalRequests, key, 900)
+			sources.set(signalPromptTokens, key, 24e6)
+			sources.set(signalOutputTokens, key, 24e6)
+			sources.costs[key] = totalCost(1)
+		}
+		Expect(e.EvaluateOnce(ctx)).To(Succeed())
+		Expect(sources.asked).NotTo(HaveKey("ModelPrices"), "no pool names a model")
+		Expect(get(ctx, "modelpool-priced").Status.CostPerMillionTokens.String()).To(Equal("500m"))
+
+		pool.Annotations = map[string]string{platformv1beta1.AnnotationCompareModel: "gpt-small"}
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		sources.prices = map[string]litellm.ModelPrice{"gpt-small": {InputPerToken: 1e-07, OutputPerToken: 4e-07}}
+		Expect(e.EvaluateOnce(ctx)).To(Succeed())
+		Expect(sources.asked).To(HaveKey("ModelPrices"))
+		Expect(sources.deadline).To(BeNumerically("<=", 10*time.Second))
+		Expect(get(ctx, "modelpool-priced").Status.Findings).To(ConsistOf(And(
+			HaveField("Type", platformv1beta1.FindingCostlierThanExternal), HaveField("MonthlySavings.String()", "370"))))
+		Expect(get(ctx, "modelpool-unnamed").Status.Findings).To(BeEmpty())
+
+		sources.priceErr = errors.New("connection refused")
+		Expect(e.EvaluateOnce(ctx)).To(MatchError(ContainSubstring("asking LiteLLM: connection refused")))
+		Expect(evaluated(get(ctx, "modelpool-priced")).Reason).To(Equal(platformv1beta1.ReasonSourceUnavailable))
+		Expect(get(ctx, "modelpool-priced").Status.Findings).To(HaveLen(1), "kept while the source is away")
+	})
+
 	It("offers a barely used GPU's pool the sharing the cluster has, as a patch the API takes", func(ctx SpecContext) {
 		inv := &platformv1beta1.PlatformInventory{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}}
 		Expect(k8sClient.Create(ctx, inv)).To(Succeed())
@@ -244,11 +309,12 @@ var _ = Describe("EfficiencyEvaluator", func() {
 		Expect(cycles).To(BeNumerically(">", 0))
 
 		By("asking each source once, and never for longer than ten seconds")
-		Expect(sources.calls).To(Equal(10))
+		Expect(sources.calls).To(Equal(14))
 		Expect(sources.deadline).To(And(BeNumerically(">", 0), BeNumerically("<=", 10*time.Second)))
 		Expect(sources.asked).To(Equal(map[string]time.Duration{signalRequests: testDay, signalGPUUtil: testDay, "PodCosts": testDay, "IdleGPUCost": testDay,
 			signalPeakConcurrent: 7 * testDay, signalWaitingFraction: 7 * testDay, signalGPUMemPeak: 7 * testDay, signalCPUP95: 7 * testDay,
-			signalMemPeak: 7 * testDay, signalSeen: 7*testDay + 2*time.Minute}))
+			signalMemPeak: 7 * testDay, signalSeen: 7*testDay + 2*time.Minute,
+			signalPromptTokens: testDay, signalOutputTokens: testDay, signalClaimPeak: 7 * testDay, signalColdShare: 7 * testDay}))
 
 		By("a second cycle whose cost differs by less than the rounding")
 		now = now.Add(time.Minute)

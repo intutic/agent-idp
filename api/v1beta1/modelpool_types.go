@@ -39,10 +39,13 @@ type ModelPoolAdapter struct {
 // replica-count changes are not propagated by KubeRay, only serveConfigV2-level changes apply in
 // place). Under Standalone, maxReplicas above max(minReplicas, 1) gives the serving Deployment a
 // HorizontalPodAutoscaler on CPU utilization (targetCPUUtilizationPercentage), which then owns
-// its replica count; otherwise the pool runs max(minReplicas, 1) replicas.
+// its replica count; otherwise the pool runs max(minReplicas, 1) replicas. Where the operator runs
+// with the KEDA HTTP add-on, a Standalone pool with minReplicas 0 and scaleToZero scales to zero too.
 type ModelPoolAutoscaling struct {
 	// minReplicas is the minimum Ray Serve replica count. 0 enables scale-to-zero for
-	// worker pods; the RayService head pod never scales to zero regardless of this value.
+	// worker pods; the RayService head pod never scales to zero regardless of this value. A
+	// Standalone pool keeps one replica at 0, unless the operator runs with the KEDA HTTP add-on
+	// (docs/guides/modelpool-autoscaling.md).
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=0
 	// +optional
@@ -95,7 +98,7 @@ func (a ModelPoolAutoscaling) ScalesOnQueueDepth() bool {
 }
 
 // StandaloneReplicas is the replica count a Standalone pool runs without an autoscaler, and the
-// floor it scales from with one: never zero (a Standalone pool does not scale to zero).
+// floor it scales from with one: never zero, except behind the KEDA HTTP add-on, which sets its own.
 func (a ModelPoolAutoscaling) StandaloneReplicas() int32 { return max(a.MinReplicas, 1) }
 
 // StandaloneHPA reports whether a Standalone pool scales with a HorizontalPodAutoscaler: its

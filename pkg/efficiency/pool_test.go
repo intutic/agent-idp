@@ -103,6 +103,11 @@ func TestPoolFindings(t *testing.T) {
 	floor := want{v1beta1.FindingOverProvisionedReplicas, v1beta1.ConfidenceHigh, "370", `{"spec":{"autoscaling":{"minReplicas":1}}}`}
 	accel := want{v1beta1.FindingOversizedAccelerator, v1beta1.ConfidenceMedium, "290", share}
 
+	compare := func(o *PoolObservation, input, output float64) {
+		o.PoolCost, o.PromptTokens, o.OutputTokens = Known(1), Known(24e6), Known(24e6)
+		o.External = ExternalPrice{Model: "gpt-small", Input: Known(input / 1e6), Output: Known(output / 1e6)}
+	}
+
 	for _, tc := range []struct {
 		name   string
 		change func(*PoolObservation)
@@ -150,6 +155,17 @@ func TestPoolFindings(t *testing.T) {
 		{"GPU memory used", func(o *PoolObservation) { o.GPUMemPeak = Known(0.46) }, nil, ""},
 		{"GPU memory unknown", func(o *PoolObservation) { o.GPUMemPeak = Sample{} }, nil, ""},
 
+		// A million tokens an hour in and as many out: $1 here, $0.50 at the named model's prices.
+		{"costlier than the model it is compared with", func(o *PoolObservation) { compare(o, 0.1, 0.4) },
+			[]want{{v1beta1.FindingCostlierThanExternal, v1beta1.ConfidenceMedium, "370", ""}}, ""},
+		{"as costly as the model it is compared with", func(o *PoolObservation) { compare(o, 0.3, 0.5) }, nil, ""},
+		{"compared with a model of unknown price", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.External.Output = Sample{} }, nil, ""},
+		{"compared at an unknown cost", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.PoolCost = Sample{} }, nil, ""},
+		{"compared with its tokens unknown", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.PromptTokens = Sample{} }, nil, ""},
+		{"idle outranks the comparison", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.Requests = Known(0) }, []want{idle}, ""},
+		{"compared within the sizing window", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.ReadyFor = 2 * day },
+			[]want{{v1beta1.FindingCostlierThanExternal, v1beta1.ConfidenceMedium, "370", ""}}, ""},
+
 		{"ready for less than the idle window", func(o *PoolObservation) { o.Requests, o.ReadyFor = Known(0), 23*time.Hour }, nil, v1beta1.ReasonWindowNotElapsed},
 		{"ready for less than the sizing window", func(o *PoolObservation) {
 			o.PeakConcurrent, o.GPUMemPeak, o.ReadyFor = Known(1), Known(0.2), 2*day
@@ -173,5 +189,28 @@ func TestUnderProvisionedSaysItCostsMore(t *testing.T) {
 		Requests: Known(9), WaitingFraction: Known(0.5)}, windows)
 	if len(got) != 1 || !slices.Contains(got[0].Evidence, v1beta1.EfficiencyEvidence{Name: "costIncrease", Value: "true"}) {
 		t.Errorf("got %+v, want one finding marked costIncrease", got)
+	}
+}
+
+func TestCostPerMillionTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		o    PoolObservation
+		want string
+	}{
+		{"a dollar an hour for two million tokens", PoolObservation{PoolCost: Known(1), PromptTokens: Known(24e6), OutputTokens: Known(24e6)}, "500m"},
+		{"two significant digits", PoolObservation{PoolCost: Known(1), PromptTokens: Known(1e6), OutputTokens: Known(6e6)}, "3400m"},
+		{"far below a cent", PoolObservation{PoolCost: Known(0.001), PromptTokens: Known(24e6), OutputTokens: Known(24e6)}, "500u"},
+		{"no tokens", PoolObservation{PoolCost: Known(1), PromptTokens: Known(0), OutputTokens: Known(0)}, ""},
+		{"tokens unknown", PoolObservation{PoolCost: Known(1), PromptTokens: Known(24e6)}, ""},
+		{"cost unknown", PoolObservation{PromptTokens: Known(24e6), OutputTokens: Known(24e6)}, ""},
+	} {
+		got := ""
+		if q := CostPerMillionTokens(tc.o, windows); q != nil {
+			got = q.String()
+		}
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
