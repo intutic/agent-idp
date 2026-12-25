@@ -226,6 +226,11 @@ real: they were read on an NVIDIA L4, outside Kubernetes, from vLLM (alone and i
 dcgm-exporter. Not seen there are the `namespace` and `pod` labels that the exporter adds on a node. The GPU
 findings need them, so check for them on your own `DCGM_FI_DEV_GPU_UTIL_RATIO` series first.
 
+`hack/gpu-gate/gate.sh` runs the rules on a real card without a node, in a rented container: vLLM, Ollama
+and SGLang serve in turn, the real dcgm-exporter names their pods (a stand-in answers for the kubelet),
+and the findings are made from what Prometheus scraped. It proves no scheduling, no device plugin and no
+GPU let go at zero.
+
 ## A fleet
 
 Turn the feature on at each OCM member as above, and at the hub. After each cycle a member copies its
