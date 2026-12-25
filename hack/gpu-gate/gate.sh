@@ -101,7 +101,8 @@ nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | 
 UUID="$(nvidia-smi --query-gpu=uuid --format=csv,noheader | head -1)"
 [ -n "${SKIP_INSTALL:-}" ] || { log "installing"; install_tools >"$OUT/install.log" 2>&1; { install_exporter; command -v ollama >/dev/null || install_ollama; } >>"$OUT/install.log" 2>&1; }
 
-(install_sglang >"$OUT/install-sglang.log" 2>&1; echo "rc=$?" >"$OUT/sglang.rc") & # slow: beside the first stages
+{ install_sglang && echo ok || echo failed; } >"$OUT/install-sglang.log" 2>&1 & # slow: beside the first stages
+SGLANG_INSTALL=$!
 
 echo '[]' >"$W/pods.json"; rm -f "$W/kubelet.sock"
 podresources "$W/kubelet.sock" "$W/pods.json" >"$OUT/podresources.log" 2>&1 &
@@ -126,7 +127,7 @@ load 8001 $(( SECONDS_IN_WINDOW + 60 )); judge shared a/vllm/timeslice=,b/vllm/t
 kill "$A" "$ENGINE"; wait "$A" "$ENGINE" || true; exporter
 
 solo o ollama 8003 "$OLLAMA_MODEL"; kill "$ENGINE"; wait "$ENGINE" || true
-until [ -f "$OUT/sglang.rc" ]; do sleep 5; done
-if grep -qx rc=0 "$OUT/sglang.rc"; then solo s sglang 8004; else log "sglang: SKIP, it did not install"; fi
+wait "$SGLANG_INSTALL"
+if [ "$(tail -1 "$OUT/install-sglang.log")" = ok ]; then solo s sglang 8004; else log "sglang: SKIP, it did not install"; fi
 log "ALL DONE, failed=$FAILED"
 exit "$FAILED"
