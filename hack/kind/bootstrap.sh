@@ -197,6 +197,8 @@ done
 # before Cilium is installed below, so this only costs it the timeout.
 kubectl wait --for=condition=Ready nodes --all --timeout=30s 2>/dev/null || true
 
+# One operator replica: the two of the chart's default need two nodes (they share a host port), so
+# --wait never returns on kind-ci.yaml's single node.
 log "2/15: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
 helm repo update cilium >/dev/null
@@ -205,6 +207,7 @@ helm upgrade --install cilium cilium/cilium --version "${CILIUM_VERSION}" \
   --set kubeProxyReplacement=false \
   --set image.pullPolicy=IfNotPresent \
   --set ipam.mode=kubernetes \
+  --set operator.replicas=1 \
   --wait --timeout 5m
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
 fi
