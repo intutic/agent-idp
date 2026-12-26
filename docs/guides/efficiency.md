@@ -203,17 +203,17 @@ A pool that is idle gets `IdlePool` only; the other pool rules need traffic to j
 
 | What | Findings | Signal | Proven |
 |---|---|---|---|
-| vLLM pool, Standalone | `IdlePool` (no patch), `OverProvisionedReplicas`, `UnderProvisioned`, `OversizedAccelerator` | vLLM metrics; dcgm-exporter for GPUs | kind, vLLM on CPU (M68b); a real A40 (`hack/gpu-gate`): `IdlePool`, `OversizedAccelerator` |
-| vLLM pool, RayService | the same, and `IdlePool` with a patch | the same | kind, Ray with a stand-in model on a simulated GPU (M68c): `IdlePool` and its patch, `OversizedAccelerator` |
+| vLLM pool, Standalone | `IdlePool` (a patch only [with the KEDA HTTP add-on](modelpool-autoscaling.md#standalone-scaling-to-zero)), `OverProvisionedReplicas`, `UnderProvisioned`, `OversizedAccelerator` | vLLM metrics; dcgm-exporter for GPUs | kind, vLLM on CPU: `IdlePool`, `OverProvisionedReplicas` and its patch (M68b), `IdlePool` applied by the operator (M70); a real A40 (`hack/gpu-gate`): `IdlePool`, `OversizedAccelerator`; `UnderProvisioned` on test data only |
+| vLLM pool, RayService | the same, and `IdlePool` always with a patch | the same | kind, Ray with a stand-in model on a simulated GPU (M68c): `IdlePool` and its patch, `OversizedAccelerator` |
 | SGLang pool | those of a Standalone vLLM pool | SGLang metrics; dcgm-exporter for GPUs | a real A40 (`hack/gpu-gate`): `IdlePool`, `OversizedAccelerator`; the others on test data only |
-| Pool on an `aibrix` class | those of a Standalone vLLM pool, which it is | the same | test data only |
+| Pool on an `aibrix` class | those of a Standalone vLLM pool, `IdlePool` never with a patch | the same | kind, AIBrix with vLLM on CPU (by hand): `IdlePool`, `OverProvisionedReplicas` |
 | Pool on a `nim` class | `IdlePool` (no patch) and `OversizedAccelerator`, from the GPU only | dcgm-exporter; the NIM's own metrics are not read | not verified |
 | Ollama pool | `IdlePool` and `OversizedAccelerator`, from the GPU only | dcgm-exporter; Ollama has no request metrics | a real A40 (`hack/gpu-gate`): both |
-| Sandboxed agent | `IdleSandboxTime`, `IdleWarmPool` | the platform's own metering | kind (M68): `IdleSandboxTime` and its patch; `IdleWarmPool` on test data only |
-| Warm pool of an agent | `OversizedWarmPool`, `UndersizedWarmPool` | agent-sandbox's own metrics | test data only |
-| Agent that sets `sandbox.resources` | `OversizedRequests`, `UndersizedRequests` | cAdvisor | test data only |
-| Pool that names a model to compare with | `CostlierThanExternal` | vLLM or SGLang metrics, the cost source, LiteLLM's prices | test data only |
-| Sandbox service | `OversizedRequests`, `UndersizedRequests` | cAdvisor | test data only |
+| Sandboxed agent | `IdleSandboxTime`, `IdleWarmPool` | the platform's own metering | kind: `IdleSandboxTime` and its patch (M68), `IdleWarmPool` applied by the operator (M69) |
+| Warm pool of an agent | `OversizedWarmPool`, `UndersizedWarmPool` | agent-sandbox's own metrics | kind (M69): `OversizedWarmPool`; `UndersizedWarmPool` on test data only |
+| Agent that sets `sandbox.resources` | `OversizedRequests`, `UndersizedRequests` | cAdvisor | kind (M69): `OversizedRequests`; `UndersizedRequests` on test data only |
+| Pool that names a model to compare with | `CostlierThanExternal` | vLLM or SGLang metrics, the cost source, LiteLLM's prices | kind, vLLM on CPU, OpenCost and a made-up price (M68b) |
+| Sandbox service | `OversizedRequests`, `UndersizedRequests` | cAdvisor | kind (M69): `OversizedRequests`; `UndersizedRequests` on test data only |
 | Accelerators | `IdleAcceleratorCapacity` | none: nodes, pods, ResourceSlices | kind, a simulated GPU (M68c) |
 | Runtime classes | `MissingRuntimeOverhead` | none; cAdvisor for the measured figure | kind (by hand) |
 | Fleet clusters | `IdleCluster` | none: the hub's placements | kind, hub and one OCM member (by hand; M23k covers the copies) |
@@ -299,4 +299,5 @@ The platform runs sandboxes under gVisor (`runsc`, RuntimeClass `gvisor`). For t
   say `SourceUnavailable`.
 - Evidence such as `idleFor` changes every hour until it caps, and each change is a write.
 
-Gates: M68 (`make e2e-fast`), M68b and M68c (`make e2e-nightly`, need `WITH_OPENCOST=1`) and M23k (`make e2e-fleet`).
+Gates: M68 (`make e2e-fast`), M68b and M68c (`make e2e-nightly`, need `WITH_OPENCOST=1`), M69 and M70
+(`make e2e-nightly`) and M23k (`make e2e-fleet`).
