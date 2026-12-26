@@ -109,6 +109,7 @@ metadata: {name: asker, namespace: %[1]s}
 spec:
   harness: {type: Custom, image: "ghcr.io/intutic/harness-echo:dev", systemMessage: "You answer."}
   model: {backend: VLLM, modelPoolRef: %[2]s, hardware: {accelerator: none}}
+  guardrails: {dlp: none}
 ---
 apiVersion: v1
 kind: Pod

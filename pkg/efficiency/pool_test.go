@@ -124,6 +124,9 @@ func TestPoolFindings(t *testing.T) {
 		{"idle outranks the floor and the accelerator", func(o *PoolObservation) {
 			o.Requests, o.PeakConcurrent, o.GPUMemPeak = Known(0), Known(1), Known(0.2)
 		}, []want{idle}, ""},
+		{"requests given up before they finished are no idleness", func(o *PoolObservation) {
+			o.Requests, o.PromptTokens, o.OutputTokens = Known(0), Known(300), Known(13)
+		}, nil, ""},
 		{"idle by an idle GPU", func(o *PoolObservation) { o.Requests, o.GPUUtil = Sample{}, Known(0.01) },
 			[]want{{v1beta1.FindingIdlePool, v1beta1.ConfidenceMedium, "730", toZero}}, ""},
 		{"idle by a shared idle GPU", func(o *PoolObservation) { o.Requests, o.GPUUtil, o.GPUShared = Sample{}, Known(0.01), true },
@@ -162,7 +165,10 @@ func TestPoolFindings(t *testing.T) {
 		{"compared with a model of unknown price", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.External.Output = Sample{} }, nil, ""},
 		{"compared at an unknown cost", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.PoolCost = Sample{} }, nil, ""},
 		{"compared with its tokens unknown", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.PromptTokens = Sample{} }, nil, ""},
-		{"idle outranks the comparison", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.Requests = Known(0) }, []want{idle}, ""},
+		{"idle outranks the comparison", func(o *PoolObservation) {
+			compare(o, 0.1, 0.4)
+			o.Requests, o.PromptTokens, o.OutputTokens = Known(0), Known(0), Known(0)
+		}, []want{idle}, ""},
 		{"compared within the sizing window", func(o *PoolObservation) { compare(o, 0.1, 0.4); o.ReadyFor = 2 * day },
 			[]want{{v1beta1.FindingCostlierThanExternal, v1beta1.ConfidenceMedium, "370", ""}}, ""},
 

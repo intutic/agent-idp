@@ -39,7 +39,7 @@ import (
 var _ = Describe("M69: Efficiency recommendations for sandboxes [nightly] (warm pools, agents and sandbox services larger than their use; an idle warm pool emptied by itself)", Ordered, func() {
 	const (
 		ns           = "e2e-m69"
-		probe        = "e2e-m69-curl"
+		probe        = curlPodNameM15 // gatewayRPC's
 		gateway      = "http://agentidp-gateway.agentidp-system.svc.cluster.local"
 		sizingWindow = 8 * time.Minute
 	)

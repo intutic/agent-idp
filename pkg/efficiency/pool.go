@@ -75,7 +75,8 @@ func idlePool(o PoolObservation, w Windows) *v1beta1.EfficiencyFinding {
 	seen := ""
 	switch {
 	case o.Requests.Known:
-		if o.Requests.Value != 0 {
+		// A pool too slow for its callers' patience works, but completes nothing.
+		if o.Requests.Value != 0 || o.PromptTokens.Value+o.OutputTokens.Value != 0 {
 			return nil
 		}
 		seen = "No requests"
