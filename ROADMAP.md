@@ -6,7 +6,6 @@ What comes next, in order. Each finished milestone has a live end-to-end gate; M
 ## Now: a first release
 
 - Version tags, with the chart and the platform images published for amd64 and arm64.
-- A core set of the end-to-end gates running on GitHub, not only on a maintainer's machine.
 - A second maintainer, from another organization ([MAINTAINERS.md](MAINTAINERS.md)).
 
 ## Next: proof on real hardware
