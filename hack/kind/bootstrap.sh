@@ -106,9 +106,8 @@ else
   IMG_TAG="dev"
 fi
 
-# KIND_CONFIG overrides the node topology. The default two-node layout keeps system
-# components off the workload node, which is right locally and wrong on a small CI runner —
-# see hack/kind/kind-ci.yaml for the measurement and what to use there.
+# KIND_CONFIG overrides the node topology. The default is a control plane and one worker; a small CI
+# runner needs hack/kind/kind-ci.yaml, which says why.
 if [[ "${TARGET}" == "gke" ]]; then
 log "1-2/15: GKE cluster ${lane_context} (created by the lane script; Dataplane V2 enforces NetworkPolicy)"
 else
@@ -197,8 +196,8 @@ done
 # before Cilium is installed below, so this only costs it the timeout.
 kubectl wait --for=condition=Ready nodes --all --timeout=30s 2>/dev/null || true
 
-# One operator replica: the two of the chart's default need two nodes (they share a host port), so
-# --wait never returns on kind-ci.yaml's single node.
+# One operator replica: the chart's default of two need two nodes (they share a host port), so --wait
+# never returns on a cluster of one.
 log "2/15: Cilium ${CILIUM_VERSION} (verified: real NetworkPolicy enforcement, unlike kindnet)"
 helm repo add cilium https://helm.cilium.io/ >/dev/null 2>&1 || true
 helm repo update cilium >/dev/null
