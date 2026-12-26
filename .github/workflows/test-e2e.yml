@@ -102,7 +102,13 @@ jobs:
         # Cold runner, eleven upstreams, every image pulled fresh: the per-step readiness
         # waits that are generous locally are not generous here (see READY_TIMEOUT's comment
         # in the script — a 2026-09-20 dispatch died on Kueue at exactly the old 120s).
-        run: KIND_CONFIG=hack/kind/kind-ci.yaml HARNESS_IMAGES='chat langgraph' READY_TIMEOUT=600s hack/kind/bootstrap.sh
+        # Without what no core spec uses: the other harness images, Presidio and Milvus.
+        env:
+          KIND_CONFIG: hack/kind/kind-ci.yaml
+          HARNESS_IMAGES: chat langgraph
+          CHART_EXTRA_ARGS: --set guardrails.presidio.enabled=false --set memory.milvus.enabled=false
+          READY_TIMEOUT: 600s
+        run: hack/kind/bootstrap.sh
 
       - name: Diagnose a failed bootstrap
         # The runner's cluster is destroyed with the job, so a failure that prints only

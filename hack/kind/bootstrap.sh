@@ -609,11 +609,9 @@ if [[ "${WITH_PUTER:-0}" == "1" ]]; then
 fi
 # shellcheck disable=SC2206
 chart_extra+=(${CHART_EXTRA_ARGS:-})
-helm upgrade --install agentidp "${CHART_DIR}" \
-  -n "${AGENTIDP_NAMESPACE}" --create-namespace \
-  -f "${CHART_DIR}/dev-values.yaml" "${chart_extra[@]}" \
-  --wait --timeout 5m
 if [[ "${TARGET}" != "gke" ]]; then
+  # Before the chart: Helm 4's --wait also waits for our SandboxClass "gvisor", which is Ready only
+  # once this RuntimeClass exists.
   # A RuntimeClass's handler is immutable: one left by an earlier bootstrap's runc stand-in goes.
   if [[ "$(kubectl get runtimeclass gvisor -o jsonpath='{.handler}' 2>/dev/null)" != "runsc" ]]; then
     kubectl delete runtimeclass gvisor --ignore-not-found
@@ -626,6 +624,10 @@ metadata:
 handler: runsc
 RCEOF
 fi
+helm upgrade --install agentidp "${CHART_DIR}" \
+  -n "${AGENTIDP_NAMESPACE}" --create-namespace \
+  -f "${CHART_DIR}/dev-values.yaml" "${chart_extra[@]}" \
+  --wait --timeout 5m
 # The image tags above are floating ":dev" tags reused on every rerun — `helm upgrade` sees
 # an unchanged Deployment spec and skips the rollout even though `kind load` just replaced
 # the tag's underlying image on every node, so a rerun would otherwise keep the OLD binaries
