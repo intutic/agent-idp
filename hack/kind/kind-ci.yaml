@@ -1,15 +1,10 @@
-# Single-node variant of kind-dev.yaml, for a CPU-constrained runner.
+# kind-dev.yaml with a second worker, for GitHub's 4-vCPU runner (test-e2e.yml).
 #
-# kind-dev.yaml uses control-plane + worker, which is the right shape on a developer machine:
-# it keeps system components off the node running workloads. On a 4-vCPU GitHub runner it is
-# actively harmful. kind taints the control-plane `NoSchedule` whenever the cluster has a
-# worker, so a two-node split hands HALF the machine to a node nothing can schedule onto, and
-# the bootstrap dies at step 12 with Kueue unschedulable (measured 2026-09-21: control-plane
-# 750m used of 2000m, worker 1660m of 2000m, nothing left to place a controller into).
-#
-# With no worker, kind leaves the single control-plane node schedulable, so the same workload
-# draws on the whole machine — roughly 2410m of 4000m used, with headroom for the rest of the
-# install. Same Kubernetes, same disabled CNI, same everything else; only the topology differs.
+# The scheduler counts what pods reserve, not what they use, and the platform's upstreams reserve
+# 3.6 CPUs while mostly idle. Every kind node advertises all of the host's CPUs, so two workers offer
+# 8 where the machine has 4. Measured on 2026-12-26: one node filled up at step 12 of bootstrap's 15,
+# one worker at step 15 (3885m of 4000m). On the 2-CPU runner private repositories get, the work
+# itself did not fit, and no topology helped.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 networking:
@@ -25,5 +20,11 @@ featureGates:
   PodCertificateRequest: true
 runtimeConfig:
   "certificates.k8s.io/v1beta1": "true"
+kubeadmConfigPatches:
+- |
+  kind: KubeletConfiguration
+  maxPods: 250
 nodes:
 - role: control-plane
+- role: worker
+- role: worker
