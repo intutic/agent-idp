@@ -7,8 +7,8 @@ name: E2E Tests
 # push reported 23 of 30 specs failing for the one uninteresting reason: nothing was installed.
 #
 # Bootstrapping all of that DOES NOT FIT on this organization's hosted runners, and the
-# reason is smaller than it first looked: a private repository on GitHub's free plan gets a
-# 2-core Linux runner. Not 4. Three dispatches against main established that:
+# reason is smaller than it first looked: this repository was private then, and a private repository on
+# GitHub's free plan gets a 2-core Linux runner. Not 4. Three dispatches against main established that:
 #
 #   2026-09-20  reached step 11 of 15, failed waiting for Kueue at a 120s timeout.
 #   2026-09-21  same failure with READY_TIMEOUT=600s, so it was never about waiting. The
@@ -32,8 +32,8 @@ name: E2E Tests
 # Two levers, neither of them free here:
 #   1. A larger runner. GitHub-hosted larger runners need a Team or Enterprise plan, which
 #      this organization does not have; the `runner` input below takes a self-hosted label.
-#   2. Making the repository public, which switches hosted runners to 4-core at no cost.
-#      Still short of 8, but it would get further.
+#   2. The 4-core hosted runner this repository gets since it became public (2026-12-22).
+#      Still short of 8, but it should get further. Not tried yet.
 #
 # KIND_CONFIG selects hack/kind/kind-ci.yaml, a single-node cluster. Keep it even though it
 # did not rescue the run: it stops kind from advertising capacity that does not exist, which

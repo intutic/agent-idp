@@ -53,12 +53,12 @@ platform.
 
 ## Operations
 
-**Admission webhooks fail closed.** The ManagedAgent/ModelRoute/ModelPool webhooks are
-registered with `failurePolicy: fail`, scoped narrowly to this project's own CRDs (create/
-update on managedagents, modelroutes, modelpools only — never core Kubernetes resources or
-other CRDs), so a dead webhook can only block writes to *this project's* objects, never the
-rest of the cluster. If the operator is down hard and you need emergency write access to
-Agent-IDP CRs before it can come back up, the escape hatch is:
+**Admission webhooks fail closed.** They are registered with `failurePolicy: Fail` and scoped to this
+project's own kinds: creates and updates of agents, pools, routes, classes, bindings and the other kinds in
+[config/webhook/manifests.yaml](config/webhook/manifests.yaml), and decisions on an `ApprovalRequest`. They never
+see core Kubernetes resources or another project's CRDs, so a dead webhook can only block writes to *this
+project's* objects, never the rest of the cluster. If the operator is down hard and you need emergency write
+access to Agent-IDP CRs before it can come back up, the escape hatch is:
 
 ```sh
 kubectl delete validatingwebhookconfiguration agentidp-validating-webhook-configuration
@@ -74,17 +74,19 @@ again.
 ## Platform API and console
 
 The Kubernetes API is the platform's write API and its authority; the operator also serves a
-read/aggregation API and a console for people who are not living in `kubectl`. Both come from the
-operator binary (`internal/apiserver`, the console under `console/` embedded at build time) on
-port 8091 with TLS (the chart's cert-manager `Certificate`; a self-signed certificate without it).
+read/aggregation API, conversations with agents, and a console for people who are not living in
+`kubectl`. All of it comes from the operator binary (`internal/apiserver`, the console under
+`console/` embedded at build time) on port 8091 with TLS (the chart's cert-manager `Certificate`; a self-signed certificate without it).
 
 Every request carries a Kubernetes bearer token. The API authenticates it with a `TokenReview`
-and then **impersonates the caller** for every read and for the one write it offers, so what a
+and then **impersonates the caller** for every read and for an approval decision, so what a
 token sees is exactly what its RBAC allows and nothing the API grants: a ServiceAccount bound to
 `agentidp-viewer` in one namespace lists that namespace's agents, a token with no roles lists
 nothing, a decision on an ApprovalRequest needs M18's approver Role and is recorded under the
-caller's own name. Usage and anomalies from the metering store are attached to an agent only
-after the impersonated read of that agent succeeded.
+caller's own name. A conversation needs the right to create `agentsessions` in the agent's
+namespace, and its turns go through the gateway with the caller's own token. Usage and anomalies
+from the metering store are attached to an agent only after the impersonated read of that agent
+succeeded.
 
 ```bash
 TOKEN=$(kubectl create token my-viewer -n my-team --duration=1h)
@@ -98,11 +100,21 @@ curl -sk -H "Authorization: Bearer $TOKEN" https://agentidp-api.agentidp-system.
 | `GET /api/v1/agents[?namespace=]` | agents with card risk, endpoint, 24 h / 30 d usage, anomaly count |
 | `GET /api/v1/agents/{ns}/{name}` | the agent with conditions, card, sessions and anomalies |
 | `GET /api/v1/sessions?namespace=[&agent=]` | sessions |
+| `POST /api/v1/sessions` | opens a conversation: `{"namespace":"","agent":""}` |
+| `POST /api/v1/sessions/{ns}/{name}/messages` | sends a turn, `{"text":""}`, and streams its steps as server-sent events |
+| `GET /api/v1/sessions/{ns}/{name}/tasks/{task}` | one task's state and answer |
+| `POST /api/v1/sessions/{ns}/{name}/tasks/{task}/cancel` | cancels a task |
+| `POST /api/v1/sessions/{ns}/{name}/end` | ends the conversation |
+| `GET /api/v1/sessions/{ns}/{name}/usage` | its tokens, cost, sandbox seconds and A2A calls |
+| `GET /api/v1/efficiency[?namespace=]` | what is idle or the wrong size, the largest savings first |
 | `GET /api/v1/tenants` | tenants with agent counts and usage |
 | `GET /api/v1/approvals[?namespace=][&phase=]` | the approvals inbox (Pending by default) |
 | `POST /api/v1/approvals/{ns}/{name}/decision` | `{"verdict":"Approve"\|"Deny","comment":""}`, attributed to the caller |
 
-The same API is a gRPC service on the same port —
+[docs/guides/async-tasks-and-approvals.md](docs/guides/async-tasks-and-approvals.md) has the conversation calls in
+full, with the token they need.
+
+The same API, `efficiency` aside, is a gRPC service on the same port —
 [`agentidp.platform.v1.PlatformService`](proto/agentidp/platform/v1/platform.proto), served by
 connect-go as gRPC, gRPC-Web and Connect, with server reflection — behind the same
 authentication (send the token as `authorization` metadata). It adds one call JSON cannot do
@@ -116,7 +128,7 @@ grpcurl -insecure -H "authorization: Bearer $TOKEN" -d '{"namespace":"my-team"}'
   agentidp-api.agentidp-system.svc:8091 agentidp.platform.v1.PlatformService/WatchApprovals
 ```
 
-The console at `/console/` (Agents, agent detail, Approvals inbox, Tenants) keeps its token in
+The console at `/console/` (Agents, agent detail, Approvals inbox, Tenants, Efficiency) keeps its token in
 the browser session only. Build it locally with `make console` (Node); the container build does it
 itself.
 
@@ -164,11 +176,11 @@ A class or Custom harness runs in agent-sandbox. On kagent 1.0 it can run in kag
 
 [docs/guides/byo-harness.md](docs/guides/byo-harness.md) walks through bringing your own harness either way.
 
-A turn is an A2A task (contract 0.3 and later; the contract is at 0.6.0): a client can send without waiting, follow the task's steps by stream or poll,
+A turn is an A2A task (contract 0.3 and later): a client can send without waiting, follow the task's steps by stream or poll,
 cancel it, have its updates pushed to a webhook, approve what it waits on from the task itself, and come back to it
 after a restart ([docs/guides/async-tasks-and-approvals.md](docs/guides/async-tasks-and-approvals.md)). A product that
 runs agents for its users uses the platform through that, the platform API's conversations and the Kubernetes API
-([docs/guides/products-on-the-platform.md](docs/guides/products-on-the-platform.md)). Two are built in:
+([docs/guides/products-on-the-platform.md](docs/guides/products-on-the-platform.md)). Three are built in:
 
 - **Multica**: a `RuntimeConnector` serves Multica's runtime protocol from a platform agent, so a Multica board's
   tasks run on the platform ([docs/guides/multica-runtime.md](docs/guides/multica-runtime.md); each user connects
@@ -182,13 +194,27 @@ A self-hosted model (`ModelPool`) can be routed through the shared Gateway inste
 (`routing.mode: InferencePool`): llm-d's endpoint picker then chooses the replica per request by load
 and prefix-cache hits, and a second pool can take a weighted share as a canary. See
 [docs/guides/inference-pool-routing.md](docs/guides/inference-pool-routing.md). A Standalone pool whose
-`autoscaling.maxReplicas` lies above its floor scales on CPU with a HorizontalPodAutoscaler
+`autoscaling.maxReplicas` lies above its floor scales on CPU with a HorizontalPodAutoscaler, or on the
+engine's queue with KEDA, and can stop when idle with KEDA's HTTP add-on
 ([docs/guides/modelpool-autoscaling.md](docs/guides/modelpool-autoscaling.md)). A pool's `hardware`
 picks the GPU model, a share of a GPU (time-slicing, MPS or MIG), or GPUs claimed through DRA
 ([docs/guides/gpu-hardware.md](docs/guides/gpu-hardware.md)).
 
+A platform admin chooses providers with classes, the way a StorageClass names where a volume comes from:
+
+- a `SandboxClass`: where an agent's harness runs ([docs/guides/sandbox-classes.md](docs/guides/sandbox-classes.md));
+- a `ServingClass`: how a pool is served, on AIBrix or NVIDIA NIM
+  ([docs/guides/serving-classes.md](docs/guides/serving-classes.md));
+- a `PipelineClass`: what runs a `ModelBuild`, on Argo Workflows, Kubeflow Pipelines or a Kueue Job
+  ([docs/guides/pipeline-classes.md](docs/guides/pipeline-classes.md)).
+
+Volcano or KAI Scheduler can place the serving pods
+([docs/guides/serving-schedulers.md](docs/guides/serving-schedulers.md)), and a build can run reinforcement learning on
+OpenRL ([docs/guides/rl-builds.md](docs/guides/rl-builds.md)).
+
 Off by default, the platform can also judge what is idle or the wrong size (pools, sandboxes,
-accelerators, fleet clusters), with the cost and a patch to review; it changes nothing itself
+accelerators, fleet clusters), with the cost and a patch to review. It changes nothing unless an admin allows it and
+an object's owner asks for it, and then it only stops what is idle
 ([docs/guides/efficiency.md](docs/guides/efficiency.md)).
 
 A harness whose model only its vendor hosts (`model.backend: Vendor`) reaches the vendor through
@@ -205,7 +231,11 @@ waits for a person's approval as an ApprovalRequest ([docs/guides/intutic.md](do
 
 A `ManagedAgent` with `spec.placement` runs on member clusters instead of the hub. The hub chooses them from its own
 `FleetCluster` records (jurisdiction, region, tenant reservation, who runs the cluster), and Open Cluster Management or
-Karmada delivers it; one agent may span both. See [docs/guides/fleet.md](docs/guides/fleet.md).
+Karmada delivers it; one agent may span both. See [docs/guides/fleet.md](docs/guides/fleet.md), and
+[docs/guides/third-party-clusters.md](docs/guides/third-party-clusters.md) for clusters someone else runs.
+
+Two more guides cover products that run beside the platform: [Harbor](docs/guides/harbor.md) evaluations in its sandboxes, and
+the [Puter](docs/guides/puter.md) web desktop on its models and sign-in.
 
 Any harness other than `Declarative` is a container that speaks the
 [Agent Runtime Contract](docs/spec/agent-runtime-contract.md): A2A JSON-RPC (v1.0 and v0.3) on port 8080 with an agent
@@ -256,8 +286,9 @@ it ([docs/guides/openshift.md](docs/guides/openshift.md)).
 
 ## Contributing
 
-This is currently a solo-maintained implementation of the Agent-IDP design. Issues and PRs welcome once the
-project is public; see `AGENTS.md` for the codebase layout and conventions.
+This is currently a solo-maintained implementation of the Agent-IDP design. Issues and PRs are welcome: start with
+[CONTRIBUTING.md](CONTRIBUTING.md), and see [AGENTS.md](AGENTS.md) for the codebase layout and conventions. Report a
+security problem privately, as [SECURITY.md](SECURITY.md) says.
 
 **NOTE:** Run `make help` for more information on all potential `make` targets
 

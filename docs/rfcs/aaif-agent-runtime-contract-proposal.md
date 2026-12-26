@@ -14,10 +14,10 @@ the platform free for its own home (the CNCF Sandbox draft).
 
 | Requirement (from the form and the lifecycle policy) | Status |
 |---|---|
-| A public repository holding the project | **Not met.** The contract lives inside the private Agent-IDP repository. Plan: split `docs/spec/agent-runtime-contract.md`, `pkg/harness/conformance`, `cmd/agent-conformance`, `sdk/go/arc` and `images/arc-shim` into their own public repository, keeping the git history of those paths. |
+| A public repository holding the project | **Not met.** The contract lives inside the Agent-IDP repository, public since 2026-12-22. Plan: split `docs/spec/agent-runtime-contract.md`, `pkg/harness/conformance`, `cmd/agent-conformance`, `sdk/go/arc` and `images/arc-shim` into their own public repository, keeping the git history of those paths. |
 | A publicly accessible issue tracker, and a public contribution process for the specification | Comes with that repository; needs a CONTRIBUTING section on changing the spec (proposal issue, changelog entry, checker change in the same PR). |
 | OSI-approved permissive license | Met: Apache-2.0. |
-| A working implementation | Met: the checker, the Go SDK, the Python adapter, and 12 harness images that pass it in CI. |
+| A working implementation | Met: the checker, the Go SDK, the Python adapter, and every harness image in the catalog, each checked in CI. |
 | At least one actively committing maintainer, with documented intent to grow | Met for one maintainer; the intent to grow has to be written into the new repository's GOVERNANCE or MAINTAINERS file. |
 | A 1–2 page thesis (Sandbox) | Drafted below. |
 | Transfer of trademarks and accounts to the Linux Foundation; a technical charter | **Maintainers' decision.** The form's checkbox commits to it if accepted. |
@@ -44,11 +44,11 @@ It covers four things:
 - **Security posture:** what the harness must tolerate, which is default-deny networking with egress
   only to its model and tools.
 
-The contract ships with an executable conformance checker (16 checks, MUST and SHOULD), a Go SDK
-for writing a conforming harness, a Python adapter that 11 of the 12 harness images are built on, and an
+The contract ships with an executable conformance checker (MUST and SHOULD requirements), a Go SDK
+for writing a conforming harness, a Python adapter that most of the harness images are built on, and an
 in-image bridge that runs a conforming harness as a kagent 1.0 "byo" agent. It was extracted in 2026
 from a Kubernetes control plane that runs agents from many frameworks behind one gateway; it is at
-v0.2.1.
+v0.6.1.
 
 **Preferred Lifecycle Stage.** Sandbox
 
@@ -65,7 +65,7 @@ any conforming platform. That is the interoperability the foundation exists for.
 - **MCP:** bound tools are MCP servers (or UTCP manuals). The checker verifies a model-driven tool
   round trip, including against a server that speaks only MCP 2026-07-28.
 - **agentgateway:** the reference platform fronts every conforming harness with agentgateway.
-- **goose:** one of the twelve harness images that pass ARC runs goose unmodified.
+- **goose:** one of the harness images that pass ARC runs goose unmodified.
 - **AGENTS.md:** orthogonal. ARC doesn't model repository instructions; coding harnesses read them as
   they always do.
 
@@ -98,7 +98,7 @@ a documented committer-acceptance process.
   each harness image and runs the checker against it, with mock model, MCP and UTCP servers.
 - **Generated artifacts:** a single-file, dependency-free version of the checker is regenerated
   from source and CI fails when it is stale.
-- **Releases:** the spec is versioned with a changelog (v0.2 2026-09-28, v0.2.1 2026-10-20); the SDK
+- **Releases:** the spec is versioned with a changelog (v0.1 2026-09-18 to v0.6.1 2026-11-02); the SDK
   is a Go module.
 
 **Public-Facing Contribution Process for Specifications.** _To be written for the new repository:_

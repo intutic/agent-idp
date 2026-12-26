@@ -8,7 +8,7 @@ governing AI agents.
 This chart consolidates every component this project deploys **itself**:
 
 - the operator (controller-manager), its RBAC, and admission webhooks
-- all 12 CRDs (`crds/`)
+- every CRD (`crds/`)
 - LiteLLM + its dedicated Postgres (provider routing)
 - the metering pipeline: usage-postgres, `cmd/usage-ingest`, an OTel Collector
 - MinIO (a development object store, off by default: `minio.enabled`) + its bucket bootstrap; see "Object store"
@@ -17,6 +17,8 @@ This chart consolidates every component this project deploys **itself**:
 - the shared sandbox warm pool (`pool-standard`) and an optional dummy `gvisor`
   `RuntimeClass` for clusters without real gVisor
 - the `mockllm`/`harness-echo` test doubles (gated off by default — see `devMode` below)
+- the built-in classes: `HarnessClass`, `SandboxClass`, `ServingClass`, `PipelineClass`
+- the agentgateway `Gateway` agents are called through (`agentgateway.enabled`) and Dex for sign-in (`dex.enabled`), both off by default
 - a default `GuardrailPolicy` named `default-guardrails`, matching the name the
   `ManagedAgent` admission webhook defaults `spec.guardrails.policyRef` to when unset
 
@@ -47,7 +49,7 @@ Helm's `crds/` directory installs once, on a release's first `helm install`, and
 `kubectl apply -f charts/agent-idp/crds/` before every `helm upgrade` to pick up schema
 changes (this is what `hack/kind/bootstrap.sh` does). `make helm-sync` regenerates
 `crds/` from `config/crd/bases/` (which `make manifests` derives from the
-`+kubebuilder:rbac`/CRD markers in `api/v1alpha1/*.go`) — run it after any API type change,
+`+kubebuilder:rbac`/CRD markers in `api/v1beta1/*.go`) — run it after any API type change,
 before committing.
 
 ## Kyverno baseline (`kyverno.enabled`)
@@ -151,6 +153,18 @@ it installs fine on kind (no such restriction there). Worked around by rendering
 lines before applying — not something this chart or `hack/kind/bootstrap.sh` automates
 (kind doesn't need the workaround), but a real GKE install must apply it manually until
 upstream exposes a values override.
+
+## Efficiency reports and scale to zero
+
+Both are off by default, and are set under `operator.env`:
+
+- **`efficiency.enabled`** makes the operator judge what is idle or the wrong size, and write an `EfficiencyReport`
+  for each. `costProvider` and `costAddress` add prices from OpenCost or Kubecost, which the chart does not install.
+  With `efficiency.apply` as well, it stops what is idle on objects whose owner annotated them
+  ([docs/guides/efficiency.md](../../docs/guides/efficiency.md)).
+- **`kedaHTTPNamespace`**, the namespace of KEDA's HTTP add-on, lets a Standalone `ModelPool` stop when idle and start
+  on the next request. It applies to every pool with `minReplicas: 0` and `scaleToZero: true`, which are the defaults
+  ([docs/guides/modelpool-autoscaling.md](../../docs/guides/modelpool-autoscaling.md#standalone-scaling-to-zero)).
 
 ## User roles (`userRoles.enabled`)
 

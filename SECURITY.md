@@ -4,15 +4,10 @@
 
 **Do not open a public issue for a security problem.**
 
-This repository is currently **private**, and GitHub's private vulnerability reporting is only
-available on public repositories. Until it is made public, reach the maintainer directly through
-GitHub ([@ishangupta-ds](https://github.com/ishangupta-ds)) and ask for a private channel before
-sending details.
-
-Once the repository is public, reporting moves to GitHub's private vulnerability reporting, on
-the repository's Security tab — that channel is private to the maintainers and lets us publish an
-advisory and a fix together. Whoever makes the repository public should enable it at the same
-time and update this paragraph.
+Report it through GitHub's private vulnerability reporting:
+[open a report](https://github.com/intutic/agent-idp/security/advisories/new), or use "Report a
+vulnerability" on the repository's Security tab. Only you and the maintainers see it, and an advisory
+and its fix can be published together.
 
 Please include: what an attacker gains, the affected version or commit, the resources and
 configuration involved (CRDs, chart values, whether webhooks are enabled), and the smallest

@@ -44,9 +44,9 @@ conversion), which is why this began as a lane of its own.
 ## Found live, in order
 
 1. **Substrate needs beta certificate APIs on the control plane.** Its pods crash-looped on a
-   plain kind cluster. `hack/kind/kind-kagent-v1.yaml` enables `ClusterTrustBundle`,
+   plain kind cluster. `hack/kind/kind-dev.yaml` enables `ClusterTrustBundle`,
    `ClusterTrustBundleProjection` and `PodCertificateRequest` plus the
-   `certificates.k8s.io/v1beta1` runtime config; `bootstrap.sh` always uses it.
+   `certificates.k8s.io/v1beta1` runtime config; `bootstrap.sh` uses it unless `KIND_CONFIG` names another.
 2. **A WorkerPool per agent namespace.** kagent resolves a Harness's `substrate.workerPoolRef` in
    the *AgentTemplate's* namespace: `WorkerPool "e2e-m4b/kagent-default" not found` while
    kagent's own pool sat in `kagent/`. Every namespace that hosts kagent-1.0 agents needs its own

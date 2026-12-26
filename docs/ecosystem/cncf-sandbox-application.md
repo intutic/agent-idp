@@ -10,8 +10,8 @@ The form and the Sandbox README require things this repository doesn't have yet:
 - [x] **MAINTAINERS file** ([MAINTAINERS.md](../../MAINTAINERS.md)) — but with one maintainer (Intutic AI). A single-maintainer project is a standing objection to Sandbox acceptance, so this is filed rather than finished.
 - [x] **CONTRIBUTING guide** ([CONTRIBUTING.md](../../CONTRIBUTING.md)) and **Code of Conduct** (CNCF Community Code of Conduct v1.3, verbatim: [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md)).
 - [x] **SECURITY.md** ([SECURITY.md](../../SECURITY.md)) — reports go through GitHub private vulnerability reporting.
-- [ ] **Pull-request refs purged.** GitHub still serves pre-rewrite commits under PRs #1–#10, with the GCP project ID and an old author address (checked 2026-11-13); only GitHub Support can remove them ([maintainer-decisions.md](maintainer-decisions.md), item 1).
-- [ ] **Public repository under a neutral organization.** The module path is still `github.com/intutic/agent-idp`; the rename is deferred with a runbook ready ([docs/migration/module-rename.md](../migration/module-rename.md)).
+- [ ] **GitHub Support request.** One clean-up request that only a maintainer can file ([maintainer-decisions.md](maintainer-decisions.md), item 1).
+- [ ] **Public repository under a neutral organization.** Public since 2026-12-22, but the module path is still `github.com/intutic/agent-idp`; the rename is deferred with a runbook ready ([docs/migration/module-rename.md](../migration/module-rename.md)).
 - [ ] **Website and public roadmap.** The master plan exists, but not in a public form.
 - [ ] **Trademark and account donation** — the form's checkbox commits to donating the name and accounts to CNCF.
 - [ ] **Contribution Agreement signatory** for the contributing entity.
@@ -21,8 +21,8 @@ The form and the Sandbox README require things this repository doesn't have yet:
 
 The Sandbox README points projects that are "primarily Operators enabling another project" elsewhere first, and rules out reference architectures and reference implementations. A reviewer could read Agent-IDP either way, so the answers below make the case explicitly:
 
-- It is not an operator for one project. It is a control plane with its own API: 26 CRDs (`platform.agentidp.io/v1beta1`) covering agent lifecycle, harness and sandbox classes, sandboxes as a service, tools, memory, model serving and builds, guardrails, approvals, workflows, telemetry, identity, fleet placement and an inventory of the upstreams a cluster runs. It composes many upstreams (kagent and Agent Substrate, agent-sandbox, agentgateway, the Gateway API Inference Extension and llm-d, KubeRay, Argo, Kueue/Volcano, KEDA, KAITO, SPIRE, OCM, Karmada, ESO), and none of them is required to be the one it "enables": an agent can run in kagent on Agent Substrate, in an agent-sandbox sandbox (gVisor or Kata), or off the platform entirely.
-- It is not a reference implementation. It runs production-shaped workloads with admission policy, metering, and approvals, and it defines a reusable interface of its own: the Agent Runtime Contract (v0.2.1), with a conformance checker and a Go SDK for writing harnesses against it.
+- It is not an operator for one project. It is a control plane with its own API: 30 CRDs (`platform.agentidp.io/v1beta1`) covering agent lifecycle, harness and sandbox classes, sandboxes as a service, tools, memory, model serving and builds, guardrails, approvals, workflows, telemetry, identity, fleet placement and an inventory of the upstreams a cluster runs. It composes many upstreams (kagent and Agent Substrate, agent-sandbox, agentgateway, the Gateway API Inference Extension and llm-d, KubeRay, Argo, Kueue/Volcano, KEDA, KAITO, SPIRE, OCM, Karmada, ESO), and none of them is required to be the one it "enables": an agent can run in kagent on Agent Substrate, in an agent-sandbox sandbox (gVisor or Kata), or off the platform entirely.
+- It is not a reference implementation. It runs production-shaped workloads with admission policy, metering, and approvals, and it defines a reusable interface of its own: the Agent Runtime Contract (v0.6.1), with a conformance checker and a Go SDK for writing harnesses against it.
 
 If the TOC still sees it as an operator-shaped project, the fallback is to propose the Agent Runtime Contract on its own as a specification, or to contribute pieces to the upstreams (the RFCs in [docs/rfcs/](../rfcs/)).
 
@@ -62,7 +62,7 @@ What remains is trigger-gated, each item with a checkable condition ([docs/roadm
 
 **Contributing guide / Code of Conduct / MAINTAINERS / security policy.** All four are in the repository root: [CONTRIBUTING.md](../../CONTRIBUTING.md), [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md) (CNCF v1.3), [MAINTAINERS.md](../../MAINTAINERS.md), [SECURITY.md](../../SECURITY.md). The governance gap that remains is the maintainer count, not the files.
 
-**Standard or specification?** Partly. The [Agent Runtime Contract](../spec/agent-runtime-contract.md) (v0.2.1) is a platform-neutral specification of how an agent platform runs a harness: A2A v1.0 and v0.3, environment-only configuration, bound MCP/UTCP tools, session attribution. It has a conformance checker (`cmd/agent-conformance`, also a single dependency-free file) that every built-in harness passes in CI, and a Go SDK (`sdk/go/arc`). It has been proposed to kagent and agent-sandbox ([docs/rfcs/](../rfcs/)).
+**Standard or specification?** Partly. The [Agent Runtime Contract](../spec/agent-runtime-contract.md) (v0.6.1) is a platform-neutral specification of how an agent platform runs a harness: A2A v1.0 and v0.3, environment-only configuration, bound MCP/UTCP tools, session attribution. It has a conformance checker (`cmd/agent-conformance`, also a single dependency-free file) that every built-in harness passes in CI, and a Go SDK (`sdk/go/arc`). It has been proposed to kagent and agent-sandbox ([docs/rfcs/](../rfcs/)).
 
 **Business separation.** _To be completed by the maintainers:_ how the project is separated from any commercial product or service.
 

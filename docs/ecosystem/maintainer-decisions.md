@@ -5,38 +5,33 @@ code: each item below is one decision for the maintainers. For each, this page s
 decision takes, what it costs, and what is already prepared. Nothing here has been done on
 anyone's behalf; every item needs a yes first.
 
-Prepared 2026-10-20; the pre-publication checks re-run 2026-11-13.
+Prepared 2026-10-20; the pre-publication checks re-run 2026-11-13. Item 1 was done on 2026-12-22.
 
-## 1. Make the repository public
+## 1. Make the repository public (done 2026-12-22)
 
-**What it takes:** flip `intutic/agent-idp` from private to public. Moving it to a neutral organization, which the
-Sandbox application (item 2) needs, can happen at the same time or later.
+`intutic/agent-idp` has been public since 2026-12-22. That can't be undone in any meaningful way: clones,
+forks and caches outlive a flip back to private. Moving it to a neutral organization, which the Sandbox
+application (item 2) needs, is still to do, with a runbook ready
+([docs/migration/module-rename.md](../migration/module-rename.md)).
 
-**What it costs:** it can't be undone in any meaningful way. Clones, forks and caches outlive a
-flip back to private. Everything in the history becomes readable, not just the current tree.
-
-**Pre-publication check, 2026-10-20.** The repository stays private until the maintainers decide
-otherwise; everything below was done or checked on that date.
+**The checks behind it**, from 2026-10-20 unless a row says otherwise:
 
 | Check | Result |
 |---|---|
 | LICENSE | present: Apache-2.0, canonical text |
 | NOTICE | present: the copyright line and the third-party material in the repository (upstream CRDs under `test/crds/external/`, kagent's protos under `third_party/`), all Apache-2.0. None of those upstreams ships a NOTICE of its own. |
 | CODEOWNERS | present: `.github/CODEOWNERS` names `@ishangupta-ds`, the one maintainer in MAINTAINERS.md; add each new maintainer there too |
-| SECURITY.md | present: GitHub private vulnerability reporting |
+| SECURITY.md | present: GitHub private vulnerability reporting, turned on 2026-12-26 |
 | MAINTAINERS.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md | present |
-| Credentials in history | gitleaks 8.30.1, re-run 2026-11-13 over all 308 commits on every local ref: 39 findings, every one a test fixture (the 2026-10-20 run, over 185 commits and the PR refs, found 53, likewise fixtures). They are AWS's documented example key `AKIAIOSFODNN7EXAMPLE`, alphabet-sequence keys (`AKIAABCDEFGHIJKLMNOP`, `glpat-ABCDEFGHIJKLMNOPQRST`, `sk-ZYXW…`), JWTs whose signature decodes to `signature`, and strings such as `placeholder-not-real`. No real credential. GitHub's secret scanning turns on with public visibility as a second check. |
-| GCP project ID in history | **Rewritten 2026-10-20.** `git filter-repo --replace-text` replaced it with `example-gcp-project` in every commit on `main`, which was then force-pushed. The final tree was byte-identical before and after, and 113 commits from 2026-09-20 on got new hashes. Hash references in docs were remapped. The old history is in a local bundle outside the repository (`~/agent-idp-history-backup-2026-10-20.bundle`), with filter-repo's old-to-new commit map beside it. A second rewrite on 2026-10-25 removed a 64 MB binary committed by mistake. The current tree has no project ID, local path or internal host name (checked 2026-11-13). |
-| Author emails | `main` has one author address throughout (ishangupta.ds@gmail.com, also in every Signed-off-by line). The older `ishangupta-dvible@example.com` survives only in pull-request refs (below). |
-| **Still on GitHub: pull-request refs** (re-checked 2026-11-13: PRs #1–#10 still carry them) | GitHub keeps `refs/pull/<n>/head` forever, and no push can rewrite it. PRs #1, #8, #9 and #10 still point at commits carrying the project ID, and PRs #1 to #9 at commits with the old author address. Their pages show those commits to anyone who can read the repository. **Before going public:** open a GitHub Support request ("remove sensitive data from a repository": [support.github.com](https://support.github.com/contact)), name repository `intutic/agent-idp`, PRs #1 to #10, and the two strings, and ask them to dereference the PR refs and purge cached views. Then check that a PR's Commits tab no longer opens those commits. |
+| Credentials in history | gitleaks 8.30.1, re-run 2026-11-13 over all 308 commits on every local ref: 39 findings, every one a test fixture (the 2026-10-20 run, over 185 commits and the PR refs, found 53, likewise fixtures). They are AWS's documented example key, alphabet-sequence keys, JWTs whose signature decodes to `signature`, and strings such as `placeholder-not-real`. No real credential. GitHub's secret scanning and push protection are on as a second check, with no open alert (2026-12-26). |
+| Infrastructure names | cleaned out of `main`'s history on 2026-10-20 and 2026-10-25. The current tree has no project ID, local path or internal host name (checked 2026-11-13). |
+| Author emails | `main` has one author address throughout, the maintainer's. |
+| GitHub Support request | **Open.** One clean-up request that only a maintainer can file; its details are kept outside this repository. |
 | The `intutic-staging` cluster name | kept on purpose (decided 2026-10-20). It names a cluster in the `intutic` organization, which the repository path already names, and `hack/kind/bootstrap.sh` uses it to refuse to target that cluster. |
-| Open Dependabot alerts | none after `6f15fed` (source-map-js); GitHub re-scans on push |
+| Open Dependabot alerts | none (2026-12-26); GitHub re-scans on push |
 
-**What's ready:** every file the CNCF form asks for, NOTICE and CODEOWNERS included. What's left
-before the flip is the GitHub Support request above. Also ready:
-the module-rename runbook for the move to a neutral organization
-([docs/migration/module-rename.md](../migration/module-rename.md)), and RFC texts written to
-stand alone either way.
+**What's left:** the GitHub Support request above. Every file the CNCF form asks for is here, NOTICE and
+CODEOWNERS included.
 
 ## 2. File the CNCF Sandbox application
 
@@ -51,7 +46,7 @@ the maintainers still have to provide:
 - the org and repository URLs.
 
 **What it costs:**
-- a public repository, so item 1 comes first;
+- ~~a public repository~~: done (item 1);
 - ~~re-running the license scan~~: re-run 2026-11-13 over all 9 Go modules and every image the project publishes ([license-scan.md](license-scan.md)).
   - Go is all allowlisted.
   - Open WebUI, SWE-agent (GPL-3.0 `bashlex`) and Cline (SAP's proprietary packages) now ship unpublished, like Claude Code.
@@ -119,5 +114,5 @@ The application is drafted in full in
 - a **trademark and account transfer** to the Linux Foundation, plus adopting an LF technical charter;
 - **contacts and a signatory** for the contribution agreement.
 
-These follow from item 1: nothing can be filed while the repository is private. The proposal itself
+The first of these does not exist yet, so nothing can be filed. The proposal itself
 should say plainly that no runtime project has replied yet, rather than overstate interest.

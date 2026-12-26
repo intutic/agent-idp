@@ -16,7 +16,7 @@ maintainers' go-ahead.
    something changed. Adjust the opening line if a maintainer has asked a specific question.
 3. Copy everything between the two `---` lines below, and paste it as a new comment on
    https://github.com/kubernetes-sigs/agent-sandbox/issues/1728, signed in as the account that filed
-   the issue. Post it as written, with no links to this repository; it is private.
+   the issue. Post it as written, with no links to this repository ([why](../README.md)).
 4. Keep `arc_check.go.txt` ready (this folder). The comment offers to paste the checker, and the
    reply window is short.
 5. Record the comment's URL and date in the issue's Outcome cell in [../README.md](../README.md).

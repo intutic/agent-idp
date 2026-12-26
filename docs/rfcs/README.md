@@ -3,13 +3,13 @@
 Issue texts proposing this project's work upstream.
 
 **All three are written to STAND ALONE**: every requirement, reproduction and piece of
-evidence is inline, and nothing links back to this repository. That is deliberate. This
-repository is private, so a link would be a 404 for the maintainer reading the issue — and
-the one upstream issue we have filed
+evidence is inline, and nothing links back to this repository. That is deliberate. The
+repository was private when they were filed, so a link would have been a 404 for the maintainer
+reading the issue — and the one upstream issue we have filed
 ([kaito-project/kaito#2365](https://github.com/kaito-project/kaito/issues/2365)) drew a fix
 PR within a day precisely because it was self-contained: the reproduction, the pod env dump
-and the log line were all in the issue body. Keep them that way even after this repository
-goes public; a maintainer should never have to leave the issue to judge it.
+and the log line were all in the issue body. Keep them that way now that the
+repository is public; a maintainer should never have to leave the issue to judge it.
 
 | File | Project | Asks for | Status |
 |---|---|---|---|

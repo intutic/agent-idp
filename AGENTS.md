@@ -269,30 +269,18 @@ kubectl apply -f https://raw.githubusercontent.com/<org>/<repo>/<tag>/dist/insta
 
 ### Option 2: Helm Chart
 
+This project's chart is `charts/agent-idp/`, and it is maintained by hand. Do NOT run
+`kubebuilder edit --plugins=helm/v2-alpha`: it generates a second chart that nothing here uses.
+
 ```bash
-kubebuilder edit --plugins=helm/v2-alpha                      # Generates dist/chart/ (default)
-kubebuilder edit --plugins=helm/v2-alpha --output-dir=charts  # Generates charts/chart/
+make helm-sync          # Copy the generated CRDs into the chart, after any API type change
+make verify-generate    # Fails when the chart's CRDs, RBAC or webhooks differ from config/
+make kind-reload        # Rebuild the operator and redeploy it on the dev kind cluster
+helm upgrade --install agentidp charts/agent-idp -n agentidp-system --create-namespace
 ```
 
-**For development:**
-```bash
-make helm-deploy IMG=<registry>/<project>:<tag>          # Deploy manager via Helm
-make helm-deploy IMG=$IMG HELM_EXTRA_ARGS="--set ..."    # Deploy with custom values
-make helm-status                                         # Show release status
-make helm-uninstall                                      # Remove release
-make helm-history                                        # View release history
-make helm-rollback                                       # Rollback to previous version
-```
-
-**For end users/production:**
-```bash
-helm install my-release ./<output-dir>/chart/ --namespace <ns> --create-namespace
-```
-
-**Important:** If you add webhooks or modify manifests after initial chart generation:
-1. Backup any customizations in `<output-dir>/chart/values.yaml` and `<output-dir>/chart/manager/manager.yaml`
-2. Re-run: `kubebuilder edit --plugins=helm/v2-alpha --force` (use same `--output-dir` if customized)
-3. Manually restore your custom values from the backup
+An RBAC marker or a webhook you add must also go into the chart's own templates
+(`charts/agent-idp/templates/operator`, `charts/agent-idp/templates/webhooks`).
 
 ### Publish Container Image
 
