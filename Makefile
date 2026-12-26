@@ -488,6 +488,15 @@ e2e-fast: ## Budget 190m (185m for ginkgo): 235 specs took 164m30s on a new clus
 	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
 		-ginkgo.focus="M[0-9]+[a-z]?:" -ginkgo.skip='\[nightly\]|$(E2E_FLEET_SPECS)' -ginkgo.timeout=185m -timeout 190m
 
+# The core specs: one gate per part of the platform that needs no backend beyond bootstrap's and no
+# harness image beyond echo, chat and langgraph. Small enough for GitHub's free runner (test-e2e.yml).
+E2E_CORE_SPECS := (M4b|M5b|M6|M9|M11|M11b|M15|M19|M22|M26|M28|M28b|M30|M33|M39|M41|M44|M45|M53):
+
+.PHONY: e2e-core
+e2e-core: ## The core of e2e-fast (sandboxes, guardrails, metering, gateway, workflows, API, kagent): about 27m of its 165m. What GitHub runs.
+	E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp go test -tags=e2e ./test/e2e/ -v -ginkgo.v \
+		-ginkgo.focus='$(E2E_CORE_SPECS)' -ginkgo.skip='\[nightly\]' -ginkgo.timeout=115m -timeout 120m
+
 .PHONY: e2e-nightly
 e2e-nightly: ## The "[nightly]" specs e2e-fast skips: real vLLM on CPU, every catalog harness, a twenty-minute turn.
 e2e-nightly: ## Run hack/kind/bootstrap.sh first, with WITH_AIBRIX=1, WITH_PUTER=1 and WITH_OPENCOST=1 or M61, M65, M68b and M68c skip. The 25 harness images it leaves out are built and loaded here.
