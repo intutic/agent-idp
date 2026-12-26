@@ -110,6 +110,10 @@ jobs:
           READY_TIMEOUT: 600s
         run: hack/kind/bootstrap.sh
 
+      - name: Stage Agent Substrate's microVM assets
+        # The runner has /dev/kvm, so M53 runs its microVM spec here instead of skipping it.
+        run: hack/kind/install-substrate-microvm.sh
+
       - name: Diagnose a failed bootstrap
         # The runner's cluster is destroyed with the job, so a failure that prints only
         # "timed out waiting for the condition" is unfalsifiable afterwards — that is exactly
@@ -138,3 +142,15 @@ jobs:
 
       - name: Running Test e2e
         run: E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp make e2e-core
+
+      - name: Diagnose failed specs
+        # Whether the operator restarted or lost its lease, and what it could not do.
+        if: failure()
+        run: |
+          set +e
+          kubectl get pods -A | awk 'NR == 1 || $5 > 0'
+          for previous in false true; do
+            kubectl -n agentidp-system logs deployment/agentidp-controller-manager --previous=$previous --tail=-1 \
+              | grep -iE 'lease|leader|could not meter|panic' | tail -40
+          done
+          uptime; free -m; df -h /
