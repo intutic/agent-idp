@@ -93,11 +93,16 @@ jobs:
       - name: Verify kind installation
         run: kind version
 
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Bootstrap the dev cluster
         # Cold runner, eleven upstreams, every image pulled fresh: the per-step readiness
         # waits that are generous locally are not generous here (see READY_TIMEOUT's comment
         # in the script — a 2026-09-20 dispatch died on Kueue at exactly the old 120s).
-        run: KIND_CONFIG=hack/kind/kind-ci.yaml READY_TIMEOUT=600s hack/kind/bootstrap.sh
+        run: HARNESS_IMAGES='chat langgraph' READY_TIMEOUT=600s hack/kind/bootstrap.sh
 
       - name: Diagnose a failed bootstrap
         # The runner's cluster is destroyed with the job, so a failure that prints only
@@ -120,5 +125,10 @@ jobs:
             | jq -r '.items[] | select([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length == 0) | "\(.metadata.namespace) \(.metadata.name)"' \
             | while read -r ns name; do echo "--- $ns/$name"; kubectl -n "$ns" describe pod "$name" | tail -25; done
 
+      - name: Show what the runner has left
+        run: |
+          uptime; free -m; df -h /
+          kubectl describe nodes | sed -n '/Allocated resources/,/^Events/p'
+
       - name: Running Test e2e
-        run: E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp make e2e-fast
+        run: E2E_SKIP_MANAGER_BUILD=true KIND_CLUSTER=agentidp make e2e-core
