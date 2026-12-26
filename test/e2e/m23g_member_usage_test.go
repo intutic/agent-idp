@@ -69,8 +69,7 @@ var _ = Describe("M23g: member-reported usage (a placed agent's usage, as its cl
 	if contextPrefix == "" {
 		contextPrefix = "kind-"
 	}
-	hour := time.Now().UTC().Truncate(time.Hour)
-	settled, older := hour.Add(-2*time.Hour), hour.Add(-3*time.Hour)
+	var hour, settled, older time.Time
 
 	psqlOn := func(context []string, query string) (string, error) {
 		args := append(append([]string{}, context...), "-n", operatorNS, "exec", "deployment/usage-postgres", "--",
@@ -133,6 +132,9 @@ var _ = Describe("M23g: member-reported usage (a placed agent's usage, as its cl
 			Skip(spokeUS + " runs no metering (bootstrap the fleet lane with it in METERED_SPOKES): " + err.Error())
 		}
 		requireSpokesAvailable(spokeUS)
+		// Taken here, not when the suite starts: the lane runs for longer than an hour stays unbilled.
+		hour = time.Now().UTC().Truncate(time.Hour)
+		settled, older = hour.Add(-2*time.Hour), hour.Add(-3*time.Hour)
 		_, _ = utils.Run(exec.Command("kubectl", "create", "ns", ns))
 		_, _ = utils.Run(exec.Command("kubectl", "-n", ns, "create", "secret", "generic", tokenSecret, "--from-literal=token="+billingToken))
 		// Third-party clusters are allowed from the start, so recording the spoke as ThirdParty

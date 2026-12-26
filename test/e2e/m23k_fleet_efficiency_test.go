@@ -121,7 +121,7 @@ kind: ManagedAgent
 metadata: {name: judged, namespace: e2e-m23k}
 spec:
   tenantRef: e2e-m23k
-  harness: {type: Declarative, systemMessage: "You are judged."}
+  harness: {type: Custom, image: "ghcr.io/intutic/harness-echo:dev", systemMessage: "You are judged."}
   model: {backend: ExternalAPI, provider: openai, model: gpt-4o-mini}
   sandbox: {enabled: true}
   placement: {numberOfClusters: 1}

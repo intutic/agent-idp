@@ -216,7 +216,7 @@ A pool that is idle gets `IdlePool` only; the other pool rules need traffic to j
 | Sandbox service | `OversizedRequests`, `UndersizedRequests` | cAdvisor | kind (M69): `OversizedRequests`; `UndersizedRequests` on test data only |
 | Accelerators | `IdleAcceleratorCapacity` | none: nodes, pods, ResourceSlices | kind, a simulated GPU (M68c) |
 | Runtime classes | `MissingRuntimeOverhead` | none; cAdvisor for the measured figure | kind (by hand) |
-| Fleet clusters | `IdleCluster` | none: the hub's placements | kind, hub and one OCM member (by hand; M23k covers the copies) |
+| Fleet clusters | `IdleCluster` | none: the hub's placements | kind, hub and one OCM member (by hand); M23k covers the copies, on OCM and on Karmada |
 
 External providers (a model API, a hosted sandbox) have nothing here to size.
 
