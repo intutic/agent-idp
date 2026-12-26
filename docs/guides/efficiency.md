@@ -203,12 +203,12 @@ A pool that is idle gets `IdlePool` only; the other pool rules need traffic to j
 
 | What | Findings | Signal | Proven |
 |---|---|---|---|
-| vLLM pool, Standalone | `IdlePool` (no patch), `OverProvisionedReplicas`, `UnderProvisioned`, `OversizedAccelerator` | vLLM metrics; dcgm-exporter for GPUs | kind, vLLM on CPU (M68b); GPU findings on test data only |
+| vLLM pool, Standalone | `IdlePool` (no patch), `OverProvisionedReplicas`, `UnderProvisioned`, `OversizedAccelerator` | vLLM metrics; dcgm-exporter for GPUs | kind, vLLM on CPU (M68b); a real A40 (`hack/gpu-gate`): `IdlePool`, `OversizedAccelerator` |
 | vLLM pool, RayService | the same, and `IdlePool` with a patch | the same | kind, Ray with a stand-in model on a simulated GPU (M68c): `IdlePool` and its patch, `OversizedAccelerator` |
-| SGLang pool | those of a Standalone vLLM pool | SGLang metrics; dcgm-exporter for GPUs | test data only |
+| SGLang pool | those of a Standalone vLLM pool | SGLang metrics; dcgm-exporter for GPUs | a real A40 (`hack/gpu-gate`): `IdlePool`, `OversizedAccelerator`; the others on test data only |
 | Pool on an `aibrix` class | those of a Standalone vLLM pool, which it is | the same | test data only |
 | Pool on a `nim` class | `IdlePool` (no patch) and `OversizedAccelerator`, from the GPU only | dcgm-exporter; the NIM's own metrics are not read | not verified |
-| Ollama pool | `IdlePool` and `OversizedAccelerator`, from the GPU only | dcgm-exporter; Ollama has no request metrics | test data only |
+| Ollama pool | `IdlePool` and `OversizedAccelerator`, from the GPU only | dcgm-exporter; Ollama has no request metrics | a real A40 (`hack/gpu-gate`): both |
 | Sandboxed agent | `IdleSandboxTime`, `IdleWarmPool` | the platform's own metering | kind (M68): `IdleSandboxTime` and its patch; `IdleWarmPool` on test data only |
 | Warm pool of an agent | `OversizedWarmPool`, `UndersizedWarmPool` | agent-sandbox's own metrics | test data only |
 | Agent that sets `sandbox.resources` | `OversizedRequests`, `UndersizedRequests` | cAdvisor | test data only |
