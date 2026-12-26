@@ -108,6 +108,11 @@ stopped rendering what it claimed to.
 
 ## Commits and pull requests
 
+**Sign off every commit** (`git commit -s`). The `Signed-off-by` line it adds says you agree to the
+[Developer Certificate of Origin](https://developercertificate.org/): you wrote the change, or have
+the right to submit it, under this project's license (Apache-2.0). A pull request with an unsigned
+commit is not merged; `git rebase --signoff main` signs a branch you already have.
+
 Commit subjects name the milestone or surface they belong to, e.g.
 `M23: fleet placement — withdraw on residency change`. Explain in the body what the change does
 and what you verified, including which gates you ran and their results. If you found something

@@ -12,7 +12,7 @@ admission webhooks, meters token/GPU/sandbox usage through OpenTelemetry, and sh
 BYOC, SaaS, and air-gapped appliance deployment modes.
 
 Development status: pre-release. There is no tagged release and no published image yet; everything is built
-from source and proven on the kind lane and the live GKE lanes. The design lives under `docs/`: the Agent Runtime
+from source and proven on the kind lane and the live GKE lanes. [ROADMAP.md](ROADMAP.md) says what comes next. The design lives under `docs/`: the Agent Runtime
 Contract in `docs/spec/`, deferrals and what would un-defer them in `docs/roadmap/`, live-lane records in
 `docs/lanes/`, and upstream proposals in `docs/rfcs/`.
 
@@ -287,7 +287,7 @@ it ([docs/guides/openshift.md](docs/guides/openshift.md)).
 ## Contributing
 
 This is currently a solo-maintained implementation of the Agent-IDP design. Issues and PRs are welcome: start with
-[CONTRIBUTING.md](CONTRIBUTING.md), and see [AGENTS.md](AGENTS.md) for the codebase layout and conventions. Report a
+[CONTRIBUTING.md](CONTRIBUTING.md) (commits need a sign-off), and see [AGENTS.md](AGENTS.md) for the codebase layout and conventions. Report a
 security problem privately, as [SECURITY.md](SECURITY.md) says.
 
 **NOTE:** Run `make help` for more information on all potential `make` targets

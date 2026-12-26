@@ -27,6 +27,17 @@ and the Governing Board's [approved exceptions](https://exceptions.cncf.io/). It
   - SWE-agent: GPL-3.0 `bashlex`.
   - Cline: SAP's proprietary packages.
 
+### Allowlist change, 2026-12-07
+
+CNCF added **Unicode-3.0** and **CDLA-Permissive-2.0** to the allowlist. That settles 20 packages,
+all of them crates in crewai's `uv` binary (the ICU4X crates, `unicode-ident` and
+`webpki-root-certs`). Counting each name and version once, the appendix goes from 72 packages to
+**52 (41 names), still in 23 images**. CNCF's exceptions list was read again on 2026-12-26: none of
+the 52 has a blanket exception. `pathspec` has one, for the oscal-compass project only.
+
+The counts elsewhere on this page are the scan's own, from before the change. The images have not
+been scanned again since; pins that moved later are in `git log -- hack/versions.env images`.
+
 ### Added 2026-11-15: harbor-runner
 
 `images/harbor-runner` (Harbor at `HARBOR_VERSION` with the platform's environment plug-in,

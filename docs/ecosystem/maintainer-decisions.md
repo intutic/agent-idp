@@ -10,8 +10,8 @@ Prepared 2026-10-20; the pre-publication checks re-run 2026-11-13. Item 1 was do
 ## 1. Make the repository public (done 2026-12-22)
 
 `intutic/agent-idp` has been public since 2026-12-22. That can't be undone in any meaningful way: clones,
-forks and caches outlive a flip back to private. Moving it to a neutral organization, which the Sandbox
-application (item 2) needs, is still to do, with a runbook ready
+forks and caches outlive a flip back to private. Moving it to a neutral organization is optional: the
+Sandbox application (item 2) doesn't need it. A runbook is ready
 ([docs/migration/module-rename.md](../migration/module-rename.md)).
 
 **The checks behind it**, from 2026-10-20 unless a row says otherwise:
@@ -19,7 +19,7 @@ application (item 2) needs, is still to do, with a runbook ready
 | Check | Result |
 |---|---|
 | LICENSE | present: Apache-2.0, canonical text |
-| NOTICE | present: the copyright line and the third-party material in the repository (upstream CRDs under `test/crds/external/`, kagent's protos under `third_party/`), all Apache-2.0. None of those upstreams ships a NOTICE of its own. |
+| NOTICE | present: the copyright line and the third-party material in the repository (upstream CRDs under `test/crds/external/`, protos under `third_party/`), all Apache-2.0. Completed 2026-12-26: six upstreams were missing, one of which (KAI Scheduler) has a NOTICE of its own. |
 | CODEOWNERS | present: `.github/CODEOWNERS` names `@ishangupta-ds`, the one maintainer in MAINTAINERS.md; add each new maintainer there too |
 | SECURITY.md | present: GitHub private vulnerability reporting, turned on 2026-12-26 |
 | MAINTAINERS.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md | present |
@@ -35,31 +35,32 @@ CODEOWNERS included.
 
 ## 2. File the CNCF Sandbox application
 
+**When:** not before **20 March 2027**. CNCF closes applications from repositories less than six months
+old, and reads the creation date on GitHub (20 September 2026). If the repository moves to another
+organization, transfer it: a new repository would start the six months again.
+
 **What it takes:** a GitHub issue on [cncf/sandbox](https://github.com/cncf/sandbox) from its
-`application.yml` form. The answers are drafted in
-[cncf-sandbox-application.md](cncf-sandbox-application.md), refreshed 2026-11-13. Before filing,
-the maintainers still have to provide:
-- the business-separation statement (MAINTAINERS.md now names Intutic AI, so the form will ask);
+`application.yml` form. Every answer is drafted in
+[cncf-sandbox-application.md](cncf-sandbox-application.md), checked against the live form on 2026-12-26.
+The maintainers still have to provide:
+- the business-separation statement (the facts to address are in the draft);
 - the contacts and the signatory;
-- the trademark and account donation;
-- the IP-policy checkboxes;
-- the org and repository URLs.
+- the trademark, IP-policy and naming checkboxes, after a trademark search for the name.
 
 **What it costs:**
-- ~~a public repository~~: done (item 1);
-- ~~re-running the license scan~~: re-run 2026-11-13 over all 9 Go modules and every image the project publishes ([license-scan.md](license-scan.md)).
-  - Go is all allowlisted.
-  - Open WebUI, SWE-agent (GPL-3.0 `bashlex`) and Cline (SAP's proprietary packages) now ship unpublished, like Claude Code.
-  - A proprietary package left the OpenHands image, and Node.js's bundled npm left every image.
-  - **Still open:** 71 transitive packages (61 names) in 22 images under non-allowlisted licences, mostly MPL-2.0, Unlicense and BlueOak. For each, request a CNCF exception or ship that image unpublished. The scan doc's appendix lists them by image;
-- ~~deciding the two license items the scan (2026-10-20) found~~: decided 2026-10-23. MinIO is off by default, with a bring-your-own `objectStore` and rclone in place of `mc`; Claude Code is build-it-yourself, never published. See [the draft's license answer](cncf-sandbox-application.md);
-- above all, a second maintainer from another organization. A single-maintainer project is a
-  standing objection, and the TOC can also read the project as "an operator enabling other
-  projects". The draft argues against that reading, with a fallback: propose the Agent Runtime
+- 52 transitive packages in 23 optional harness images are outside CNCF's allowlist
+  ([license-scan.md](license-scan.md)). Decided 2026-12-26: publish the images, since every one of those
+  licenses allows it, and file the exception requests on acceptance, because only a CNCF project can.
+  An image whose request is refused becomes build-it-yourself.
+- Decided earlier: MinIO is off by default (2026-10-23), and eight harness images are build-it-yourself,
+  never published (2026-10-23 and 2026-11-13).
+- A second maintainer from another employer is not required, but reviewers weigh it.
+- The TOC can read the project as "an operator enabling other projects", or as overlapping with CAIPE,
+  which it accepted on 2026-09-28. The draft answers both, with a fallback: propose the Agent Runtime
   Contract alone as a specification.
 
-**What's ready:** the drafted answers; LICENSE, MAINTAINERS, CONTRIBUTING, CODE_OF_CONDUCT and
-SECURITY; a roadmap with checkable triggers ([docs/roadmap/deferred.md](../roadmap/deferred.md)).
+**What's ready:** the drafted answers; LICENSE, NOTICE, MAINTAINERS, CONTRIBUTING (with the sign-off
+rule), CODE_OF_CONDUCT and SECURITY; and a public [roadmap](../../ROADMAP.md).
 
 ## 3. Join the Kubernetes AI Conformance effort
 

@@ -5,9 +5,10 @@
 | Ishan Gupta | [@ishangupta-ds](https://github.com/ishangupta-ds) | Intutic AI |
 
 Agent-IDP currently has a single maintainer. That is a real limitation, not an omission: it means
-there is no second approver for changes, and no continuity if that maintainer steps away. Growing
-this list is a prerequisite for the CNCF Sandbox application, not an afterthought to it — see
-[docs/ecosystem/cncf-sandbox-application.md](docs/ecosystem/cncf-sandbox-application.md).
+there is no second approver for changes, and no continuity if that maintainer steps away. CNCF does
+not require more than one for a Sandbox application, but its reviewers weigh it
+([docs/ecosystem/cncf-sandbox-application.md](docs/ecosystem/cncf-sandbox-application.md)), so growing
+this list comes first.
 
 ## Becoming a maintainer
 
