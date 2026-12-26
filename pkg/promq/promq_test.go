@@ -89,8 +89,9 @@ func TestSignals(t *testing.T) {
 			`avg_over_time((sum by (namespace, pod) ({__name__=~"(ray_)?vllm[:_]num_requests_waiting|sglang:num_queue_reqs"}) > bool 0` +
 				` or 0 * max by (namespace, pod) ({__name__=~"vllm:num_requests_waiting|sglang:num_queue_reqs|ray_serve_deployment_replica_starts_total"}))[1d:1m])`},
 		"GPUUtil": {(*Client).GPUUtil,
-			`avg by (namespace, pod, exported_namespace, exported_pod) (avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[1d])` +
-				` or avg_over_time(DCGM_FI_DEV_GPU_UTIL[1d]) / 100)`},
+			`avg by (namespace, pod, exported_namespace, exported_pod) (` +
+				`avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[1d]) unless max_over_time(DCGM_FI_DEV_FB_USED_BYTES{vgpu!=""}[1d]) == 0` +
+				` or avg_over_time(DCGM_FI_DEV_GPU_UTIL[1d]) / 100 unless max_over_time(DCGM_FI_DEV_FB_USED{vgpu!=""}[1d]) == 0)`},
 		"GPUMemPeakFraction": {(*Client).GPUMemPeakFraction,
 			`max by (namespace, pod, exported_namespace, exported_pod) (` +
 				`max_over_time((DCGM_FI_DEV_FB_USED_BYTES / (DCGM_FI_DEV_FB_USED_BYTES + DCGM_FI_DEV_FB_FREE_BYTES)` +

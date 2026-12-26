@@ -226,6 +226,13 @@ real: they were read on an NVIDIA L4, outside Kubernetes, from vLLM (alone and i
 dcgm-exporter. Not seen there are the `namespace` and `pod` labels that the exporter adds on a node. The GPU
 findings need them, so check for them on your own `DCGM_FI_DEV_GPU_UTIL_RATIO` series first.
 
+On a card that pods share by time-slicing or MPS, dcgm-exporter 4.9 with `--kubernetes-virtual-gpus`
+measures a pod by its processes on the node. For that it needs `hostPID: true` and
+`--kubernetes-enable-pod-uid`, both off by default; without them it says every such pod used 0. The
+platform treats a sharing pod that held no GPU memory as not measured, so an Ollama or NIM pool on a
+shared card has no idle finding until you turn both on. vLLM and SGLang pools count requests and are not
+affected.
+
 `hack/gpu-gate/gate.sh` runs the rules on a real card without a node, in a rented container: vLLM, Ollama
 and SGLang serve in turn, the real dcgm-exporter names their pods (a stand-in answers for the kubelet),
 and the findings are made from what Prometheus scraped. It proves no scheduling, no device plugin and no

@@ -126,8 +126,14 @@ func (c *Client) WaitingFraction(ctx context.Context, window time.Duration) (map
 
 // GPUUtil is how busy each pod's GPUs were on average, 0 to 1. dcgm-exporter 4.9 (GPU Operator 26.7)
 // says it as a ratio, and memory in bytes, under new names; older ones in percent and MiB.
+//
+// On a shared GPU the exporter adds up each pod's own processes, and writes 0 for a pod whose processes
+// it cannot see (its chart's default, hostPID: false). A loaded engine holds memory, so a sharing pod
+// (vgpu) that held none all along was not measured, and is left out.
 func (c *Client) GPUUtil(ctx context.Context, window time.Duration) (map[string]float64, error) {
-	return c.query(ctx, `avg `+byGPUPod+` (avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[%[1]s]) or avg_over_time(DCGM_FI_DEV_GPU_UTIL[%[1]s]) / 100)`, window)
+	return c.query(ctx, `avg `+byGPUPod+
+		` (avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[%[1]s]) unless max_over_time(DCGM_FI_DEV_FB_USED_BYTES{vgpu!=""}[%[1]s]) == 0`+
+		` or avg_over_time(DCGM_FI_DEV_GPU_UTIL[%[1]s]) / 100 unless max_over_time(DCGM_FI_DEV_FB_USED{vgpu!=""}[%[1]s]) == 0)`, window)
 }
 
 // GPUMemPeakFraction is the largest share of its card's memory any of a pod's GPUs used, 0 to 1.

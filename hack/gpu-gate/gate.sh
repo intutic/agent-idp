@@ -120,11 +120,14 @@ prometheus --config.file "$W/prometheus.yml" --storage.tsdb.path "$W/tsdb" --web
 up http://127.0.0.1:9090/-/ready; up http://127.0.0.1:9400/metrics
 
 solo a vllm 8001; A=$ENGINE
-log "two engines share the card, one of them busy"
-echo "[{\"namespace\":\"gpu-gate\",\"pod\":\"$(pod a)\",\"devices\":[\"$UUID::0\"]},{\"namespace\":\"gpu-gate\",\"pod\":\"$(pod b)\",\"devices\":[\"$UUID::1\"]}]" >"$W/pods.json"
-exporter --kubernetes-virtual-gpus; vllm_engine b 8002; up http://127.0.0.1:8002/v1/models
-load 8001 $(( SECONDS_IN_WINDOW + 60 )); judge shared a/vllm/timeslice=,b/vllm/timeslice=IdlePool
-kill "$A" "$ENGINE"; wait "$A" "$ENGINE" || true; exporter
+# The exporter cannot see these pods' processes, as in its chart's default on a real node: it says 0 for
+# each. Ollama has no metrics of its own, so nothing is known of c: it must not be called idle.
+log "three engines share the card, vLLM a and Ollama c busy"
+echo "[{\"namespace\":\"gpu-gate\",\"pod\":\"$(pod a)\",\"devices\":[\"$UUID::0\"]},{\"namespace\":\"gpu-gate\",\"pod\":\"$(pod b)\",\"devices\":[\"$UUID::1\"]},{\"namespace\":\"gpu-gate\",\"pod\":\"$(pod c)\",\"devices\":[\"$UUID::2\"]}]" >"$W/pods.json"
+exporter --kubernetes-virtual-gpus; vllm_engine b 8002; B=$ENGINE; ollama_engine c 8005; up http://127.0.0.1:8002/v1/models
+load 8001 $(( SECONDS_IN_WINDOW + 60 )) & load 8005 $(( SECONDS_IN_WINDOW + 60 )) "$OLLAMA_MODEL"; wait $!
+judge shared a/vllm/timeslice=,b/vllm/timeslice=IdlePool,c/ollama/timeslice=
+kill "$A" "$B" "$ENGINE"; wait "$A" "$B" "$ENGINE" || true; exporter
 
 solo o ollama 8003 "$OLLAMA_MODEL"; kill "$ENGINE"; wait "$ENGINE" || true
 wait "$SGLANG_INSTALL"
