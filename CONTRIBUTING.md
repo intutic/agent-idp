@@ -61,6 +61,7 @@ The whole lanes, each on a cluster `hack/kind/bootstrap.sh` built:
 | Target | What it runs | Time |
 |---|---|---|
 | `make e2e-fast` | every gate but the nightly and fleet ones | about 2 h 45 min |
+| `make e2e-core` | the part of `e2e-fast` that GitHub runs | about 27 min |
 | `make e2e-nightly` | real vLLM on CPU, every harness in the catalog, a twenty-minute turn | about 3 h 45 min, and 25 min of image builds the first time |
 | `make e2e-fleet` | the fleet gates, against a fleet lane you bring up first ([docs/guides/fleet.md](docs/guides/fleet.md)) | about 25 min |
 
@@ -72,14 +73,10 @@ cluster has. `E2E_SKIP_HARNESS_CLASSES=openwebui` leaves out a class you have no
 WebUI's image is several GB, so CI's conformance job builds and checks it, and a laptop cluster
 loads it only when you build it on purpose.
 
-**The milestone gates do not run in CI.** GitHub Actions runs build, tests, lint and harness conformance; the
-E2E workflow is manual (`workflow_dispatch`) because the dev cluster did not fit on a hosted runner.
-Measured across three dispatches in September 2026, when the repository was private and a runner had
-2 cores: the bootstrap reached step 11 or 12 of 15 with the node at 95% of its CPU requests, and
-Kueue's or Kyverno's controllers could not be scheduled, before our own chart installed and before any
-test pod ran. The repository is public now, so a hosted runner has 4 cores; nobody has tried the
-bootstrap on one. Roughly 8 vCPU is the first size worth trying, via the workflow's `runner` input and a
-self-hosted label.
+**Only the core milestone gates run in CI, and only on demand.** GitHub Actions runs build, tests, lint and
+harness conformance on every change. The E2E workflow (`gh workflow run test-e2e.yml --ref <branch>`)
+builds the dev cluster on GitHub's free 4-vCPU runner and runs `make e2e-core`: 73 specs covering agents, sandboxes, the
+gateway, guardrails, metering, workflows and the API, in about 70 minutes. The larger suites need a bigger machine.
 
 So the live verification for a change is the one you run locally, and a PR should say which
 gates were run and what they reported.

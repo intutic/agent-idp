@@ -1,54 +1,18 @@
 name: E2E Tests
 
-# Manual only, deliberately. This suite is not a scaffold smoke test: every M4+ gate expects
-# the full dev cluster that hack/kind/bootstrap.sh builds — the operator and its eleven images,
-# cert-manager, agentgateway, kagent, agent-sandbox, LiteLLM, pgvector, MinIO, Argo, Kyverno,
-# Kueue/Volcano and SPIRE. `make test-e2e` creates a BARE kind cluster, so running this on every
-# push reported 23 of 30 specs failing for the one uninteresting reason: nothing was installed.
+# Manual, because it takes about 70 minutes: 40 to build the dev cluster (hack/kind/bootstrap.sh, with
+# every upstream and our own images) and 25 for the core specs (`make e2e-core`). The full suites run
+# on a developer's kind cluster; see CONTRIBUTING.md.
 #
-# Bootstrapping all of that DOES NOT FIT on this organization's hosted runners, and the
-# reason is smaller than it first looked: this repository was private then, and a private repository on
-# GitHub's free plan gets a 2-core Linux runner. Not 4. Three dispatches against main established that:
-#
-#   2026-09-20  reached step 11 of 15, failed waiting for Kueue at a 120s timeout.
-#   2026-09-21  same failure with READY_TIMEOUT=600s, so it was never about waiting. The
-#               diagnostic step reported Insufficient cpu.
-#   2026-09-21  single-node topology (see below), failed at step 11 with the node at
-#               cpu 1910m (95%) of ~2000m allocatable, Kyverno's reports-controller and
-#               others unschedulable.
-#
-# That last number is the one that matters, and it also corrects the earlier reading. With
-# the default two-node layout, kind gives EACH node container the host's full CPU count, so
-# a 2-core host advertised 2000m on the control-plane AND 2000m on the worker — 4 CPUs the
-# scheduler believed in and the machine did not have. Pods were admitted against imaginary
-# capacity and then fought over two real cores. The single-node cluster reports honestly,
-# which is why its 95% is the trustworthy figure.
-#
-# So: ~2 vCPU available, and the upstreams alone (Cilium, cert-manager, kagent + Postgres,
-# agent-sandbox, SPIRE, agentgateway, Volcano, KubeRay, Argo, Kyverno) want more than that
-# before our own chart installs at step 15 and before a single test pod runs. This is not a
-# tuning problem. Roughly 8 vCPU is the first size worth trying.
-#
-# Two levers, neither of them free here:
-#   1. A larger runner. GitHub-hosted larger runners need a Team or Enterprise plan, which
-#      this organization does not have; the `runner` input below takes a self-hosted label.
-#   2. The 4-core hosted runner this repository gets since it became public (2026-12-22).
-#      Still short of 8, but it should get further. Not tried yet.
-#
-# KIND_CONFIG selects hack/kind/kind-ci.yaml, a single-node cluster. Keep it even though it
-# did not rescue the run: it stops kind from advertising capacity that does not exist, which
-# is what made the first two failures so hard to read. One known side effect — Cilium's
-# operator defaults to 2 replicas contending for the same host port, so one stays Pending on
-# a single node. Harmless (the other serves), but it appears in the diagnostics.
-#
-# The milestone gates run on the persistent local kind cluster regardless — see
-# CONTRIBUTING.md. CI covering them is a convenience, not the source of truth.
+# It fits GitHub's free 4-vCPU, 16 GB runner for public repositories because of what it leaves out: the
+# harness images, Presidio and Milvus, which no core spec uses. hack/kind/kind-ci.yaml says why the cluster has
+# two workers. A private repository's 2-vCPU runner is too small.
 
 on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Runner label. GitHub larger runners need a Team/Enterprise plan; use a self-hosted label here otherwise."
+        description: "Runner label: ubuntu-latest, or a self-hosted runner's."
         required: false
         default: ubuntu-latest
 

@@ -237,6 +237,8 @@ var _ = Describe("M44: sandbox service (TrueForge's sandbox provider contract se
 
 	It("bills the sandbox's seconds to the service's tenant", func() {
 		Eventually(func(g Gomega) {
+			// Kept in use: its idle TTL is as long as the meter's minute, so an idle one can be gone before a tick.
+			run("true", nil)
 			out, err := utils.Run(exec.Command("kubectl", "-n", "agentidp-system", "exec", "deployment/usage-postgres", "--", "psql", "-U", "usage", "-d", "usage",
 				"-Atc", "SELECT tenant, sum(value) FROM usage_events WHERE agent = 'ss-"+ns+"-tf' AND meter = 'sandbox_seconds' GROUP BY tenant"))
 			g.Expect(err).NotTo(HaveOccurred())

@@ -30,10 +30,16 @@ against.
 
 ## Install
 
+The chart's defaults need three upstreams in the cluster (`hack/kind/bootstrap.sh` has the commands and versions):
+
+- cert-manager
+- Argo Workflows, or `--set workflowTemplates.enabled=false`
+- agent-sandbox with its extensions, or `--set sandboxPool.enabled=false`
+
+Declarative agents also need kagent, and pools with `spec.serving.mode: RayService` the KubeRay operator. On a
+cluster without Cilium, set `networkPolicy.apiServerEgress` to mode `cidr` (see `values.yaml`).
+
 ```bash
-# Prerequisites (see hack/kind/bootstrap.sh for exact versions): cert-manager, and if
-# spec.serving.mode: RayService or Argo-backed pipelines are used, KubeRay operator and
-# Argo Workflows respectively.
 kubectl apply -f charts/agent-idp/crds/
 helm upgrade --install agentidp charts/agent-idp -n agentidp-system --create-namespace
 ```
